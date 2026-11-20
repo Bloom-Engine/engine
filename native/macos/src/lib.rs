@@ -382,6 +382,9 @@ pub extern "C" fn bloom_init_window(
         app.activateIgnoringOtherApps(true);
     }
 
+    // getAppState(): hidden / minimized / another app in front
+    bloom_shared::app_services::apple::install_appkit_lifecycle();
+
     // Set up CAMetalLayer on the content view
     let content_view = window.contentView().expect("No content view");
     unsafe {

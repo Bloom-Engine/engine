@@ -821,6 +821,7 @@ unsafe extern "C" fn scene_will_connect(
 
     UI_VIEW = Some(view.clone());
     UI_WINDOW = Some(window);
+    bloom_shared::app_services::apple::install_uikit_lifecycle();
 
     // Create wgpu surface and engine on the main thread (like iOS)
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -1050,6 +1051,7 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
 
     UI_VIEW = Some(view.clone());
     UI_WINDOW = Some(window.clone());
+    bloom_shared::app_services::apple::install_uikit_lifecycle();
 
     // Verify window state
     let is_key: Bool = msg_send![&*window, isKeyWindow];
@@ -1209,6 +1211,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     // Store references
     UI_VIEW = Some(view.clone());
     UI_WINDOW = Some(window);
+    bloom_shared::app_services::apple::install_uikit_lifecycle();
     // Add a transparent focusable button so the tvOS focus engine has something to focus
     // Without a focused element, tvOS suspends the app on any remote button press
     let btn_cls = AnyClass::get(c"UIButton").unwrap();
@@ -1638,6 +1641,16 @@ pub extern "C" fn bloom_window_should_close() -> f64 {
 
 #[no_mangle]
 pub extern "C" fn bloom_begin_drawing() {
+    // In the background no GPU work may be submitted (iOS refuses it and may kill the app):
+    // the game thread waits here until the app is back in front (app_services::app_state).
+    bloom_shared::app_services::app_state::frame_gate_enter(|| {
+        if let Some(eng) = unsafe { ENGINE.get_mut() } {
+            let _ = eng.renderer.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(1)),
+            });
+        }
+    });
     static FRAME_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let frame = FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if frame == 0 {
@@ -1695,6 +1708,7 @@ pub extern "C" fn bloom_end_drawing() {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-tvos] first bloom_end_drawing\n").ok();
     }
     engine().end_frame();
+    bloom_shared::app_services::app_state::frame_gate_leave();
     if frame == 0 {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-tvos] end_frame OK\n").ok();
     }

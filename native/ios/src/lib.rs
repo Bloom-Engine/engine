@@ -522,6 +522,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     // Store references
     UI_VIEW = Some(view.clone());
     UI_WINDOW = Some(window);
+    bloom_shared::app_services::apple::install_uikit_lifecycle();
     create_haptics();
 
     // Create wgpu surface and engine
@@ -974,6 +975,16 @@ fn poll_haptics() {
 
 #[no_mangle]
 pub extern "C" fn bloom_begin_drawing() {
+    // In the background no GPU work may be submitted (iOS refuses it and may kill the app):
+    // the game thread waits here until the app is back in front (app_services::app_state).
+    bloom_shared::app_services::app_state::frame_gate_enter(|| {
+        if let Some(eng) = unsafe { ENGINE.get_mut() } {
+            let _ = eng.renderer.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(1)),
+            });
+        }
+    });
     // No run loop pumping needed — UIApplicationMain handles the main run loop
     // on its own thread. The game runs on the game thread.
 
@@ -1031,6 +1042,7 @@ pub extern "C" fn bloom_begin_drawing() {
 #[no_mangle]
 pub extern "C" fn bloom_end_drawing() {
     engine().end_frame();
+    bloom_shared::app_services::app_state::frame_gate_leave();
 }
 
 // ============================================================
