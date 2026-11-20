@@ -773,7 +773,7 @@ impl Renderer {
         let focal = self.current_proj_matrix[1][1].abs().max(1e-3);
         let orthographic = self.current_proj_matrix[3][3].abs() > 0.5;
         (
-            2.0 / focal / self.surface_config.height.max(1) as f32,
+            2.0 / focal / self.pipeline_size().1.max(1) as f32,
             orthographic,
         )
     }

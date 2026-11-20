@@ -1110,7 +1110,7 @@ impl Renderer {
                 range: [
                     self.dof_sharp_range[0],
                     self.dof_sharp_range[1],
-                    self.surface_config.height as f32 / (self.surface_config.width as f32).max(1.0),
+                    self.pipeline_size().1 as f32 / (self.pipeline_size().0 as f32).max(1.0),
                     0.0,
                 ],
                 proj: [proj[2][2], proj[3][2], 0.0, 0.0],

@@ -114,6 +114,7 @@ mod shaders;
 mod shadow_pass;
 pub(crate) mod shared_textures;
 mod sorted_transparency;
+pub mod split_views;
 mod ssgi_pass;
 #[cfg(not(target_arch = "wasm32"))]
 mod ssgi_temporal_diagnostics;
@@ -1587,6 +1588,8 @@ pub struct Renderer {
     pub rt_depth_texture: Option<wgpu::Texture>,
     pub rt_width: u32,
     pub rt_height: u32,
+    /// Split screen (split_views.rs): 0 = one view, the classic frame.
+    pub split: split_views::SplitState,
 
     // Equirectangular HDR environment background. When a sky texture
     // is loaded, a full-screen pass samples it per-pixel by view
@@ -8712,6 +8715,7 @@ impl Renderer {
             rt_depth_texture: None,
             rt_width: 0,
             rt_height: 0,
+            split: Default::default(),
             sky_texture: None,
             sky_bind_group: None,
             sky_uniform_buffer,
@@ -8960,8 +8964,9 @@ impl Renderer {
     }
 
     pub fn render_extent(&self) -> (u32, u32) {
-        let sw = self.surface_config.width as f32;
-        let sh = self.surface_config.height as f32;
+        // one view's size while split (split_views.rs); the surface otherwise
+        let (sw, sh) = self.pipeline_size();
+        let (sw, sh) = (sw as f32, sh as f32);
         // SH-055 — floor lowered from 0.5 to 0.15. On a weak mobile GPU (Adreno
         // 618) the full-screen terrain/material fill in main_hdr_pass is the
         // frame cost, and 0.5 was too high a floor to reach a playable rate;
@@ -9058,6 +9063,10 @@ impl Renderer {
                         }));
                 }
             }
+
+            // Split screen: the output-resolution targets below are one
+            // view's size (the surface itself stays the window's).
+            let (width, height) = self.pipeline_size();
 
             // Render-resolution RTs (G-buffer + composed), sized to
             // `surface * render_scale`. TAA (or the upscale pass)
@@ -11378,7 +11387,8 @@ impl Renderer {
 
         // Pre-scale by tan(fovy/2) and aspect so the shader is a
         // single multiply-add per axis.
-        let aspect = self.surface_config.width as f32 / self.surface_config.height as f32;
+        let (pw, ph) = self.pipeline_size();
+        let aspect = pw as f32 / ph.max(1) as f32;
         // Recover tan(fovy/2) from the projection matrix: for a
         // standard perspective P, P[1][1] = 1 / tan(fovy/2). So
         // tan(fovy/2) = 1 / P[1][1].
@@ -11885,7 +11895,8 @@ impl Renderer {
         let right_world = [v[0][0], v[1][0], v[2][0]];
         let up_world = [v[0][1], v[1][1], v[2][1]];
         let forward_world = [-v[0][2], -v[1][2], -v[2][2]];
-        let aspect = self.surface_config.width as f32 / self.surface_config.height as f32;
+        let (pw, ph) = self.pipeline_size();
+        let aspect = pw as f32 / ph.max(1) as f32;
         let p = self.current_proj_matrix;
         let tan_half = if p[1][1].abs() > 1e-6 {
             1.0 / p[1][1]
@@ -13159,8 +13170,16 @@ impl Renderer {
         let using_rt = rt_color.is_some();
 
         profiler.begin("surface_acquire");
+        // split screen: views after the first draw into the frame the first acquired
+        let held = if self.split.active && self.split.index > 0 {
+            self.split.held_output.take()
+        } else {
+            None
+        };
         let output = if using_rt {
             None
+        } else if held.is_some() {
+            held
         } else {
             match self.acquire_frame() {
                 Some(t) => Some(t),
@@ -13459,6 +13478,10 @@ impl Renderer {
                 c.r.record_final_composite_pass(c.encoder, c.profiler, c.output_view, exposure_idx);
             });
             bind_pass!("overlay_2d", |c: &mut FrameCtx2| {
+                // split screen: one overlay across the window, after the last view
+                if !c.r.split_is_last_view() {
+                    return;
+                }
                 c.r.record_overlay_2d_pass(c.encoder, c.profiler, c.output_view);
             });
             #[cfg(not(target_arch = "wasm32"))]
@@ -13467,6 +13490,9 @@ impl Renderer {
                     let Some(target) = c.output_target else {
                         return;
                     };
+                    if !c.r.split_is_last_view() {
+                        return;
+                    }
                     let output_texture = c.r.frame_texture(target);
                     *c.frame_readback = Some(c.r.record_frame_readback(c.encoder, output_texture));
                 });
@@ -13546,7 +13572,11 @@ impl Renderer {
 
         profiler.begin("swap_present");
         if let Some(out) = output {
-            self.present_frame(out);
+            if self.split_is_last_view() {
+                self.present_frame(out);
+            } else {
+                self.split.held_output = Some(out);
+            }
         }
         profiler.end("swap_present");
 
@@ -13963,7 +13993,18 @@ impl Renderer {
         fovy: f32,
         projection: f32,
     ) {
-        let aspect = self.surface_config.width as f32 / self.surface_config.height as f32;
+        if !self.split.active {
+            self.split_note_user_camera(split_views::SplitCamera {
+                pos: [pos_x, pos_y, pos_z],
+                target: [target_x, target_y, target_z],
+                up: [up_x, up_y, up_z],
+                fovy,
+                projection,
+                set: true,
+            });
+        }
+        let (pw, ph) = self.pipeline_size();
+        let aspect = pw as f32 / ph.max(1) as f32;
         let (near, far) = (self.camera_near, self.camera_far);
         let mut proj = if projection < 0.5 {
             mat4_perspective(fovy.to_radians(), aspect, near, far)

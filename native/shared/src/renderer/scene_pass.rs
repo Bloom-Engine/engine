@@ -1259,8 +1259,7 @@ impl Renderer {
                     .ensure_translucent_reactive_pipelines(&self.device);
             }
             profiler.begin("translucent_pass");
-            let swap_w = self.surface_config.width;
-            let swap_h = self.surface_config.height;
+            let (swap_w, swap_h) = self.pipeline_size();
             self.transient_pool.begin_frame(swap_w, swap_h);
 
             // Phase 7 — run the impulse decay + splat compute BEFORE

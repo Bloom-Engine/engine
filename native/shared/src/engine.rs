@@ -195,6 +195,34 @@ impl EngineState {
             self.profiler.begin("render_total");
             self.renderer.end_frame();
             self.profiler.end("render_total");
+        } else if self.renderer.split_view_count() >= 2 && self.renderer.rt_color_view.is_none() {
+            // Split screen (renderer/split_views.rs): the whole 3D frame once per
+            // view, each its own submission; one 2D overlay after the last.
+            self.profiler.begin("scene_prepare");
+            self.renderer.occlusion.poll(&self.renderer.device);
+            // the culler's readback belongs to another view's camera
+            self.renderer.occlusion.set_has_consumers(false);
+            self.profiler.end("scene_prepare");
+            self.renderer.poll_material_hot_reload();
+            let t = self.renderer_time() as f32;
+            let dt = self.delta_time as f32;
+            self.renderer.split_frame_begin();
+            for v in 0..self.renderer.split_view_count() {
+                self.renderer.split_view_begin(v);
+                self.profiler.begin("scene_prepare");
+                self.renderer.prepare_scene_graph(&mut self.scene, false);
+                self.profiler.end("scene_prepare");
+                #[cfg(feature = "models3d")]
+                if v == 0 {
+                    self.renderer.flush_virtual_model_draws(&self.scene);
+                }
+                self.renderer.material_system_begin_frame(t, dt);
+                self.profiler.begin("render_total");
+                self.renderer
+                    .end_frame_with_scene(&mut self.scene, &mut self.profiler);
+                self.profiler.end("render_total");
+            }
+            self.renderer.split_frame_end();
         } else {
             self.profiler.begin("scene_prepare");
             // Collect last frame's occlusion-grid readback (if it

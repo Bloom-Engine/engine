@@ -138,7 +138,11 @@ impl Renderer {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: if self.post_passes.is_empty() {
+                            self.split_output_load()
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -147,6 +151,9 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if self.post_passes.is_empty() {
+                self.split_output_viewport(&mut pass);
+            }
             pass.set_pipeline(&self.composite_pipeline);
             pass.set_bind_group(
                 0,
@@ -227,7 +234,11 @@ impl Renderer {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: if is_last {
+                            self.split_output_load()
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -236,6 +247,9 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if is_last {
+                self.split_output_viewport(&mut pass);
+            }
             pass.set_pipeline(&post_pass.pipeline);
             pass.set_bind_group(
                 0,

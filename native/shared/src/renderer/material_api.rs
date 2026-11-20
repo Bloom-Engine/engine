@@ -222,8 +222,8 @@ impl Renderer {
         if self.composite_ldr_rt_a.is_none() {
             let (texture, view) = post_pass::create_composite_ldr_rt(
                 &self.device,
-                self.surface_config.width,
-                self.surface_config.height,
+                self.pipeline_size().0,
+                self.pipeline_size().1,
                 self.output_format,
             );
             self.composite_ldr_rt_a = Some(texture);
@@ -232,8 +232,8 @@ impl Renderer {
         if self.post_passes.len() + 1 >= 2 && self.composite_ldr_rt_b.is_none() {
             let (texture, view) = post_pass::create_composite_ldr_rt(
                 &self.device,
-                self.surface_config.width,
-                self.surface_config.height,
+                self.pipeline_size().0,
+                self.pipeline_size().1,
                 self.output_format,
             );
             self.composite_ldr_rt_b = Some(texture);
@@ -595,8 +595,8 @@ impl Renderer {
         self.lighting_uniforms.cloud = self.cloud_params;
         self.lighting_uniforms.weather = self.weather_params;
         self.lighting_uniforms.frame_misc[0] = delta_time;
-        let screen_w = self.surface_config.width as f32;
-        let screen_h = self.surface_config.height as f32;
+        let screen_w = self.pipeline_size().0 as f32;
+        let screen_h = self.pipeline_size().1 as f32;
         let (render_w, render_h) = self.render_extent();
         let per_frame = material_system::PerFrameUniforms {
             time: time_seconds,
