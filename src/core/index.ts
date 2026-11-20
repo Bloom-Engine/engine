@@ -186,6 +186,18 @@ declare function bloom_begin_mode_2d(ox: number, oy: number, tx: number, ty: num
 declare function bloom_end_mode_2d(): void;
 declare function bloom_begin_mode_3d(px: number, py: number, pz: number, tx: number, ty: number, tz: number, ux: number, uy: number, uz: number, fovy: number, proj: number): void;
 declare function bloom_end_mode_3d(): void;
+declare function bloom_set_split_view_count(n: number): number;
+declare function bloom_get_split_view_count(): number;
+declare function bloom_set_split_view_camera(view: number, px: number, py: number, pz: number, tx: number, ty: number, tz: number, ux: number, uy: number, uz: number, fovy: number, projection: number): void;
+declare function bloom_get_split_view_rect(view: number, part: number): number;
+declare function bloom_get_gamepad_count(): number;
+declare function bloom_is_gamepad_available_at(pad: number): number;
+declare function bloom_get_gamepad_kind_at(pad: number): number;
+declare function bloom_get_gamepad_axis_at(pad: number, axis: number): number;
+declare function bloom_is_gamepad_button_down_at(pad: number, btn: number): number;
+declare function bloom_is_gamepad_button_pressed_at(pad: number, btn: number): number;
+declare function bloom_is_gamepad_button_released_at(pad: number, btn: number): number;
+declare function bloom_gamepad_rumble_at(pad: number, low: number, high: number, seconds: number): void;
 
 // Gamepad FFI
 declare function bloom_is_gamepad_available(): number;
@@ -1600,10 +1612,82 @@ export function endMode3D(): void {
   bloom_end_mode_3d();
 }
 
-// Gamepad — spec-compliant signatures with gamepad ID
+// ---- Split screen: 2 to 4 views in one frame ----
+//
+// setSplitViewCount(2) renders top and bottom halves, 3 or 4 quarters (row-major: top-left, top-right,
+// bottom-left, bottom-right; with 3 the last quarter is the 2D overlay's). Give each view its camera with
+// setSplitViewCamera(i, cam) every frame (a view without one uses the beginMode3D camera). Draw the scene once
+// between beginMode3D and endMode3D as usual: the engine renders it from every view's camera, then draws the
+// 2D overlay once across the whole window (put each player's HUD into getSplitViewRect(i)). While split, TAA,
+// SSR, SSGI and motion blur are off (they need a history of one view); every other effect runs per view.
+// setSplitViewCount(0) goes back to one view. Each change rebuilds the render targets: not every frame.
+
+/** 0/1 = one view (default), 2..4 = split. Returns the count in effect. */
+export function setSplitViewCount(n: number): number {
+  return bloom_set_split_view_count(n);
+}
+
+/** 0 when the screen is not split. */
+export function getSplitViewCount(): number {
+  return bloom_get_split_view_count();
+}
+
+/** The camera view `i` renders with (kept until changed). */
+export function setSplitViewCamera(i: number, camera: Camera3D): void {
+  const proj = camera.projection === "orthographic" ? 1 : 0;
+  bloom_set_split_view_camera(
+    i,
+    camera.position.x, camera.position.y, camera.position.z,
+    camera.target.x, camera.target.y, camera.target.z,
+    camera.up.x, camera.up.y, camera.up.z,
+    camera.fovy, proj,
+  );
+}
+
+/** View `i`'s rectangle in screen units (as getScreenWidth): part 0 x, 1 y, 2 width, 3 height. */
+export function getSplitViewRect(i: number, part: number): number {
+  return bloom_get_split_view_rect(i, part);
+}
+
+// Gamepad — spec-compliant signatures with gamepad ID.
+// Pad 0 is the id-less calls' pad, exactly as before. Pads 1..3 are the other controllers (macOS, iOS, tvOS:
+// in GameController's order; on tvOS the Siri Remote is pad 0 unless an extended pad is connected, as before,
+// and otherwise one of the others with kind GAMEPAD_KIND_REMOTE). Same axis and button numbers on every pad.
 
 export function isGamepadAvailable(id?: number): boolean {
+  if (id !== undefined && id > 0) return bloom_is_gamepad_available_at(id) !== 0;
   return bloom_is_gamepad_available() !== 0;
+}
+
+/** Connected pads (0..4). */
+export function getGamepadCount(): number {
+  return bloom_get_gamepad_count();
+}
+
+/** GAMEPAD_KIND_* of pad `pad` (0 when not connected). */
+export function getGamepadKindAt(pad: number): number {
+  return bloom_get_gamepad_kind_at(pad);
+}
+
+export function getGamepadAxisAt(pad: number, axis: number): number {
+  return bloom_get_gamepad_axis_at(pad, axis);
+}
+
+export function isGamepadButtonDownAt(pad: number, button: number): boolean {
+  return bloom_is_gamepad_button_down_at(pad, button) !== 0;
+}
+
+export function isGamepadButtonPressedAt(pad: number, button: number): boolean {
+  return bloom_is_gamepad_button_pressed_at(pad, button) !== 0;
+}
+
+export function isGamepadButtonReleasedAt(pad: number, button: number): boolean {
+  return bloom_is_gamepad_button_released_at(pad, button) !== 0;
+}
+
+/** Rumble one pad. Pad 0 is gamepadRumble; pads 1..3 store the request (no platform drives their motors yet). */
+export function gamepadRumbleAt(pad: number, low: number, high: number, seconds: number): void {
+  bloom_gamepad_rumble_at(pad, low, high, seconds);
 }
 
 export const GAMEPAD_KIND_UNKNOWN = 0;
@@ -1624,6 +1708,7 @@ export function getGamepadKind(): number {
 }
 
 export function getGamepadAxisValue(id: number, axis: number): number {
+  if (id > 0) return bloom_get_gamepad_axis_at(id, axis);
   return bloom_get_gamepad_axis(axis);
 }
 

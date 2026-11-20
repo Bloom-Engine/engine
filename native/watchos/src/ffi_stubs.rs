@@ -1291,3 +1291,37 @@
 #[no_mangle] pub extern "C" fn bloom_set_weather(_p0: f64, _p1: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_split_view_count(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_split_view_count() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_split_view_camera(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64, _p7: f64, _p8: f64, _p9: f64, _p10: f64, _p11: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_get_split_view_rect(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_count() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_is_gamepad_available_at(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_kind_at(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_axis_at(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_is_gamepad_button_down_at(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_is_gamepad_button_pressed_at(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_is_gamepad_button_released_at(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_gamepad_rumble_at(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
+}

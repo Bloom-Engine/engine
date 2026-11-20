@@ -342,3 +342,40 @@ pub fn bloom_gamepad_rumble(low: f64, high: f64, seconds: f64) {
         (seconds as f32).clamp(0.0, 10.0),
     ];
 }
+
+// Several pads: pad 0 is the id-less state above; the browser's other pads are
+// not read yet, so pads 1..3 report unavailable.
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_count() -> f64 {
+    engine().input.gamepad_count() as f64
+}
+#[wasm_bindgen]
+pub fn bloom_is_gamepad_available_at(pad: f64) -> f64 {
+    engine().input.is_gamepad_available_at(pad as usize) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_kind_at(pad: f64) -> f64 {
+    engine().input.gamepad_kind_at(pad as usize) as f64
+}
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_axis_at(pad: f64, axis: f64) -> f64 {
+    engine().input.gamepad_axis_at(pad as usize, axis as usize) as f64
+}
+#[wasm_bindgen]
+pub fn bloom_is_gamepad_button_down_at(pad: f64, button: f64) -> f64 {
+    engine().input.gamepad_button_down_at(pad as usize, button as usize) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_is_gamepad_button_pressed_at(pad: f64, button: f64) -> f64 {
+    engine().input.gamepad_button_pressed_at(pad as usize, button as usize) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_is_gamepad_button_released_at(pad: f64, button: f64) -> f64 {
+    engine().input.gamepad_button_released_at(pad as usize, button as usize) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_gamepad_rumble_at(pad: f64, low: f64, high: f64, seconds: f64) {
+    if pad as usize == 0 {
+        bloom_gamepad_rumble(low, high, seconds);
+    }
+}

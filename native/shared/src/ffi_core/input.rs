@@ -203,6 +203,88 @@ macro_rules! __bloom_ffi_input {
             })
         }
 
+        // ---- several pads (local multiplayer). Pad 0 is the id-less state
+        // above (the calls below with pad 0 return exactly what those do);
+        // pads 1..=3 are filled where the platform polls more than one
+        // controller (macOS, iOS, tvOS; elsewhere they stay unavailable).
+
+        // bloom_get_gamepad_count — connected pads, 0..=4.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gamepad_count() -> f64 {
+            $crate::ffi::guard("bloom_get_gamepad_count", move || {
+                engine().input.gamepad_count() as f64
+            })
+        }
+
+        // bloom_is_gamepad_available_at(pad)
+        #[no_mangle]
+        pub extern "C" fn bloom_is_gamepad_available_at(pad: f64) -> f64 {
+            $crate::ffi::guard("bloom_is_gamepad_available_at", move || {
+                engine().input.is_gamepad_available_at(pad as usize) as u8 as f64
+            })
+        }
+
+        // bloom_get_gamepad_kind_at(pad) — GAMEPAD_KIND_*.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gamepad_kind_at(pad: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_gamepad_kind_at", move || {
+                engine().input.gamepad_kind_at(pad as usize) as f64
+            })
+        }
+
+        // bloom_get_gamepad_axis_at(pad, axis)
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gamepad_axis_at(pad: f64, axis: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_gamepad_axis_at", move || {
+                engine().input.gamepad_axis_at(pad as usize, axis as usize) as f64
+            })
+        }
+
+        // bloom_is_gamepad_button_down_at(pad, button)
+        #[no_mangle]
+        pub extern "C" fn bloom_is_gamepad_button_down_at(pad: f64, btn: f64) -> f64 {
+            $crate::ffi::guard("bloom_is_gamepad_button_down_at", move || {
+                engine().input.gamepad_button_down_at(pad as usize, btn as usize) as u8 as f64
+            })
+        }
+
+        // bloom_is_gamepad_button_pressed_at(pad, button)
+        #[no_mangle]
+        pub extern "C" fn bloom_is_gamepad_button_pressed_at(pad: f64, btn: f64) -> f64 {
+            $crate::ffi::guard("bloom_is_gamepad_button_pressed_at", move || {
+                engine().input.gamepad_button_pressed_at(pad as usize, btn as usize) as u8 as f64
+            })
+        }
+
+        // bloom_is_gamepad_button_released_at(pad, button)
+        #[no_mangle]
+        pub extern "C" fn bloom_is_gamepad_button_released_at(pad: f64, btn: f64) -> f64 {
+            $crate::ffi::guard("bloom_is_gamepad_button_released_at", move || {
+                engine().input.gamepad_button_released_at(pad as usize, btn as usize) as u8 as f64
+            })
+        }
+
+        // bloom_gamepad_rumble_at(pad, low, high, seconds) — pad 0 is
+        // bloom_gamepad_rumble; for pads 1..=3 the request is stored per pad
+        // (no platform drives a second pad's motors yet).
+        #[no_mangle]
+        pub extern "C" fn bloom_gamepad_rumble_at(pad: f64, low: f64, high: f64, seconds: f64) {
+            $crate::ffi::guard("bloom_gamepad_rumble_at", move || {
+                let r = [
+                    (low as f32).clamp(0.0, 1.0),
+                    (high as f32).clamp(0.0, 1.0),
+                    (seconds as f32).clamp(0.0, 10.0),
+                ];
+                let inp = &mut engine().input;
+                let p = pad as usize;
+                if p == 0 {
+                    inp.rumble = r;
+                } else if p <= $crate::input::MAX_EXTRA_GAMEPADS {
+                    inp.extra_pads[p - 1].rumble = r;
+                }
+            })
+        }
+
         // bloom_get_gamepad_axis_count  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_get_gamepad_axis_count() -> f64 {

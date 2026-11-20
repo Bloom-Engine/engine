@@ -965,6 +965,44 @@
           "returns": "void"
         },
         {
+          "name": "bloom_set_split_view_count",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_split_view_count",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_split_view_camera",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_get_split_view_rect",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_draw_cube",
           "params": [
             "f64",
@@ -2951,6 +2989,67 @@
           "name": "bloom_get_gamepad_axis_count",
           "params": [],
           "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gamepad_count",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_is_gamepad_available_at",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gamepad_kind_at",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gamepad_axis_at",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_is_gamepad_button_down_at",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_is_gamepad_button_pressed_at",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_is_gamepad_button_released_at",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_gamepad_rumble_at",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
         },
         {
           "name": "bloom_toggle_fullscreen",

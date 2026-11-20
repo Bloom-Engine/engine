@@ -409,6 +409,72 @@ macro_rules! __bloom_ffi_draw {
             })
         }
 
+        // ---- split screen (renderer/split_views.rs) ----
+
+        // bloom_set_split_view_count(n) — 0/1 one view (default), 2 halves
+        // (top, bottom), 3-4 quarters. Returns the count now in effect.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_split_view_count(n: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_split_view_count", move || {
+                let r = &mut engine().renderer;
+                r.set_split_view_count(n.max(0.0) as u32);
+                r.split_view_count() as f64
+            })
+        }
+
+        // bloom_get_split_view_count() — 0 when not split.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_split_view_count() -> f64 {
+            $crate::ffi::guard("bloom_get_split_view_count", move || {
+                engine().renderer.split_view_count() as f64
+            })
+        }
+
+        // bloom_set_split_view_camera(view, pos, target, up, fovy, projection)
+        // — the camera view `view` renders with this frame and the next ones.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_split_view_camera(
+            view: f64,
+            pos_x: f64,
+            pos_y: f64,
+            pos_z: f64,
+            target_x: f64,
+            target_y: f64,
+            target_z: f64,
+            up_x: f64,
+            up_y: f64,
+            up_z: f64,
+            fovy: f64,
+            projection: f64,
+        ) {
+            $crate::ffi::guard("bloom_set_split_view_camera", move || {
+                engine().renderer.set_split_view_camera(
+                    view.max(0.0) as u32,
+                    $crate::renderer::split_views::SplitCamera {
+                        pos: [pos_x as f32, pos_y as f32, pos_z as f32],
+                        target: [target_x as f32, target_y as f32, target_z as f32],
+                        up: [up_x as f32, up_y as f32, up_z as f32],
+                        fovy: fovy as f32,
+                        projection: projection as f32,
+                        set: true,
+                    },
+                );
+            })
+        }
+
+        // bloom_get_split_view_rect(view, part) — the view's rectangle in
+        // screen (2D overlay) units: part 0 x, 1 y, 2 width, 3 height. The
+        // whole screen when not split.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_split_view_rect(view: f64, part: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_split_view_rect", move || {
+                let r = engine()
+                    .renderer
+                    .split_view_rect_logical(view.max(0.0) as u32);
+                r[(part.max(0.0) as usize).min(3)] as f64
+            })
+        }
+
         // bloom_draw_cube  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_draw_cube(

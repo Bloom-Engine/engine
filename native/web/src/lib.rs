@@ -536,6 +536,53 @@ pub fn bloom_end_mode_3d() {
     engine().renderer.end_mode_3d();
 }
 
+// Split screen: the shared renderer's views (renderer/split_views.rs).
+#[wasm_bindgen]
+pub fn bloom_set_split_view_count(n: f64) -> f64 {
+    let r = &mut engine().renderer;
+    r.set_split_view_count(n.max(0.0) as u32);
+    r.split_view_count() as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_split_view_count() -> f64 {
+    engine().renderer.split_view_count() as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_split_view_camera(
+    view: f64,
+    pos_x: f64,
+    pos_y: f64,
+    pos_z: f64,
+    target_x: f64,
+    target_y: f64,
+    target_z: f64,
+    up_x: f64,
+    up_y: f64,
+    up_z: f64,
+    fovy: f64,
+    projection: f64,
+) {
+    engine().renderer.set_split_view_camera(
+        view.max(0.0) as u32,
+        bloom_shared::renderer::split_views::SplitCamera {
+            pos: [pos_x as f32, pos_y as f32, pos_z as f32],
+            target: [target_x as f32, target_y as f32, target_z as f32],
+            up: [up_x as f32, up_y as f32, up_z as f32],
+            fovy: fovy as f32,
+            projection: projection as f32,
+            set: true,
+        },
+    );
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_split_view_rect(view: f64, part: f64) -> f64 {
+    let r = engine().renderer.split_view_rect_logical(view.max(0.0) as u32);
+    r[(part.max(0.0) as usize).min(3)] as f64
+}
+
 #[wasm_bindgen]
 pub fn bloom_draw_cube(
     x: f64,
