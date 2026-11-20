@@ -58,6 +58,7 @@
 //!     (`crate::string_header`); array params are pointers to inline f64
 //!     data (the compiler skips the 8-byte ArrayHeader at the callsite).
 
+mod app_services;
 mod assets;
 mod audio_ffi;
 mod draw;
@@ -87,6 +88,7 @@ macro_rules! define_core_ffi {
         $crate::__bloom_ffi_visual!();
         $crate::__bloom_ffi_vfx!();
         $crate::__bloom_ffi_ragdoll!();
+        $crate::__bloom_ffi_app_services!();
     };
 }
 

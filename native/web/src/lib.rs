@@ -295,6 +295,29 @@ pub fn bloom_get_fps() -> f64 {
     engine().get_fps()
 }
 
+// App lifecycle and the key-value store: handled by the JS glue (bloom_glue.js:
+// document visibility / focus, localStorage). These are the wasm-side placeholders.
+#[wasm_bindgen]
+pub fn bloom_get_app_state() -> f64 { 0.0 }
+#[wasm_bindgen]
+pub fn bloom_get_app_state_changes() -> f64 { 0.0 }
+#[wasm_bindgen]
+pub fn bloom_get_background_seconds() -> f64 { 0.0 }
+#[wasm_bindgen]
+pub fn bloom_kv_set(_key: f64, _value: f64) -> f64 { 0.0 }
+#[wasm_bindgen]
+pub fn bloom_kv_get(_key: f64) -> f64 { 0.0 }
+#[wasm_bindgen]
+pub fn bloom_kv_remove(_key: f64) -> f64 { 0.0 }
+#[wasm_bindgen]
+pub fn bloom_kv_sync() -> f64 { 1.0 }
+#[wasm_bindgen]
+pub fn bloom_kv_set_cloud(_on: f64) -> f64 { 0.0 }
+#[wasm_bindgen]
+pub fn bloom_kv_cloud_available() -> f64 { 0.0 }
+#[wasm_bindgen]
+pub fn bloom_kv_cloud_changes() -> f64 { 0.0 }
+
 /// Device gravity (iOS accelerometer): none in a browser.
 #[wasm_bindgen]
 pub fn bloom_get_device_gravity(_axis: f64) -> f64 { 0.0 }

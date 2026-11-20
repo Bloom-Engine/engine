@@ -253,6 +253,65 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_get_app_state",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_app_state_changes",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_background_seconds",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_kv_set",
+          "params": [
+            "string",
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_kv_get",
+          "params": [
+            "string"
+          ],
+          "returns": "string"
+        },
+        {
+          "name": "bloom_kv_remove",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_kv_sync",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_kv_set_cloud",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_kv_cloud_available",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_kv_cloud_changes",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_get_device_gravity",
           "params": [
             "f64"

@@ -27,6 +27,36 @@
 #[no_mangle] pub extern "C" fn bloom_set_env_clear_from_hdr(_p0: i64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_get_app_state() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_app_state_changes() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_background_seconds() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_kv_set(_p0: i64, _p1: i64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_kv_get(_p0: i64) -> i64 {
+    0
+}
+#[no_mangle] pub extern "C" fn bloom_kv_remove(_p0: i64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_kv_sync() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_kv_set_cloud(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_kv_cloud_available() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_kv_cloud_changes() -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_get_device_gravity(_p0: f64) -> f64 {
     0.0
 }

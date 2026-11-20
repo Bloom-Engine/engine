@@ -327,6 +327,44 @@ function buildFfiImports() {
     return text === null ? '' : text; // plain string; Perry re-encodes via wrapFfiForI64
   };
 
+  // --- Key-value store (kvSet/kvGet/...): localStorage; no iCloud here ---
+  const KV_PREFIX = 'bloom_kv:';
+  imports.bloom_kv_set = (key, value) => {
+    try { localStorage.setItem(KV_PREFIX + String(key), String(value)); return 1; }
+    catch { return 0; }
+  };
+  imports.bloom_kv_get = (key) => {
+    try { const v = localStorage.getItem(KV_PREFIX + String(key)); return v === null ? '' : v; }
+    catch { return ''; }
+  };
+  imports.bloom_kv_remove = (key) => {
+    try { localStorage.removeItem(KV_PREFIX + String(key)); return 1; }
+    catch { return 0; }
+  };
+  imports.bloom_kv_sync = () => 1;
+  imports.bloom_kv_set_cloud = (_on) => 0;
+  imports.bloom_kv_cloud_available = () => 0;
+  imports.bloom_kv_cloud_changes = () => 0;
+
+  // --- App lifecycle (getAppState): the page hidden = 2, no focus = 1 ---
+  let appState = 0, appStateChanges = 0, hiddenSince = 0, lastHidden = 0;
+  const readAppState = () => {
+    const s = document.visibilityState === 'hidden' ? 2 : (document.hasFocus() ? 0 : 1);
+    if (s === appState) return;
+    const now = performance.now() / 1000;
+    if (s === 2) hiddenSince = now;
+    else if (appState === 2) lastHidden = Math.max(0, now - hiddenSince);
+    appState = s;
+    appStateChanges++;
+  };
+  document.addEventListener('visibilitychange', readAppState);
+  window.addEventListener('focus', readAppState);
+  window.addEventListener('blur', readAppState);
+  imports.bloom_get_app_state = () => appState;
+  imports.bloom_get_app_state_changes = () => appStateChanges;
+  imports.bloom_get_background_seconds = () =>
+    appState === 2 ? Math.max(0, performance.now() / 1000 - hiddenSince) : lastHidden;
+
   // --- Game loop ---
   // runGame() on web (bloom_get_platform() === 7) just hands its update closure
   // to bloom_run_game and returns; the blocking native loop is never entered.
