@@ -44,6 +44,64 @@ const MAX_GAMEPAD_AXES: usize = 8;
 const MAX_GAMEPAD_BUTTONS: usize = 16;
 const MAX_TOUCH_POINTS: usize = 10;
 
+/// Pads after the first (local multiplayer). Pad 0 stays the legacy single-pad
+/// state on `InputState` itself, so every id-less call means exactly what it did.
+pub const MAX_EXTRA_GAMEPADS: usize = 3;
+
+/// One more pad: the same axis and button numbering as pad 0.
+#[derive(Clone, Copy)]
+pub struct ExtraGamepad {
+    pub available: bool,
+    pub kind: u8,
+    axes: [f32; MAX_GAMEPAD_AXES],
+    down: [bool; MAX_GAMEPAD_BUTTONS],
+    pressed: [bool; MAX_GAMEPAD_BUTTONS],
+    released: [bool; MAX_GAMEPAD_BUTTONS],
+    prev: [bool; MAX_GAMEPAD_BUTTONS],
+    /// Rumble request (low, high, seconds), as `InputState::rumble`.
+    pub rumble: [f32; 3],
+}
+
+impl ExtraGamepad {
+    const EMPTY: Self = Self {
+        available: false,
+        kind: GAMEPAD_KIND_UNKNOWN,
+        axes: [0.0; MAX_GAMEPAD_AXES],
+        down: [false; MAX_GAMEPAD_BUTTONS],
+        pressed: [false; MAX_GAMEPAD_BUTTONS],
+        released: [false; MAX_GAMEPAD_BUTTONS],
+        prev: [false; MAX_GAMEPAD_BUTTONS],
+        rumble: [0.0; 3],
+    };
+    /// A poll starts here: everything released, then it sets what is held.
+    pub fn reset(&mut self) {
+        self.axes = [0.0; MAX_GAMEPAD_AXES];
+        self.down = [false; MAX_GAMEPAD_BUTTONS];
+    }
+    pub fn set_axis(&mut self, axis: usize, value: f32) {
+        if axis < MAX_GAMEPAD_AXES {
+            self.axes[axis] = value;
+        }
+    }
+    pub fn set_button_down(&mut self, button: usize) {
+        if button < MAX_GAMEPAD_BUTTONS {
+            self.down[button] = true;
+        }
+    }
+    /// Gone: no buttons held (a release edge follows), nothing available.
+    pub fn disconnect(&mut self) {
+        self.reset();
+        self.available = false;
+    }
+    fn edges(&mut self) {
+        for i in 0..MAX_GAMEPAD_BUTTONS {
+            self.pressed[i] = self.down[i] && !self.prev[i];
+            self.released[i] = !self.down[i] && self.prev[i];
+        }
+        self.prev = self.down;
+    }
+}
+
 pub struct TouchPoint {
     pub x: f64,
     pub y: f64,
@@ -127,6 +185,8 @@ pub struct InputState {
     /// Keeping the *state* shared and only the driving per-platform is what
     /// stops the six platform crates from drifting again.
     pub rumble: [f32; 3],
+    /// Pads 1..=MAX_EXTRA_GAMEPADS (pad 0 is the fields above).
+    pub extra_pads: [ExtraGamepad; MAX_EXTRA_GAMEPADS],
 
     // Touch
     pub touch_points: [TouchPoint; MAX_TOUCH_POINTS],
@@ -190,6 +250,7 @@ impl InputState {
             gamepad_axis_count: 0,
             gamepad_kind: GAMEPAD_KIND_UNKNOWN,
             rumble: [0.0; 3],
+            extra_pads: [ExtraGamepad::EMPTY; MAX_EXTRA_GAMEPADS],
             touch_points: [EMPTY_TOUCH; MAX_TOUCH_POINTS],
             touch_count: 0,
             touch_pending_release: [false; MAX_TOUCH_POINTS],
@@ -262,6 +323,9 @@ impl InputState {
                 self.gamepad_buttons_down[i] && !self.prev_gamepad_buttons[i];
             self.gamepad_buttons_released[i] =
                 !self.gamepad_buttons_down[i] && self.prev_gamepad_buttons[i];
+        }
+        for pad in self.extra_pads.iter_mut() {
+            pad.edges();
         }
     }
 
@@ -443,6 +507,59 @@ impl InputState {
     }
     pub fn get_gamepad_axis_count(&self) -> usize {
         self.gamepad_axis_count
+    }
+
+    // Several pads: `pad` 0 is the legacy state above, 1..=3 the extra pads.
+    pub fn gamepad_count(&self) -> usize {
+        (self.gamepad_available as usize) + self.extra_pads.iter().filter(|p| p.available).count()
+    }
+    pub fn is_gamepad_available_at(&self, pad: usize) -> bool {
+        match pad {
+            0 => self.gamepad_available,
+            p if p <= MAX_EXTRA_GAMEPADS => self.extra_pads[p - 1].available,
+            _ => false,
+        }
+    }
+    pub fn gamepad_kind_at(&self, pad: usize) -> u8 {
+        match pad {
+            0 if self.gamepad_available => self.gamepad_kind,
+            p if p >= 1 && p <= MAX_EXTRA_GAMEPADS && self.extra_pads[p - 1].available => {
+                self.extra_pads[p - 1].kind
+            }
+            _ => GAMEPAD_KIND_UNKNOWN,
+        }
+    }
+    pub fn gamepad_axis_at(&self, pad: usize, axis: usize) -> f32 {
+        match pad {
+            0 => self.get_gamepad_axis(axis),
+            p if p <= MAX_EXTRA_GAMEPADS && axis < MAX_GAMEPAD_AXES => self.extra_pads[p - 1].axes[axis],
+            _ => 0.0,
+        }
+    }
+    pub fn gamepad_button_down_at(&self, pad: usize, button: usize) -> bool {
+        match pad {
+            0 => self.is_gamepad_button_down(button),
+            p if p <= MAX_EXTRA_GAMEPADS && button < MAX_GAMEPAD_BUTTONS => self.extra_pads[p - 1].down[button],
+            _ => false,
+        }
+    }
+    pub fn gamepad_button_pressed_at(&self, pad: usize, button: usize) -> bool {
+        match pad {
+            0 => self.is_gamepad_button_pressed(button),
+            p if p <= MAX_EXTRA_GAMEPADS && button < MAX_GAMEPAD_BUTTONS => {
+                self.extra_pads[p - 1].pressed[button]
+            }
+            _ => false,
+        }
+    }
+    pub fn gamepad_button_released_at(&self, pad: usize, button: usize) -> bool {
+        match pad {
+            0 => self.is_gamepad_button_released(button),
+            p if p <= MAX_EXTRA_GAMEPADS && button < MAX_GAMEPAD_BUTTONS => {
+                self.extra_pads[p - 1].released[button]
+            }
+            _ => false,
+        }
     }
 
     // Touch

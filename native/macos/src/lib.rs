@@ -1034,6 +1034,11 @@ pub extern "C" fn bloom_begin_drawing() {
     // Poll a connected game controller (no-op if none) before begin_frame
     // snapshots input for the edge detectors.
     poll_game_controllers();
+    // pads 1..=3 (local multiplayer); pad 0 above is untouched
+    bloom_shared::apple_pads::poll_extra_pads(
+        &mut engine().input,
+        bloom_shared::apple_pads::Pad0Rule::FirstIfExtended,
+    );
 
     engine().begin_frame();
 }

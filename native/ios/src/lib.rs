@@ -990,6 +990,11 @@ pub extern "C" fn bloom_begin_drawing() {
 
     // Poll a connected controller before either begin_frame path below.
     poll_game_controllers();
+    // pads 1..=3 (local multiplayer); pad 0 above is untouched
+    bloom_shared::apple_pads::poll_extra_pads(
+        &mut engine().input,
+        bloom_shared::apple_pads::Pad0Rule::FirstIfExtended,
+    );
     poll_device_gravity();
     poll_haptics();
 

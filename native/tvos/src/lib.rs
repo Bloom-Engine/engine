@@ -1657,6 +1657,11 @@ pub extern "C" fn bloom_begin_drawing() {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-tvos] first bloom_begin_drawing\n").ok();
     }
     unsafe { poll_controllers(); }
+    // pads 1..=3 (local multiplayer): every controller but pad 0's, the remote too
+    bloom_shared::apple_pads::poll_extra_pads(
+        &mut engine().input,
+        bloom_shared::apple_pads::Pad0Rule::FirstExtendedElseMicro,
+    );
     // The view's display scale and safe area (on a TV: the overscan-safe region), for
     // getDisplayScale() / getSafeAreaInset(), in the pixels getScreenWidth() reports.
     unsafe {
