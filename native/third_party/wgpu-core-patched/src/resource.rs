@@ -1112,22 +1112,78 @@ pub struct StagingBuffer {
     raw: Box<dyn hal::DynBuffer>,
     device: Arc<Device>,
     pub(crate) size: wgt::BufferSize,
+    /// Bloom: the size the raw buffer really has (a pooled power of two), 0 = not pooled.
+    cap: u64,
     is_coherent: bool,
     ptr: NonNull<u8>,
+}
+
+// Bloom: a pool of staging buffers. Upstream wgpu creates (and later destroys) a GPU buffer for every
+// `queue.write_buffer`; Bloom's renderer does over a hundred of those a frame, and on Metal the creation alone was about
+// 5% of the main thread (AGXBuffer init / IOGPUResourceCreate in Time Profiler). A finished staging buffer (its
+// submission completed: that is when `FlushedStagingBuffer` drops) goes back here, keyed by device and size class,
+// and the next write of that class reuses it. Classes are powers of two from 256 bytes to 4 MiB; larger writes keep
+// the old path. At most 64 MiB is kept, and at most 64 buffers per class.
+struct PooledStaging {
+    device: usize,
+    cap: u64,
+    raw: Box<dyn hal::DynBuffer>,
+}
+// SAFETY: the raw buffers are only touched under the mutex; hal buffers are WasmNotSendSync (Send + Sync on native).
+unsafe impl Send for PooledStaging {}
+static STAGING_POOL: parking_lot::Mutex<Vec<PooledStaging>> = parking_lot::const_mutex(Vec::new());
+static STAGING_POOL_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+const STAGING_POOL_MIN: u64 = 256;
+const STAGING_POOL_MAX_CLASS: u64 = 4 << 20;
+const STAGING_POOL_MAX_BYTES: u64 = 64 << 20;
+const STAGING_POOL_MAX_PER_CLASS: usize = 64;
+
+fn staging_class(size: u64) -> u64 {
+    if size > STAGING_POOL_MAX_CLASS {
+        return 0;
+    }
+    size.max(STAGING_POOL_MIN).next_power_of_two()
+}
+
+fn staging_take(device: usize, cap: u64) -> Option<Box<dyn hal::DynBuffer>> {
+    let mut pool = STAGING_POOL.lock();
+    let i = pool.iter().rposition(|p| p.device == device && p.cap == cap)?;
+    let e = pool.swap_remove(i);
+    STAGING_POOL_BYTES.fetch_sub(cap, core::sync::atomic::Ordering::Relaxed);
+    Some(e.raw)
+}
+
+/// Returns the buffer to the caller when the pool does not want it (it must then be destroyed).
+fn staging_give(device: usize, cap: u64, raw: Box<dyn hal::DynBuffer>) -> Option<Box<dyn hal::DynBuffer>> {
+    if cap == 0 || STAGING_POOL_BYTES.load(core::sync::atomic::Ordering::Relaxed) + cap > STAGING_POOL_MAX_BYTES {
+        return Some(raw);
+    }
+    let mut pool = STAGING_POOL.lock();
+    if pool.iter().filter(|p| p.device == device && p.cap == cap).count() >= STAGING_POOL_MAX_PER_CLASS {
+        return Some(raw);
+    }
+    STAGING_POOL_BYTES.fetch_add(cap, core::sync::atomic::Ordering::Relaxed);
+    pool.push(PooledStaging { device, cap, raw });
+    None
 }
 
 impl StagingBuffer {
     pub(crate) fn new(device: &Arc<Device>, size: wgt::BufferSize) -> Result<Self, DeviceError> {
         profiling::scope!("StagingBuffer::new");
-        let stage_desc = hal::BufferDescriptor {
-            label: hal_label(Some("(wgpu internal) Staging"), device.instance_flags),
-            size: size.get(),
-            usage: wgt::BufferUses::MAP_WRITE | wgt::BufferUses::COPY_SRC,
-            memory_flags: hal::MemoryFlags::TRANSIENT,
+        let cap = staging_class(size.get());
+        let dev_key = Arc::as_ptr(device) as usize;
+        let raw = match if cap > 0 { staging_take(dev_key, cap) } else { None } {
+            Some(raw) => raw,
+            None => {
+                let stage_desc = hal::BufferDescriptor {
+                    label: hal_label(Some("(wgpu internal) Staging"), device.instance_flags),
+                    size: if cap > 0 { cap } else { size.get() },
+                    usage: wgt::BufferUses::MAP_WRITE | wgt::BufferUses::COPY_SRC,
+                    memory_flags: hal::MemoryFlags::TRANSIENT,
+                };
+                unsafe { device.raw().create_buffer(&stage_desc) }.map_err(|e| device.handle_hal_error(e))?
+            }
         };
-
-        let raw = unsafe { device.raw().create_buffer(&stage_desc) }
-            .map_err(|e| device.handle_hal_error(e))?;
         let mapping = unsafe { device.raw().map_buffer(raw.as_ref(), 0..size.get()) }
             .map_err(|e| device.handle_hal_error(e))?;
 
@@ -1135,6 +1191,7 @@ impl StagingBuffer {
             raw,
             device: device.clone(),
             size,
+            cap,
             is_coherent: mapping.is_coherent,
             ptr: mapping.ptr,
         };
@@ -1205,13 +1262,14 @@ impl StagingBuffer {
         unsafe { device.unmap_buffer(self.raw.as_ref()) };
 
         let StagingBuffer {
-            raw, device, size, ..
+            raw, device, size, cap, ..
         } = self;
 
         FlushedStagingBuffer {
             raw: ManuallyDrop::new(raw),
             device,
             size,
+            cap,
         }
     }
 }
@@ -1224,6 +1282,7 @@ pub struct FlushedStagingBuffer {
     raw: ManuallyDrop<Box<dyn hal::DynBuffer>>,
     device: Arc<Device>,
     pub(crate) size: wgt::BufferSize,
+    cap: u64,
 }
 
 impl FlushedStagingBuffer {
@@ -1237,7 +1296,10 @@ impl Drop for FlushedStagingBuffer {
         resource_log!("Destroy raw StagingBuffer");
         // SAFETY: We are in the Drop impl and we don't use self.raw anymore after this point.
         let raw = unsafe { ManuallyDrop::take(&mut self.raw) };
-        unsafe { self.device.raw().destroy_buffer(raw) };
+        // Bloom: back to the pool (the GPU is done with it: this drops when its submission completed)
+        if let Some(raw) = staging_give(Arc::as_ptr(&self.device) as usize, self.cap, raw) {
+            unsafe { self.device.raw().destroy_buffer(raw) };
+        }
     }
 }
 
