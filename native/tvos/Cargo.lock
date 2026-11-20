@@ -157,6 +157,7 @@ dependencies = [
  "log",
  "minimp3",
  "naga",
+ "objc2",
  "raw-window-handle",
  "serde_json",
  "sha2",

@@ -83,6 +83,11 @@ web-time = { version = "0.2", optional = true }
 # wasm doesn't have a filesystem to watch (gated in code via
 # cfg(not(target_arch = "wasm32"))). EN-008 made it opt-in via the
 # `hot-reload` cargo feature so shipped game builds can drop notify.
+# App lifecycle notifications and the NSUserDefaults / iCloud key-value store
+# (app_services/apple.rs): plain msg_send!, no framework binding crates.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 notify = { version = "6", optional = true }
 
