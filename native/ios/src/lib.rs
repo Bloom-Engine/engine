@@ -390,8 +390,31 @@ fn register_view_controller_class() {
             b"B16@0:8\0".as_ptr(),
         );
 
+        // Games keep the thumbs near the screen edges: a swipe there first shows the home indicator / control
+        // centre handle, and only a second swipe leaves the app (UIRectEdgeAll = 15).
+        class_addMethod(
+            cls,
+            Sel::register(c"preferredScreenEdgesDeferringSystemGestures"),
+            bloom_vc_deferred_edges as *const c_void,
+            b"Q16@0:8\0".as_ptr(),
+        );
+        class_addMethod(
+            cls,
+            Sel::register(c"prefersHomeIndicatorAutoHidden"),
+            bloom_vc_yes as *const c_void,
+            b"B16@0:8\0".as_ptr(),
+        );
+
         objc_registerClassPair(cls);
     }
+}
+
+unsafe extern "C" fn bloom_vc_deferred_edges(_this: *const c_void, _sel: Sel) -> u64 {
+    15
+}
+
+unsafe extern "C" fn bloom_vc_yes(_this: *const c_void, _sel: Sel) -> bool {
+    true
 }
 
 // ============================================================
