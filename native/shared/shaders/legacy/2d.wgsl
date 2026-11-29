@@ -33,8 +33,16 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     return out;
 }
 
+// Textures bind as Rgba8Unorm holding sRGB-encoded texels (engine convention), while vertex colours arrive
+// already linear: decode the texel so a texture and a flat colour of the same sRGB value match on screen.
+fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let tex_color = textureSample(tex, tex_sampler, in.uv);
-    return tex_color * in.color;
+    return vec4<f32>(srgb_decode(tex_color.rgb), tex_color.a) * in.color;
 }
