@@ -75,6 +75,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_far_shadow',
   'bloom_far_shadow_stat',
   'bloom_set_draw_shadow_casting',
+  'bloom_set_max_texture_size',
   'bloom_set_texture_streaming',
   'bloom_set_shadow_filter_4tap',
   'bloom_set_shadow_map_size',

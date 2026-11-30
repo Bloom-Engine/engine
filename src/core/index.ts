@@ -43,6 +43,7 @@ declare function bloom_set_shadow_distance(metres: number): number;
 declare function bloom_set_shadow_cascade_stagger(on: number): number;
 declare function bloom_set_far_shadow(cx: number, cz: number, halfX: number, halfZ: number, yMin: number, yMax: number, refreshFrames: number): number;
 declare function bloom_far_shadow_stat(which: number): number;
+declare function bloom_set_max_texture_size(px: number): number;
 declare function bloom_set_texture_streaming(budgetMb: number): number;
 declare function bloom_set_shadow_filter_4tap(on: number): number;
 declare function bloom_set_shadow_map_size(texels: number): number;
@@ -888,6 +889,19 @@ export function setFarShadow(
 /** Far-shadow statistics: 0 redraws so far, 1 casters in the last redraw, 2 frames since it. */
 export function farShadowStat(which: number): number {
   return bloom_far_shadow_stat(which);
+}
+
+/**
+ * The largest edge, in pixels, a model texture keeps (0 = no cap, the
+ * default). A PNG / JPEG / DDS texture in a glTF model that is larger is
+ * downscaled by a power of two when it is decoded, which is the same as
+ * dropping its top mip levels: 4096 px RGBA with mips is 85 MB, 2048 is 21 MB,
+ * 1024 is 5 MB. Call it BEFORE loading models; it applies to models loaded
+ * afterwards. KTX2 block-compressed textures are left alone. For machines
+ * with little video memory, or integrated GPUs sharing system memory.
+ */
+export function setMaxTextureSize(px: number): boolean {
+  return bloom_set_max_texture_size(px) !== 0;
 }
 
 /**
