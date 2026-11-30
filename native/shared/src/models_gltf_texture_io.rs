@@ -66,7 +66,8 @@ pub(super) fn decode_texture_bytes(bytes: &[u8], uri: &str) -> Option<(Vec<u8>, 
 /// (see there). Triangle filtering widens with the ratio, so a 4:1 step
 /// averages the texels it drops instead of skipping them.
 fn cap_rgba(rgba: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
-    let (tw, th) = crate::models::capped_texture_size(w, h, crate::models::max_model_texture_size());
+    let (tw, th) =
+        crate::models::capped_texture_size(w, h, crate::models::max_model_texture_size());
     if (tw, th) == (w, h) {
         return (rgba, w, h);
     }

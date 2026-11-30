@@ -59,7 +59,9 @@ pub fn menu_exits() -> bool {
 /// Gravity in the device's own axes, in g (iOS accelerometer; zero where there is none).
 /// x: toward the right edge of a portrait screen, y: toward its top, z: out of the screen.
 static GRAVITY: [std::sync::atomic::AtomicU32; 3] = [
-    std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
 ];
 
 pub fn set_device_gravity(x: f32, y: f32, z: f32) {
@@ -69,7 +71,9 @@ pub fn set_device_gravity(x: f32, y: f32, z: f32) {
 }
 
 pub fn device_gravity(axis: usize) -> f32 {
-    if axis > 2 { return 0.0; }
+    if axis > 2 {
+        return 0.0;
+    }
     f32::from_bits(GRAVITY[axis].load(Ordering::Relaxed))
 }
 

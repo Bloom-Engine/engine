@@ -402,7 +402,12 @@ impl Renderer {
                     seen[slot] = true;
                     rect[slot] = Some(match rect[slot] {
                         None => r,
-                        Some(a) => [a[0].min(r[0]), a[1].max(r[1]), a[2].min(r[2]), a[3].max(r[3])],
+                        Some(a) => [
+                            a[0].min(r[0]),
+                            a[1].max(r[1]),
+                            a[2].min(r[2]),
+                            a[3].max(r[3]),
+                        ],
                     });
                 }
             }
@@ -625,7 +630,11 @@ impl Renderer {
             // Cropped to the screen rectangle the surface reads (see probe_rect).
             // Horizontal planes only: surface_screen_rect bounds a surface by
             // the top and bottom faces of its box, exact for a level surface.
-            let read_rect = if normal[1].abs() > 0.999 { read_rect } else { full_rect };
+            let read_rect = if normal[1].abs() > 0.999 {
+                read_rect
+            } else {
+                full_rect
+            };
             let mirror_planes = planar_reflection::cropped_frustum_planes(&mirror_vp, read_rect);
             let (sc_x, sc_y, sc_w, sc_h) =
                 planar_reflection::screen_rect_scissor(read_rect, probe_res);

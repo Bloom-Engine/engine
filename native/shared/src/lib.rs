@@ -5,16 +5,16 @@
 
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
+pub mod app_services;
+/// Pads 1..=3 from GameController (local multiplayer); pad 0 stays per platform.
+#[cfg(target_vendor = "apple")]
+pub mod apple_pads;
 pub mod audio;
 pub mod compressed_texture;
 #[cfg(all(feature = "models3d", not(target_arch = "wasm32")))]
 pub mod cooked_scene_store;
 #[cfg(all(feature = "image-extras", not(target_arch = "wasm32")))]
 pub mod cooked_texture_store;
-pub mod app_services;
-/// Pads 1..=3 from GameController (local multiplayer); pad 0 stays per platform.
-#[cfg(target_vendor = "apple")]
-pub mod apple_pads;
 pub mod display;
 pub mod emoji;
 pub mod ffi;

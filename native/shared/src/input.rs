@@ -532,14 +532,18 @@ impl InputState {
     pub fn gamepad_axis_at(&self, pad: usize, axis: usize) -> f32 {
         match pad {
             0 => self.get_gamepad_axis(axis),
-            p if p <= MAX_EXTRA_GAMEPADS && axis < MAX_GAMEPAD_AXES => self.extra_pads[p - 1].axes[axis],
+            p if p <= MAX_EXTRA_GAMEPADS && axis < MAX_GAMEPAD_AXES => {
+                self.extra_pads[p - 1].axes[axis]
+            }
             _ => 0.0,
         }
     }
     pub fn gamepad_button_down_at(&self, pad: usize, button: usize) -> bool {
         match pad {
             0 => self.is_gamepad_button_down(button),
-            p if p <= MAX_EXTRA_GAMEPADS && button < MAX_GAMEPAD_BUTTONS => self.extra_pads[p - 1].down[button],
+            p if p <= MAX_EXTRA_GAMEPADS && button < MAX_GAMEPAD_BUTTONS => {
+                self.extra_pads[p - 1].down[button]
+            }
             _ => false,
         }
     }

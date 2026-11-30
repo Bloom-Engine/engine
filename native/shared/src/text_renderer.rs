@@ -166,7 +166,8 @@ impl TextRenderer {
 
     pub fn load_font(&mut self, data: &[u8]) -> usize {
         let data = unicode_cmaps_only(data);
-        let font = Font::from_bytes(&data[..], FontSettings::default()).expect("Failed to load font");
+        let font =
+            Font::from_bytes(&data[..], FontSettings::default()).expect("Failed to load font");
         self.fonts.push(font);
         self.fonts.len() - 1
     }
@@ -654,10 +655,18 @@ impl TextRenderer {
 /// 0xFC, the cedilla, and "ä" (0xE4) as "‰". Fonts without a Unicode map are left as they are.
 fn unicode_cmaps_only(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     use std::borrow::Cow;
-    let u16_at = |i: usize| -> Option<usize> { Some(u16::from_be_bytes(data.get(i..i + 2)?.try_into().ok()?) as usize) };
-    let u32_at = |i: usize| -> Option<usize> { Some(u32::from_be_bytes(data.get(i..i + 4)?.try_into().ok()?) as usize) };
+    let u16_at = |i: usize| -> Option<usize> {
+        Some(u16::from_be_bytes(data.get(i..i + 2)?.try_into().ok()?) as usize)
+    };
+    let u32_at = |i: usize| -> Option<usize> {
+        Some(u32::from_be_bytes(data.get(i..i + 4)?.try_into().ok()?) as usize)
+    };
     let edit = || -> Option<Vec<u8>> {
-        let face = if data.get(0..4)? == b"ttcf" { u32_at(12)? } else { 0 };
+        let face = if data.get(0..4)? == b"ttcf" {
+            u32_at(12)?
+        } else {
+            0
+        };
         let cmap = (0..u16_at(face + 4)?)
             .map(|t| face + 12 + t * 16)
             .find(|&r| data.get(r..r + 4) == Some(b"cmap"))
@@ -700,9 +709,12 @@ mod cmap_tests {
     #[test]
     fn mac_roman_cmap_does_not_override_unicode() {
         // macOS's Menlo has the same cmaps as the iOS/tvOS one (Unicode, then Mac Roman)
-        let Ok(data) = std::fs::read("/System/Library/Fonts/Menlo.ttc") else { return };
+        let Ok(data) = std::fs::read("/System/Library/Fonts/Menlo.ttc") else {
+            return;
+        };
         let raw = Font::from_bytes(&data[..], FontSettings::default()).unwrap();
-        let fixed = Font::from_bytes(&unicode_cmaps_only(&data)[..], FontSettings::default()).unwrap();
+        let fixed =
+            Font::from_bytes(&unicode_cmaps_only(&data)[..], FontSettings::default()).unwrap();
         // "ü" is a "u" with dots above it: taller than "u", not a small cedilla
         assert!(rows(&fixed, 'ü') > rows(&fixed, 'u'));
         assert!(rows(&fixed, 'ä') > rows(&fixed, 'a'));

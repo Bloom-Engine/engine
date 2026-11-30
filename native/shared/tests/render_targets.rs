@@ -309,7 +309,10 @@ fn dropping_a_renderer_releases_its_textures() {
     r.begin_frame();
     r.end_frame();
     let live = keep.get_internal_counters().hal;
-    assert!(live.texture_memory.read() > 0, "wgpu counters are off: the check would be vacuous");
+    assert!(
+        live.texture_memory.read() > 0,
+        "wgpu counters are off: the check would be vacuous"
+    );
     drop(r);
     let _ = keep.poll(wgpu::PollType::wait_indefinitely());
     let after = keep.get_internal_counters().hal;

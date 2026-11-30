@@ -244,7 +244,9 @@ macro_rules! __bloom_ffi_input {
         #[no_mangle]
         pub extern "C" fn bloom_is_gamepad_button_down_at(pad: f64, btn: f64) -> f64 {
             $crate::ffi::guard("bloom_is_gamepad_button_down_at", move || {
-                engine().input.gamepad_button_down_at(pad as usize, btn as usize) as u8 as f64
+                engine()
+                    .input
+                    .gamepad_button_down_at(pad as usize, btn as usize) as u8 as f64
             })
         }
 
@@ -252,7 +254,9 @@ macro_rules! __bloom_ffi_input {
         #[no_mangle]
         pub extern "C" fn bloom_is_gamepad_button_pressed_at(pad: f64, btn: f64) -> f64 {
             $crate::ffi::guard("bloom_is_gamepad_button_pressed_at", move || {
-                engine().input.gamepad_button_pressed_at(pad as usize, btn as usize) as u8 as f64
+                engine()
+                    .input
+                    .gamepad_button_pressed_at(pad as usize, btn as usize) as u8 as f64
             })
         }
 
@@ -260,7 +264,9 @@ macro_rules! __bloom_ffi_input {
         #[no_mangle]
         pub extern "C" fn bloom_is_gamepad_button_released_at(pad: f64, btn: f64) -> f64 {
             $crate::ffi::guard("bloom_is_gamepad_button_released_at", move || {
-                engine().input.gamepad_button_released_at(pad as usize, btn as usize) as u8 as f64
+                engine()
+                    .input
+                    .gamepad_button_released_at(pad as usize, btn as usize) as u8 as f64
             })
         }
 

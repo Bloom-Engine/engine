@@ -112,14 +112,22 @@ pub fn poll_extra_pads(input: &mut InputState, rule: Pad0Rule) {
                 continue;
             }
             let e = ext(c);
-            let m = if e.is_null() && allow_micro { micro(c) } else { std::ptr::null() };
+            let m = if e.is_null() && allow_micro {
+                micro(c)
+            } else {
+                std::ptr::null()
+            };
             if e.is_null() && m.is_null() {
                 continue;
             }
             let id = c as usize;
             if SLOT_IDS[slot] != id {
                 SLOT_IDS[slot] = id;
-                SLOT_KINDS[slot] = if e.is_null() { GAMEPAD_KIND_REMOTE } else { product_kind(c) };
+                SLOT_KINDS[slot] = if e.is_null() {
+                    GAMEPAD_KIND_REMOTE
+                } else {
+                    product_kind(c)
+                };
             }
             let pad = &mut input.extra_pads[slot];
             pad.reset();

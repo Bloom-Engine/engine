@@ -389,7 +389,12 @@ pub fn surface_screen_rect(
                 return Some([-1.0, 1.0, -1.0, 1.0]);
             }
             let (x, y) = (c[0] / c[3], c[1] / c[3]);
-            rect = [rect[0].min(x), rect[1].max(x), rect[2].min(y), rect[3].max(y)];
+            rect = [
+                rect[0].min(x),
+                rect[1].max(x),
+                rect[2].min(y),
+                rect[3].max(y),
+            ];
             any = true;
         }
     }
@@ -531,7 +536,10 @@ mod tests {
                 assert!(p[1] >= r[2] - 1e-4 && p[1] <= r[3] + 1e-4);
             }
         }
-        assert!(r[1] - r[0] < 1.0, "a 2 m patch 10 m away is not half the screen: {r:?}");
+        assert!(
+            r[1] - r[0] < 1.0,
+            "a 2 m patch 10 m away is not half the screen: {r:?}"
+        );
         assert!(surface_screen_rect(&vp, &planes, [-1.0, 0.0, 20.0], [1.0, 0.0, 22.0]).is_none());
     }
 
@@ -546,7 +554,10 @@ mod tests {
         for v in r {
             assert!((-1.0001..=1.0001).contains(&v), "{r:?}");
         }
-        assert!(r[1] - r[0] > 1.9, "the ground plane spans the screen width: {r:?}");
+        assert!(
+            r[1] - r[0] > 1.9,
+            "the ground plane spans the screen width: {r:?}"
+        );
         assert!(r[2] < -0.99, "and reaches the bottom edge: {r:?}");
     }
 
@@ -565,19 +576,34 @@ mod tests {
         let left_half = cropped_frustum_planes(&vp, [-1.0, 0.0, -1.0, 1.0]);
         let left = ([-3.0, -0.2, -0.2], [-2.6, 0.2, 0.2]);
         let right = ([2.6, -0.2, -0.2], [3.0, 0.2, 0.2]);
-        assert!(!crate::scene::aabb_outside_frustum(&left_half, left.0, left.1));
-        assert!(crate::scene::aabb_outside_frustum(&left_half, right.0, right.1));
-        assert!(!crate::scene::aabb_outside_frustum(&plain, right.0, right.1));
+        assert!(!crate::scene::aabb_outside_frustum(
+            &left_half, left.0, left.1
+        ));
+        assert!(crate::scene::aabb_outside_frustum(
+            &left_half, right.0, right.1
+        ));
+        assert!(!crate::scene::aabb_outside_frustum(
+            &plain, right.0, right.1
+        ));
     }
 
     #[test]
     fn scissor_covers_the_rect_and_is_never_empty() {
-        assert_eq!(screen_rect_scissor([-1.0, 1.0, -1.0, 1.0], 512), (0, 0, 512, 512));
+        assert_eq!(
+            screen_rect_scissor([-1.0, 1.0, -1.0, 1.0], 512),
+            (0, 0, 512, 512)
+        );
         // Lower-left quarter: NDC y down = texel y up.
-        assert_eq!(screen_rect_scissor([-1.0, 0.0, -1.0, 0.0], 512), (0, 256, 256, 256));
+        assert_eq!(
+            screen_rect_scissor([-1.0, 0.0, -1.0, 0.0], 512),
+            (0, 256, 256, 256)
+        );
         let (_, _, w, h) = screen_rect_scissor([0.3, 0.3, 0.3, 0.3], 512);
         assert!(w >= 1 && h >= 1);
-        assert_eq!(grow_screen_rect([-0.9, 0.0, 0.5, 0.95], 0.25), [-1.0, 0.25, 0.25, 1.0]);
+        assert_eq!(
+            grow_screen_rect([-0.9, 0.0, 0.5, 0.95], 0.25),
+            [-1.0, 0.25, 0.25, 1.0]
+        );
     }
 
     /// Reflection is its own inverse — applying it twice returns

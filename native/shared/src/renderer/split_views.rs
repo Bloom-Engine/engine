@@ -140,7 +140,11 @@ impl Renderer {
     /// 0 or 1 = one view (default). 2..4 = that many. Rebuilds the render
     /// targets at the new view size when the count changes.
     pub fn set_split_view_count(&mut self, n: u32) {
-        let n = if n < 2 { 0 } else { n.min(MAX_SPLIT_VIEWS as u32) };
+        let n = if n < 2 {
+            0
+        } else {
+            n.min(MAX_SPLIT_VIEWS as u32)
+        };
         if n == self.split.count {
             return;
         }
@@ -203,8 +207,17 @@ impl Renderer {
         let c = self.split.cameras[i as usize];
         let c = if c.set { c } else { self.split.user_camera };
         self.begin_mode_3d(
-            c.pos[0], c.pos[1], c.pos[2], c.target[0], c.target[1], c.target[2], c.up[0], c.up[1],
-            c.up[2], c.fovy, c.projection,
+            c.pos[0],
+            c.pos[1],
+            c.pos[2],
+            c.target[0],
+            c.target[1],
+            c.target[2],
+            c.up[0],
+            c.up[1],
+            c.up[2],
+            c.fovy,
+            c.projection,
         );
         self.render_mode = super::RenderMode::ScreenSpace;
         // no history across views: zero velocity, SSAO from this view alone
@@ -234,7 +247,11 @@ impl Renderer {
             let mut u: Uniforms3D =
                 bytemuck::pod_read_unaligned(&self.model_uniform_scratch[off..off + size]);
             // skinned draws carry the bare view-projection (joints hold the placement)
-            let mvp = if u.misc[1] > 0.5 { vp } else { mat4_multiply(vp, u.model) };
+            let mvp = if u.misc[1] > 0.5 {
+                vp
+            } else {
+                mat4_multiply(vp, u.model)
+            };
             u.mvp = mvp;
             u.prev_mvp = mvp;
             self.model_uniform_scratch[off..off + size].copy_from_slice(bytemuck::bytes_of(&u));
