@@ -1028,24 +1028,6 @@ impl MaterialSystem {
         self.prev_vp = vp;
     }
 
-    /// Split screen: re-derive every submitted draw's clip matrices (and the
-    /// translucent sort depth) for another view's `vp`. `mvp` and `prev_mvp`
-    /// are the first and third matrix of `PerDrawUniforms`; zero velocity.
-    pub fn split_rebake(&mut self, queue: &wgpu::Queue, vp: [[f32; 4]; 4]) {
-        const MAT: u64 = 64;
-        for list in [&mut self.commands, &mut self.translucent_commands] {
-            for cmd in list.iter_mut() {
-                let Some(buf) = self.per_draw_buffers.get(cmd.draw_slot) else {
-                    continue;
-                };
-                let mvp = super::mat4_multiply(vp, cmd.model);
-                queue.write_buffer(buf, 0, bytemuck::bytes_of(&mvp));
-                queue.write_buffer(buf, 2 * MAT, bytemuck::bytes_of(&mvp));
-                cmd.view_depth = mvp[3][3];
-            }
-        }
-    }
-
     /// A camera cut has no meaningful object-motion predecessor. Fresh draws
     /// fall back to their current model, producing zero cut-frame velocity.
     pub(super) fn reset_motion_history(&mut self) {
@@ -2309,3 +2291,7 @@ impl MaterialSystem {
 #[cfg(test)]
 #[path = "material_system_tests.rs"]
 mod tests_file;
+
+// Split screen's per-view re-bake of the submitted draws.
+#[path = "material_system_split.rs"]
+mod split;

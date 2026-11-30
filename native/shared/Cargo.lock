@@ -164,6 +164,7 @@ dependencies = [
  "minimp3",
  "naga",
  "notify",
+ "objc2",
  "pollster",
  "raw-window-handle",
  "serde_json",

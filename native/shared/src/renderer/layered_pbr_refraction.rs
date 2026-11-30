@@ -980,3 +980,55 @@ mod tests {
         assert!(!SCENE_SHADER.contains("transmission_material"));
     }
 }
+
+pub(super) fn create_scene_refractive_material_layout(
+    device: &wgpu::Device,
+) -> wgpu::BindGroupLayout {
+    let texture = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let sampler = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    };
+    let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("scene_refractive_material_layout"),
+        entries: &[
+            texture(0),
+            sampler(1),
+            texture(2),
+            sampler(3),
+            texture(4),
+            sampler(5),
+            texture(6),
+            sampler(7),
+            uniform(8, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            texture(9),
+            sampler(10),
+            texture(11),
+            sampler(12),
+            texture(13),
+            sampler(14),
+            uniform(15, wgpu::ShaderStages::FRAGMENT),
+        ],
+    })
+}

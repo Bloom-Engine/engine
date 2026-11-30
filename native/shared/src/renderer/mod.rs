@@ -1876,56 +1876,6 @@ pub fn create_mesh_sdf_texture_public(
     formats::create_mesh_sdf_texture(device, label)
 }
 
-fn create_scene_refractive_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let texture = |binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    };
-    let sampler = |binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-        count: None,
-    };
-    let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("scene_refractive_material_layout"),
-        entries: &[
-            texture(0),
-            sampler(1),
-            texture(2),
-            sampler(3),
-            texture(4),
-            sampler(5),
-            texture(6),
-            sampler(7),
-            uniform(8, wgpu::ShaderStages::VERTEX_FRAGMENT),
-            texture(9),
-            sampler(10),
-            texture(11),
-            sampler(12),
-            texture(13),
-            sampler(14),
-            uniform(15, wgpu::ShaderStages::FRAGMENT),
-        ],
-    })
-}
-
 fn specialized_scene_shader_source(
     clustered_lights_available: bool,
     virtual_shadows_requested: bool,
@@ -12006,7 +11956,8 @@ impl Renderer {
             return;
         }
 
-        let material_layout = create_scene_refractive_material_layout(&self.device);
+        let material_layout =
+            layered_pbr_refraction::create_scene_refractive_material_layout(&self.device);
         let base_source = specialized_scene_shader_source(
             self.froxel.is_some(),
             self.shadow_map.virtual_map.requested(),
