@@ -178,7 +178,7 @@ impl TextRenderer {
     }
 
     pub fn load_font(&mut self, data: &[u8]) -> usize {
-        let data = unicode_cmaps_only(data).into_owned();
+        let data = default_outlines_only(unicode_cmaps_only(data).into_owned());
         let font =
             Font::from_bytes(&data[..], FontSettings::default()).expect("Failed to load font");
         self.fonts.push(font);
@@ -799,6 +799,34 @@ fn unicode_cmaps_only(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     }
 }
 
+/// The font without its `gvar` table (its tag renamed to `gvaz`, which keeps the table directory
+/// sorted), so glyphs are drawn from their default outlines in `glyf`. ttf-parser's
+/// `variable-fonts` feature (rustybuzz turns it on) sends every outline of a font with `gvar`
+/// through it, and for some fonts it gives nothing: macOS's SFNS.ttf, the system-ui font, drew
+/// every letter empty. Bloom always draws a font's default instance, so nothing is lost.
+fn default_outlines_only(mut data: Vec<u8>) -> Vec<u8> {
+    let at = |d: &[u8], i: usize, n: usize| -> Option<usize> {
+        Some(
+            d.get(i..i + n)?
+                .iter()
+                .fold(0usize, |v, &b| (v << 8) | b as usize),
+        )
+    };
+    let face = if data.get(0..4) == Some(b"ttcf") {
+        at(&data, 12, 4).unwrap_or(0)
+    } else {
+        0
+    };
+    let tables = at(&data, face + 4, 2).unwrap_or(0);
+    for t in 0..tables {
+        let rec = face + 12 + t * 16;
+        if data.get(rec..rec + 4) == Some(b"gvar") {
+            data[rec + 3] = b'z';
+        }
+    }
+    data
+}
+
 #[cfg(test)]
 mod cmap_tests {
     use super::*;
@@ -806,6 +834,18 @@ mod cmap_tests {
     /// How many rows of ink a glyph has at 30 px.
     fn rows(font: &Font, ch: char) -> usize {
         font.rasterize(ch, 30.0).0.height
+    }
+
+    #[test]
+    fn variable_font_draws_its_default_outlines() {
+        // macOS's system-ui font: with ttf-parser's variable-fonts on, "E" came out 0x0
+        let Ok(data) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+            return;
+        };
+        let font =
+            Font::from_bytes(&default_outlines_only(data)[..], FontSettings::default()).unwrap();
+        assert!(rows(&font, 'E') > 10);
+        assert!(rows(&font, ',') > 3);
     }
 
     #[test]
