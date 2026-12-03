@@ -1,5 +1,7 @@
 use crate::renderer::Renderer;
+use crate::text_shaping::{needs_shaping, ShapeCache};
 use fontdue::{Font, FontSettings};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 static DEFAULT_FONT_DATA: &[u8] = include_bytes!("../assets/default_font.ttf");
@@ -72,7 +74,12 @@ const MAX_ATLAS_SIZE: u32 = 2048;
 
 pub struct TextRenderer {
     fonts: Vec<Font>,
+    /// Each font's file, for shaping (text_shaping.rs); the same indices as `fonts`.
+    font_data: Vec<Cow<'static, [u8]>>,
     glyph_cache: HashMap<(usize, char, u32), GlyphInfo>,
+    /// Glyphs of shaped runs, by glyph id (a shaped glyph needn't be any one character's).
+    shaped_glyph_cache: HashMap<(usize, u16, u32), GlyphInfo>,
+    shapes: ShapeCache,
     atlas_data: Vec<u8>,
     atlas_width: u32,
     atlas_height: u32,
@@ -107,7 +114,10 @@ impl TextRenderer {
     pub fn empty() -> Self {
         Self {
             fonts: Vec::new(),
+            font_data: Vec::new(),
             glyph_cache: HashMap::new(),
+            shaped_glyph_cache: HashMap::new(),
+            shapes: ShapeCache::default(),
             atlas_data: Vec::new(),
             atlas_width: 0,
             atlas_height: 0,
@@ -140,7 +150,10 @@ impl TextRenderer {
 
         Self {
             fonts: vec![default_font],
+            font_data: vec![Cow::Borrowed(DEFAULT_FONT_DATA)],
             glyph_cache: HashMap::new(),
+            shaped_glyph_cache: HashMap::new(),
+            shapes: ShapeCache::default(),
             atlas_data: vec![0u8; (atlas_width * atlas_height * 4) as usize],
             atlas_width,
             atlas_height,
@@ -165,10 +178,11 @@ impl TextRenderer {
     }
 
     pub fn load_font(&mut self, data: &[u8]) -> usize {
-        let data = unicode_cmaps_only(data);
+        let data = unicode_cmaps_only(data).into_owned();
         let font =
             Font::from_bytes(&data[..], FontSettings::default()).expect("Failed to load font");
         self.fonts.push(font);
+        self.font_data.push(Cow::Owned(data));
         self.fonts.len() - 1
     }
 
@@ -181,9 +195,27 @@ impl TextRenderer {
             return;
         }
 
-        let font = &self.fonts[font_idx];
-        let (metrics, bitmap) = font.rasterize(ch, size as f32);
+        let (metrics, bitmap) = self.fonts[font_idx].rasterize(ch, size as f32);
+        if let Some(info) = self.place_in_atlas(&metrics, &bitmap) {
+            self.glyph_cache.insert(key, info);
+        }
+    }
 
+    /// Rasterize a glyph by its id (a shaped run's), like `rasterize_glyph`.
+    fn rasterize_glyph_id(&mut self, font_idx: usize, id: u16, size: u32) {
+        let key = (font_idx, id, size);
+        if self.shaped_glyph_cache.contains_key(&key) || self.atlas_full {
+            return;
+        }
+        let (metrics, bitmap) = self.fonts[font_idx].rasterize_indexed(id, size as f32);
+        if let Some(info) = self.place_in_atlas(&metrics, &bitmap) {
+            self.shaped_glyph_cache.insert(key, info);
+        }
+    }
+
+    /// Copy a rasterized glyph into the atlas: where it went, or None when the atlas is full
+    /// (`atlas_full` is then set and the atlas grows at the end of the frame).
+    fn place_in_atlas(&mut self, metrics: &fontdue::Metrics, bitmap: &[u8]) -> Option<GlyphInfo> {
         let gw = metrics.width as u32;
         let gh = metrics.height as u32;
 
@@ -197,7 +229,7 @@ impl TextRenderer {
         }
         if cy + gh > self.atlas_height || gw > self.atlas_width {
             self.atlas_full = true;
-            return;
+            return None;
         }
         self.atlas_cursor_x = cx;
         self.atlas_cursor_y = cy;
@@ -228,18 +260,15 @@ impl TextRenderer {
         }
         self.atlas_dirty = true;
 
-        self.glyph_cache.insert(
-            key,
-            GlyphInfo {
-                atlas_x: ax,
-                atlas_y: ay,
-                width: gw,
-                height: gh,
-                advance: metrics.advance_width,
-                x_offset: metrics.xmin as f32,
-                y_offset: metrics.ymin as f32,
-            },
-        );
+        Some(GlyphInfo {
+            atlas_x: ax,
+            atlas_y: ay,
+            width: gw,
+            height: gh,
+            advance: metrics.advance_width,
+            x_offset: metrics.xmin as f32,
+            y_offset: metrics.ymin as f32,
+        })
     }
 
     /// A glyph's advance at a pixel size, from the font's metrics (cached; nothing rasterized).
@@ -292,6 +321,7 @@ impl TextRenderer {
             );
         }
         self.glyph_cache.clear();
+        self.shaped_glyph_cache.clear();
         self.atlas_data.iter_mut().for_each(|b| *b = 0);
         self.atlas_cursor_x = 0;
         self.atlas_cursor_y = 0;
@@ -357,6 +387,13 @@ impl TextRenderer {
         } else {
             0
         };
+        if needs_shaping(text) {
+            let shaped = self.shapes.get(idx, &self.font_data[idx], text);
+            let scale = size as f32 / shaped.units_per_em;
+            let n = shaped.glyphs.len();
+            let w: f32 = shaped.glyphs.iter().map(|g| g.x_advance * scale).sum();
+            return (w + spacing * n.saturating_sub(1) as f32) as f64;
+        }
         let mut width = 0.0f32;
         let mut first = true;
         for ch in text.chars() {
@@ -421,6 +458,19 @@ impl TextRenderer {
         // rounded, so derive from it rather than from dpi).
         let inv_dpi = size as f32 / phys_size as f32;
 
+        if needs_shaping(text) {
+            let color = [
+                crate::renderer::srgb_u8_to_linear(r),
+                crate::renderer::srgb_u8_to_linear(g),
+                crate::renderer::srgb_u8_to_linear(b),
+                (a / 255.0) as f32,
+            ];
+            self.draw_shaped(
+                renderer, idx, text, x as f32, y as f32, size, phys_size, spacing, color,
+            );
+            return;
+        }
+
         // Ensure all glyphs are rasterized first
         for ch in text.chars() {
             self.rasterize_glyph(idx, ch, phys_size);
@@ -482,9 +532,61 @@ impl TextRenderer {
         }
     }
 
+    /// A run of complex-script text (text_shaping.rs): its glyphs, placed by the shaper, in visual
+    /// order from `x`. Same atlas and metrics conventions as `draw_text_ex`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_shaped(
+        &mut self,
+        renderer: &mut Renderer,
+        idx: usize,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: u32,
+        phys_size: u32,
+        spacing: f32,
+        color: [f32; 4],
+    ) {
+        let shaped = self.shapes.get(idx, &self.font_data[idx], text);
+        for gl in &shaped.glyphs {
+            self.rasterize_glyph_id(idx, gl.id, phys_size);
+        }
+        self.ensure_atlas_uploaded(renderer);
+        let Some(atlas_bg) = self.atlas_bind_group_idx else {
+            return;
+        };
+        let inv_dpi = size as f32 / phys_size as f32;
+        let scale = size as f32 / shaped.units_per_em;
+        let (aw, ah) = (self.atlas_width as f32, self.atlas_height as f32);
+        let mut pen = x;
+        for (i, gl) in shaped.glyphs.iter().enumerate() {
+            if i > 0 {
+                pen += spacing;
+            }
+            if let Some(glyph) = self.shaped_glyph_cache.get(&(idx, gl.id, phys_size)) {
+                let ox = gl.x_offset * scale;
+                let oy = gl.y_offset * scale;
+                let gx = pen + ox + glyph.x_offset * inv_dpi;
+                let gy = y - oy - (glyph.y_offset + glyph.height as f32) * inv_dpi + size as f32;
+                let gw = glyph.width as f32 * inv_dpi;
+                let gh = glyph.height as f32 * inv_dpi;
+                if gw > 0.0 && gh > 0.0 {
+                    let u0 = glyph.atlas_x as f32 / aw;
+                    let v0 = glyph.atlas_y as f32 / ah;
+                    let u1 = (glyph.atlas_x + glyph.width) as f32 / aw;
+                    let v1 = (glyph.atlas_y + glyph.height) as f32 / ah;
+                    renderer.draw_textured_quad(gx, gy, gw, gh, u0, v0, u1, v1, color, atlas_bg);
+                }
+            }
+            pen += gl.x_advance * scale;
+        }
+    }
+
     pub fn unload_font(&mut self, font_idx: usize) {
         if font_idx > 0 && font_idx < self.fonts.len() {
             self.glyph_cache.retain(|k, _| k.0 != font_idx);
+            self.shaped_glyph_cache.retain(|k, _| k.0 != font_idx);
+            self.shapes.forget_font(font_idx);
             self.advances.retain(|k, _| k.0 != font_idx);
             self.sdf_glyph_cache.retain(|k, _| k.0 != font_idx);
         }
