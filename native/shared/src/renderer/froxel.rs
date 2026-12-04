@@ -147,7 +147,8 @@ struct FroxelParams {
 const CLUSTERED_LOOP: &str = "
     // Froxel-clustered point lights: identical shading math to the
     // reference loop, restricted to this fragment's cluster list.
-    let view_z = -froxel.screen.w / (in.clip_position.z + froxel.screen.z);
+    // Positive view depth: p22 and p32 are both negative for this forward-Z projection (see shaders/ao.rs).
+    let view_z = froxel.screen.w / (in.clip_position.z + froxel.screen.z);
     let slice = clamp(
         u32(log(max(view_z, froxel.depth_range.x) / froxel.depth_range.x)
             / froxel.depth_range.z * f32(froxel.grid.z)),
@@ -448,11 +449,13 @@ impl super::Renderer {
         let proj = self.current_proj_matrix;
         let p22 = proj[2][2];
         let p32 = proj[3][2];
-        // Same linearization as Hi-Z: view_z(depth) = -p32/(depth + p22),
-        // positive forward. Evaluate at depth 0 and 1; min/max makes
+        // Same linearization as Hi-Z: view_z(depth) = p32/(depth + p22), positive forward (p22 and p32 are both
+        // negative). With a leading minus (until 2026-12-04, the Hi-Z bug of 7351d038 copied) both ends came out
+        // negative, the range collapsed to 1 mm, every pixel read slice 0 and only lights reaching the camera lit.
+        // Evaluate at depth 0 and 1; min/max makes
         // this hold for reversed-Z too, and the clamps keep an
         // infinite-far projection (division by ~0) finite.
-        let z_at = |d: f32| -p32 / (d + p22);
+        let z_at = |d: f32| p32 / (d + p22);
         let (z0, z1) = (z_at(0.0), z_at(1.0));
         let znear = z0.min(z1).max(1e-3);
         let zfar = z0.max(z1).clamp(znear * 1.001, 1e9);
