@@ -57,6 +57,8 @@ naga = { version = "29", features = ["glsl-in", "wgsl-out"] }
 log = "0.4"
 raw-window-handle = "0.6"
 fontdue = "0.9"
+# complex scripts (Arabic, Hebrew, Indic): text_shaping.rs. 0.14 shares fontdue's ttf-parser 0.21
+rustybuzz = "0.14"
 libc = "0.2"
 bytemuck = { version = "1", features = ["derive"] }
 half = "2"
