@@ -26,6 +26,7 @@ declare function bloom_scene_set_visible(handle: number, visible: number): numbe
 declare function bloom_scene_set_render_layer(handle: number, layer: number): number;
 declare function bloom_scene_set_gi_only(handle: number, gi_only: number): number;
 declare function bloom_scene_set_cast_shadow(handle: number, cast: number): number;
+declare function bloom_scene_set_local_shadow(handle: number, cast: number): number;
 declare function bloom_scene_set_receive_shadow(handle: number, receive: number): number;
 declare function bloom_scene_set_parent(handle: number, parent: number): number;
 declare function bloom_scene_set_transform(handle: number, matrix: number): number;
@@ -133,6 +134,13 @@ declare function bloom_add_point_light(
   x: number, y: number, z: number, range: number,
   r: number, g: number, b: number,
   intensity: number,
+): void;
+declare function bloom_add_spot_light(
+  x: number, y: number, z: number,
+  directionX: number, directionY: number, directionZ: number,
+  range: number, innerConeDegrees: number, outerConeDegrees: number,
+  r: number, g: number, b: number,
+  intensity: number, nearFade: number, upperCutoffDegrees: number,
 ): void;
 declare function bloom_add_shadowed_point_light(
   x: number, y: number, z: number, range: number,
@@ -339,6 +347,14 @@ export function setSceneNodeRenderLayer(handle: SceneNodeHandle, layer: number):
  */
 export function setSceneNodeCastShadow(handle: SceneNodeHandle, cast: boolean): boolean {
   return bloom_scene_set_cast_shadow(handle, cast ? 1 : 0) !== 0;
+}
+
+/**
+ * Set whether this node casts into the local lights' shadow cubes
+ * (`addPointLightWithShadow`); it keeps casting for the sun. Default on.
+ */
+export function setSceneNodeLocalShadow(handle: SceneNodeHandle, cast: boolean): boolean {
+  return bloom_scene_set_local_shadow(handle, cast ? 1 : 0) !== 0;
 }
 
 /**
@@ -1020,6 +1036,34 @@ export function addPointLight(
   intensity: number,
 ): void {
   bloom_add_point_light(x, y, z, range, r, g, b, intensity);
+}
+
+/**
+ * Submit an unshadowed spot light for this frame: a cone from (x, y, z) along
+ * the direction (need not be normalized), reaching `range` metres with the
+ * point lights' fall-off. Cone values are full vertex angles in degrees; the
+ * light fades from the inner cone to the outer one. `nearFade` (m, 0 = off)
+ * brings the light in over that distance from the lamp (a headlamp throws its
+ * light ahead, not onto what is right in front of it). `upperCutoffDegrees`
+ * (below 89 to use it) cuts the light above that angle over the axis, in the
+ * axis's vertical plane: a dipped headlight's flat top. Up to 32 a frame; cleared
+ * with the other lights each frame. Headlights, torches, stage lights.
+ */
+export function addSpotLight(
+  x: number, y: number, z: number,
+  directionX: number, directionY: number, directionZ: number,
+  range: number, innerConeDegrees: number, outerConeDegrees: number,
+  r: number, g: number, b: number,
+  intensity: number,
+  nearFade: number = 0,
+  upperCutoffDegrees: number = 90,
+): void {
+  bloom_add_spot_light(
+    x, y, z,
+    directionX, directionY, directionZ,
+    range, innerConeDegrees, outerConeDegrees,
+    r, g, b, intensity, nearFade, upperCutoffDegrees,
+  );
 }
 
 /**

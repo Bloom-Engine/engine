@@ -91,7 +91,7 @@ export {
   setModelFoliageWind, setFoliageShadowMotion, setCutoutEdgeFade, setCutoutEnvSpecular,
   requestVirtualGeometry, enableVirtualGeometry, attachVirtualGeometry, drawModelVirtual,
   setVirtualGeometryErrorPixels, virtualGeometryStat, setVirtualGeometryProxyError,
-  drawCube, drawCubeWires, drawSphere, drawSphereWires, setDrawShadowCasting,
+  drawCube, drawCubeWires, drawSphere, drawSphereWires, setDrawShadowCasting, setDrawLocalShadowCasting,
   drawCylinder, drawPlane, drawGrid, drawRay, genMeshCube, genMeshHeightmap,
   loadShader, compileMaterial, drawMeshWithMaterial,
   compileRefractiveMaterial, compileTransparentMaterial, compileAdditiveMaterial,
@@ -139,7 +139,7 @@ export type { VirtualJoystick, VirtualButton } from './mobile/index';
 
 export {
   createSceneNode, destroySceneNode,
-  setSceneNodeVisible, setSceneNodeCastShadow, setSceneNodeReceiveShadow,
+  setSceneNodeVisible, setSceneNodeCastShadow, setSceneNodeLocalShadow, setSceneNodeReceiveShadow,
   setSceneNodeGiOnly,
   setSceneNodeRenderLayer,
   setSceneNodeParent, setSceneNodeTransform,
@@ -155,7 +155,7 @@ export {
   setSceneNodeUserData, getSceneNodeUserData,
   getSceneNodeCount,
   registerFrameCallback, unregisterFrameCallback,
-  addDirectionalLight, addPointLight, addShadowedPointLight, addShadowedSpotLight,
+  addDirectionalLight, addPointLight, addShadowedPointLight, addShadowedSpotLight, addSpotLight,
   setLocalLightShadows, addPointLightWithShadow,
   extrudePolygon, subtractBox,
   pickScene,

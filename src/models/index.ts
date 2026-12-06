@@ -42,6 +42,7 @@ declare function bloom_draw_cylinder_ex(x: number, y: number, z: number, rt: num
 declare function bloom_draw_plane(x: number, y: number, z: number, w: number, d: number, r: number, g: number, b: number, a: number): void;
 declare function bloom_draw_grid(slices: number, spacing: number): void;
 declare function bloom_set_draw_shadow_casting(on: number): number;
+declare function bloom_set_draw_local_shadow_casting(on: number): number;
 declare function bloom_draw_ray(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, r: number, g: number, b: number, a: number): void;
 declare function bloom_gen_mesh_cube(w: number, h: number, d: number): number;
 declare function bloom_gen_mesh_heightmap(imageHandle: number, sizeX: number, sizeY: number, sizeZ: number): number;
@@ -407,6 +408,15 @@ export function getModelBounds(model: Model): BoundingBox {
  */
 export function setDrawShadowCasting(on: boolean): boolean {
   return bloom_set_draw_shadow_casting(on ? 1 : 0) !== 0;
+}
+
+/**
+ * Whether the immediate 3D draws that follow cast into the local lights'
+ * shadow cubes (`addPointLightWithShadow`); they keep casting for the sun.
+ * Reset to on every frame. Returns false when the renderer did not apply it.
+ */
+export function setDrawLocalShadowCasting(on: boolean): boolean {
+  return bloom_set_draw_local_shadow_casting(on ? 1 : 0) !== 0;
 }
 
 export interface DrawCubeOpts {

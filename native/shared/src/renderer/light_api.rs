@@ -87,6 +87,62 @@ impl Renderer {
         self.lighting_uniforms.point_light_count[0] = (idx + 1) as f32;
     }
 
+    /// Submit an unshadowed spot light: a cone from (x, y, z) along the
+    /// direction (need not be unit length), reaching `range` metres. Cone
+    /// angles are full vertex angles in degrees; light fades from the inner
+    /// cone to the outer one. `near_fade` (metres, 0 = off) brings the light
+    /// in over that distance from the lamp, as a headlamp's reflector throws
+    /// its light ahead rather than onto what is right in front of it.
+    /// `upper_cutoff_degrees` (< 89 to use it) cuts the light above that
+    /// angle over the axis, measured in the vertical plane through the axis:
+    /// a dipped headlight's flat top, which lights the road and not the back
+    /// window of the car in front. Ignored past MAX_SPOT_LIGHTS or for a zero
+    /// direction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_spot_light(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        direction_x: f32,
+        direction_y: f32,
+        direction_z: f32,
+        range: f32,
+        inner_cone_degrees: f32,
+        outer_cone_degrees: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        intensity: f32,
+        near_fade: f32,
+        upper_cutoff_degrees: f32,
+    ) {
+        let idx = self.lighting_uniforms.spot_light_count[0] as usize;
+        let len = (direction_x * direction_x + direction_y * direction_y + direction_z * direction_z).sqrt();
+        if idx >= MAX_SPOT_LIGHTS || !(len > 1e-6) || !(range > 0.0) {
+            return;
+        }
+        let outer = outer_cone_degrees.clamp(0.1, 179.0);
+        let inner = inner_cone_degrees.clamp(0.0, outer);
+        let cos_outer = (0.5 * outer).to_radians().cos();
+        // the inner cone a hair inside the outer one, so smoothstep never divides by zero
+        let cos_inner = (0.5 * inner).to_radians().cos().max(cos_outer + 1e-4);
+        self.lighting_uniforms.spot_lights[idx] = SpotLight {
+            position: [x, y, z, range],
+            color: [r, g, b, intensity],
+            direction: [direction_x / len, direction_y / len, direction_z / len, cos_outer],
+            // upper cut-off: sin of the angle above the axis (in the axis's vertical plane) past which the light
+            // is cut; w = 1 when set (< 89 degrees)
+            cone: [
+                cos_inner,
+                near_fade.max(0.0),
+                upper_cutoff_degrees.clamp(-89.0, 89.0).to_radians().sin(),
+                if upper_cutoff_degrees < 89.0 { 1.0 } else { 0.0 },
+            ],
+        };
+        self.lighting_uniforms.spot_light_count[0] = (idx + 1) as f32;
+    }
+
     /// Submit a point light whose direct contribution must never silently
     /// fall back to an unshadowed light. Unsupported renderers reject the
     /// request before changing the live light list.
@@ -201,6 +257,7 @@ impl Renderer {
         };
         self.lighting_uniforms.dir_light_count = [0.0, shadows_flag, ssr_share, filter_4tap];
         self.lighting_uniforms.point_light_count = [0.0; 4];
+        self.lighting_uniforms.spot_light_count = [0.0; 4];
         self.shadow_map.virtual_map.clear_local_requests();
         self.shadow_map.local_lights.clear_requests();
     }

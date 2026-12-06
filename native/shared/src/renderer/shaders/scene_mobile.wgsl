@@ -148,6 +148,11 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         }
     }
     // END-POINT-LIGHT-LOOP
+    // (one argument a line: the layered-material variant rewrites the direct-light calls by their text)
+    lit += shade_spot_lights(in.world_pos, n, v,
+                             light_diffuse,
+                             light_f0,
+                             roughness);
 
     // --- Image-based lighting ---
     // Karis's analytic fit of the split-sum environment BRDF ("Physically

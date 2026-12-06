@@ -1341,6 +1341,44 @@ pub fn bloom_add_shadowed_point_light(
 }
 
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn bloom_add_spot_light(
+    x: f64,
+    y: f64,
+    z: f64,
+    direction_x: f64,
+    direction_y: f64,
+    direction_z: f64,
+    range: f64,
+    inner_cone_degrees: f64,
+    outer_cone_degrees: f64,
+    r: f64,
+    g: f64,
+    b: f64,
+    intensity: f64,
+    near_fade: f64,
+    upper_cutoff_degrees: f64,
+) {
+    engine().renderer.add_spot_light(
+        x as f32,
+        y as f32,
+        z as f32,
+        direction_x as f32,
+        direction_y as f32,
+        direction_z as f32,
+        range as f32,
+        inner_cone_degrees as f32,
+        outer_cone_degrees as f32,
+        r as f32,
+        g as f32,
+        b as f32,
+        intensity as f32,
+        near_fade as f32,
+        upper_cutoff_degrees as f32,
+    );
+}
+
+#[wasm_bindgen]
 pub fn bloom_add_shadowed_spot_light(
     _x: f64,
     _y: f64,
@@ -1382,6 +1420,12 @@ pub fn bloom_scene_set_visible(handle: f64, visible: f64) -> f64 {
 #[wasm_bindgen]
 pub fn bloom_scene_set_cast_shadow(handle: f64, cast: f64) -> f64 {
     engine().scene.set_cast_shadow(handle, cast != 0.0);
+    1.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_scene_set_local_shadow(handle: f64, cast: f64) -> f64 {
+    engine().scene.set_local_cast_shadow(handle, cast != 0.0);
     1.0
 }
 

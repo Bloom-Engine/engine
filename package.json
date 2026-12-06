@@ -2233,6 +2233,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_draw_local_shadow_casting",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_max_texture_size",
           "params": [
             "f64"
@@ -3294,6 +3301,27 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_add_spot_light",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_add_shadowed_spot_light",
           "params": [
             "f64",
@@ -3364,6 +3392,14 @@
         },
         {
           "name": "bloom_scene_set_cast_shadow",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_scene_set_local_shadow",
           "params": [
             "f64",
             "f64"

@@ -463,6 +463,9 @@ struct CachedModelDraw {
     bounds_override: Option<([f32; 3], [f32; 3])>,
     /// Drawn while `setDrawShadowCasting(false)` was in effect: no shadow.
     cast_shadow: bool,
+    /// Drawn while `setDrawLocalShadowCasting(false)` was in effect: casts
+    /// for the sun but not into the local lights' shadow cubes.
+    local_cast: bool,
 }
 
 /// Uniform-pool stride for cached-model per-draw uniforms (256 = safe
@@ -1427,6 +1430,9 @@ pub struct Renderer {
     draw_calls_3d: Vec<DrawCall3D>,
     /// Immediate draws cast shadows (`setDrawShadowCasting`); on each frame.
     pub(crate) immediate_cast_shadows: bool,
+    /// Immediate draws cast into local lights' shadow cubes
+    /// (`setDrawLocalShadowCasting`); on each frame.
+    pub(crate) immediate_local_cast: bool,
     immediate_motion: immediate_motion::History,
     current_texture_3d: u32,
 
@@ -8587,6 +8593,7 @@ impl Renderer {
             indices_3d: Vec::with_capacity(32768),
             draw_calls_3d: Vec::new(),
             immediate_cast_shadows: true,
+            immediate_local_cast: true,
             immediate_motion: Default::default(),
             current_texture_3d: 0,
             persistent_vb_2d,
@@ -12622,6 +12629,7 @@ impl Renderer {
         self.indices_3d.clear();
         self.draw_calls_3d.clear();
         self.immediate_cast_shadows = true;
+        self.immediate_local_cast = true;
         self.immediate_motion.begin_frame();
         #[cfg(feature = "models3d")]
         if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
@@ -14549,7 +14557,9 @@ impl Renderer {
 
     fn ensure_draw_state_3d(&mut self, texture_idx: u32) {
         let needs_new = self.draw_calls_3d.last().is_none_or(|call| {
-            call.texture_idx != texture_idx || call.cast_shadow != self.immediate_cast_shadows
+            call.texture_idx != texture_idx
+                || call.cast_shadow != self.immediate_cast_shadows
+                || call.local_cast != self.immediate_local_cast
         });
         if needs_new {
             self.push_draw_call_3d(texture_idx, false);
@@ -14572,6 +14582,7 @@ impl Renderer {
             content_hash: FNV_OFFSET,
             bounded,
             cast_shadow: self.immediate_cast_shadows,
+            local_cast: self.immediate_local_cast,
         });
     }
 

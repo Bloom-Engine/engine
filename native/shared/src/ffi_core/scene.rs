@@ -78,6 +78,15 @@ macro_rules! __bloom_ffi_scene {
             })
         }
 
+        // bloom_scene_set_local_shadow: the node casts into local lights'
+        // shadow cubes (1, default) or only the sun's (0)
+        #[no_mangle]
+        pub extern "C" fn bloom_scene_set_local_shadow(handle: f64, cast: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_scene_set_local_shadow", move || {
+                engine().scene.set_local_cast_shadow(handle, cast != 0.0);
+            })
+        }
+
         // bloom_scene_set_gi_only — mark a node as a GI proxy: it feeds
         // BLAS/TLAS, mesh cards, and the SDF clipmap (SSGI off-screen
         // bounce) but is skipped by the main render, planar reflections,

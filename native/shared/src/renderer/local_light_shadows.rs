@@ -938,6 +938,11 @@ impl LocalLightShadows {
                     .iter()
                     .enumerate()
                     .filter_map(|(index, entry)| {
+                        // Left out of the local lights by the game (a car's
+                        // small parts, the driver inside it).
+                        if !entry.local_cast {
+                            return None;
+                        }
                         if entry.wmin[0] > entry.wmax[0] {
                             return Some(index);
                         }

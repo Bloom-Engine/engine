@@ -170,6 +170,8 @@ pub struct SceneNode {
     // Flags
     pub visible: bool,
     pub cast_shadow: bool,
+    /// Casts into local lights' shadow cubes too (only with `cast_shadow`).
+    pub local_cast_shadow: bool,
     pub receive_shadow: bool,
     /// Raster layer. Layer 0 is the ordinary world scene. Non-zero layers are
     /// compatibility-rendered after the world into the HDR targets with an
@@ -402,6 +404,7 @@ impl SceneNode {
             prev_transform: crate::renderer::IDENTITY_MAT4,
             visible: true,
             cast_shadow: true,
+            local_cast_shadow: true,
             receive_shadow: true,
             render_layer: 0,
             gi_only: false,
@@ -899,6 +902,16 @@ impl SceneGraph {
                 self.shadow_version = self.shadow_version.wrapping_add(1);
             }
             node.cast_shadow = cast;
+        }
+    }
+
+    /// Keep a node in the sun's shadows but out of the local lights' shadow
+    /// cubes (a car's wheels and loose parts: from a street lamp their shadow
+    /// falls inside the body's, and every moving caster near a lamp is
+    /// redrawn into up to six cube faces).
+    pub fn set_local_cast_shadow(&mut self, handle: f64, cast: bool) {
+        if let Some(node) = self.nodes.get_mut(handle) {
+            node.local_cast_shadow = cast;
         }
     }
 
@@ -2356,6 +2369,7 @@ impl SceneGraph {
         // Texture streaming put other textures in these slots: the bind
         // groups of the nodes that show them hold the old views.
         let replaced = renderer.take_replaced_textures();
+        let layered_scene_available = renderer.scene_layered_pbr_available();
         for (_handle, node) in self.nodes.iter_mut() {
             if !replaced.is_empty() && node.material.shows_any_texture(&replaced) {
                 node.mat_dirty = true;
@@ -2385,7 +2399,10 @@ impl SceneGraph {
             if material_changed
                 || node.gpu_material_bg.is_none()
                 || (needs_refractive && node.gpu_refractive_material_bg.is_none())
-                || (needs_layered_scene && node.gpu_layered_material_bg.is_none())
+                // On devices using base PBR, the missing layered group is intentional.
+                || (needs_layered_scene
+                    && layered_scene_available
+                    && node.gpu_layered_material_bg.is_none())
             {
                 // Allocate or reuse the per-material uniform buffer.
                 // (Could be updated in place when factors change, but

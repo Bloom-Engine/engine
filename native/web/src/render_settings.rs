@@ -141,6 +141,11 @@ pub fn bloom_set_draw_shadow_casting(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_draw_local_shadow_casting(on: f64) -> f64 {
+    engine().renderer.set_immediate_local_cast(on != 0.0);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_max_texture_size(px: f64) -> f64 {
     bloom_shared::models::set_max_model_texture_size(if px > 0.0 { px as u32 } else { 0 });
     1.0

@@ -332,6 +332,7 @@ impl Renderer {
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
+                local_cast: self.immediate_local_cast,
             });
         }
     }
@@ -552,6 +553,7 @@ impl Renderer {
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
+                local_cast: self.immediate_local_cast,
             });
         }
         true
@@ -633,6 +635,7 @@ impl Renderer {
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
+                local_cast: self.immediate_local_cast,
             });
         }
     }
@@ -699,6 +702,7 @@ impl Renderer {
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
+                local_cast: self.immediate_local_cast,
             });
         }
     }
@@ -840,6 +844,7 @@ impl Renderer {
                 joint_offset,
                 bounds_override,
                 cast_shadow: self.immediate_cast_shadows,
+                local_cast: self.immediate_local_cast,
             });
 
             // PT-6 — register the mesh for the dynamic TLAS path: a

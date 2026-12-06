@@ -54,6 +54,9 @@ pub(crate) struct ShadowDrawEntry {
     // EN-043 — stable identity (NOT including the transform), so a caster
     // that moved can be told apart from a caster that appeared.
     pub(crate) key: u64,
+    /// Casts into the local lights' shadow cubes (`local_light_shadows`);
+    /// false keeps it in the sun's shadows only.
+    pub(crate) local_cast: bool,
 }
 
 impl Renderer {
@@ -371,6 +374,7 @@ impl Renderer {
                     gpu_index_start: gpu_shared_draw.map_or(0, |draw| draw.0),
                     gpu_base_vertex: gpu_shared_draw.map_or(0, |draw| draw.1),
                     key: caster_id(0, i as u64, index_count as u64, &world_transform),
+                    local_cast: node.local_cast_shadow,
                 });
             }
 
@@ -411,6 +415,7 @@ impl Renderer {
                         gpu_index_start: 0,
                         gpu_base_vertex: 0,
                         key: 0,
+                        local_cast: true,
                     });
                 } else {
                     let num_calls = self.draw_calls_3d.len();
@@ -449,6 +454,7 @@ impl Renderer {
                             gpu_index_start: 0,
                             gpu_base_vertex: 0,
                             key: 0,
+                            local_cast: call.local_cast,
                         });
                     }
                 }
@@ -525,6 +531,7 @@ impl Renderer {
                                 gpu_index_start: draw.first_index,
                                 gpu_base_vertex: draw.base_vertex,
                                 key: 0,
+                                local_cast: cmd.local_cast,
                             });
                         } else {
                             // Only sway the shadow if the game asked for it AND there is
@@ -598,6 +605,7 @@ impl Renderer {
                                     cmd.mesh_idx as u64,
                                     &cmd.model,
                                 ),
+                                local_cast: cmd.local_cast,
                             });
                         }
                     }
@@ -656,6 +664,7 @@ impl Renderer {
                             gpu_index_start: draw.first_index,
                             gpu_base_vertex: draw.base_vertex,
                             key: caster_id(2, cmd.mesh_handle, cmd.mesh_idx as u64, &cmd.model),
+                            local_cast: true,
                         });
                     }
                 }

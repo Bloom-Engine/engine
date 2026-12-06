@@ -37,6 +37,13 @@ struct PointLight {
     color: vec4<f32>,
 };
 
+struct SpotLight {
+    position: vec4<f32>,  // xyz + range
+    color: vec4<f32>,     // rgb + intensity
+    direction: vec4<f32>, // unit xyz + cos(outer half angle)
+    cone: vec4<f32>,      // x = cos(inner half angle), y = near fade (m), z = sin(upper cut-off), w = 1 cut-off on
+};
+
 struct Lighting {
     ambient: vec4<f32>,
     light_dir: vec4<f32>,
@@ -53,6 +60,8 @@ struct Lighting {
     cloud: vec4<f32>,  // x=shadow strength, y=deck height, z=scale, w=drift m/s
     frame_misc: vec4<f32>, // x=delta_time (prev-frame wind, for motion vectors); y,z=cut-out edge fade; w=cut-out env specular removed
     weather: vec4<f32>, // x=cloud cover (<0 = unset), y=surface wetness
+    spot_light_count: vec4<f32>,
+    spot_lights: array<SpotLight, 32>,
 };
 
 struct MaterialFactors {
@@ -745,6 +754,52 @@ fn shade_pbr(
 // light instead of one per workflow (the second copy was 8 ms of a 38 ms
 // main pass on a mobile GPU, Pixel 4a). shade_pbr stays the metallic form
 // the layered-material variant is derived from.
+// Unshadowed spot lights (renderer add_spot_light), summed after the point
+// lights by every scene-shading variant: the point lights' (1 - d/r)^2 fall-off
+// times a smooth edge from the inner cone to the outer one.
+fn shade_spot_lights(
+    world_pos: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    diffuse_color: vec3<f32>,
+    authored_f0: vec3<f32>,
+    roughness: f32,
+) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let count = min(u32(lighting.spot_light_count.x), 32u);
+    for (var i = 0u; i < count; i++) {
+        let sl = lighting.spot_lights[i];
+        let to_light = sl.position.xyz - world_pos;
+        let dist = length(to_light);
+        let range = sl.position.w;
+        if (dist < range && dist > 0.0) {
+            let l = to_light / dist;
+            var cone = smoothstep(sl.direction.w, sl.cone.x, dot(-l, sl.direction.xyz));
+            if (sl.cone.y > 0.0) {
+                cone *= smoothstep(0.0, sl.cone.y, dist);
+            }
+            if (sl.cone.w > 0.5) {
+                // the axis's own "up": world up with the axis taken out (a level axis: world up)
+                let axis = sl.direction.xyz;
+                let up_raw = vec3<f32>(0.0, 1.0, 0.0) - axis * axis.y;
+                let up_len = length(up_raw);
+                if (up_len > 1e-3) {
+                    let above = dot(-l, up_raw / up_len);
+                    cone *= 1.0 - smoothstep(sl.cone.z - 0.012, sl.cone.z + 0.012, above);
+                }
+            }
+            if (cone > 0.0) {
+                let atten = 1.0 - (dist / range);
+                // (arguments on their own line: the layered variant rewrites the direct-light calls by their text)
+                sum += shade_pbr_f0(
+                    n, v, l, sl.color.rgb, sl.color.w * atten * atten * cone,
+                                    diffuse_color, authored_f0, roughness);
+            }
+        }
+    }
+    return sum;
+}
+
 fn shade_pbr_f0(
     n: vec3<f32>,
     v: vec3<f32>,
@@ -1254,6 +1309,11 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         }
     }
     // END-POINT-LIGHT-LOOP
+    // (one argument a line: the layered-material variant rewrites the direct-light calls by their text)
+    lit += shade_spot_lights(in.world_pos, n, v,
+                             light_diffuse,
+                             light_f0,
+                             roughness);
 
     // --- Split-sum IBL (Karis 2013) ---
     //   IBL_diffuse  = base_color * (1 - kS_avg) * (1 - metallic)

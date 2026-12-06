@@ -407,6 +407,15 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_draw_local_shadow_casting: immediate draws that follow cast
+        // into the local lights' shadow cubes (1) or only the sun's (0)
+        #[no_mangle]
+        pub extern "C" fn bloom_set_draw_local_shadow_casting(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_draw_local_shadow_casting", move || {
+                engine().renderer.set_immediate_local_cast(on != 0.0);
+            })
+        }
+
         // bloom_set_max_texture_size
         #[no_mangle]
         pub extern "C" fn bloom_set_max_texture_size(px: f64) -> f64 {
@@ -1060,6 +1069,46 @@ macro_rules! __bloom_ffi_visual {
                     g as f32,
                     b as f32,
                     intensity as f32,
+                );
+            })
+        }
+
+        // bloom_add_spot_light  [unshadowed cone; headlights]
+        #[no_mangle]
+        pub extern "C" fn bloom_add_spot_light(
+            x: f64,
+            y: f64,
+            z: f64,
+            direction_x: f64,
+            direction_y: f64,
+            direction_z: f64,
+            range: f64,
+            inner_cone_degrees: f64,
+            outer_cone_degrees: f64,
+            r: f64,
+            g: f64,
+            b: f64,
+            intensity: f64,
+            near_fade: f64,
+            upper_cutoff_degrees: f64,
+        ) {
+            $crate::ffi::guard("bloom_add_spot_light", move || {
+                engine().renderer.add_spot_light(
+                    x as f32,
+                    y as f32,
+                    z as f32,
+                    direction_x as f32,
+                    direction_y as f32,
+                    direction_z as f32,
+                    range as f32,
+                    inner_cone_degrees as f32,
+                    outer_cone_degrees as f32,
+                    r as f32,
+                    g as f32,
+                    b as f32,
+                    intensity as f32,
+                    near_fade as f32,
+                    upper_cutoff_degrees as f32,
                 );
             })
         }

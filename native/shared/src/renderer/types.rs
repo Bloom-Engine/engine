@@ -212,6 +212,20 @@ impl SceneTransmissionUniforms {
 // clustering); this change removes the capability ceiling.
 pub(crate) const MAX_DIR_LIGHTS: usize = 8;
 pub(crate) const MAX_POINT_LIGHTS: usize = 256;
+// Unshadowed spot lights (car headlights, torches): a short list of their own, looped in the
+// scene shaders after the point lights. Not clustered, not in the point-light list, so the
+// froxel pass, shadow compaction, materials and reflections are untouched by them.
+// 32 x 64 B keeps the whole block under WebGL2's 16 KB uniform minimum.
+pub(crate) const MAX_SPOT_LIGHTS: usize = 32;
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct SpotLight {
+    pub(super) position: [f32; 4],  // xyz + range
+    pub(super) color: [f32; 4],     // rgb + intensity
+    pub(super) direction: [f32; 4], // xyz (unit) + cos(outer half angle)
+    pub(super) cone: [f32; 4],      // x = cos(inner half angle), y = near fade (m, 0 = off), z = sin(upper cut-off), w = 1 cut-off on
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -279,6 +293,10 @@ pub(super) struct LightingUniforms {
     /// wet surfaces are, 0 to 1. zw reserved. Appended last so existing field
     /// offsets stay stable.
     pub(super) weather: [f32; 4],
+    /// Unshadowed spot lights (`add_spot_light`): x = count. Appended last so
+    /// existing field offsets stay stable.
+    pub(super) spot_light_count: [f32; 4],
+    pub(super) spot_lights: [SpotLight; MAX_SPOT_LIGHTS],
 }
 
 impl LightingUniforms {
@@ -308,6 +326,13 @@ impl LightingUniforms {
             cloud: [0.0, 420.0, 0.0035, 8.0],
             frame_misc: [0.0; 4],
             weather: [-1.0, 0.0, 0.0, 0.0],
+            spot_light_count: [0.0; 4],
+            spot_lights: [SpotLight {
+                position: [0.0; 4],
+                color: [0.0; 4],
+                direction: [0.0; 4],
+                cone: [0.0; 4],
+            }; MAX_SPOT_LIGHTS],
         }
     }
 }
@@ -528,6 +553,9 @@ pub(super) struct DrawCall3D {
     /// Drawn while `setDrawShadowCasting(false)` was in effect: the shadow
     /// pass skips the segment.
     pub(super) cast_shadow: bool,
+    /// Drawn while `setDrawLocalShadowCasting(false)` was in effect: the
+    /// local lights' shadow cubes skip the segment (the sun still sees it).
+    pub(super) local_cast: bool,
 }
 
 pub(super) const FNV_OFFSET: u64 = 0xcbf29ce484222325;
