@@ -80,6 +80,8 @@ mod layered_pbr;
 mod layered_pbr_pt;
 mod layered_pbr_refraction;
 pub(crate) mod layered_pbr_scene;
+mod skin_profile;
+mod skin_boundary;
 pub(crate) mod layered_pbr_ssr;
 pub(crate) mod lazy_pipeline;
 mod light_api;
@@ -261,6 +263,8 @@ pub use vertex_formats::{StaticVertex3D, VertexLayout};
 // ============================================================
 
 struct GpuMesh {
+    skin_candidate: Option<std::sync::Arc<str>>,
+    skin_mask: Option<wgpu::Buffer>,
     geometry: gpu_driven::MeshGeometry,
     index_count: u32,
     /// Primitive-local → model placement imported from glTF. Draw-call object
@@ -1726,6 +1730,7 @@ pub struct Renderer {
     /// compatible with the inline packed visibility attachment.
     #[cfg(not(target_arch = "wasm32"))]
     scene_depth_visibility_pipeline: Option<MeshPipelines>,
+    skin_profiles: skin_profile::SkinProfiles,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
     pub scene_pipeline_prepassed: MeshPipelines,
     /// The retained scene nodes' depth prepass and prepassed pipeline: as
@@ -3458,19 +3463,8 @@ impl Renderer {
         // LRZ/early-Z for the draw, which defeated EN-044's whole point on
         // mobile: every overlapping canopy card shaded the full lighting
         // shader (~250 ms/frame measured on a Pixel 4a at render scale 0.5).
-        let scene_shader_prepassed_source: String = {
-            let src: &str = &scene_shader_source;
-            match (
-                src.find("//PREPASS_STRIP_BEGIN"),
-                src.find("//PREPASS_STRIP_END"),
-            ) {
-                (Some(b), Some(e)) if e > b => {
-                    let end = e + "//PREPASS_STRIP_END".len();
-                    format!("{}{}", &src[..b], &src[end..])
-                }
-                _ => src.to_string(),
-            }
-        };
+        let scene_shader_prepassed_source =
+            layered_pbr_scene::strip_prepassed_discard(&scene_shader_source);
         // #28 derives the indirect scene shader from this exact post-froxel /
         // post-diagnostic source so both paths execute identical lighting.
         let gpu_scene_shader_source = scene_shader_source.to_string();
@@ -8756,6 +8750,7 @@ impl Renderer {
             scene_depth_opaque_pipeline,
             #[cfg(not(target_arch = "wasm32"))]
             scene_depth_visibility_pipeline,
+            skin_profiles: Default::default(),
             scene_pipeline_prepassed,
             scene_node_depth_pipeline,
             scene_node_pipeline_prepassed,
@@ -14493,7 +14488,14 @@ impl Renderer {
                 } else {
                     (None, None)
                 };
+                let skin_candidate = skin_profile::candidate(mesh, is_skinned);
+                let skin_mask = self.skin_profiles.bind(
+                    &self.device, &self.queue, skin_candidate.as_deref(), &material_uniform,
+                    &whole, &mesh.indices, None,
+                );
                 GpuMesh {
+                    skin_candidate,
+                    skin_mask,
                     geometry,
                     index_count: mesh.indices.len() as u32,
                     source_transform,

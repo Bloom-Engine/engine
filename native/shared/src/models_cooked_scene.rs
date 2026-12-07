@@ -107,6 +107,7 @@ fn convert_primitive(
 ) -> Result<MeshData, String> {
     let material = primitive.material;
     Ok(MeshData {
+        material_name: None,
         vertices: primitive
             .vertices
             .into_iter()

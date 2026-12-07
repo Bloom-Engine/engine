@@ -1030,6 +1030,7 @@ fn import_gltf_with_textures(
                 };
                 let morph = morph_slots.read(&reader, &vertices, skin_vertex_scale, mesh.index());
                 let source = Arc::new(MeshData {
+                    material_name: mat.name().map(std::sync::Arc::from),
                     vertices: vertices.into(),
                     secondary_tex_coords,
                     indices,
@@ -1450,6 +1451,7 @@ fn load_gltf_staged_impl(
             source_meshes[mesh.index()].push((
                 primitive.index() as u32,
                 MeshData {
+                    material_name: mat.name().map(std::sync::Arc::from),
                     vertices: vertices.into(),
                     secondary_tex_coords,
                     indices,
@@ -1644,6 +1646,7 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
             source_meshes[mesh.index()].push((
                 primitive.index() as u32,
                 MeshData {
+                    material_name: mat.name().map(std::sync::Arc::from),
                     vertices: vertices.into(),
                     secondary_tex_coords,
                     indices,

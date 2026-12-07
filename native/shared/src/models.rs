@@ -447,6 +447,8 @@ pub(crate) fn exclusive_texture_indices(meshes: &[Arc<MeshData>]) -> Vec<u32> {
 
 #[derive(Clone)]
 pub struct MeshData {
+    /// Original glTF material name, shared across primitive placements.
+    pub material_name: Option<Arc<str>>,
     /// The CPU vertices, by field and compact (models_vertex_store.rs): use
     /// `positions()` where positions do, `to_vertices()` for whole ones.
     pub vertices: VertexStore,
@@ -851,6 +853,7 @@ impl ModelManager {
 
         let model = ModelData {
             meshes: vec![Arc::new(MeshData {
+                material_name: None,
                 vertices: vertices.into(),
                 secondary_tex_coords: None,
                 indices,
@@ -975,6 +978,7 @@ impl ModelManager {
 
         let model = ModelData {
             meshes: vec![Arc::new(MeshData {
+                material_name: None,
                 vertices: vertices.into(),
                 secondary_tex_coords: None,
                 indices,
@@ -1048,6 +1052,7 @@ impl ModelManager {
         let indices = index_data.to_vec();
         let model = ModelData {
             meshes: vec![Arc::new(MeshData {
+                material_name: None,
                 vertices: vertices.into(),
                 secondary_tex_coords: None,
                 indices,
@@ -1183,6 +1188,7 @@ impl ModelManager {
 
         let model = ModelData {
             meshes: vec![Arc::new(MeshData {
+                material_name: None,
                 vertices: vertices.into(),
                 secondary_tex_coords: None,
                 indices,

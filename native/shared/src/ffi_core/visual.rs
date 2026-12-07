@@ -353,6 +353,14 @@ macro_rules! __bloom_ffi_visual {
             }
         }
 
+        #[no_mangle]
+        pub extern "C" fn bloom_set_skin_material_profile(name: *const u8, r: f64, g: f64, b: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_skin_material_profile", move || {
+                let suffix = $crate::string_header::str_from_header(name);
+                engine().renderer.set_skin_material_profile(suffix, [r as f32, g as f32, b as f32]) as u8 as f64
+            })
+        }
+
         // bloom_set_shadow_filter_4tap
         #[no_mangle]
         pub extern "C" fn bloom_set_shadow_filter_4tap(on: f64) -> f64 {

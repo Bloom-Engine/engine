@@ -100,6 +100,10 @@ pub fn bloom_set_shadow_map_size(texels: f64) -> f64 {
     }
 }
 #[wasm_bindgen]
+pub fn bloom_set_skin_material_profile(name: String, r: f64, g: f64, b: f64) -> f64 {
+    engine().renderer.set_skin_material_profile(&name, [r as f32, g as f32, b as f32]) as u8 as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_shadow_filter_4tap(on: f64) -> f64 {
     engine().renderer.set_shadow_filter_4tap(on != 0.0);
     1.0

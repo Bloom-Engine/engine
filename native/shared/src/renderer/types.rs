@@ -60,7 +60,8 @@ pub struct SceneMaterialUniforms {
     /// rgb = emissive_factor, w = base-color lower mips store MASK coverage.
     pub emissive: [f32; 4],
     /// rgb = KHR specularFactor, a = glossinessFactor. Only consumed when
-    /// metal_rough.z selects the specular-glossiness texture workflow.
+    /// metal_rough.z selects the specular-glossiness texture workflow. The separate
+    /// skin pipeline reuses RGB for diffuse wrap widths on MR materials.
     pub spec_gloss: [f32; 4],
     /// Two affine rows per standard texture slot, ordered base-color,
     /// normal, metallic-roughness, emissive, occlusion.

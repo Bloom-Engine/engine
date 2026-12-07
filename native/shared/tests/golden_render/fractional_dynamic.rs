@@ -330,6 +330,7 @@ fn fractional_skinned_motion_tracks_native_and_fresh_recovery() {
     assert!(eng.renderer.cache_model_if_static(
         HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: vertices.into(),
             secondary_tex_coords: None,
             indices,
@@ -456,6 +457,7 @@ fn fractional_alpha_tested_motion_tracks_native_and_fresh_recovery() {
     assert!(eng.renderer.cache_model_if_static(
         HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: vec![
                 vertex([-1.0, 0.0, 0.0], [0.0, 1.0]),
                 vertex([1.0, 0.0, 0.0], [1.0, 1.0]),
@@ -794,6 +796,7 @@ fn fractional_procedural_foliage_tracks_native_at_fixed_time() {
     assert!(eng.renderer.cache_model_if_static(
         HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: vec![
                 vertex([-1.15, 0.0, 0.0], [0.0, 1.0]),
                 vertex([1.15, 0.0, 0.0], [1.0, 1.0]),

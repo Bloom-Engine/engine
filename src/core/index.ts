@@ -53,6 +53,13 @@ declare function bloom_set_far_shadow(cx: number, cz: number, halfX: number, hal
 declare function bloom_far_shadow_stat(which: number): number;
 declare function bloom_set_max_texture_size(px: number): number;
 declare function bloom_set_texture_streaming(budgetMb: number): number;
+declare function bloom_set_skin_material_profile(nameSuffix: string, red: number, green: number, blue: number): number;
+/** Match opaque metallic/roughness materials on skinned GLBs by case-sensitive name suffix.
+ * Channel widths (0..1) control diffuse wrap. Three zeros remove the profile.
+ * The longest matching suffix wins, including for previously loaded models. */
+export function setSkinMaterialProfile(nameSuffix: string, red: number, green: number, blue: number): boolean {
+  return bloom_set_skin_material_profile(nameSuffix, red, green, blue) !== 0;
+}
 declare function bloom_set_shadow_filter_4tap(on: number): number;
 declare function bloom_set_shadow_map_size(texels: number): number;
 declare function bloom_set_ssao_downscale(divisor: number): number;

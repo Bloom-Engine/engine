@@ -432,6 +432,7 @@
 #[no_mangle] pub extern "C" fn bloom_set_shadow_map_size(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_skin_material_profile(_name: *const u8, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_shadow_filter_4tap(_p0: f64) -> f64 {
     0.0
 }

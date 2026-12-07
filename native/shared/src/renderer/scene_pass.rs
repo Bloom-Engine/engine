@@ -718,7 +718,12 @@ impl Renderer {
                                     cmd.joint_offset,
                                     cmd.mesh_idx,
                                 );
-                                let key = (layered_material.is_some(), layered_uv1, draw.layout);
+                                let key = (
+                                    layered_material.is_some(),
+                                    layered_uv1,
+                                    mesh.skin_mask.is_some(),
+                                    draw.layout,
+                                );
                                 if current_cached_pipeline != Some(key) {
                                     if layered_material.is_some() {
                                         let resources = self
@@ -730,6 +735,12 @@ impl Renderer {
                                             cached_prepassed,
                                             draw.layout,
                                         ));
+                                    } else if mesh.skin_mask.is_some() {
+                                        pass.set_pipeline(
+                                            self.skin_profiles
+                                                .pipeline(cached_prepassed)
+                                                .get(draw.layout),
+                                        );
                                     } else {
                                         pass.set_pipeline(base_cached_pipeline.get(draw.layout));
                                     }
@@ -752,10 +763,13 @@ impl Renderer {
                                     &[],
                                 );
                                 pass.set_vertex_buffer(0, draw.vertex.slice(vertex_offset..));
+                                if let Some(mask) = &mesh.skin_mask {
+                                    pass.set_vertex_buffer(1, mask.slice(..));
+                                }
                                 bind_skin_zero(
                                     &mut pass,
                                     draw.layout,
-                                    vertex_formats::zero_slot(u32::from(layered_uv1)),
+                                    vertex_formats::zero_slot(u32::from(layered_uv1 || mesh.skin_mask.is_some())),
                                     self.gpu_driven.skin_zero(),
                                 );
                                 pass.set_index_buffer(

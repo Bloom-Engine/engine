@@ -2192,6 +2192,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_skin_material_profile",
+          "params": ["string", "f64", "f64", "f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_shadow_filter_4tap",
           "params": [
             "f64"

@@ -113,6 +113,7 @@ fn cache_square(eng: &mut EngineState, handle: u64, joints: usize, half_size: f3
     assert!(eng.renderer.cache_model_if_static(
         handle,
         &[MeshData {
+            material_name: None,
             vertices: vec![
                 vertex(-1.0, -1.0),
                 vertex(1.0, -1.0),

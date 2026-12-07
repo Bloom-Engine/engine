@@ -823,18 +823,17 @@ fn create_layered_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
     })
 }
 
-fn strip_prepassed_discard(source: &str) -> String {
-    let (begin, end) = (
-        source
-            .find("//PREPASS_STRIP_BEGIN")
-            .expect("layered scene shader keeps prepass strip start"),
-        source
-            .find("//PREPASS_STRIP_END")
-            .expect("layered scene shader keeps prepass strip end"),
-    );
-    assert!(end > begin, "layered prepass strip markers are ordered");
-    let end = end + "//PREPASS_STRIP_END".len();
-    format!("{}{}", &source[..begin], &source[end..])
+pub(super) fn strip_prepassed_discard(source: &str) -> String {
+    let end_marker = "//PREPASS_STRIP_END";
+    match (
+        source.find("//PREPASS_STRIP_BEGIN"),
+        source.find(end_marker),
+    ) {
+        (Some(begin), Some(end)) if end > begin => {
+            format!("{}{}", &source[..begin], &source[end + end_marker.len()..])
+        }
+        _ => source.to_owned(),
+    }
 }
 
 fn scene_vertex_buffers(secondary_uv: bool) -> Vec<wgpu::VertexBufferLayout<'static>> {
@@ -911,7 +910,31 @@ fn create_layered_opaque_pipeline(
         (true, false) => modules.uv1,
         (true, true) => modules.uv1_prepassed,
     };
-    let buffers = scene_vertex_buffers(secondary_uv);
+    opaque_material_pipeline(
+        device,
+        layout,
+        shader,
+        shader,
+        secondary_uv.then(secondary_uv_desc),
+        prepassed,
+        Some(wgpu::Face::Back),
+        label,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn opaque_material_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    vertex: &wgpu::ShaderModule,
+    fragment: &wgpu::ShaderModule,
+    sidecar: Option<wgpu::VertexBufferLayout<'_>>,
+    prepassed: bool,
+    cull_mode: Option<wgpu::Face>,
+    label: &'static str,
+) -> MeshPipelines {
+    let mut buffers = vec![Vertex3D::desc()];
+    buffers.extend(sidecar);
     let targets = scene_main_targets();
     MeshPipelines::lazy(
         device,
@@ -919,13 +942,13 @@ fn create_layered_opaque_pipeline(
             label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: shader,
+                module: vertex,
                 entry_point: Some("vs_main_scene"),
                 buffers: &buffers,
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: shader,
+                module: fragment,
                 entry_point: Some("fs_main_scene"),
                 targets: &targets,
                 compilation_options: Default::default(),
@@ -934,7 +957,7 @@ fn create_layered_opaque_pipeline(
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
+                cull_mode,
                 polygon_mode: wgpu::PolygonMode::Fill,
                 unclipped_depth: false,
                 conservative: false,
