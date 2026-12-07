@@ -10,8 +10,9 @@
 fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     var n = normalize(in.normal);
     set_strand_flow(in.world_pos, in.uv, n, material.uv_transforms[0].w);
+    let optical_uv = eye_uv(in.uv, in, material.uv_transforms[1].w);
     let base_uv = material_uv(
-        in.uv, material.uv_transforms[0], material.uv_transforms[1],
+        optical_uv, material.uv_transforms[0], material.uv_transforms[1],
     );
     let normal_uv = material_uv(
         in.uv, material.uv_transforms[2], material.uv_transforms[3],
@@ -54,8 +55,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let dn_y = dpdy(n);
     let spec_aa_kernel = min(0.5 * (dot(dn_x, dn_x) + dot(dn_y, dn_y)), 0.18);
     let base_tex = textureSampleBias(base_color_tex, base_color_samp, base_uv, lod_bias);
-    let base_color = srgb_to_linear_v(base_tex.rgb) * in.color.rgb;
-    let base_alpha = base_tex.a * in.color.a;
+    let base_color = srgb_to_linear_v(base_tex.rgb) * in.color.rgb * eye_tissue(optical_uv,eye_strength);
+    let authored_alpha = base_tex.a * in.color.a;
+    let base_alpha = authored_alpha + max(0.0,-eye_strength)*authored_alpha*(1.0-authored_alpha);
     let alpha_cutoff = material.metal_rough.w;
     //PREPASS_STRIP_BEGIN — removed in the prepassed-pipeline variant.
     if (alpha_cutoff > 0.0) {

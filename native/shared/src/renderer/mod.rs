@@ -80,7 +80,7 @@ mod layered_pbr;
 mod layered_pbr_pt;
 mod layered_pbr_refraction;
 pub(crate) mod layered_pbr_scene;
-mod fiber_profile;
+mod surface_profile;
 mod skin_profile;
 mod skin_boundary;
 pub(crate) mod layered_pbr_ssr;
@@ -1732,7 +1732,7 @@ pub struct Renderer {
     /// compatible with the inline packed visibility attachment.
     #[cfg(not(target_arch = "wasm32"))]
     scene_depth_visibility_pipeline: Option<MeshPipelines>,
-    fiber_profiles: fiber_profile::FiberProfiles,
+    surface_profiles: [surface_profile::Profiles; 2],
     skin_profiles: skin_profile::SkinProfiles,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
     pub scene_pipeline_prepassed: MeshPipelines,
@@ -8763,7 +8763,7 @@ impl Renderer {
             scene_depth_opaque_pipeline,
             #[cfg(not(target_arch = "wasm32"))]
             scene_depth_visibility_pipeline,
-            fiber_profiles: Default::default(),
+            surface_profiles: Default::default(),
             skin_profiles: Default::default(),
             scene_pipeline_prepassed,
             scene_node_depth_pipeline,
@@ -14516,7 +14516,9 @@ impl Renderer {
                 );
                 let profile_name = if is_skinned { mesh.material_name.clone() } else { None };
                 if let Some(name) = profile_name.as_deref() {
-                    self.fiber_profiles.write(&self.queue, &material_uniform, name, false);
+                    for (row, profile) in self.surface_profiles.iter().enumerate() {
+                        profile.write(&self.queue, &material_uniform, name, row, false);
+                    }
                 }
                 GpuMesh {
                     profile_name,

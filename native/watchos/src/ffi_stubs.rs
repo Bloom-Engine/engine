@@ -436,6 +436,8 @@
 #[no_mangle] pub extern "C" fn bloom_set_irradiance_intensity(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fiber_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_cutout_reconstruction(_value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_eye_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_portrait_shadow_range(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_skin_material_profile(_name: *const u8, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_shadow_filter_4tap(_p0: f64) -> f64 {
     0.0

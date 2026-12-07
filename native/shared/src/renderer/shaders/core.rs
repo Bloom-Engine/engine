@@ -418,6 +418,37 @@ fn footprint_survives(uv: vec2<f32>, extent: vec2<u32>, alpha: f32, cutoff: f32,
     return distance >= (noise-0.5)*0.45;
 }
 
+// The tear film reflects a finite lamp. The iris lies beneath the curved
+// surface and shifts under it when viewed obliquely.
+var<private> eye_strength: f32;
+var<private> cornea_normal: vec3<f32>;
+var<private> iris_mask: f32;
+fn eye_uv(uv: vec2<f32>, in: VertexOutputScene, strength: f32) -> vec2<f32> {
+    eye_strength = strength;
+    if (strength <= 0.0) { return uv; }
+    let n = normalize(in.normal);
+    cornea_normal = n;
+    iris_mask = 0.0;
+    if (strength < 0.75) { return uv; } // separate lid waterline
+    let basis = compute_tbn(dpdx(in.world_pos), dpdy(in.world_pos), dpdx(uv), dpdy(uv), n);
+    let rel = (uv - vec2<f32>(0.5)) / 0.125;
+    let dome = 1.0 - smoothstep(0.7, 1.35, length(rel));
+    iris_mask = dome;
+    cornea_normal = normalize(n + (basis[0]*rel.x-basis[1]*rel.y)*0.25*dome);
+    let view = normalize(lighting.camera_pos.xyz-in.world_pos);
+    return uv - vec2<f32>(dot(view,basis[0]),-dot(view,basis[1]))*0.018*dome;
+}
+
+fn eye_tissue(uv: vec2<f32>, strength: f32) -> f32 {
+    if (strength < 0.75) { return 1.0; }
+    // Light is occluded most strongly along the upper lid. The periorbital
+    // shell contributes the remaining contact gradient around the canthi.
+    let upper_lid = 1.0-smoothstep(-0.13,0.055,uv.y-0.5);
+    let radius = length(uv-vec2<f32>(0.5))/0.125;
+    let limbus = smoothstep(0.75,0.95,radius)*(1.0-smoothstep(0.95,1.04,radius));
+    return (1.0 - 0.28*upper_lid) * (1.0 - 0.16*limbus);
+}
+
 var<private> strand_flow: vec3<f32>;
 var<private> strand_strength: f32;
 fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f32) {
@@ -574,6 +605,9 @@ fn pcf_tent4(layer: i32, uv: vec2<f32>, texel: vec2<f32>, depth_ref: f32) -> f32
 // the 4-tap tent when dir_light_count.w selects it (set_shadow_filter_4tap).
 fn sample_cascade(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {
     let texel = 1.0 / vec2<f32>(textureDimensions(shadow_tex));
+    if (cascade == 0 && lighting.weather.w > 0.0) {
+        return pcf_poisson16(cascade, shadow_uv, texel * 4.0, depth_ref) / 16.0;
+    }
     if (lighting.dir_light_count.w > 0.5) {
         return pcf_tent4(cascade, shadow_uv, texel, depth_ref) * 0.25;
     }
@@ -880,6 +914,13 @@ fn shade_pbr_f0(
     let direct_luma = dot(specular_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
     let direct_cap = 1.0 / (1.0 + direct_luma / 4.0);
     var specular = specular_raw * direct_cap;
+    if (eye_strength > 0.0) {
+        let nh = max(dot(cornea_normal,h),0.0);
+        // A narrow tear-film core inside a softer finite-source reflection.
+        let wet_film = select(0.17+0.83*iris_mask, 0.7, eye_strength < 0.75);
+        let glint = wet_film*(1.9*pow(nh,780.0) + 0.075*pow(nh,100.0));
+        specular = mix(specular, vec3<f32>(glint), 0.68*eye_strength);
+    }
     if (strand_strength > 0.0) {
         let th = clamp(dot(strand_flow, h) + 0.12*n_dot_h, -1.0, 1.0);
         let longitude = pow(max(1.0-th*th, 0.0), 18.0);
@@ -1004,8 +1045,9 @@ fn fs_depth_prepass(in: VertexOutputScene) {
 fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     var n = normalize(in.normal);
     set_strand_flow(in.world_pos, in.uv, n, material.uv_transforms[0].w);
+    let optical_uv = eye_uv(in.uv, in, material.uv_transforms[1].w);
     let base_uv = material_uv(
-        in.uv, material.uv_transforms[0], material.uv_transforms[1],
+        optical_uv, material.uv_transforms[0], material.uv_transforms[1],
     );
     let normal_uv = material_uv(
         in.uv, material.uv_transforms[2], material.uv_transforms[3],
@@ -1092,8 +1134,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // was (1,1,1,1), and silently darkened every legitimate tint
     // (Bistro's spec-gloss diffuse factors land in the 0.5–0.9 range
     // where the double-conversion is visibly off).
-    var base_color = srgb_to_linear_v(base_tex.rgb) * in.color.rgb;
-    let base_alpha = base_tex.a * in.color.a;
+    var base_color = srgb_to_linear_v(base_tex.rgb) * in.color.rgb * eye_tissue(optical_uv,eye_strength);
+    let authored_alpha = base_tex.a * in.color.a;
+    let base_alpha = authored_alpha + max(0.0,-eye_strength)*authored_alpha*(1.0-authored_alpha);
 
     // glTF alpha mode tag: MASK carries its positive authored cutoff,
     // OPAQUE is zero, and BLEND is negative. Only MASK discards here;

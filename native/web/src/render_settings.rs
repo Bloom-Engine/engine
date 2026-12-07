@@ -117,6 +117,14 @@ pub fn bloom_set_cutout_reconstruction(value: f64) -> f64 {
     engine().renderer.set_cutout_reconstruction(value != 0.); 1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_eye_material_profile(name: String, value: f64) -> f64 {
+    engine().renderer.set_eye_material_profile(&name, value as f32) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
+    engine().renderer.set_portrait_shadow_range(value as f32); 1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_skin_material_profile(name: String, r: f64, g: f64, b: f64) -> f64 {
     engine().renderer.set_skin_material_profile(&name, [r as f32, g as f32, b as f32]) as u8 as f64
 }

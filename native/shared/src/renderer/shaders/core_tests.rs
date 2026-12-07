@@ -11,7 +11,9 @@ fn extracted_batched_2d_shader_parses() {
 #[test]
 fn scene_vertex_shader_preserves_the_missing_tangent_sentinel() {
     assert!(SCENE_SHADER.contains("fn safe_scene_tangent("));
-    assert_eq!(SCENE_SHADER.matches("safe_scene_tangent(").count(), 3);
+    // Check both vertex paths. Fragment shading also uses this helper for fibers.
+    assert!(SCENE_SHADER.contains("safe_scene_tangent(tan4.xyz)"));
+    assert!(SCENE_SHADER.contains("safe_scene_tangent((u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz)"));
     assert!(SCENE_SHADER.contains("length_squared > 1e-8"));
     assert!(!SCENE_SHADER.contains("normalize(tan4.xyz)"));
     assert!(!SCENE_SHADER.contains("normalize((u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz)"));

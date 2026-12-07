@@ -2212,6 +2212,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_eye_material_profile",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_portrait_shadow_range",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_skin_material_profile",
           "params": ["string", "f64", "f64", "f64"],
           "returns": "f64"

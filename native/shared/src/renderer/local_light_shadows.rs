@@ -547,6 +547,7 @@ pub(crate) struct FrameStats {
 }
 
 pub(crate) struct LocalLightShadows {
+    pub(super) portrait: bool,
     gpu: Option<Gpu>,
     budget: usize,
     requests: Vec<Request>,
@@ -601,6 +602,7 @@ impl LocalLightShadows {
         });
         Self {
             gpu,
+            portrait: false,
             budget: 0,
             requests: Vec::new(),
             slots: std::array::from_fn(|_| None),
@@ -1167,6 +1169,7 @@ impl LocalLightShadows {
         }
         let mut params = Box::new(<SamplingParams as bytemuck::Zeroable>::zeroed());
         if self.budget > 0 {
+            params.words[1] = self.portrait as u32;
             for (slot_index, slot) in self.slots.iter().enumerate() {
                 let Some(slot) = slot else { continue };
                 if slot.last_selected_frame != self.frame || !slot.in_view || slot.strength <= 0.0 {

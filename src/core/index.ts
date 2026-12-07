@@ -73,6 +73,16 @@ declare function bloom_set_cutout_reconstruction(value: number): number;
 export function setCutoutReconstruction(value: number): void {
   bloom_set_cutout_reconstruction(value);
 }
+declare function bloom_set_eye_material_profile(suffix: string, value: number): number;
+/** Set wet eye or socket shading on skinned material names ending in suffix. Positive values add a corneal lobe, negative values strengthen the authored occlusion shell. Zero clears the profile. */
+export function setEyeMaterialProfile(suffix: string, value: number): boolean {
+  return bloom_set_eye_material_profile(suffix, value) !== 0;
+}
+declare function bloom_set_portrait_shadow_range(value: number): number;
+/** Set the near shadow cascade reach in metres for a portrait and soften lamp penumbrae. Zero restores the standard fit and filtering. */
+export function setPortraitShadowRange(value: number): void {
+  bloom_set_portrait_shadow_range(value);
+}
 declare function bloom_set_skin_material_profile(nameSuffix: string, red: number, green: number, blue: number): number;
 /** Match opaque metallic/roughness materials on skinned GLBs by case-sensitive name suffix.
  * Channel widths (0..1) control diffuse wrap. Three zeros remove the profile.
