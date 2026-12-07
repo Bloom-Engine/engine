@@ -27,6 +27,8 @@ static mut WINDOW: Option<Retained<NSWindow>> = None;
 // 'closed', just invisible) so headless --capture can run to
 // completion.
 static mut HEADLESS: bool = false;
+// Scripted replays can use injected input without enumerating physical pads.
+static POLL_PHYSICAL_PADS: OnceLock<bool> = OnceLock::new();
 // Qualification captures name exact physical pixel dimensions. Retina's
 // backing scale must not silently turn a 512x512 case into a 1024x1024
 // render (and a 4x fill-rate benchmark) when this opt-in is enabled.
@@ -1033,12 +1035,15 @@ pub extern "C" fn bloom_begin_drawing() {
 
     // Poll a connected game controller (no-op if none) before begin_frame
     // snapshots input for the edge detectors.
-    poll_game_controllers();
-    // pads 1..=3 (local multiplayer); pad 0 above is untouched
-    bloom_shared::apple_pads::poll_extra_pads(
-        &mut engine().input,
-        bloom_shared::apple_pads::Pad0Rule::FirstIfExtended,
-    );
+    if *POLL_PHYSICAL_PADS.get_or_init(|| {
+        std::env::var("BLOOM_NO_PHYSICAL_PADS").as_deref() != Ok("1")
+    }) {
+        poll_game_controllers();
+        bloom_shared::apple_pads::poll_extra_pads(
+            &mut engine().input,
+            bloom_shared::apple_pads::Pad0Rule::FirstIfExtended,
+        );
+    }
 
     engine().begin_frame();
 }
