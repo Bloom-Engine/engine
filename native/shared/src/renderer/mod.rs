@@ -80,6 +80,7 @@ mod layered_pbr;
 mod layered_pbr_pt;
 mod layered_pbr_refraction;
 pub(crate) mod layered_pbr_scene;
+mod fiber_profile;
 mod skin_profile;
 mod skin_boundary;
 pub(crate) mod layered_pbr_ssr;
@@ -263,6 +264,7 @@ pub use vertex_formats::{StaticVertex3D, VertexLayout};
 // ============================================================
 
 struct GpuMesh {
+    profile_name: Option<std::sync::Arc<str>>,
     skin_candidate: Option<std::sync::Arc<str>>,
     skin_mask: Option<wgpu::Buffer>,
     geometry: gpu_driven::MeshGeometry,
@@ -1730,6 +1732,7 @@ pub struct Renderer {
     /// compatible with the inline packed visibility attachment.
     #[cfg(not(target_arch = "wasm32"))]
     scene_depth_visibility_pipeline: Option<MeshPipelines>,
+    fiber_profiles: fiber_profile::FiberProfiles,
     skin_profiles: skin_profile::SkinProfiles,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
     pub scene_pipeline_prepassed: MeshPipelines,
@@ -8760,6 +8763,7 @@ impl Renderer {
             scene_depth_opaque_pipeline,
             #[cfg(not(target_arch = "wasm32"))]
             scene_depth_visibility_pipeline,
+            fiber_profiles: Default::default(),
             skin_profiles: Default::default(),
             scene_pipeline_prepassed,
             scene_node_depth_pipeline,
@@ -9370,7 +9374,8 @@ impl Renderer {
         } else {
             cloud_cover.min(1.0)
         };
-        self.weather_params = [cover, wetness.clamp(0.0, 1.0), 0.0, 0.0];
+        self.weather_params[0] = cover;
+        self.weather_params[1] = wetness.clamp(0.0, 1.0);
     }
 
     pub fn set_cloud_shadows(
@@ -14509,7 +14514,12 @@ impl Renderer {
                     &self.device, &self.queue, skin_candidate.as_deref(), &material_uniform,
                     &whole, &mesh.indices, None,
                 );
+                let profile_name = if is_skinned { mesh.material_name.clone() } else { None };
+                if let Some(name) = profile_name.as_deref() {
+                    self.fiber_profiles.write(&self.queue, &material_uniform, name, false);
+                }
                 GpuMesh {
+                    profile_name,
                     skin_candidate,
                     skin_mask,
                     geometry,

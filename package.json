@@ -2202,6 +2202,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_fiber_material_profile",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_cutout_reconstruction",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_skin_material_profile",
           "params": ["string", "f64", "f64", "f64"],
           "returns": "f64"

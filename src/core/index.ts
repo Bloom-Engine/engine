@@ -63,6 +63,16 @@ declare function bloom_set_irradiance_intensity(value: number): number;
 export function setIrradianceIntensity(value: number): void {
   bloom_set_irradiance_intensity(value);
 }
+declare function bloom_set_fiber_material_profile(suffix: string, value: number): number;
+/** Skinned glTF suffix. Positive strength selects hair, negative selects fleece and zero removes it. */
+export function setFiberMaterialProfile(suffix: string, value: number): boolean {
+  return bloom_set_fiber_material_profile(suffix, value) !== 0;
+}
+declare function bloom_set_cutout_reconstruction(value: number): number;
+/** Enable footprint-filtered MASK silhouettes and pre-TAA contour reconstruction (1 or 0). */
+export function setCutoutReconstruction(value: number): void {
+  bloom_set_cutout_reconstruction(value);
+}
 declare function bloom_set_skin_material_profile(nameSuffix: string, red: number, green: number, blue: number): number;
 /** Match opaque metallic/roughness materials on skinned GLBs by case-sensitive name suffix.
  * Channel widths (0..1) control diffuse wrap. Three zeros remove the profile.

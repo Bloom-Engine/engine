@@ -13,6 +13,7 @@
 // `light_diffuse`, `light_f0`, `roughness`, and the canonical base-colour sample.
 fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     var n = normalize(in.normal);
+    set_strand_flow(in.world_pos, in.uv, n, material.uv_transforms[0].w);
     let base_uv = material_uv(
         in.uv, material.uv_transforms[0], material.uv_transforms[1],
     );
@@ -22,8 +23,14 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let base_alpha = base_tex.a * in.color.a;
     let alpha_cutoff = material.metal_rough.w;
     //PREPASS_STRIP_BEGIN — removed in the prepassed-pipeline variant.
-    if (alpha_cutoff > 0.0 && base_alpha < alpha_cutoff) {
-        discard;
+    if (alpha_cutoff > 0.0) {
+        var survives = base_alpha >= alpha_cutoff;
+        if (lighting.weather.z > 0.5) {
+            let mask_lod = mask_texture_lod(base_uv, textureDimensions(base_color_tex), lod_bias);
+            let coverage = textureSampleLevel(base_color_tex, base_color_samp, base_uv, mask_lod).a * in.color.a;
+            survives = footprint_survives(base_uv, textureDimensions(base_color_tex), coverage, alpha_cutoff, mask_lod, material.emissive.w > 0.5);
+        }
+        if (!survives) { discard; }
     }
     //PREPASS_STRIP_END
     if (alpha_cutoff > 0.0 && dot(n, lighting.camera_pos.xyz - in.world_pos) < 0.0) {
@@ -63,7 +70,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);
     let direct_shadow = mix(0.03, 1.0, shadow_factor);
     let legacy_dir = normalize(lighting.light_dir.xyz);
-    if (alpha_cutoff > 0.0) {
+    if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
         // Foliage: wrap diffuse plus transmission, no specular (as the other shadings).
         let wrap = 0.45;
         let ndl_wrap = clamp((dot(n, legacy_dir) + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0, 1.0);

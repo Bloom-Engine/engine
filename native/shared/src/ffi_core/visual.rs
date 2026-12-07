@@ -368,6 +368,20 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_fiber_material_profile(name: *const u8, value: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_fiber_material_profile", move || {
+                engine().renderer.set_fiber_material_profile($crate::string_header::str_from_header(name), value as f32) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_cutout_reconstruction(value: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_cutout_reconstruction", move || {
+                engine().renderer.set_cutout_reconstruction(value != 0.);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_skin_material_profile(name: *const u8, r: f64, g: f64, b: f64) -> f64 {
             $crate::ffi::guard("bloom_set_skin_material_profile", move || {
                 let suffix = $crate::string_header::str_from_header(name);

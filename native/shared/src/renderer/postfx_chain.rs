@@ -615,7 +615,7 @@ impl Renderer {
                 self.fog_color[2],
                 self.fog_density,
             ],
-            fog_params: [self.fog_height_ref, self.fog_height_falloff, 0.0, 0.0],
+            fog_params: [self.fog_height_ref, self.fog_height_falloff, self.weather_params[2], 0.0],
             sun_shaft_uv_strength: [
                 sun_uv[0],
                 sun_uv[1],

@@ -423,7 +423,27 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // at its pass; SSGI is raw indirect radiance, multiplied here by
     // the receiver albedo so dark materials absorb correctly. Bloom
     // is scaled by the user-tuned intensity.
-    let hdr = textureSampleLevel(hdr_tex, hdr_samp, in.uv, 0.0).rgb;
+    var hdr = textureSampleLevel(hdr_tex, hdr_samp, in.uv, 0.0).rgb;
+    if (u.fog_params.z > 0.5) {
+        // Reconstruct a subpixel transition at a depth silhouette before TAA.
+        // Coplanar texture detail retains the original sample.
+        let texel = 1.0 / vec2<f32>(textureDimensions(depth_tex));
+        let z = textureSampleLevel(depth_tex, depth_samp, in.uv, 0u);
+        var filtered = hdr;
+        var weights = 1.0;
+        for (var i = 0u; i < 4u; i++) {
+            let axis = select(vec2<f32>(texel.x, 0.0), vec2<f32>(0.0, texel.y), i >= 2u);
+            let near_uv = in.uv + axis * select(-1.0, 1.0, (i & 1u) != 0u);
+            let adjacent = textureSampleLevel(depth_tex, depth_samp, near_uv, 0u);
+            let separation = abs(z-adjacent) / max(0.00001, 1.0-min(z,adjacent));
+            let w = 0.62*smoothstep(0.015,0.12,separation);
+            if (w > 0.0) {
+                filtered += textureSampleLevel(hdr_tex, hdr_samp, near_uv, 0.0).rgb * w;
+                weights += w;
+            }
+        }
+        hdr = filtered / weights;
+    }
     let ssr = textureSampleLevel(ssr_tex, ssr_samp, in.uv, 0.0).rgb;
     let ssgi = textureSampleLevel(ssgi_tex, ssgi_samp, in.uv, 0.0).rgb * u.misc.w;
     let albedo_sample = textureSampleLevel(albedo_tex, albedo_samp, in.uv, 0.0);
