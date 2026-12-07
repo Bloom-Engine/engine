@@ -259,6 +259,9 @@ pub(crate) fn scene_shader(source: &str) -> String {
         "{SCENE_POINT_INTENSITY} * local_light_shadow({light_index}, in.world_pos, in.normal)"
     );
     let mut output = scene_helper();
+    if source.contains("override BLOOM_DETAILED_SURFACE") {
+        output = output.replace("local_shadows.words.y != 0u", "BLOOM_DETAILED_SURFACE && local_shadows.words.y != 0u");
+    }
     output.push_str(&source.replace(SCENE_POINT_INTENSITY, &shadowed));
     output
 }

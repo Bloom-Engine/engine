@@ -67,6 +67,8 @@ struct Lighting {
     probe_sh: array<mat4x4<f32>, 48>,
 };
 
+override BLOOM_DETAILED_SURFACE: bool = true;
+
 // Interpolate incoming diffuse radiance and directional sky visibility together.
 fn indirect_irradiance(p: vec3<f32>, n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
     let grid = (p - lighting.probe_origin.xyz) * lighting.probe_step.xyz;
@@ -76,14 +78,29 @@ fn indirect_irradiance(p: vec3<f32>, n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> 
     let f = cell - vec3<f32>(ijk);
     let index = ijk.x + 4u*ijk.y + 12u*ijk.z;
     let basis = vec4<f32>(1.0, n);
+    let open_sky = sky * (0.82 + 0.58*n.y + 0.18*dot(n, normalize(lighting.light_dir.xyz)));
+    let edge = saturate(1.0 - length(grid - cell));
+    if (edge <= 0.0) { return open_sky; }
     var field = vec4<f32>(0.0);
-    for (var k = 0u; k < 8u; k++) {
+    if (!BLOOM_DETAILED_SURFACE || lighting.probe_step.w == 0.0) {
+        // A tetrahedral cell interpolant needs four SH records. Sorting
+        // fractional coordinates selects the shared face of adjacent cells.
+        let largest = max(f.x,max(f.y,f.z));
+        let smallest = min(f.x,min(f.y,f.z));
+        let middle = f.x+f.y+f.z-largest-smallest;
+        let first = select(select(12u,4u,f.y >= f.z),1u,f.x >= max(f.y,f.z));
+        let last = select(select(12u,4u,f.y < f.z),1u,f.x < min(f.y,f.z));
+        field = (basis * lighting.probe_sh[index]) * (1.0-largest)
+              + (basis * lighting.probe_sh[index+first]) * (largest-middle)
+              + (basis * lighting.probe_sh[index+17u-last]) * (middle-smallest)
+              + (basis * lighting.probe_sh[index+17u]) * smallest;
+    } else {
+      for (var k = 0u; k < 8u; k++) {
         let corner = vec3<u32>(k & 1u, (k >> 1u) & 1u, k >> 2u);
         let w = select(1.0 - f, f, corner != vec3<u32>(0u));
         field += (basis * lighting.probe_sh[index + corner.x + 4u*corner.y + 12u*corner.z]) * w.x*w.y*w.z;
+      }
     }
-    let open_sky = sky * (0.82 + 0.58*n.y + 0.18*dot(n, normalize(lighting.light_dir.xyz)));
-    let edge = saturate(1.0 - length(grid - cell));
     return mix(open_sky, max(field.rgb, vec3<f32>(0.0)) * (lighting.probe_origin.w - 1.0) + sky * max(field.a, 0.06), edge);
 }
 
@@ -424,8 +441,8 @@ var<private> eye_strength: f32;
 var<private> cornea_normal: vec3<f32>;
 var<private> iris_mask: f32;
 fn eye_uv(uv: vec2<f32>, in: VertexOutputScene, strength: f32) -> vec2<f32> {
-    eye_strength = strength;
-    if (strength <= 0.0) { return uv; }
+    eye_strength = select(0.0, strength, BLOOM_DETAILED_SURFACE);
+    if (eye_strength <= 0.0) { return uv; }
     let n = normalize(in.normal);
     cornea_normal = n;
     iris_mask = 0.0;
@@ -452,11 +469,12 @@ fn eye_tissue(uv: vec2<f32>, strength: f32) -> f32 {
 var<private> strand_flow: vec3<f32>;
 var<private> strand_strength: f32;
 fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f32) {
+    strand_strength = select(0.0, strength, BLOOM_DETAILED_SURFACE);
+    if (strand_strength <= 0.0) { return; }
     // Card V follows the strands, including when a skinned head turns.
     let orientation = sign(dpdx(uv.x)*dpdy(uv.y) - dpdx(uv.y)*dpdy(uv.x));
     let dv = orientation * (dpdy(pos)*dpdx(uv.x) - dpdx(pos)*dpdy(uv.x));
     strand_flow = safe_scene_tangent(dv - normal*dot(normal,dv));
-    strand_strength = strength;
 }
 
 fn mask_texture_lod(
@@ -605,7 +623,7 @@ fn pcf_tent4(layer: i32, uv: vec2<f32>, texel: vec2<f32>, depth_ref: f32) -> f32
 // the 4-tap tent when dir_light_count.w selects it (set_shadow_filter_4tap).
 fn sample_cascade(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {
     let texel = 1.0 / vec2<f32>(textureDimensions(shadow_tex));
-    if (cascade == 0 && lighting.weather.w > 0.0) {
+    if (BLOOM_DETAILED_SURFACE && cascade == 0 && lighting.weather.w > 0.0) {
         return pcf_poisson16(cascade, shadow_uv, texel * 4.0, depth_ref) / 16.0;
     }
     if (lighting.dir_light_count.w > 0.5) {
@@ -993,7 +1011,7 @@ fn fs_depth_prepass(in: VertexOutputScene) {
     if (alpha_cutoff > 0.0) {
         let lod_bias = lighting.shadow_cascade_splits.w;
         var survives = true;
-        if (lighting.weather.z > 0.5) {
+        if (BLOOM_DETAILED_SURFACE && lighting.weather.z > 0.5) {
             let mask_lod = mask_texture_lod(base_uv, textureDimensions(base_color_tex), lod_bias);
             let coverage = textureSampleLevel(base_color_tex, base_color_samp, base_uv, mask_lod).a * in.color.a;
             survives = footprint_survives(base_uv, textureDimensions(base_color_tex), coverage, alpha_cutoff, mask_lod, material.emissive.w > 0.5);
@@ -1150,7 +1168,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // per frame on an Adreno 618). See mod.rs scene_shader_prepassed.
     if (alpha_cutoff > 0.0) {
         var survives = base_alpha >= alpha_cutoff;
-        if (lighting.weather.z > 0.5) {
+        if (BLOOM_DETAILED_SURFACE && lighting.weather.z > 0.5) {
             let mask_lod = mask_texture_lod(base_uv, textureDimensions(base_color_tex), lod_bias);
             let coverage = textureSampleLevel(base_color_tex, base_color_samp, base_uv, mask_lod).a * in.color.a;
             survives = footprint_survives(base_uv, textureDimensions(base_color_tex), coverage, alpha_cutoff, mask_lod, material.emissive.w > 0.5);

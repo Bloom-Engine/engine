@@ -75,3 +75,55 @@ impl Renderer {
         self.weather_params[2] = enabled as u8 as f32;
     }
 }
+
+/// Keep the lightweight and full versions of the same descriptor. Both are lazy.
+pub(super) fn variants<T>(
+    device: &wgpu::Device,
+    descriptor: &wgpu::RenderPipelineDescriptor<'_>,
+    build: impl Fn(&wgpu::Device, &wgpu::RenderPipelineDescriptor<'_>) -> T,
+) -> (T, T) {
+    let full = build(device, descriptor);
+    let mut lean = descriptor.clone();
+    lean.fragment
+        .as_mut()
+        .expect("surface fragment")
+        .compilation_options
+        .constants = &[("BLOOM_DETAILED_SURFACE", 0.0)];
+    (build(device, &lean), full)
+}
+
+pub(super) struct SurfacePasses {
+    pub(super) opaque: MeshPipelines,
+    pub(super) prepassed: MeshPipelines,
+    pub(super) transparent: MeshPipelines,
+    pub(super) double_sided: MeshPipelines,
+    pub(super) compose: LazyRenderPipeline,
+    pub(super) composite: LazyRenderPipeline,
+}
+
+impl Renderer {
+    pub(super) fn select_surface_passes(&mut self) {
+        let detailed = self.weather_params[2] > 0.
+            || self.weather_params[3] > 0.
+            || self.lighting_uniforms.probe_step[3] > 0.
+            || self
+                .surface_profiles
+                .iter()
+                .any(|channel| !channel.0.is_empty());
+        if self.detailed_surface == detailed {
+            return;
+        }
+        let other = &mut self.alternate_surface_passes;
+        std::mem::swap(&mut self.scene_pipeline, &mut other.opaque);
+        std::mem::swap(&mut self.scene_pipeline_prepassed, &mut other.prepassed);
+        std::mem::swap(&mut self.scene_transparent_pipeline, &mut other.transparent);
+        std::mem::swap(
+            &mut self.scene_transparent_double_sided_pipeline,
+            &mut other.double_sided,
+        );
+        std::mem::swap(&mut self.scene_compose_pipeline, &mut other.compose);
+        std::mem::swap(&mut self.composite_pipeline, &mut other.composite);
+        self.detailed_surface = detailed;
+        self.prewarm_signature = u64::MAX;
+    }
+}

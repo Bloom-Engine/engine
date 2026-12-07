@@ -62,7 +62,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     //PREPASS_STRIP_BEGIN — removed in the prepassed-pipeline variant.
     if (alpha_cutoff > 0.0) {
         var survives = base_alpha >= alpha_cutoff;
-        if (lighting.weather.z > 0.5) {
+        if (BLOOM_DETAILED_SURFACE && lighting.weather.z > 0.5) {
             let mask_lod = mask_texture_lod(base_uv, textureDimensions(base_color_tex), lod_bias);
             let coverage = textureSampleLevel(base_color_tex, base_color_samp, base_uv, mask_lod).a * in.color.a;
             survives = footprint_survives(base_uv, textureDimensions(base_color_tex), coverage, alpha_cutoff, mask_lod, material.emissive.w > 0.5);

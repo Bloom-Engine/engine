@@ -371,6 +371,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 /// removes the need for TAA / composite to re-compose the same
 /// ingredients separately.
 pub(in crate::renderer) const SCENE_COMPOSE_SHADER_WGSL: &str = "
+override BLOOM_DETAILED_SURFACE: bool = true;
 struct SceneComposeParams {
     /// x = bloom intensity; y/z/w padding.
     misc: vec4<f32>,
@@ -424,7 +425,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // the receiver albedo so dark materials absorb correctly. Bloom
     // is scaled by the user-tuned intensity.
     var hdr = textureSampleLevel(hdr_tex, hdr_samp, in.uv, 0.0).rgb;
-    if (u.fog_params.z > 0.5) {
+    if (BLOOM_DETAILED_SURFACE && u.fog_params.z > 0.5) {
         // Reconstruct a subpixel transition at a depth silhouette before TAA.
         // Coplanar texture detail retains the original sample.
         let texel = 1.0 / vec2<f32>(textureDimensions(depth_tex));
@@ -1577,8 +1578,9 @@ struct CompositeParams {
 @group(0) @binding(9) var grade_lut: texture_3d<f32>;
 @group(0) @binding(10) var receiver_albedo: texture_2d<f32>;
 
+override BLOOM_DETAILED_SURFACE: bool = true;
 fn diffuse_visibility(pair: vec2<f32>, weight: f32, uv: vec2<f32>) -> vec3<f32> {
-    if (u.color.w < 0.5) { return vec3<f32>(mix(1.0, pair.r * pair.g, weight)); }
+    if (!BLOOM_DETAILED_SURFACE || u.color.w < 0.5) { return vec3<f32>(mix(1.0, pair.r * pair.g, weight)); }
     let rho = saturate(textureSampleLevel(receiver_albedo, hdr_samp, uv, 0.0).rgb);
     // Jimenez et al., GTAO multi-bounce fit to diffuse interreflection.
     let a = 2.0404 * rho - 0.3324;

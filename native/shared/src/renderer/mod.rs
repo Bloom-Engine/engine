@@ -1732,6 +1732,8 @@ pub struct Renderer {
     /// compatible with the inline packed visibility attachment.
     #[cfg(not(target_arch = "wasm32"))]
     scene_depth_visibility_pipeline: Option<MeshPipelines>,
+    detailed_surface: bool,
+    alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
     skin_profiles: skin_profile::SkinProfiles,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
@@ -3842,7 +3844,7 @@ impl Renderer {
                 ],
                 immediate_size: 0,
             });
-        let scene_pipeline = MeshPipelines::lazy(
+        let (scene_pipeline, scene_pipeline_full) = surface_profile::variants(
             &device,
             &wgpu::RenderPipelineDescriptor {
                 label: Some("scene_pipeline"),
@@ -3919,11 +3921,12 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             },
+            MeshPipelines::lazy,
         );
 
         let create_scene_transparent_pipeline =
             |label: &'static str, cull_mode: Option<wgpu::Face>| {
-                MeshPipelines::lazy(
+                surface_profile::variants(
                     &device,
                     &wgpu::RenderPipelineDescriptor {
                         label: Some(label),
@@ -3964,11 +3967,12 @@ impl Renderer {
                         multiview_mask: None,
                         cache: None,
                     },
+                    MeshPipelines::lazy,
                 )
             };
-        let scene_transparent_pipeline =
+        let (scene_transparent_pipeline, scene_transparent_pipeline_full) =
             create_scene_transparent_pipeline("scene_transparent_pipeline", Some(wgpu::Face::Back));
-        let scene_transparent_double_sided_pipeline =
+        let (scene_transparent_double_sided_pipeline, scene_transparent_double_sided_pipeline_full) =
             create_scene_transparent_pipeline("scene_transparent_double_sided_pipeline", None);
 
         // EN-044 — depth prepass pipeline. Identical layout and vertex stage to
@@ -4017,7 +4021,7 @@ impl Renderer {
         // scene_pipeline: their prepass culls the same faces.
         let create_scene_pipeline_prepassed =
             |label: &'static str, cull_mode: Option<wgpu::Face>| {
-                MeshPipelines::lazy(
+                surface_profile::variants(
                     &device,
                     &wgpu::RenderPipelineDescriptor {
                         label: Some(label),
@@ -4099,14 +4103,15 @@ impl Renderer {
                         multiview_mask: None,
                         cache: None,
                     },
+                    MeshPipelines::lazy,
                 )
             };
-        let scene_pipeline_prepassed =
+        let (scene_pipeline_prepassed, scene_pipeline_prepassed_full) =
             create_scene_pipeline_prepassed("scene_pipeline_prepassed", None);
         let scene_node_pipeline_prepassed = create_scene_pipeline_prepassed(
             "scene_node_pipeline_prepassed",
             Some(wgpu::Face::Back),
-        );
+        ).1;
 
         // Default flat-normal 1×1 texture for meshes that have tangents
         // but no normal map. RGB encodes tangent-space (0, 0, 1), while
@@ -4261,7 +4266,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&composite_layout)],
             immediate_size: 0,
         });
-        let composite_pipeline = LazyRenderPipeline::new(
+        let (composite_pipeline, composite_pipeline_full) = surface_profile::variants(
             &device,
             &wgpu::RenderPipelineDescriptor {
                 label: Some("composite_pipeline"),
@@ -4296,6 +4301,7 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             },
+            LazyRenderPipeline::new,
         );
         let composite_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("composite_sampler"),
@@ -7596,7 +7602,7 @@ impl Renderer {
                 bind_group_layouts: &[Some(&scene_compose_layout)],
                 immediate_size: 0,
             });
-        let scene_compose_pipeline = LazyRenderPipeline::new(
+        let (scene_compose_pipeline, scene_compose_pipeline_full) = surface_profile::variants(
             &device,
             &wgpu::RenderPipelineDescriptor {
                 label: Some("scene_compose_pipeline"),
@@ -7631,6 +7637,7 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             },
+            LazyRenderPipeline::new,
         );
         let scene_compose_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene_compose_uniform_buffer"),
@@ -8763,6 +8770,15 @@ impl Renderer {
             scene_depth_opaque_pipeline,
             #[cfg(not(target_arch = "wasm32"))]
             scene_depth_visibility_pipeline,
+            detailed_surface: false,
+            alternate_surface_passes: surface_profile::SurfacePasses {
+                opaque: scene_pipeline_full,
+                prepassed: scene_pipeline_prepassed_full,
+                transparent: scene_transparent_pipeline_full,
+                double_sided: scene_transparent_double_sided_pipeline_full,
+                compose: scene_compose_pipeline_full,
+                composite: composite_pipeline_full,
+            },
             surface_profiles: Default::default(),
             skin_profiles: Default::default(),
             scene_pipeline_prepassed,
@@ -12848,6 +12864,7 @@ impl Renderer {
     }
 
     pub fn end_frame(&mut self) {
+        self.select_surface_passes();
         self.prewarm_pipelines(false);
         if !self.material_per_view_bg_live {
             self.refresh_material_per_view_bg();
@@ -13113,6 +13130,7 @@ impl Renderer {
         scene: &mut crate::scene::SceneGraph,
         profiler: &mut crate::profiler::Profiler,
     ) {
+        self.select_surface_passes();
         self.prewarm_pipelines(true);
         self.texture_streaming_observe_scene(scene);
         self.has_refractive_scene_nodes =
