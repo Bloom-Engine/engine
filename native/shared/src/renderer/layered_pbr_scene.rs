@@ -1014,7 +1014,7 @@ impl Renderer {
         scene_layered_pbr_sampled_texture_requirement(self.shadow_map.virtual_map.requested())
     }
 
-    pub(super) fn scene_layered_pbr_available(&self) -> bool {
+    pub(crate) fn scene_layered_pbr_available(&self) -> bool {
         self.device.limits().max_sampled_textures_per_shader_stage
             >= self.scene_layered_pbr_sampled_texture_requirement()
     }
