@@ -298,6 +298,9 @@ pub(super) struct LightingUniforms {
     /// existing field offsets stay stable.
     pub(super) spot_light_count: [f32; 4],
     pub(super) spot_lights: [SpotLight; MAX_SPOT_LIGHTS],
+    pub(super) probe_origin: [f32; 4], // xyz, enabled
+    pub(super) probe_step: [f32; 4], // inverse grid spacing, high-quality AO
+    pub(super) probe_sh: [[[f32; 4]; 4]; 48], // RGB and sky transfer, L0/L1 in each row
 }
 
 impl LightingUniforms {
@@ -334,6 +337,9 @@ impl LightingUniforms {
                 direction: [0.0; 4],
                 cone: [0.0; 4],
             }; MAX_SPOT_LIGHTS],
+            probe_origin: [0.; 4],
+            probe_step: [0.; 4],
+            probe_sh: [[[0.; 4]; 4]; 48],
         }
     }
 }

@@ -53,6 +53,16 @@ declare function bloom_set_far_shadow(cx: number, cz: number, halfX: number, hal
 declare function bloom_far_shadow_stat(which: number): number;
 declare function bloom_set_max_texture_size(px: number): number;
 declare function bloom_set_texture_streaming(budgetMb: number): number;
+declare function bloom_set_irradiance_volume(data: string, contact: number): number;
+/** Set a baked 4×3×4 L1 irradiance volume (origin, spacing, 48×16 floats). Empty string disables it. Contact enables enhanced GTAO. */
+export function setIrradianceVolume(data: string, contact: number): boolean {
+  return bloom_set_irradiance_volume(data, contact) !== 0;
+}
+declare function bloom_set_irradiance_intensity(value: number): number;
+/** Scale the local bounce in the active volume independently of its sky transfer. */
+export function setIrradianceIntensity(value: number): void {
+  bloom_set_irradiance_intensity(value);
+}
 declare function bloom_set_skin_material_profile(nameSuffix: string, red: number, green: number, blue: number): number;
 /** Match opaque metallic/roughness materials on skinned GLBs by case-sensitive name suffix.
  * Channel widths (0..1) control diffuse wrap. Three zeros remove the profile.

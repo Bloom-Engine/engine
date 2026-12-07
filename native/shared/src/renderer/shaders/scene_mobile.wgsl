@@ -109,6 +109,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // --- Direct lighting ---
     let v = normalize(lighting.camera_pos.xyz - in.world_pos);
     var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;
+    if (lighting.probe_origin.w > 0.0) {
+        lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
+    }
     let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);
     let direct_shadow = mix(0.03, 1.0, shadow_factor);
     let legacy_dir = normalize(lighting.light_dir.xyz);

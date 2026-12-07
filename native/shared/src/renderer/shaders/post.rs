@@ -1555,6 +1555,19 @@ struct CompositeParams {
 @group(0) @binding(7) var scene_depth_tex: texture_depth_2d;
 @group(0) @binding(8) var tonemap_lut: texture_3d<f32>;
 @group(0) @binding(9) var grade_lut: texture_3d<f32>;
+@group(0) @binding(10) var receiver_albedo: texture_2d<f32>;
+
+fn diffuse_visibility(pair: vec2<f32>, weight: f32, uv: vec2<f32>) -> vec3<f32> {
+    if (u.color.w < 0.5) { return vec3<f32>(mix(1.0, pair.r * pair.g, weight)); }
+    let rho = saturate(textureSampleLevel(receiver_albedo, hdr_samp, uv, 0.0).rgb);
+    // Jimenez et al., GTAO multi-bounce fit to diffuse interreflection.
+    let a = 2.0404 * rho - 0.3324;
+    let b = -4.7951 * rho + 0.6417;
+    let c = 2.7552 * rho + 0.6903;
+    let v = pair.r;
+    let bounced = max(vec3<f32>(v), ((v*a+b)*v+c)*v);
+    return mix(vec3<f32>(1.0), bounced, 0.35 + 0.65*weight) * mix(pair.g, 1.0, 0.45*weight);
+}
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -1641,8 +1654,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // pixels get indirect_weight = 0 via the scene_compose pass (sky
     // albedo = 0) so AO also leaves them alone.
     let ao_pair = textureSample(ssao_tex, ssao_samp, sample_uv).rg;
-    let ao_combined = ao_pair.r * ao_pair.g;
-    let ao_weighted = mix(1.0, ao_combined, indirect_weight);
+    let ao_weighted = diffuse_visibility(ao_pair, indirect_weight, sample_uv);
     let hdr_ao = hdr_raw * ao_weighted;
 
     // Exposure. Two modes:
@@ -1708,8 +1720,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let clean_b = select(vec3<f32>(0.0), s_b.rgb, s_b.rgb == s_b.rgb);
         let ao_r_pair = textureSample(ssao_tex, ssao_samp, uv_r).rg;
         let ao_b_pair = textureSample(ssao_tex, ssao_samp, uv_b).rg;
-        let ao_r = mix(1.0, ao_r_pair.r * ao_r_pair.g, s_r.a);
-        let ao_b = mix(1.0, ao_b_pair.r * ao_b_pair.g, s_b.a);
+        let ao_r = diffuse_visibility(ao_r_pair, s_r.a, uv_r);
+        let ao_b = diffuse_visibility(ao_b_pair, s_b.a, uv_b);
         let ldr_r_full = tonemap_select(clean_r * ao_r * exposure);
         let ldr_b_full = tonemap_select(clean_b * ao_b * exposure);
         ldr = vec3<f32>(ldr_r_full.r, ldr.g, ldr_b_full.b);

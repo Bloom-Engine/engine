@@ -4241,6 +4241,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let composite_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -12679,7 +12689,13 @@ impl Renderer {
         // So are the cut-out card settings in frame_misc.yzw (x is rewritten every frame).
         let preserved_env_intensity = self.lighting_uniforms.camera_pos[3];
         let preserved_frame_misc = self.lighting_uniforms.frame_misc;
-        self.lighting_uniforms = LightingUniforms::defaults();
+        // Baked irradiance belongs to the loaded scene, including across begin_frame.
+        self.lighting_uniforms = LightingUniforms {
+            probe_origin: self.lighting_uniforms.probe_origin,
+            probe_step: self.lighting_uniforms.probe_step,
+            probe_sh: self.lighting_uniforms.probe_sh,
+            ..LightingUniforms::defaults()
+        };
         self.lighting_uniforms.camera_pos[3] = preserved_env_intensity;
         self.lighting_uniforms.frame_misc = preserved_frame_misc;
         // The weather is a setting, not per-frame state: it must be in the

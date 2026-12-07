@@ -153,14 +153,7 @@ const N_PHASES: u32 = 4u;
 const N_STEPS: u32 = 8u;
 const PI: f32 = 3.14159265;
 const HIZ_MAX_MIP: i32 = 4;
-// Screen-space contact shadows (the SSAO 'G' channel). Disabled: this
-// 12-step march is half-res, unblurred, and — unlike the horizon AO — has
-// NO temporal accumulation, so over the dense wind-animated grass it hits
-// swaying blades a little differently every frame, producing a sharp,
-// pixelated, dark flickering layer. It is also independent of ssao_radius /
-// ssao_strength, which is why tuning those changed nothing. Off until it can
-// be gated to exclude foliage. Flip to true to restore.
-const CONTACT_SHADOWS_ENABLED: bool = false;
+// temporal.z opts into short-range contact shadows and their history.
 
 
 fn hiz_sample(uv: vec2<f32>, mip: i32) -> f32 {
@@ -394,9 +387,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let light_vs = normalize(u.light_dir_vs.xyz);
     var contact = 1.0;
     let n_dot_l = dot(N, light_vs);
-    if (CONTACT_SHADOWS_ENABLED && n_dot_l > 0.1) {
+    if (u.temporal.z > 0.0 && n_dot_l > 0.18 && abs(z_r-center_z) + abs(z_u-center_z) < 0.18) {
         let cs_steps = 12u;
-        let cs_max_dist = 0.2;
+        let cs_max_dist = 0.38;
         let cs_step = cs_max_dist / f32(cs_steps);
         let inv_p00 = u.proj_z.z;
         let inv_p11 = u.proj_z.w;
@@ -411,7 +404,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let march_z = hiz_sample(march_uv, 0);
             if (march_z >= HIZ_SKY_Z * 0.5) { continue; }
             let scene_pos = view_pos_from_linear(march_uv, march_z);
-            if (scene_pos.z > march_pos.z + 0.01) {
+            if (scene_pos.z > march_pos.z + 0.015 && scene_pos.z < march_pos.z + 0.18) {
                 let t = f32(i) / f32(cs_steps);
                 contact = min(contact, t);
             }
@@ -478,7 +471,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ao_contrasted = pow(ao, 2.0);
     let ao_floored = max(ao_contrasted, 0.15);
     let final_ao = mix(1.0, ao_floored, strength);
-    let contact_scaled = mix(0.1, 1.0, contact);
+    var contact_scaled = mix(0.42, 1.0, contact);
+    if (u.temporal.z > 0.0 && !force_refresh) {
+        let old = textureSampleLevel(history_in, filt_samp, prev_uv, 0.0).g;
+        contact_scaled = mix(clamp(old, contact_scaled-0.18, contact_scaled+0.18), contact_scaled, temporal_alpha);
+    }
 
     // Write the blended *pre-contrast* AO to history so next frame's
     // blend stays in linear AO space (otherwise `pow(pow(x,2),2)` on

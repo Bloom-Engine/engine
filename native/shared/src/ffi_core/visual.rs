@@ -354,6 +354,20 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_irradiance_volume(data: *const u8, contact: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_irradiance_volume", move || {
+                engine().renderer.set_irradiance_volume($crate::string_header::str_from_header(data), contact != 0.) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_irradiance_intensity(value: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_irradiance_intensity", move || {
+                engine().renderer.set_irradiance_intensity(value as f32);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_skin_material_profile(name: *const u8, r: f64, g: f64, b: f64) -> f64 {
             $crate::ffi::guard("bloom_set_skin_material_profile", move || {
                 let suffix = $crate::string_header::str_from_header(name);

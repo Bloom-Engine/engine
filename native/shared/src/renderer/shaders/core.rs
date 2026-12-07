@@ -62,7 +62,30 @@ struct Lighting {
     weather: vec4<f32>, // x=cloud cover (<0 = unset), y=surface wetness
     spot_light_count: vec4<f32>,
     spot_lights: array<SpotLight, 32>,
+    probe_origin: vec4<f32>,
+    probe_step: vec4<f32>,
+    probe_sh: array<mat4x4<f32>, 48>,
 };
+
+// Interpolate incoming diffuse radiance and directional sky visibility together.
+fn indirect_irradiance(p: vec3<f32>, n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
+    let grid = (p - lighting.probe_origin.xyz) * lighting.probe_step.xyz;
+    let hi = vec3<f32>(3.0, 2.0, 3.0);
+    let cell = clamp(grid, vec3<f32>(0.0), hi);
+    let ijk = vec3<u32>(min(floor(cell), hi - 1.0));
+    let f = cell - vec3<f32>(ijk);
+    let index = ijk.x + 4u*ijk.y + 12u*ijk.z;
+    let basis = vec4<f32>(1.0, n);
+    var field = vec4<f32>(0.0);
+    for (var k = 0u; k < 8u; k++) {
+        let corner = vec3<u32>(k & 1u, (k >> 1u) & 1u, k >> 2u);
+        let w = select(1.0 - f, f, corner != vec3<u32>(0u));
+        field += (basis * lighting.probe_sh[index + corner.x + 4u*corner.y + 12u*corner.z]) * w.x*w.y*w.z;
+    }
+    let open_sky = sky * (0.82 + 0.58*n.y + 0.18*dot(n, normalize(lighting.light_dir.xyz)));
+    let edge = saturate(1.0 - length(grid - cell));
+    return mix(open_sky, max(field.rgb, vec3<f32>(0.0)) * (lighting.probe_origin.w - 1.0) + sky * max(field.a, 0.06), edge);
+}
 
 struct MaterialFactors {
     metal_rough: vec4<f32>, // x=metallic, y=roughness
@@ -1229,6 +1252,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // surfaces that receive no direct light and are outside the IBL
     // environment's strongest region (e.g. shadowed interiors).
     var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;
+    if (lighting.probe_origin.w > 0.0) {
+        lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
+    }
 
     // Legacy primary directional (kept for back-compat). Shadow-
     // mapped: only this primary light casts because we currently
