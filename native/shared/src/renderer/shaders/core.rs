@@ -484,7 +484,9 @@ fn ribbon_coverage(uv: vec2<f32>, pixel: f32) -> f32 {
     let half_pixel = max(0.055, 0.5*pixel);
     let x = uv.x-0.5;
     let overlap = max(0.0, min(x+half_pixel, radius) - max(x-half_pixel, -radius));
-    return overlap / (2.0*half_pixel);
+    // The first fraction emerges through the opaque sculpt. Feather a root
+    // exposed by a facial morph so it cannot end in a square on the lip or chin.
+    return smoothstep(0.0, 0.26, uv.y) * overlap / (2.0*half_pixel);
 }
 
 fn mask_texture_lod(
