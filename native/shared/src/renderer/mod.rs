@@ -1866,6 +1866,9 @@ pub struct Renderer {
     pub post_passes: Vec<post_pass::PostPassPipeline>,
     /// `post_frame.frame_index` of the post stack's next frame.
     post_frame_index: u32,
+    /// Set by the final composite when it drew the frame's 2D overlay in the
+    /// pass that writes the output; the overlay node then records nothing.
+    overlay_2d_drawn: bool,
     /// LDR intermediate "slot A" the composite pass redirects into
     /// when at least one post-pass is installed. Allocated lazily on
     /// first `add_post_pass` call and resized in `resize`. Format
@@ -8829,6 +8832,7 @@ impl Renderer {
             material_hot_reload,
             post_passes: Vec::new(),
             post_frame_index: 0,
+            overlay_2d_drawn: false,
             composite_ldr_rt_a: None,
             composite_ldr_rt_a_view: None,
             composite_ldr_rt_b: None,
