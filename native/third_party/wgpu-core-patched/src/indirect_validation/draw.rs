@@ -963,6 +963,11 @@ pub(crate) struct DrawBatcher {
 }
 
 impl DrawBatcher {
+    /// Bloom patch: whether no indirect draw waits for validation.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.batches.is_empty()
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             batches: FastHashMap::default(),

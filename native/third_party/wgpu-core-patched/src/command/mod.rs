@@ -942,6 +942,34 @@ impl CommandEncoder {
         Self::drain_barriers(raw, base, snatch_guard);
     }
 
+    /// Bloom patch: whether a pass's "Pre Pass" command buffer may be left
+    /// out because nothing would be recorded into it.
+    ///
+    /// wgpu-core records every render and compute pass into a raw command
+    /// buffer of its own and inserts a second one before it for the barriers
+    /// the pass turned out to need, the clears of discarded surfaces and the
+    /// query resets. The Metal hal ignores barriers, so with no clear and no
+    /// reset pending that second command buffer is empty: one `MTLCommandBuffer`
+    /// created, committed and released per pass for nothing (about 30 a frame
+    /// in a Bloom game). Callers still apply the pass's usages to the tracker.
+    ///
+    /// `BLOOM_WGPU_PRE_PASS=1` (read once) keeps the upstream behaviour.
+    pub(crate) fn pre_pass_is_empty(
+        device: &Device,
+        discarded_surfaces: usize,
+        query_resets: Option<&query::QueryResetMap>,
+        indirect_draws_pending: bool,
+    ) -> bool {
+        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        device.backend() == wgt::Backend::Metal
+            && discarded_surfaces == 0
+            && query_resets.is_none_or(|resets| resets.is_empty())
+            && !indirect_draws_pending
+            && !*KEEP.get_or_init(|| {
+                std::env::var("BLOOM_WGPU_PRE_PASS").is_ok_and(|value| value == "1")
+            })
+    }
+
     pub(crate) fn insert_barriers_from_scope(
         raw: &mut dyn hal::DynCommandEncoder,
         base: &mut Tracker,

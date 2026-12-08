@@ -755,6 +755,18 @@ pub(super) fn encode_compute_pass(
     // Stop the current command encoder.
     parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
 
+    // Bloom patch: no command buffer for an empty pre-pass (see
+    // `CommandEncoder::pre_pass_is_empty`). The tracker takes the pass's
+    // usages as `insert_barriers_from_tracker` would have applied them.
+    if CommandEncoder::pre_pass_is_empty(device, pending_discard_init_fixups.len(), None, false) {
+        let tracker = &mut *parent_state.tracker;
+        tracker.buffers.set_from_tracker(&intermediate_trackers.buffers);
+        tracker.textures.set_from_tracker(&intermediate_trackers.textures);
+        tracker.buffers.clear_pending_transitions();
+        tracker.textures.clear_pending_transitions();
+        return Ok(());
+    }
+
     // Create a new command encoder, which we will insert _before_ the body of the compute pass.
     //
     // Use that buffer to insert barriers and clear discarded images.

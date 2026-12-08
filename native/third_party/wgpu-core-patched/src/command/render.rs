@@ -2281,6 +2281,22 @@ pub(super) fn encode_render_pass(
     let encoder = &mut parent_state.raw_encoder;
     let tracker = &mut parent_state.tracker;
 
+    // Bloom patch: no command buffer for an empty pre-pass (see
+    // `CommandEncoder::pre_pass_is_empty`). The tracker takes the pass's
+    // usages as `insert_barriers_from_scope` would have applied them.
+    if CommandEncoder::pre_pass_is_empty(
+        device,
+        pending_discard_init_fixups.len(),
+        Some(&pending_query_resets),
+        device.indirect_validation.is_some() && !indirect_draw_validation_batcher.is_empty(),
+    ) {
+        tracker.buffers.set_from_usage_scope(&scope.buffers);
+        tracker.textures.set_from_usage_scope(&scope.textures);
+        tracker.buffers.clear_pending_transitions();
+        tracker.textures.clear_pending_transitions();
+        return Ok(());
+    }
+
     {
         let transit = encoder
             .open_pass(hal_label(

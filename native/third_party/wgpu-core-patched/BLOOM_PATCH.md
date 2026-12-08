@@ -20,3 +20,13 @@ BLAS updates.
 (256 B .. 4 MiB) from a pool, and `FlushedStagingBuffer::drop` (after its submission completed) puts it back instead
 of destroying it; at most 64 MiB and 64 buffers per class are kept. Upstream creates a GPU buffer for every
 `queue.write_buffer`, which on Metal was about 5% of the main thread in Bloom games.
+
+## No empty "Pre Pass" command buffer on Metal (2026-12-08)
+
+`src/command/mod.rs` (`CommandEncoder::pre_pass_is_empty`, search "Bloom patch"), used in `src/command/render.rs` and
+`src/command/compute.rs`: upstream records every render and compute pass into a raw command buffer of its own and
+inserts a second one before it ("(wgpu internal) Pre Pass") for the pass's barriers, the clears of discarded surfaces,
+the query resets and the indirect-draw validation. The Metal hal ignores barriers, so when none of the other three is
+pending that command buffer is empty; it is no longer created (one `MTLCommandBuffer` created, committed and released
+per pass, about 30 a frame in a Bloom game). The device tracker still takes the pass's usages. Other backends are
+unchanged. `BLOOM_WGPU_PRE_PASS=1` restores the upstream behaviour (for A/B measurements).
