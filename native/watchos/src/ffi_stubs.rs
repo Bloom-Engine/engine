@@ -659,6 +659,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_ssr_range(_p0: f64, _p1: f64, _p2: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_ssr_view_fix(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_motion_blur_enabled(_p0: f64) -> f64 {
     0.0
 }

@@ -490,6 +490,12 @@ pub fn bloom_set_ssr_enabled(on: f64) -> f64 {
 }
 
 #[wasm_bindgen]
+pub fn bloom_set_ssr_view_fix(on: f64) -> f64 {
+    engine().renderer.set_ssr_view_fix(on != 0.0);
+    1.0
+}
+
+#[wasm_bindgen]
 pub fn bloom_set_ssr_range(max_distance: f64, steps: f64, curve: f64) -> f64 {
     engine()
         .renderer
