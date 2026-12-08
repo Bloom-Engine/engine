@@ -98,6 +98,7 @@ mod model_draw;
 mod model_material;
 mod occlusion;
 mod opaque_material_pass;
+mod perf_ab;
 mod planar_pass;
 mod postfx_chain;
 mod pt_dynamic_skin;
@@ -13123,13 +13124,14 @@ impl Renderer {
     pub(crate) fn dbg_skip(&self, tag: &str) -> bool {
         static SKIP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         let list = SKIP.get_or_init(|| std::env::var("BLOOM_SKIP").unwrap_or_default());
-        !list.is_empty() && list.split(',').any(|t| t.trim() == tag)
+        (!list.is_empty() && list.split(',').any(|t| t.trim() == tag)) || perf_ab::skip_window(tag)
     }
     pub fn end_frame_with_scene(
         &mut self,
         scene: &mut crate::scene::SceneGraph,
         profiler: &mut crate::profiler::Profiler,
     ) {
+        perf_ab::begin_frame();
         self.select_surface_passes();
         self.prewarm_pipelines(true);
         self.texture_streaming_observe_scene(scene);
@@ -13422,15 +13424,24 @@ impl Renderer {
                 let (hw, hh) = formats::ao_extent(c.surf.0, c.surf.1);
                 let p = &c.r.current_proj_matrix;
                 let (p00, p11, p20, p21) = (p[0][0], p[1][1], p[2][0], p[2][1]);
+                if c.r.dbg_skip("gtao") {
+                    return;
+                }
                 c.r.record_gtao(c.encoder, c.profiler, hw, hh, p00, p11, p20, p21);
             });
             bind_pass!("ssao_blur", |c: &mut FrameCtx2| {
                 c.r.record_ssao_blur(c.encoder, c.surf.0, c.surf.1);
             });
             bind_optional_pass!("ssr_march", |c: &mut FrameCtx2| {
+                if c.r.dbg_skip("ssr_march") {
+                    return;
+                }
                 c.r.record_ssr_march(c.encoder, c.profiler);
             });
             bind_optional_pass!("ssr_temporal", |c: &mut FrameCtx2| {
+                if c.r.dbg_skip("ssr_temporal") {
+                    return;
+                }
                 c.r.record_ssr_temporal(c.encoder, c.profiler);
             });
             bind_optional_pass!("ssgi", |c: &mut FrameCtx2| {
@@ -13541,6 +13552,7 @@ impl Renderer {
             let gpu_clock = formats::gpu_frame_clock();
             self.submit_frame_commands(encoder.finish());
             profiler.end("queue_submit");
+            perf_ab::frame_submitted();
             if sample {
                 let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
                 crate::app_services::device_info::record_gpu_frame_ms(sample_start.elapsed().as_secs_f64() * 1000.0);

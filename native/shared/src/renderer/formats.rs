@@ -1107,7 +1107,9 @@ pub(super) fn finish_gpu_frame_clock(start: Option<std::time::Instant>, device: 
     let _ = device;
     static TOTAL: std::sync::Mutex<(f64, u32)> = std::sync::Mutex::new((0.0, 0));
     let mut total = TOTAL.lock().unwrap();
-    total.0 += start.elapsed().as_secs_f64() * 1000.0;
+    let frame_ms = start.elapsed().as_secs_f64() * 1000.0;
+    super::perf_ab::record_gpu_frame_ms(frame_ms);
+    total.0 += frame_ms;
     total.1 += 1;
     if total.1 == 120 {
         eprintln!("bloom gpu: {:.2} ms/frame (mean of 120)", total.0 / 120.0);
