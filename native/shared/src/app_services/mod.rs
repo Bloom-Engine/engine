@@ -8,6 +8,7 @@
 //! FFI behaves exactly as before.
 
 pub mod app_state;
+pub mod device_info;
 pub mod kv;
 #[cfg(not(target_vendor = "apple"))]
 pub mod kv_file;

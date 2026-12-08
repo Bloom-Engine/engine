@@ -18,6 +18,8 @@ export { Key, MouseButton } from './keys';
 export {
   AppState, getAppState, getAppStateChanges, getBackgroundSeconds, getDeviceGravity,
   kvSet, kvGet, kvRemove, kvSync, kvSetCloud, kvCloudAvailable, kvCloudChanges,
+  getThermalState, getLowPowerMode, getDeviceMemoryGb, getDeviceCores, getDeviceModel,
+  setGpuFrameSampling, getGpuFrameMs, getGpuFrameSamples, setFramePacing,
 } from './app';
 export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,

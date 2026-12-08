@@ -30,6 +30,19 @@
 #[no_mangle] pub extern "C" fn bloom_get_app_state() -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_get_device_metric(_p0: f64) -> f64 {
+    -1.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_device_model() -> i64 {
+    0
+}
+#[no_mangle] pub extern "C" fn bloom_set_gpu_frame_sampling(_p0: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_get_gpu_frame_ms(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_frame_pacing(_p0: f64) {
+}
 #[no_mangle] pub extern "C" fn bloom_get_app_state_changes() -> f64 {
     0.0
 }

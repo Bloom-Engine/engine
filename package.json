@@ -258,6 +258,39 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_get_device_metric",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_device_model",
+          "params": [],
+          "returns": "string"
+        },
+        {
+          "name": "bloom_set_gpu_frame_sampling",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_get_gpu_frame_ms",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_frame_pacing",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_get_app_state_changes",
           "params": [],
           "returns": "f64"

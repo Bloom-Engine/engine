@@ -2,6 +2,11 @@
 
 declare function bloom_get_device_gravity(axis: number): number;
 declare function bloom_get_app_state(): number;
+declare function bloom_get_device_metric(what: number): number;
+declare function bloom_get_device_model(): string;
+declare function bloom_set_gpu_frame_sampling(n: number): void;
+declare function bloom_get_gpu_frame_ms(what: number): number;
+declare function bloom_set_frame_pacing(fps: number): void;
 declare function bloom_get_app_state_changes(): number;
 declare function bloom_get_background_seconds(): number;
 declare function bloom_kv_set(key: string, value: string): number;
@@ -68,3 +73,39 @@ export function kvCloudAvailable(): boolean { return bloom_kv_cloud_available() 
 
 /** Goes up each time values from iCloud were copied into the local store: reload what you read from it. */
 export function kvCloudChanges(): number { return bloom_kv_cloud_changes(); }
+
+// ---- the device, for a game's own quality choice (opt-in: nothing runs until called)
+
+/** The thermal state (NSProcessInfo): 0 nominal, 1 fair, 2 serious, 3 critical; -1 where the platform does not say. */
+export function getThermalState(): number { return bloom_get_device_metric(0); }
+
+/** Low Power Mode (iOS, iPadOS, macOS 12+): true while it is on. */
+export function getLowPowerMode(): boolean { return bloom_get_device_metric(1) > 0.5; }
+
+/** Physical memory in GiB; -1 where unknown. */
+export function getDeviceMemoryGb(): number { return bloom_get_device_metric(2); }
+
+/** Active processor cores; -1 where unknown. */
+export function getDeviceCores(): number { return bloom_get_device_metric(3); }
+
+/** The hardware model: "iPad14,5", "iPhone16,1", "AppleTV14,1" (hw.machine), "MacBookPro18,2" (hw.model); "" unknown. */
+export function getDeviceModel(): string { return bloom_get_device_model(); }
+
+/**
+ * Time one frame in `n` on the GPU (0 off, the default). That frame waits for the GPU to go idle before it submits
+ * and for its own work to finish after, so the time is its GPU work alone, not the display's interval. Only that frame
+ * is serialised: with vsync and any headroom it still makes its deadline. Read the result with `getGpuFrameMs`.
+ */
+export function setGpuFrameSampling(n: number): void { bloom_set_gpu_frame_sampling(n); }
+
+/** The last sampled GPU frame time in ms (0 before the first sample). */
+export function getGpuFrameMs(): number { return bloom_get_gpu_frame_ms(0); }
+
+/** How many GPU frame samples have been taken (compare to see a new one). */
+export function getGpuFrameSamples(): number { return bloom_get_gpu_frame_ms(1); }
+
+/**
+ * Hold each frame to at least 1/fps under vsync as well (0 off, the default: the display's own rate). A 120 Hz
+ * (ProMotion) display then shows a 60 fps game on every second refresh, evenly, instead of spending twice the GPU.
+ */
+export function setFramePacing(fps: number): void { bloom_set_frame_pacing(fps); }

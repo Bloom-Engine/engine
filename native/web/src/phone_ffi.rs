@@ -47,6 +47,25 @@ pub fn bloom_kv_cloud_changes() -> f64 {
     0.0
 }
 
+/// The device (thermal state, Low Power Mode, memory, cores, model): a browser does not say.
+#[wasm_bindgen]
+pub fn bloom_get_device_metric(_what: f64) -> f64 {
+    -1.0
+}
+#[wasm_bindgen]
+pub fn bloom_get_device_model() -> String {
+    String::new()
+}
+/// Sampled GPU frame time and frame pacing: requestAnimationFrame paces a browser; no GPU timing here.
+#[wasm_bindgen]
+pub fn bloom_set_gpu_frame_sampling(_n: f64) {}
+#[wasm_bindgen]
+pub fn bloom_get_gpu_frame_ms(_what: f64) -> f64 {
+    0.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_frame_pacing(_fps: f64) {}
+
 /// Device gravity (iOS accelerometer): none in a browser.
 #[wasm_bindgen]
 pub fn bloom_get_device_gravity(_axis: f64) -> f64 {

@@ -51,6 +51,8 @@ pub struct EngineState {
 
     // Timing
     pub target_fps: f64,
+    /// Opt-in (`setFramePacing`): under vsync too, hold each frame to at least 1/pace_fps (a 120 Hz display at 60).
+    pub pace_fps: f64,
     pub delta_time: f64,
     last_frame_time: Instant,
     frame_count: u64,
@@ -120,6 +122,7 @@ impl EngineState {
             #[cfg(all(feature = "models3d", feature = "jolt"))]
             ragdolls: crate::ragdoll::RagdollManager::new(),
             target_fps: 60.0,
+            pace_fps: 0.0,
             delta_time: 0.0,
             last_frame_time: now,
             frame_count: 0,
@@ -278,6 +281,16 @@ impl EngineState {
             if elapsed < target_frame_time {
                 let sleep_time = target_frame_time - elapsed;
                 std::thread::sleep(std::time::Duration::from_secs_f64(sleep_time));
+            }
+        }
+        // Opt-in pacing under vsync: end the frame a little before 1/pace_fps so that it presents on the vsync at
+        // that interval (every second one at 120 Hz for 60), never on the one before it.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pace_fps > 0.0 && self.renderer.vsync_active() {
+            let target_frame_time = 1.0 / self.pace_fps - 0.002;
+            let elapsed = self.last_frame_time.elapsed().as_secs_f64();
+            if elapsed < target_frame_time {
+                std::thread::sleep(std::time::Duration::from_secs_f64(target_frame_time - elapsed));
             }
         }
     }

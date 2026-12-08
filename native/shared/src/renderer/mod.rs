@@ -13532,9 +13532,19 @@ impl Renderer {
             self.finish_frame_readback(readback);
         } else {
             profiler.begin("queue_submit");
+            // (opt-in, setGpuFrameSampling: one frame in N drains the GPU first and times its own submission)
+            let sample = crate::app_services::device_info::gpu_sample_this_frame();
+            if sample {
+                let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            }
+            let sample_start = std::time::Instant::now();
             let gpu_clock = formats::gpu_frame_clock();
             self.submit_frame_commands(encoder.finish());
             profiler.end("queue_submit");
+            if sample {
+                let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+                crate::app_services::device_info::record_gpu_frame_ms(sample_start.elapsed().as_secs_f64() * 1000.0);
+            }
             formats::finish_gpu_frame_clock(gpu_clock, &self.device);
         }
         #[cfg(target_arch = "wasm32")]
