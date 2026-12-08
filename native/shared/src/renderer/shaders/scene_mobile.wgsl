@@ -78,6 +78,8 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     }
 
     let mr_tex_sample = textureSample(mr_tex, mr_samp, mr_uv);
+    let yarn = costume_weave(in.uv, in.tangent, n, mr_tex_sample.r, material.uv_transforms[0].w);
+    n = yarn.xyz;
     let has_mr = material.metal_rough.z > 0.5 && material.metal_rough.z < 1.5;
     let has_spec_gloss = material.metal_rough.z > 1.5;
     let metallic = select(
@@ -98,7 +100,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         clamp(1.0 - mr_tex_sample.a * material.spec_gloss.a, 0.045, 1.0),
         has_spec_gloss,
     );
-    let roughness_floor = max(roughness_raw, select(0.15, 0.045, has_spec_gloss) * (1.0 - metallic));
+    let roughness_floor = max(clamp(roughness_raw + yarn.w, 0.045, 1.0), select(0.15, 0.045, has_spec_gloss) * (1.0 - metallic));
     let alpha_aa = roughness_floor * roughness_floor;
     let roughness = sqrt(sqrt(clamp(alpha_aa * alpha_aa + spec_aa_kernel, 0.0, 1.0)));
     // The lights' view of either workflow (see shade_pbr_f0).

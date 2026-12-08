@@ -470,11 +470,32 @@ var<private> strand_flow: vec3<f32>;
 var<private> strand_strength: f32;
 fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f32) {
     strand_strength = select(0.0, strength, BLOOM_DETAILED_SURFACE);
+    // Woven surfaces set a grazing response after sampling the garment mask.
+    if (strand_strength == -2.0) { strand_strength = 0.0; }
     if (strand_strength <= 0.0) { return; }
     // Card V follows the strands, including when a skinned head turns.
     let orientation = sign(dpdx(uv.x)*dpdy(uv.y) - dpdx(uv.y)*dpdy(uv.x));
     let dv = orientation * (dpdy(pos)*dpdx(uv.x) - dpdx(pos)*dpdy(uv.x));
     strand_flow = safe_scene_tangent(dv - normal*dot(normal,dv));
+}
+
+// A plain weave alternates which yarn crosses above its neighbour. Integrate
+// each direction over the pixel footprint before applying its tangent slope.
+fn costume_weave(uv: vec2<f32>, tangent: vec4<f32>, n: vec3<f32>, mask: f32, profile: f32) -> vec4<f32> {
+    if (!BLOOM_DETAILED_SURFACE || profile != -2.0) { return vec4<f32>(n, 0.0); }
+    let coverage = smoothstep(0.03, 0.40, mask);
+    let wool = smoothstep(0.55, 0.92, mask);
+    strand_strength = -coverage * mix(0.23, 0.71, wool);
+    let thread = uv * mix(vec2<f32>(900.0, 770.0), vec2<f32>(490.0, 560.0), wool);
+    let visible = vec2<f32>(1.0) - smoothstep(vec2<f32>(0.12), vec2<f32>(0.53), fwidth(thread));
+    let phase = thread * 6.2831853;
+    let crossing = cos(phase * 0.5);
+    let slopes = sin(phase) * (0.65 + 0.35 * crossing.yx) * visible;
+    let t = safe_scene_tangent(tangent.xyz - n * dot(n, tangent.xyz));
+    let b = cross(n, t) * tangent.w;
+    let relief = coverage * mix(0.14, 0.24, wool);
+    let roughness_delta = coverage * (0.04*wool + 0.045*dot(cos(phase), visible));
+    return vec4<f32>(normalize(n + relief*(t*slopes.x + b*slopes.y)), roughness_delta);
 }
 
 // The ribbon encloses the physical shaft and a narrow transparent margin.
@@ -1261,6 +1282,8 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // produces incorrect material values. Use the factors directly in
     // that case.
     let mr_tex_sample = textureSample(mr_tex, mr_samp, mr_uv);
+    let yarn = costume_weave(in.uv, in.tangent, n, mr_tex_sample.r, material.uv_transforms[0].w);
+    n = yarn.xyz;
     let has_mr = material.metal_rough.z > 0.5 && material.metal_rough.z < 1.5;
     let has_spec_gloss = material.metal_rough.z > 1.5;
     var roughness_raw = select(
@@ -1301,7 +1324,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // MR path retains Bloom's conservative dielectric floor; specular AA
     // below still controls highlight shimmer for this exact workflow.
     let dielectric_floor = select(0.15, 0.045, has_spec_gloss);
-    var roughness = max(roughness_raw,
+    var roughness = max(clamp(roughness_raw + yarn.w, 0.045, 1.0),
                         dielectric_floor * (1.0 - metallic));
     // Weather wetness (set_weather). Water in the pores of a rough surface
     // darkens it; a film on top makes it shine. Surfaces facing the sky take
