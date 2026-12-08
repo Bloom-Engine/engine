@@ -267,21 +267,29 @@ impl Renderer {
         let total = self.frame_joint_data.len();
         let count = total.min(JOINTS_PER_PAGE);
         if count > 0 {
-            let mut all_data = vec![[[0.0f32; 4]; 4]; JOINTS_PER_PAGE];
-            all_data[..count].copy_from_slice(&self.frame_joint_data[..count]);
+            // The first page holds the frame's joints and zeros after them.
+            // Only what differs from that is uploaded: the joints, and zeros
+            // over what the last upload left past them.
+            let upload = if super::perf_ab::enabled("joint_upload") {
+                let upload = count.max(self.joint_page_uploaded);
+                self.joint_page_uploaded = count;
+                upload
+            } else {
+                self.joint_page_uploaded = JOINTS_PER_PAGE;
+                JOINTS_PER_PAGE
+            };
+            let mut all_data = std::mem::take(&mut self.joint_upload_scratch);
+            all_data.clear();
+            all_data.extend_from_slice(&self.frame_joint_data[..count]);
+            all_data.resize(upload, [[0.0f32; 4]; 4]);
             self.queue
                 .write_buffer(&self.joint_buffer, 0, bytemuck::cast_slice(&all_data));
             // PT-7 — previous frame's palette, same offsets.
             let prev_count = self.frame_joint_data_prev.len().min(count);
-            for i in 0..count {
-                all_data[i] = if i < prev_count {
-                    self.frame_joint_data_prev[i]
-                } else {
-                    self.frame_joint_data[i]
-                };
-            }
+            all_data[..prev_count].copy_from_slice(&self.frame_joint_data_prev[..prev_count]);
             self.queue
                 .write_buffer(&self.joint_prev_buffer, 0, bytemuck::cast_slice(&all_data));
+            self.joint_upload_scratch = all_data;
         }
         // Pages past the first: only in a frame that staged more than 1024
         // joints. Only the used part of a page is uploaded; the rest keeps

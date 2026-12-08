@@ -587,6 +587,11 @@ pub struct Renderer {
     joint_bind_group: wgpu::BindGroup,
     /// Palette pages past the first 1024 joints (`joint_pages.rs`).
     joint_extra_pages: Vec<joint_pages::JointPage>,
+    /// How many joints of the first page the last upload wrote; the buffer
+    /// holds zeros past them.
+    joint_page_uploaded: usize,
+    /// The upload's staging vector, kept between frames.
+    joint_upload_scratch: Vec<[[f32; 4]; 4]>,
     morph: morph_pass::MorphPass,
 
     // False until the material system's per-view bind group has been
@@ -8190,6 +8195,9 @@ impl Renderer {
             joint_layout,
             joint_bind_group,
             joint_extra_pages: Vec::new(),
+            // The buffers start with other contents: the first upload is whole.
+            joint_page_uploaded: joint_pages::JOINTS_PER_PAGE,
+            joint_upload_scratch: Vec::new(),
             morph,
             material_per_view_bg_live: false,
             texture_bind_group_layout,
