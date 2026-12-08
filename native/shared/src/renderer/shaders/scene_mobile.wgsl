@@ -211,7 +211,10 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
     let vel = (curr_ndc - prev_ndc) * 0.5;
     let non_opaque_alpha = select(base_alpha, 1.0, alpha_cutoff > 0.0);
-    let out_alpha = select(in.color.a, non_opaque_alpha, alpha_cutoff != 0.0);
+    var out_alpha = select(in.color.a, non_opaque_alpha, alpha_cutoff != 0.0);
+    if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0 && alpha_cutoff < 0.0) {
+        out_alpha *= ribbon_coverage(in.uv, fwidth(in.uv.x));
+    }
     return SceneOut(
         vec4<f32>(hdr, out_alpha),
         vec2<f32>(metallic, roughness),

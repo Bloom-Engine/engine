@@ -477,6 +477,16 @@ fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f
     strand_flow = safe_scene_tangent(dv - normal*dot(normal,dv));
 }
 
+// The ribbon encloses the physical shaft and a narrow transparent margin.
+fn ribbon_coverage(uv: vec2<f32>, pixel: f32) -> f32 {
+    let taper = pow(1.0-clamp(uv.y, 0.0, 1.0), 0.70);
+    let radius = 0.5 * (taper+0.035) / (2.35*taper+0.50);
+    let half_pixel = max(0.055, 0.5*pixel);
+    let x = uv.x-0.5;
+    let overlap = max(0.0, min(x+half_pixel, radius) - max(x-half_pixel, -radius));
+    return overlap / (2.0*half_pixel);
+}
+
 fn mask_texture_lod(
     uv: vec2<f32>,
     dimensions: vec2<u32>,
@@ -1636,7 +1646,10 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // behind it and make output depend on submission order. BLEND uses a
     // negative sentinel and keeps fractional alpha for forward compositing.
     let non_opaque_alpha = select(base_alpha, 1.0, alpha_cutoff > 0.0);
-    let out_alpha = select(in.color.a, non_opaque_alpha, alpha_cutoff != 0.0);
+    var out_alpha = select(in.color.a, non_opaque_alpha, alpha_cutoff != 0.0);
+    if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0 && alpha_cutoff < 0.0) {
+        out_alpha *= ribbon_coverage(in.uv, fwidth(in.uv.x));
+    }
 
     return SceneOut(
         vec4<f32>(hdr, out_alpha),
