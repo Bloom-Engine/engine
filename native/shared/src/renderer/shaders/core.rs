@@ -910,15 +910,21 @@ fn shade_pbr_f0(
     roughness: f32,
 ) -> vec3<f32> {
     let n_dot_l = max(dot(n, l_dir), 0.0);
+    var transmission = vec3<f32>(0.0);
+    if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0) {
+        let backlight = max(dot(-l_dir, v), 0.0);
+        let grazing = 1.0 - clamp(abs(dot(n, v)), 0.0, 1.0);
+        transmission = (0.012 + 0.16 * sqrt(diffuse_color)) * backlight * backlight * grazing;
+    }
     if (n_dot_l <= 0.0 || intensity <= 0.0) {
-        return vec3<f32>(0.0);
+        return transmission * light_color * max(intensity, 0.0);
     }
     let n_dot_v = max(dot(n, v), 1e-4);
     let h_raw = l_dir + v;
     let h_len2 = dot(h_raw, h_raw);
     if (h_len2 <= 1e-12) {
         let kd0 = vec3<f32>(1.0) - authored_f0;
-        return kd0 * diffuse_color / PI * light_color * intensity * n_dot_l;
+        return (kd0 * diffuse_color / PI * n_dot_l + transmission) * light_color * intensity;
     }
     let h = h_raw * inverseSqrt(h_len2);
     let n_dot_h = clamp(dot(n, h), 0.0, 1.0);
@@ -939,7 +945,15 @@ fn shade_pbr_f0(
         let glint = wet_film*(1.9*pow(nh,780.0) + 0.075*pow(nh,100.0));
         specular = mix(specular, vec3<f32>(glint), 0.68*eye_strength);
     }
-    if (strand_strength > 0.0) {
+    if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0) {
+        // Individual ribbons already resolve the shape of the highlight. A weak
+        // achromatic surface lobe and wider pigmented lobe follow their UV flow.
+        let along = dot(strand_flow, h);
+        let primary = clamp(along + 0.10 * n_dot_h, -1.0, 1.0);
+        let secondary = clamp(along - 0.22 * n_dot_h, -1.0, 1.0);
+        specular = vec3<f32>(0.006) * pow(1.0-primary*primary, 28.0)
+                 + 0.033 * sqrt(diffuse_color) * pow(1.0-secondary*secondary, 9.0);
+    } else if (strand_strength > 0.0) {
         let th = clamp(dot(strand_flow, h) + 0.12*n_dot_h, -1.0, 1.0);
         let longitude = pow(max(1.0-th*th, 0.0), 18.0);
         specular = mix(specular, (vec3<f32>(0.046) + 0.11*sqrt(diffuse_color))*longitude, strand_strength);
@@ -947,7 +961,7 @@ fn shade_pbr_f0(
         specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;
     }
     let diffuse = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-    return (diffuse + specular) * light_color * intensity * n_dot_l;
+    return ((diffuse + specular) * n_dot_l + transmission) * light_color * intensity;
 }
 
 struct SceneOut {

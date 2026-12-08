@@ -64,7 +64,7 @@ export function setIrradianceIntensity(value: number): void {
   bloom_set_irradiance_intensity(value);
 }
 declare function bloom_set_fiber_material_profile(suffix: string, value: number): number;
-/** Skinned glTF suffix. Positive strength selects hair, negative selects fleece and zero removes it. */
+/** Skinned glTF suffix. Use (0, 1] for hair cards, 2 for individual fibre ribbons, [-1, 0) for fleece or 0 to clear. */
 export function setFiberMaterialProfile(suffix: string, value: number): boolean {
   return bloom_set_fiber_material_profile(suffix, value) !== 0;
 }
