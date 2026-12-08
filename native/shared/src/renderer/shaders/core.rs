@@ -1324,7 +1324,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // MR path retains Bloom's conservative dielectric floor; specular AA
     // below still controls highlight shimmer for this exact workflow.
     let dielectric_floor = select(0.15, 0.045, has_spec_gloss);
-    var roughness = max(clamp(roughness_raw + yarn.w, 0.045, 1.0),
+    var roughness = max(roughness_raw + yarn.w,
                         dielectric_floor * (1.0 - metallic));
     // Weather wetness (set_weather). Water in the pores of a rough surface
     // darkens it; a film on top makes it shine. Surfaces facing the sky take

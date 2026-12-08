@@ -100,7 +100,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         clamp(1.0 - mr_tex_sample.a * material.spec_gloss.a, 0.045, 1.0),
         has_spec_gloss,
     );
-    let roughness_floor = max(clamp(roughness_raw + yarn.w, 0.045, 1.0), select(0.15, 0.045, has_spec_gloss) * (1.0 - metallic));
+    let roughness_floor = max(roughness_raw + yarn.w, select(0.15, 0.045, has_spec_gloss) * (1.0 - metallic));
     let alpha_aa = roughness_floor * roughness_floor;
     let roughness = sqrt(sqrt(clamp(alpha_aa * alpha_aa + spec_aa_kernel, 0.0, 1.0)));
     // The lights' view of either workflow (see shade_pbr_f0).
