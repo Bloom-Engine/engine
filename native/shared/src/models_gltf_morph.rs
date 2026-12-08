@@ -20,6 +20,7 @@ use crate::morph_targets::{MorphTargetsBuilder, MAX_MORPH_SLOTS};
 pub(super) struct MorphSlots {
     pub names: Arc<Vec<String>>,
     pub per_mesh: Vec<Vec<u32>>,
+    skip_idle: Vec<bool>,
 }
 
 fn target_names(mesh: &gltf::Mesh<'_>) -> Vec<String> {
@@ -57,6 +58,7 @@ fn target_names(mesh: &gltf::Mesh<'_>) -> Vec<String> {
 pub(super) fn morph_slots(gltf: &gltf::Gltf) -> MorphSlots {
     let mut names: Vec<String> = Vec::new();
     let mut per_mesh = Vec::new();
+    let mut skip_idle = Vec::new();
     for mesh in gltf.meshes() {
         let mut slots = Vec::new();
         for name in target_names(&mesh) {
@@ -74,10 +76,20 @@ pub(super) fn morph_slots(gltf: &gltf::Gltf) -> MorphSlots {
             slots.push(slot.min(u32::MAX as usize) as u32);
         }
         per_mesh.push(slots);
+        let extras = mesh
+            .extras()
+            .as_ref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok());
+        skip_idle.push(
+            extras
+                .and_then(|v| v["bloomSkipInactiveMorphs"].as_bool())
+                .unwrap_or(false),
+        );
     }
     MorphSlots {
         names: Arc::new(names),
         per_mesh,
+        skip_idle,
     }
 }
 
@@ -130,7 +142,11 @@ impl MorphSlots {
         if !any {
             return None;
         }
-        builder.build(slots.names.clone()).map(Arc::new)
+        let mut primitive = builder.build(slots.names.clone())?;
+        if self.skip_idle[mesh_index] {
+            primitive.skip_inactive_slots();
+        }
+        Some(Arc::new(primitive))
     }
 }
 

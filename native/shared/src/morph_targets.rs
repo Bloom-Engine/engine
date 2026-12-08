@@ -58,6 +58,8 @@ pub struct MorphTargets {
     pub ranges: Vec<u32>,
     pub entries: Vec<MorphEntry>,
     pub pos_scale: f32,
+    /// Present only on meshes authored with bloomSkipInactiveMorphs.
+    active_slots: Option<Vec<usize>>,
     /// Per axis, the most any vertex can move with every weight in [-1, 1]:
     /// max over vertices of the sum of |position delta|. Bounds grow by it.
     pub bound_growth: [f32; 3],
@@ -230,6 +232,7 @@ impl MorphTargetsBuilder {
             ranges,
             entries,
             pos_scale,
+            active_slots: None,
             bound_growth,
             touched_vertices: touched,
             has_normals: self.has_normals,
@@ -262,6 +265,24 @@ fn normalize_or(v: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
 }
 
 impl MorphTargets {
+    pub fn skip_inactive_slots(&mut self) {
+        let mut used = vec![false; self.names.len()];
+        for entry in &self.entries {
+            used[entry.slot as usize] = true;
+        }
+        self.active_slots = Some((0..used.len()).filter(|&i| used[i]).collect());
+    }
+
+    /// Keep a job on the frame a weight returns to zero for motion vectors.
+    pub fn needs_morph(&self, current: &[f32], previous: &[f32]) -> bool {
+        self.active_slots.as_ref().is_none_or(|slots| {
+            slots.iter().any(|&i| {
+                current.get(i).copied().unwrap_or(0.0) != 0.0
+                    || previous.get(i).copied().unwrap_or(0.0) != 0.0
+            })
+        })
+    }
+
     /// Entries of vertex `v`.
     pub fn vertex_entries(&self, v: usize) -> &[MorphEntry] {
         let lo = self.ranges[v] as usize;
@@ -357,7 +378,11 @@ impl MorphTargets {
                 builder.per_vertex[v].push((entry.slot, packed));
             }
         }
-        builder.build(self.names.clone())
+        let mut mapped = builder.build(self.names.clone())?;
+        if self.active_slots.is_some() {
+            mapped.skip_inactive_slots();
+        }
+        Some(mapped)
     }
 }
 
@@ -379,6 +404,18 @@ mod tests {
 
     fn names(n: usize) -> Arc<Vec<String>> {
         Arc::new((0..n).map(|i| format!("t{i}")).collect())
+    }
+
+    #[test]
+    fn idle_primitive_keeps_release_motion_and_ignores_other_slots() {
+        let mut b = MorphTargetsBuilder::new(1);
+        b.add_target(1, Some(&[[0.1, 0.0, 0.0]]), None, None, |_, d| d);
+        let mut t = b.build(names(2)).unwrap();
+        assert!(t.needs_morph(&[1.0], &[]));
+        t.skip_inactive_slots();
+        assert!(!t.needs_morph(&[1.0], &[1.0]));
+        assert!(t.needs_morph(&[0.0, 0.2], &[]));
+        assert!(t.needs_morph(&[], &[0.0, 0.2]));
     }
 
     #[test]

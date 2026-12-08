@@ -539,6 +539,7 @@ impl Renderer {
         };
         let MorphPass {
             meshes,
+            weights,
             instances,
             jobs,
             arena_cursor,
@@ -549,11 +550,17 @@ impl Renderer {
         let Some(gpu) = meshes.get(&handle) else {
             return Vec::new();
         };
+        let offset = staged.weights_offset as usize;
+        let slots = staged.slots as usize;
+        let (current, previous) = weights[offset..offset + slots * 2].split_at(slots);
         let mut out = vec![0.0f32; mesh_count];
         for (i, mesh) in gpu.iter().enumerate().take(mesh_count) {
             let Some(mesh) = mesh else {
                 continue;
             };
+            if !mesh.targets.needs_morph(current, previous) {
+                continue;
+            }
             let vc = mesh.targets.vertex_count;
             if (*arena_cursor as u64 + vc as u64) >= (1u64 << 24) {
                 // misc.w is an f32: past 16M texels the base is not exact.
