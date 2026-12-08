@@ -168,6 +168,20 @@ struct MorphInstance {
     last_frame: u64,
     /// CPU path: the instance's current vertices.
     cpu: Option<Vec<Vertex3D>>,
+    /// GPU path: the bind group of the last frame's job, reused while it
+    /// would be built from the same resources.
+    bind: Option<MorphBind>,
+}
+
+/// A job's bind group with what it was built from.
+struct MorphBind {
+    group: wgpu::BindGroup,
+    /// Offset of the job's parameters in the params buffer.
+    params_at: u64,
+    /// [`MorphPass::shared_generation`] when it was built.
+    shared_generation: u64,
+    /// Source vertices, target blocks and entries.
+    buffers: [wgpu::Buffer; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -224,6 +238,9 @@ pub(super) struct MorphPass {
     pipeline: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
     weights_buffer: Option<(wgpu::Buffer, u64)>,
     params_buffer: Option<(wgpu::Buffer, u64)>,
+    /// Counts the replacements of what every job's bind group shares: the
+    /// weights and params buffers and the arena.
+    shared_generation: u64,
     cpu_arena: Vec<[f32; 4]>,
     /// Timestamp queries around the pass (benches): set, resolve, readback.
     timing: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>,
@@ -332,6 +349,7 @@ impl MorphPass {
             pipeline: None,
             weights_buffer: None,
             params_buffer: None,
+            shared_generation: 0,
             cpu_arena: Vec::new(),
             timing: None,
             frame: 1,
@@ -580,6 +598,7 @@ impl Renderer {
                 initialized: false,
                 last_frame: 0,
                 cpu: None,
+                bind: None,
             });
             instance.last_frame = *frame;
             let base = *arena_cursor;
@@ -632,6 +651,7 @@ impl Renderer {
             self.morph.arena = arena;
             self.morph.arena_view = view;
             self.morph.arena_rows = rows;
+            self.morph.shared_generation += 1;
             self.rebuild_joint_bind_groups();
             self.morph.stats.arena_texels = rows * ARENA_WIDTH;
         }
@@ -650,7 +670,8 @@ impl Renderer {
         bytes: u64,
         usage: wgpu::BufferUsages,
         label: &'static str,
-    ) {
+    ) -> bool {
+        let grow = slot.as_ref().is_none_or(|(_, size)| *size < bytes);
         if slot.as_ref().is_none_or(|(_, size)| *size < bytes) {
             let size = bytes.next_power_of_two().max(256);
             *slot = Some((
@@ -663,6 +684,7 @@ impl Renderer {
                 size,
             ));
         }
+        grow
     }
 
     fn morph_pipeline(&mut self) {
@@ -741,20 +763,24 @@ impl Renderer {
     fn encode_morph_gpu(&mut self, jobs: &[Job]) {
         self.morph_pipeline();
         let weights_bytes = (self.morph.weights.len().max(1) * 4) as u64;
-        Self::ensure_morph_buffer(
+        let new_weights = Self::ensure_morph_buffer(
             &self.device,
             &mut self.morph.weights_buffer,
             weights_bytes,
             wgpu::BufferUsages::STORAGE,
             "morph_weights",
         );
-        Self::ensure_morph_buffer(
+        let new_params = Self::ensure_morph_buffer(
             &self.device,
             &mut self.morph.params_buffer,
             jobs.len() as u64 * PARAMS_STRIDE,
             wgpu::BufferUsages::UNIFORM,
             "morph_params",
         );
+        if new_weights || new_params {
+            self.morph.shared_generation += 1;
+        }
+        let shared_generation = self.morph.shared_generation;
         if !self.morph.weights.is_empty() {
             self.queue.write_buffer(
                 &self.morph.weights_buffer.as_ref().unwrap().0,
@@ -818,44 +844,66 @@ impl Renderer {
                 &self.morph.weights_buffer.as_ref().unwrap().0,
                 &self.morph.params_buffer.as_ref().unwrap().0,
             );
-            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("morph_bg"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: params_buffer,
-                            offset: at as u64,
-                            size: std::num::NonZeroU64::new(32),
-                        }),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: src.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: instance.vertex.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: mesh.blocks.as_ref().unwrap().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: mesh.entries.as_ref().unwrap().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: weights.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&self.morph.arena_view),
-                    },
-                ],
-            });
+            // A character's job keeps its resources from frame to frame, so
+            // its bind group does too: one is built only when something it
+            // binds was replaced or the job moved in the params buffer.
+            let blocks = mesh.blocks.as_ref().unwrap();
+            let entries = mesh.entries.as_ref().unwrap();
+            let reuse = super::perf_ab::enabled("morph_bind")
+                && instance.bind.as_ref().is_some_and(|bind| {
+                    bind.params_at == at as u64
+                        && bind.shared_generation == shared_generation
+                        && bind.buffers[0] == *src
+                        && bind.buffers[1] == *blocks
+                        && bind.buffers[2] == *entries
+                });
+            if !reuse {
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("morph_bg"),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: params_buffer,
+                                offset: at as u64,
+                                size: std::num::NonZeroU64::new(32),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: src.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: instance.vertex.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: blocks.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: entries.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: weights.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(&self.morph.arena_view),
+                        },
+                    ],
+                });
+                instance.bind = Some(MorphBind {
+                    group,
+                    params_at: at as u64,
+                    shared_generation,
+                    buffers: [src.clone(), blocks.clone(), entries.clone()],
+                });
+            }
+            let bg = instance.bind.as_ref().unwrap().group.clone();
             dispatches.push((bg, gx, gy));
         }
         self.queue
