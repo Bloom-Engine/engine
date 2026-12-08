@@ -1103,25 +1103,30 @@ impl Renderer {
                 }
 
                 // Refresh the live texture from the static cache, then draw
-                // dynamic casters on top.
-                encoder.copy_texture_to_texture(
-                    self.shadow_map.static_depth_textures[cascade].as_image_copy(),
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.shadow_map.depth_texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: 0,
-                            y: 0,
-                            z: cascade as u32,
+                // dynamic casters on top. With dynamic casters the refresh is
+                // the first draw of their pass (`create_static_restore`): the
+                // copy and the pass's load of it are both spared.
+                let restore_in_pass = dyn_now && super::perf_ab::enabled("shadow_restore");
+                if !restore_in_pass {
+                    encoder.copy_texture_to_texture(
+                        self.shadow_map.static_depth_textures[cascade].as_image_copy(),
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &self.shadow_map.depth_texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: 0,
+                                y: 0,
+                                z: cascade as u32,
+                            },
+                            aspect: wgpu::TextureAspect::All,
                         },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: crate::shadows::cascade_map_size(),
-                        height: crate::shadows::cascade_map_size(),
-                        depth_or_array_layers: 1,
-                    },
-                );
+                        wgpu::Extent3d {
+                            width: crate::shadows::cascade_map_size(),
+                            height: crate::shadows::cascade_map_size(),
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
                 if dyn_now {
                     let dyn_base = cascade_base + stride * max_static;
                     // EN-042 — the dynamic budget can overflow, and the overflow IS
@@ -1185,8 +1190,13 @@ impl Renderer {
                                     wgpu::RenderPassDepthStencilAttachment {
                                         view: &self.shadow_map.depth_views[cascade],
                                         depth_ops: Some(wgpu::Operations {
-                                            // Refreshed static depth is the base.
-                                            load: wgpu::LoadOp::Load,
+                                            // The restore draw below writes
+                                            // every texel: nothing to load.
+                                            load: if restore_in_pass {
+                                                wgpu::LoadOp::Clear(1.0)
+                                            } else {
+                                                wgpu::LoadOp::Load
+                                            },
                                             store: wgpu::StoreOp::Store,
                                         }),
                                         stencil_ops: None,
@@ -1196,6 +1206,16 @@ impl Renderer {
                                 occlusion_query_set: None,
                                 multiview_mask: None,
                             });
+                        // The static depth is the base the casters draw on.
+                        if restore_in_pass {
+                            shadow_pass.set_pipeline(&self.shadow_map.restore_pipeline);
+                            shadow_pass.set_bind_group(
+                                0,
+                                &self.shadow_map.restore_bind_groups[cascade],
+                                &[],
+                            );
+                            shadow_pass.draw(0..3, 0..1);
+                        }
                         let mut cur_kind: Option<(u8, VertexLayout)> = None;
                         for (slot, &ei) in dyn_entries.iter().enumerate() {
                             let entry = &shadow_nodes[ei];
