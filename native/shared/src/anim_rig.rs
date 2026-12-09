@@ -77,6 +77,11 @@ pub struct FootSlot {
     pub off_lift: f32,
     pub rel_t: f32,
     pub off_on: bool,
+    /// The release under way is a give-way (the foot is stepping to catch
+    /// up): it runs to its end before the foot can be planted again. A foot
+    /// let go by the game and planted again while it eases comes down where
+    /// it is.
+    pub gave: bool,
 }
 
 impl FootSlot {
@@ -94,6 +99,7 @@ impl FootSlot {
         off_lift: 0.0,
         rel_t: 0.0,
         off_on: false,
+        gave: false,
     };
 }
 
@@ -595,15 +601,24 @@ pub fn apply_feet(
                 f.off = d;
                 f.off_yaw = turn;
                 f.off_lift = if f.planted { f.lift } else { 0.0 };
+                f.gave = f.planted;
                 f.rel_t = 0.0;
                 // carried off (a new place altogether): nothing to ease from
                 f.off_on = dist <= f.max_dist * 4.0 + 0.5;
             }
         }
-        if !f.locked && f.planted && !f.off_on {
+        if !f.locked && f.planted && !(f.off_on && f.gave) {
+            // (still easing out of its last plant: it comes down where it is)
+            let e = if f.off_on {
+                let u = (f.rel_t / f.blend.max(1e-3)).min(1.0);
+                1.0 - u * u * (3.0 - 2.0 * u)
+            } else {
+                0.0
+            };
             f.locked = true;
-            f.lock = [wx, wz];
-            f.lock_yaw = place.yaw;
+            f.lock = [wx + f.off[0] * e, wz + f.off[1] * e];
+            f.lock_yaw = place.yaw + f.off_yaw * e;
+            f.off_on = false;
         }
 
         let (tx, tz, turn, lift) = if f.locked {
@@ -613,6 +628,7 @@ pub fn apply_feet(
             let u = f.rel_t / f.blend.max(1e-3);
             if u >= 1.0 {
                 f.off_on = false;
+                f.gave = false;
                 (wx, wz, 0.0, 0.0)
             } else {
                 let e = 1.0 - u * u * (3.0 - 2.0 * u);
