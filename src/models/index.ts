@@ -1707,6 +1707,17 @@ export function setModelFoliageWindField(model: Model, amount: number): boolean 
   return bloom_set_model_foliage_wind(model.handle, amount > 0 ? 2.0 + amount : 0.0) !== 0;
 }
 
+/// Mark a model as CLOTH moved by the same wind field (see `cloth_wind_world` in
+/// `common/foliage_wind.wgsl`). The model's local origin plane (y = 0) is where
+/// the cloth is held; what lies below it moves by its depth. `stretched` false: it
+/// hangs (a curtain, a cloth on a line) and swings downwind; true: it is laced to a
+/// frame (an awning) and its belly rises and falls. `give` (0 .. 9.9, 1 ordinary)
+/// scales it; 0 turns it off.
+export function setModelClothWind(model: Model, stretched: boolean, give: number): boolean {
+  const g = Math.max(0.0, Math.min(9.9, give));
+  return bloom_set_model_foliage_wind(model.handle, g > 0 ? (stretched ? 20.0 : 10.0) + g : 0.0) !== 0;
+}
+
 /// Let foliage sway in the SHADOW pass too, so a bending tree and its shadow bend
 /// together and the canopy dapple on the ground actually moves.
 ///

@@ -158,6 +158,62 @@ fn foliage_wind_world(rel: vec3<f32>, model_origin: vec3<f32>,
     return o;
 }
 
+// ---------------------------------------------------------------------------
+// CLOTH IN THE SAME WIND (opt-in: a model flagged with an amount of 10 or more;
+// `setModelClothWind`). Cloth is held where a plant is free and free where a plant
+// is held, so it cannot use the plant's weights; it moves by the SAME gust field,
+// so an awning lifts with the gust that bends the tree beside it.
+//
+// The model's own origin plane (local y = 0) is where the cloth is HELD: a
+// curtain's rod, a washing line, the frame an awning is laced to. A vertex moves
+// by how far it lies BELOW that plane in the model's own frame (so a frame may be
+// tilted by the draw's transform), and what is on or above the plane does not move.
+//
+//   amount 10 .. 20   HANGING (a door curtain, a cloth on a line): it swings
+//                     downwind like a pendulum, more the lower, lifting as it
+//                     swings; ripples run down it; on a still night it breathes.
+//   amount 20 .. 30   STRETCHED (an awning sagging between its ties): the belly
+//                     rises and falls along the frame's own normal with the gust
+//                     and ripples cross it.
+//   The fraction above the ten is the cloth's own give (1 ordinary).
+fn cloth_wind_world(local_pos: vec3<f32>, rel: vec3<f32>, model: mat4x4<f32>,
+                    wind: vec4<f32>, code: f32) -> vec3<f32> {
+    let stretched = code >= 10.0;
+    let give  = code - select(0.0, 10.0, stretched);
+    let s = clamp(wind.z, 0.0, 1.5);
+    let t = wind.w;
+    var d2 = wind.xy;
+    let dl = length(d2);
+    if (dl < 1e-4) { d2 = vec2<f32>(1.0, 0.0); } else { d2 = d2 / dl; }
+    let dir  = vec3<f32>(d2.x, 0.0, d2.y);
+    let side = vec3<f32>(-d2.y, 0.0, d2.x);
+    let origin = model[3].xyz;
+    let up_w = model[1].xyz;
+    let sc   = length(up_w);
+    let depth = max(-local_pos.y, 0.0) * sc;
+
+    let seed = fw_hash2(origin.xz * 0.731 + 3.7);
+    // the gusts: the plants' own field (foliage_wind_field), sampled where the cloth hangs
+    let gp   = origin.xz - d2 * ((2.0 + 9.0 * s) * t);
+    let gust = smoothstep(0.25, 0.85, 0.65 * fw_noise2(gp / 38.0) + 0.35 * fw_noise2(gp / 11.0 + 17.3));
+    let load = s * (0.3 + gust) * give;
+    // its own slow wandering about that, and ripples carried along it downwind
+    let slow = fw_noise2(vec2<f32>(t * (0.35 + 0.7 * s) + seed * 40.0, seed * 9.0)) * 2.0 - 1.0;
+    let wp   = origin + rel;
+    let rp   = wp.xz * 2.1 - d2 * (t * (1.2 + 4.0 * s));
+    let rip  = fw_noise2(rp + wp.y * 1.9) * 2.0 - 1.0;
+    let rip2 = fw_noise2(rp * 1.7 + 31.0 - wp.y * 1.3) * 2.0 - 1.0;
+
+    if (stretched) {
+        let lift = depth * (load * (0.5 + 1.5 * slow) + 0.9 * load * rip + 0.012 * rip2);
+        return up_w / max(sc, 1e-6) * lift + dir * (0.35 * depth * load);
+    }
+    let sw = depth * (load * (0.85 + 0.4 * slow) + 0.3 * load * rip) + 0.006 * min(depth, 1.0) * rip2;
+    var o = dir * sw + side * (depth * (0.28 * load * rip2));
+    o.y = o.y + sw * sw / (2.0 * max(depth, 0.08));
+    return o;
+}
+
 // Convenience wrapper: local-space vertex in, wind-displaced local-space vertex
 // out. Both the scene pass and the shadow pass want exactly this, and they must
 // agree exactly or a tree detaches from its own shadow.
@@ -171,7 +227,12 @@ fn foliage_wind_local(local_pos: vec3<f32>, model: mat4x4<f32>,
     if (amount <= 0.0 || wind.z <= 0.0) { return local_pos; }
     let origin = model[3].xyz;
     let rel    = (model * vec4<f32>(local_pos, 1.0)).xyz - origin;
-    let wo     = foliage_wind_world(rel, origin, wind, amount, is_leaf);
+    var wo     = vec3<f32>(0.0, 0.0, 0.0);
+    if (amount >= 10.0) {
+        wo = cloth_wind_world(local_pos, rel, model, wind, amount - 10.0);
+    } else {
+        wo = foliage_wind_world(rel, origin, wind, amount, is_leaf);
+    }
     let c0 = model[0].xyz;
     let s2 = max(dot(c0, c0), 1e-8);
     return local_pos + vec3<f32>(dot(model[0].xyz, wo),
