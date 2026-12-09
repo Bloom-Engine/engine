@@ -467,6 +467,15 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_draw_dissolve: the cross-fade amount of the immediate model
+        // draws that follow (0 solid; reset every frame)
+        #[no_mangle]
+        pub extern "C" fn bloom_set_draw_dissolve(d: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_draw_dissolve", move || {
+                engine().renderer.set_immediate_dissolve(d as f32);
+            })
+        }
+
         // bloom_set_draw_local_shadow_casting: immediate draws that follow cast
         // into the local lights' shadow cubes (1) or only the sun's (0)
         #[no_mangle]

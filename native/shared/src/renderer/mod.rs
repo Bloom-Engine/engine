@@ -1448,6 +1448,9 @@ pub struct Renderer {
     draw_calls_3d: Vec<DrawCall3D>,
     /// Immediate draws cast shadows (`setDrawShadowCasting`); on each frame.
     pub(crate) immediate_cast_shadows: bool,
+    /// The cross-fade amount of the immediate model draws that follow
+    /// (`setDrawDissolve`, the scene shader's `dissolved`); 0 each frame.
+    pub(crate) immediate_dissolve: f32,
     /// Immediate draws cast into local lights' shadow cubes
     /// (`setDrawLocalShadowCasting`); on each frame.
     pub(crate) immediate_local_cast: bool,
@@ -8627,6 +8630,7 @@ impl Renderer {
             indices_3d: Vec::with_capacity(32768),
             draw_calls_3d: Vec::new(),
             immediate_cast_shadows: true,
+            immediate_dissolve: 0.0,
             immediate_local_cast: true,
             immediate_motion: Default::default(),
             current_texture_3d: 0,
@@ -12699,6 +12703,7 @@ impl Renderer {
         self.indices_3d.clear();
         self.draw_calls_3d.clear();
         self.immediate_cast_shadows = true;
+        self.immediate_dissolve = 0.0;
         self.immediate_local_cast = true;
         self.immediate_motion.begin_frame();
         #[cfg(feature = "models3d")]

@@ -318,7 +318,7 @@ impl Renderer {
                     model: mesh_model,
                     prev_mvp: previous_mvp,
                     model_tint: tint,
-                    misc: [0.0, 0.0, foliage, 0.0],
+                    misc: [self.immediate_dissolve, 0.0, foliage, 0.0],
                 },
             );
 
@@ -540,7 +540,7 @@ impl Renderer {
                     model: mesh_model,
                     prev_mvp: previous_mvp,
                     model_tint: tint,
-                    misc: [0.0, 0.0, foliage, 0.0],
+                    misc: [self.immediate_dissolve, 0.0, foliage, 0.0],
                 },
             );
             self.model_draw_commands.push(CachedModelDraw {
@@ -621,7 +621,7 @@ impl Renderer {
                     model: mesh_model,
                     prev_mvp: previous_mvp,
                     model_tint: tint,
-                    misc: [0.0, 0.0, foliage, 0.0],
+                    misc: [self.immediate_dissolve, 0.0, foliage, 0.0],
                 },
             );
 
@@ -688,7 +688,7 @@ impl Renderer {
                     model: mesh_model,
                     prev_mvp: previous_mvp,
                     model_tint: tint,
-                    misc: [0.0, 0.0, foliage, 0.0],
+                    misc: [self.immediate_dissolve, 0.0, foliage, 0.0],
                 },
             );
 

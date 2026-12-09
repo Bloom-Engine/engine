@@ -1364,6 +1364,7 @@
 }
 #[no_mangle] pub extern "C" fn bloom_scene_set_local_shadow(_p0: f64, _p1: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_draw_local_shadow_casting(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_draw_dissolve(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_ws_open(_p0: f64, _p1: f64, _p2: f64, _p3: f64) -> f64 {
     0.0
 }

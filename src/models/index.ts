@@ -43,6 +43,7 @@ declare function bloom_draw_plane(x: number, y: number, z: number, w: number, d:
 declare function bloom_draw_grid(slices: number, spacing: number): void;
 declare function bloom_set_draw_shadow_casting(on: number): number;
 declare function bloom_set_draw_local_shadow_casting(on: number): number;
+declare function bloom_set_draw_dissolve(d: number): number;
 declare function bloom_draw_ray(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, r: number, g: number, b: number, a: number): void;
 declare function bloom_gen_mesh_cube(w: number, h: number, d: number): number;
 declare function bloom_gen_mesh_heightmap(imageHandle: number, sizeX: number, sizeY: number, sizeZ: number): number;
@@ -417,6 +418,26 @@ export function setDrawShadowCasting(on: boolean): boolean {
  */
 export function setDrawLocalShadowCasting(on: boolean): boolean {
   return bloom_set_draw_local_shadow_casting(on ? 1 : 0) !== 0;
+}
+
+/**
+ * The cross-fade amount of the static model draws that follow (`drawModel`,
+ * `drawModelRotated`, `drawModelTransform`): 0 solid (the default; reset at
+ * the start of every frame), d in (0, 1] a level of detail coming in, d in
+ * [-1, 0) one going out. Draw the incoming level with `d` (falling from 1 to
+ * 0) and the outgoing with `d - 1`: the two cover every pixel exactly once
+ * with a screen-door that moves each frame, which the temporal filter
+ * resolves into a blend (the same dissolve a streamed tile's levels use).
+ * Skinned draws ignore it; shadows are cast whole.
+ *
+ *   setDrawDissolve(t);        drawModelRotated(near, p, s, yaw, tint);
+ *   setDrawDissolve(t - 1.0);  drawModelRotated(far, p, s, yaw, tint);
+ *   setDrawDissolve(0.0);
+ *
+ * Returns false when the renderer did not apply it.
+ */
+export function setDrawDissolve(d: number): boolean {
+  return bloom_set_draw_dissolve(d) !== 0;
 }
 
 export interface DrawCubeOpts {

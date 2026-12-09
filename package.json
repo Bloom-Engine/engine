@@ -2373,6 +2373,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_draw_dissolve",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_draw_local_shadow_casting",
           "params": [
             "f64"
