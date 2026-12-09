@@ -61,6 +61,11 @@ impl SharedMeshCache {
             .get_or_insert_with(|| scene_geometry_key(&mesh.vertices.to_vertices(), &mesh.indices))
     }
 
+    /// The geometry key of a shared mesh, hashed by whoever loaded it.
+    pub(super) fn note_key(&mut self, mesh: &Arc<MeshData>, key: SceneGeometryKey) {
+        self.entry(mesh).key = Some(key);
+    }
+
     /// Vertex and index buffers (and the vertex format) of a shared mesh used
     /// as a reduced-detail level, created on first use and shared by every
     /// node after that.

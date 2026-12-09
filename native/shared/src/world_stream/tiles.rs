@@ -470,6 +470,9 @@ impl WorldStream {
                 }
                 let index = commit.mesh;
                 let mesh = Arc::clone(&part.model.meshes[index]);
+                if let Some(&key) = part.geometry_keys.get(index) {
+                    scene.note_geometry_key(&mesh, key);
+                }
                 if let Some(&density) = part.densities.get(index) {
                     let key = Arc::as_ptr(&mesh) as usize;
                     renderer.note_uv_density(key, density);

@@ -356,6 +356,18 @@ pub struct SceneNode {
     pub(crate) dissolve: f32,
 }
 
+/// What the frame's scene prepare was made of, for the profiler's hitch line
+/// (`BLOOM_HITCH_MS`): meshes given GPU buffers, their bytes, the
+/// microseconds that took, and the microseconds of the node pass and of the
+/// material pass. Zeroed when read.
+pub static PREPARE_DETAIL: [std::sync::atomic::AtomicU64; 5] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
 /// What batched nodes share a uniform slot by: world transform, tint and
 /// dissolve.
 type BatchUniformKey = ([u32; 16], [u32; 5]);
@@ -793,6 +805,19 @@ impl SceneGraph {
                 node.blas_ready = true;
             }
         }
+    }
+
+    /// The geometry key of `mesh`, as the scene would hash it the first frame
+    /// a node shows it. A loader takes it off the frame (megabytes of
+    /// vertices, byte by byte) and hands it over with `note_geometry_key`.
+    pub(crate) fn geometry_key_of(vertices: &[Vertex3D], indices: &[u32]) -> SceneGeometryKey {
+        scene_geometry_key(vertices, indices)
+    }
+
+    /// `key` is the geometry key of `mesh` (`geometry_key_of`): the scene
+    /// does not hash the mesh again.
+    pub(crate) fn note_geometry_key(&mut self, mesh: &Arc<MeshData>, key: SceneGeometryKey) {
+        self.shared_mesh_cache.note_key(mesh, key);
     }
 
     /// Prepare a hidden node as if it were visible (see `SceneNode::warm`).
@@ -2161,15 +2186,22 @@ impl SceneGraph {
                     wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE
                 };
                 if !reused_resources && resource_key.is_some() {
+                    let build_started = std::time::Instant::now();
                     let layout = node.vertex_layout();
                     node.gpu_vb_layout = layout;
-                    node.gpu_vb = Some(device.create_buffer_init(
-                        &wgpu::util::BufferInitDescriptor {
-                            label: Some("scene_shared_vb"),
-                            contents: &layout.encode(&node.vertices()),
-                            usage: vb_usage,
-                        },
-                    ));
+                    let (vertex_buffer, vertex_bytes) = {
+                        let vertices = node.vertices();
+                        let encoded = layout.encode(&vertices);
+                        (
+                            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("scene_shared_vb"),
+                                contents: &encoded,
+                                usage: vb_usage,
+                            }),
+                            encoded.len(),
+                        )
+                    };
+                    node.gpu_vb = Some(vertex_buffer);
                     node.gpu_ib = Some(device.create_buffer_init(
                         &wgpu::util::BufferInitDescriptor {
                             label: Some("scene_shared_ib"),
@@ -2177,6 +2209,12 @@ impl SceneGraph {
                             usage: ib_usage,
                         },
                     ));
+                    use std::sync::atomic::Ordering::Relaxed;
+                    PREPARE_DETAIL[0].fetch_add(1, Relaxed);
+                    PREPARE_DETAIL[1]
+                        .fetch_add((vertex_bytes + node.indices().len() * 4) as u64, Relaxed);
+                    PREPARE_DETAIL[2]
+                        .fetch_add(build_started.elapsed().as_micros() as u64, Relaxed);
                 }
                 node.gpu_index_count = node.indices().len() as u32;
                 node.gpu_vertex_count = node.vertex_count() as u32;

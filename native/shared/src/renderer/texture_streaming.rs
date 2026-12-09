@@ -154,6 +154,7 @@ fn distance_to_box(point: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
 /// What the scheduler does this tick: `(slot, level)` to set, lowerings first.
 /// `entries`: slot, resident level, wanted level, ticks in surplus, and the
 /// chain's bytes from each level down.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn plan_tick(
     entries: &[(u32, u32, u32, u32, &[u64])],
     budget: u64,

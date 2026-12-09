@@ -30,6 +30,8 @@ pub(crate) struct StagedPart {
     /// Texture coordinates per metre of each mesh (the mip streamer's
     /// measure), taken here so the frame does not take it.
     pub densities: Vec<f32>,
+    /// The scene's geometry key of each mesh, hashed here for the same reason.
+    pub geometry_keys: Vec<crate::scene::SceneGeometryKey>,
 }
 
 pub(crate) struct Done {
@@ -147,22 +149,25 @@ pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
             }
             keys.push(Some(key));
         }
-        let densities = staged
-            .model
-            .meshes
-            .iter()
-            .map(|mesh| {
-                crate::renderer::texture_streaming::uv_density(
-                    &mesh.vertices.to_vertices(),
-                    &mesh.indices,
-                )
-            })
-            .collect();
+        let mut densities = Vec::with_capacity(staged.model.meshes.len());
+        let mut geometry_keys = Vec::with_capacity(staged.model.meshes.len());
+        for mesh in &staged.model.meshes {
+            let vertices = mesh.vertices.to_vertices();
+            densities.push(crate::renderer::texture_streaming::uv_density(
+                &vertices,
+                &mesh.indices,
+            ));
+            geometry_keys.push(crate::scene::SceneGraph::geometry_key_of(
+                &vertices,
+                &mesh.indices,
+            ));
+        }
         done.parts.push(StagedPart {
             class: *class,
             model: staged.model,
             textures: keys,
             densities,
+            geometry_keys,
         });
     }
     if let Some(path) = &job.collision {

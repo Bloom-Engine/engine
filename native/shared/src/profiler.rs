@@ -484,28 +484,51 @@ impl Profiler {
             return;
         }
 
-        // BLOOM_HITCH_MS=<ms>: a frame whose longest CPU phase reaches that
-        // many milliseconds prints its phases (what a hitch was made of).
+        // BLOOM_HITCH_MS=<ms>: a frame that took that long from the last one's
+        // end prints its CPU phases and what the scene prepare was made of
+        // (what a hitch was made of; the rest of the time was spent waiting).
         static HITCH_MS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        static LAST_END: std::sync::Mutex<Option<std::time::Instant>> =
+            std::sync::Mutex::new(None);
         let hitch_ms = *HITCH_MS.get_or_init(|| {
             std::env::var("BLOOM_HITCH_MS")
                 .ok()
                 .and_then(|v| v.trim().parse::<f64>().ok())
                 .unwrap_or(0.0)
         });
-        if hitch_ms > 0.0
-            && self
-                .frame
-                .iter()
-                .any(|sample| sample.cpu_us >= hitch_ms * 1000.0)
-        {
-            let mut line = format!("bloom: hitch frame {}:", self.frame_count);
-            for sample in &self.frame {
-                if sample.cpu_us >= 500.0 {
-                    line.push_str(&format!(" {} {:.1}", sample.label, sample.cpu_us / 1000.0));
+        if hitch_ms > 0.0 {
+            use std::sync::atomic::Ordering::Relaxed;
+            let detail = crate::scene::PREPARE_DETAIL
+                .each_ref()
+                .map(|v| v.swap(0, Relaxed));
+            let now = std::time::Instant::now();
+            let wall_ms = LAST_END
+                .lock()
+                .ok()
+                .and_then(|mut last| last.replace(now))
+                .map_or(0.0, |last| (now - last).as_secs_f64() * 1000.0);
+            if wall_ms >= hitch_ms {
+                let mut line =
+                    format!("bloom: hitch frame {}: {wall_ms:.1} ms:", self.frame_count);
+                for sample in &self.frame {
+                    if sample.cpu_us >= 300.0 {
+                        line.push_str(&format!(
+                            " {} {:.1}",
+                            sample.label,
+                            sample.cpu_us / 1000.0
+                        ));
+                    }
                 }
+                line.push_str(&format!(
+                    "; prepare: {} meshes {} bytes {:.1} ms, nodes {:.1} ms, materials {:.1} ms",
+                    detail[0],
+                    detail[1],
+                    detail[2] as f64 / 1000.0,
+                    detail[3] as f64 / 1000.0,
+                    detail[4] as f64 / 1000.0
+                ));
+                crate::ffi::log_error(&line);
             }
-            crate::ffi::log_error(&line);
         }
 
         if self.gpu_enabled && self.next_query > 0 {
