@@ -87,6 +87,9 @@ export const WS_FAR_UNDER_NEAR = 16;
 /** Bytes of streamed texture data handed to the GPU in one frame (0, the default: a level chain whole on the frame
  *  its read comes back). Set it where the sources are large: a 4K chain is 10 MB, an 8K one 40 MB. */
 export const WS_TEXTURE_UPLOAD_BYTES = 17;
+/** Seconds after the last tile level was dropped at which the system allocator is asked to hand its emptied pages back
+ *  (0, the default: never). With it the process's memory follows what is resident instead of holding at its peak. */
+export const WS_HEAP_RETURN_SECONDS = 18;
 
 // worldStat indices
 export const WS_STAT_TILES = 0;

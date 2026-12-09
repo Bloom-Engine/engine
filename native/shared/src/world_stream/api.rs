@@ -96,6 +96,7 @@ pub fn configure(eng: &mut EngineState, key: f64, value: f64) -> f64 {
             .set_texture_streaming_ceiling(value.max(0.0) as u32),
         15 => stream.config.far_shadows = value != 0.0,
         16 => stream.config.far_under_near = value != 0.0,
+        18 => stream.config.heap_return_seconds = (value as f32).max(0.0),
         17 => eng
             .renderer
             .set_texture_streaming_upload_bytes(value.max(0.0) as usize),

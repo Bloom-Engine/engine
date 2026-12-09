@@ -119,6 +119,9 @@ pub struct WorldStream {
     velocity: [f32; 3],
     has_focus: bool,
     tick: u64,
+    /// Seconds until the allocator is asked for its free pages back (0: not
+    /// waiting): `Config::heap_return_seconds` after the last drop.
+    heap_return_in: f32,
     reading: u32,
     read_ms_sum: f64,
     read_jobs: u32,
@@ -141,6 +144,7 @@ impl Default for WorldStream {
             velocity: [0.0; 3],
             has_focus: false,
             tick: 0,
+            heap_return_in: 0.0,
             reading: 0,
             read_ms_sum: 0.0,
             read_jobs: 0,
@@ -379,6 +383,7 @@ impl WorldStream {
         }
         if was_ready {
             self.stats.levels_dropped += 1;
+            self.heap_return_in = self.config.heap_return_seconds;
         }
     }
 
@@ -716,6 +721,12 @@ impl WorldStream {
             return 0;
         }
         self.tick += 1;
+        if self.heap_return_in > 0.0 {
+            self.heap_return_in -= dt.max(0.0);
+            if self.heap_return_in <= 0.0 {
+                super::return_free_heap();
+            }
+        }
         // where the focus is going (a jump of more than 50 m is a cut, not travel)
         if self.has_focus && dt > 1e-4 {
             let step = [

@@ -84,6 +84,40 @@ pub struct Config {
     /// `FAR_RELEASE` of the near load radius, and read again when the focus
     /// is beyond `FAR_RETURN` of it, well before the near level can go.
     pub far_under_near: bool,
+    /// Seconds after the last level was dropped at which the allocator is
+    /// asked to hand its emptied pages back to the system (0: never). Freed
+    /// meshes and decoded images otherwise stay with the process as free
+    /// lists: the footprint then holds at its highest point instead of
+    /// following what is resident. Runs on a thread of its own.
+    pub heap_return_seconds: f32,
+}
+
+/// Ask the system allocator to return the pages it holds free, on a thread of
+/// its own (it walks every zone; milliseconds). Apple platforms only: there
+/// the default zones keep freed pages mapped until asked.
+pub(crate) fn return_free_heap() {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        if RUNNING.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("bloom-heap-return".to_string())
+            .spawn(|| {
+                // SAFETY: a null zone means every zone, a goal of 0 as much as
+                // can be returned; the call is documented as thread-safe.
+                unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+                RUNNING.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            RUNNING.store(false, Ordering::Release);
+        }
+    }
 }
 
 /// Shares of the near load radius inside which a far stand-in under a shown
@@ -109,6 +143,7 @@ impl Default for Config {
             fade_seconds: 0.7,
             far_shadows: true,
             far_under_near: true,
+            heap_return_seconds: 0.0,
         }
     }
 }
