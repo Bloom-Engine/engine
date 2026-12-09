@@ -451,6 +451,14 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_light_config  [renderer/quality_preset.rs light_config]
+        #[no_mangle]
+        pub extern "C" fn bloom_light_config(key: f64, value: f64) -> f64 {
+            $crate::ffi::guard("bloom_light_config", move || {
+                f64::from(engine().renderer.light_config(key as u32, value as f32))
+            })
+        }
+
         // bloom_set_draw_shadow_casting
         #[no_mangle]
         pub extern "C" fn bloom_set_draw_shadow_casting(on: f64) -> f64 {

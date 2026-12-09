@@ -197,6 +197,37 @@ impl Renderer {
         self.shadow_map.stagger = on;
     }
 
+    /// The angular diameter of the key directional light in degrees (the sun
+    /// and the moon: 0.53), 0 = off (the default: the fixed filter, as it
+    /// was). With it the sun shadow's filter searches for the caster above
+    /// each receiver and widens with the distance between them, as the
+    /// penumbra of a disc that size does: sharp where a foot meets the
+    /// ground, soft under a tree's crown. Where cascades are held on an
+    /// earlier light direction (`set_shadow_cascade_stagger`), the lookup
+    /// is moved by that same caster distance times the turn since, so a
+    /// shadow keeps moving with its light between redraws. The 4-tap filter
+    /// (`set_shadow_filter_4tap`) is unchanged by this.
+    pub fn set_sun_angular_diameter(&mut self, degrees: f32) {
+        let degrees = if degrees.is_finite() { degrees.clamp(0.0, 10.0) } else { 0.0 };
+        self.shadow_map.sun_penumbra = 2.0 * (0.5 * degrees).to_radians().tan();
+    }
+
+    /// One entry for the light settings a game changes rarely. Keys:
+    /// 1 `set_sun_angular_diameter` (degrees); 2 the radius in metres of the
+    /// flame or lamp of the shadowed point lights submitted from now on
+    /// (0 = a point, the default: see `local_light_shadows.rs`); 3 whether
+    /// the shadowed point lights submitted from now on move (1) or stand
+    /// still (0, the default). False for an unknown key.
+    pub fn light_config(&mut self, key: u32, value: f32) -> bool {
+        match key {
+            1 => self.set_sun_angular_diameter(value),
+            2 => self.shadow_map.local_lights.source_radius = if value.is_finite() { value.clamp(0.0, 2.0) } else { 0.0 },
+            3 => self.shadow_map.local_lights.moving = value > 0.5,
+            _ => return false,
+        }
+        true
+    }
+
     /// How far from the camera the sun's shadow cascades reach, in metres
     /// (default 80, range 5..=20000). The three cascades split this range, so
     /// a scene that is fogged out or simply ends at 30 m gets three times

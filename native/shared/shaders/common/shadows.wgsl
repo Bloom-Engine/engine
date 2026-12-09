@@ -59,6 +59,9 @@ fn sample_shadow_cascade(
   let ndc_per_m = length(vec3<f32>(vp_c[0][2], vp_c[1][2], vp_c[2][2]));
   let ref_depth = light_ndc.z - (2.0 * fit_r / f32(dims.x)) * 2.0 * ndc_per_m;
 
+  if (view.sun_color.w > 0.0) {
+    return sample_shadow_cascade_penumbra(cascade_idx, uv, ref_depth, vec2<f32>(dims));
+  }
   var offs = array<vec2<f32>, 4>(
     vec2<f32>(-0.5, -0.5), vec2<f32>( 0.5, -0.5),
     vec2<f32>(-0.5,  0.5), vec2<f32>( 0.5,  0.5),
@@ -74,6 +77,78 @@ fn sample_shadow_cascade(
     }
   }
   return result * 0.25;
+}
+
+// ---- A light with a size (view.sun_color.w: the tangent of its angular
+// diameter, set by set_sun_angular_diameter; 0 = off). The same filter as the
+// deferred path's sample_cascade_penumbra (renderer/shaders/core.rs holds the
+// explanation): find the caster over the receiver, widen the filter with the
+// distance to it, and move the lookup by that distance times the light's turn
+// since a held map was drawn.
+fn shadow_depth_at(cascade_idx: u32, px: vec2<i32>) -> f32 {
+  switch (cascade_idx) {
+    case 0u: { return textureLoad(shadow_tex_0, px, 0); }
+    case 1u: { return textureLoad(shadow_tex_1, px, 0); }
+    default: { return textureLoad(shadow_tex_2, px, 0); }
+  }
+}
+fn shadow_compare_at(cascade_idx: u32, uv: vec2<f32>, ref_depth: f32) -> f32 {
+  switch (cascade_idx) {
+    case 0u: { return textureSampleCompareLevel(shadow_tex_0, shadow_samp, uv, ref_depth); }
+    case 1u: { return textureSampleCompareLevel(shadow_tex_1, shadow_samp, uv, ref_depth); }
+    default: { return textureSampleCompareLevel(shadow_tex_2, shadow_samp, uv, ref_depth); }
+  }
+}
+fn sample_shadow_cascade_penumbra(
+  cascade_idx: u32, shadow_uv: vec2<f32>, depth_ref: f32, dims: vec2<f32>,
+) -> f32 {
+  let vp = view.shadow_cascades[cascade_idx];
+  let ndc_per_m = length(vec3<f32>(vp[0][2], vp[1][2], vp[2][2]));
+  let uv_per_m = 0.5 * length(vec3<f32>(vp[0][0], vp[1][0], vp[2][0]));
+  let turn_clip = vp * vec4<f32>(normalize(view.sun_dir.xyz), 0.0);
+  let turn = vec2<f32>(turn_clip.x * 0.5, -turn_clip.y * 0.5);
+  let k = view.sun_color.w;
+  let h = fract(sin(dot(floor(shadow_uv * dims), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+  let ang = h * 6.2831853;
+  let rot = vec2<f32>(cos(ang), sin(ang));
+  let search = clamp(0.5 * k * (depth_ref / ndc_per_m) * uv_per_m * dims.x, 2.0, 12.0);
+  let px_max = vec2<i32>(dims) - vec2<i32>(1);
+  var sum = 0.0;
+  var count = 0.0;
+  for (var i = 0; i < 8; i = i + 1) {
+    let fi = f32(i);
+    let r = sqrt((fi + 0.5) / 8.0) * search;
+    let a = fi * 2.3999632;
+    let o = vec2<f32>(cos(a), sin(a)) * r;
+    let ro = vec2<f32>(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
+    let px = clamp(vec2<i32>(shadow_uv * dims + ro), vec2<i32>(0), px_max);
+    let d = shadow_depth_at(cascade_idx, px);
+    if (d < depth_ref) {
+      sum += d;
+      count += 1.0;
+    }
+  }
+  let texel = 1.0 / dims;
+  var uv = shadow_uv;
+  var radius = 1.0;
+  var ref_wide = depth_ref;
+  if (count > 0.5) {
+    let gap_m = max(depth_ref - sum / count, 0.0) / ndc_per_m;
+    uv = shadow_uv + turn * gap_m;
+    radius = clamp(0.5 * k * gap_m * uv_per_m * dims.x, 1.0, 16.0);
+    ref_wide = depth_ref - (radius - 1.0) * 0.6 * ndc_per_m / (uv_per_m * dims.x);
+  }
+  let rx = vec2<f32>(rot.x, rot.y) * texel.x * radius;
+  let ry = vec2<f32>(-rot.y, rot.x) * texel.y * radius;
+  var lit = 0.0;
+  // twelve taps on a golden-angle spiral (a material shader's budget)
+  for (var i = 0; i < 12; i = i + 1) {
+    let fi = f32(i);
+    let r = sqrt((fi + 0.5) / 12.0);
+    let a = fi * 2.3999632 + 1.0;
+    lit += shadow_compare_at(cascade_idx, uv + rx * (cos(a) * r) + ry * (sin(a) * r), ref_wide);
+  }
+  return lit / 12.0;
 }
 
 fn shadow_view_depth(world_pos: vec3<f32>) -> f32 {

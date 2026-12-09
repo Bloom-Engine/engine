@@ -378,6 +378,10 @@ pub struct ShadowMap {
     /// With `stagger`: a cascade beyond the first is redrawn once in this many
     /// frames, each on a frame of its own (2: alternate frames, the default).
     pub stagger_period: u32,
+    /// Tangent of the key light's angular diameter (the sun and the moon:
+    /// 0.53 degrees, 0.00925), 0 = off. With it the cascade filter widens with
+    /// the distance from a shadow's caster. See `Renderer::set_sun_angular_diameter`.
+    pub sun_penumbra: f32,
     /// Frame counter for `stagger`.
     pub stagger_frame: u32,
     /// How far from the camera the cascades reach, in metres (default 80).
@@ -966,6 +970,7 @@ impl ShadowMap {
             distance: 80.0,
             stagger: false,
             stagger_period: 2,
+            sun_penumbra: 0.0,
             stagger_frame: 0,
             filter_4tap: cfg!(target_os = "android"),
             rendered_light_vps: None,

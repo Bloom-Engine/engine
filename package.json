@@ -2358,6 +2358,14 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_light_config",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_draw_shadow_casting",
           "params": [
             "f64"

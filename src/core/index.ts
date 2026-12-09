@@ -52,6 +52,7 @@ declare function bloom_set_sharpen_strength(strength: number): number;
 declare function bloom_set_ssgi_probe_spacing(pixels: number): number;
 declare function bloom_set_shadow_distance(metres: number): number;
 declare function bloom_set_shadow_cascade_stagger(on: number): number;
+declare function bloom_light_config(key: number, value: number): number;
 declare function bloom_set_far_shadow(cx: number, cz: number, halfX: number, halfZ: number, yMin: number, yMax: number, refreshFrames: number): number;
 declare function bloom_far_shadow_stat(which: number): number;
 declare function bloom_set_max_texture_size(px: number): number;
@@ -930,6 +931,39 @@ export function setShadowCascadeStagger(on: boolean): boolean {
  */
 export function setShadowCascadeStaggerPeriod(period: number): boolean {
   return bloom_set_shadow_cascade_stagger(period >= 2 ? Math.min(8, Math.floor(period)) : 0) !== 0;
+}
+
+/**
+ * The angular diameter of the sun (or whatever the directional light is) in degrees: 0.53 for the sun and the moon.
+ * 0 (the default) keeps the fixed shadow filter. With it the sun shadow's filter finds the caster over each receiver and
+ * widens with the distance between them, as a real penumbra does: sharp where a foot meets the ground, soft under a
+ * tree's crown, softer still for a far ridge. While cascades are held on an earlier light direction
+ * (setShadowCascadeStaggerPeriod) the lookup is also moved by the caster's distance times the light's turn since, so a
+ * shadow moves continuously with a moving sun instead of in steps. It costs 8 depth reads and 16 comparisons a lit pixel
+ * instead of 16 (or 4 in a material shader); the 4-tap filter (setShadowFilter4Tap) is left as it is.
+ */
+export function setSunAngularDiameter(degrees: number): boolean {
+  return bloom_light_config(1, degrees) !== 0;
+}
+
+/**
+ * The radius in metres of the flame or lamp behind the shadowed point lights submitted after this call
+ * (addPointLightWithShadow), until it is called again: 0.18 for a camp fire, 0.05 a torch, 0.012 an oil lamp's flame.
+ * Their shadows then have the penumbra of a source that size: sharp at the caster's foot, wider with the distance
+ * behind it. 0 (the default) is a point: the fixed filter, as before.
+ */
+export function setLocalLightSourceRadius(metres: number): boolean {
+  return bloom_light_config(2, metres) !== 0;
+}
+
+/**
+ * Whether the shadowed point lights submitted after this call move (a carried torch, a flame whose light dances):
+ * a moving light keeps its shadow cube as it goes and the cube is redrawn from its new place each frame it has moved,
+ * with no fade. false (the default): a light is one that stands still, and one submitted somewhere else is another
+ * light, whose cube is drawn over three frames and faded in.
+ */
+export function setLocalLightMoving(on: boolean): boolean {
+  return bloom_light_config(3, on ? 1 : 0) !== 0;
 }
 
 /**

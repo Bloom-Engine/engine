@@ -66,7 +66,9 @@ impl Renderer {
             (r / 255.0) as f32,
             (g / 255.0) as f32,
             (b / 255.0) as f32,
-            0.0,
+            // w: the tangent of the light's angular diameter for the cascade
+            // filter (`set_sun_angular_diameter`; 0 = the fixed filter).
+            self.shadow_map.sun_penumbra,
         ];
     }
 

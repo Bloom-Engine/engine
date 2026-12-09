@@ -658,6 +658,87 @@ fn pcf_tent4(layer: i32, uv: vec2<f32>, texel: vec2<f32>, depth_ref: f32) -> f32
     return sum;
 }
 
+// The filter for a light with a size (lighting.light_color.w: the tangent of
+// its angular diameter; the sun and the moon 0.00925). Eight depth reads find
+// the mean depth of what stands between the receiver and the light; the
+// shadow's penumbra is that distance times the tangent, and the 16 Poisson
+// taps are spread over it (at least a texel, at most 16). The disc is turned
+// by a hash of the receiver's place in the map, so neighbouring pixels do not
+// share its 16 directions and no banding shows; the pattern is fixed to the
+// world, so it does not boil.
+//
+// A cascade can be held on an earlier light direction (staggered cascades):
+// the true direction then has a small slope across the map, `turn` (zero when
+// the map is current). What a caster's shadow has moved since the map was
+// drawn is its distance to the receiver times that slope, so the taps are
+// taken there: the shadow moves with its light every frame, though the map is
+// redrawn only now and then.
+fn sample_cascade_penumbra(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {
+    let dims = vec2<f32>(textureDimensions(shadow_tex));
+    let texel = 1.0 / dims;
+    let vp = lighting.shadow_cascade_vps[cascade];
+    let ndc_per_m = length(vec3<f32>(vp[0][2], vp[1][2], vp[2][2]));
+    let uv_per_m = 0.5 * length(vec3<f32>(vp[0][0], vp[1][0], vp[2][0]));
+    let l_true = normalize(lighting.light_dir.xyz);
+    let turn_clip = vp * vec4<f32>(l_true, 0.0);
+    let turn = vec2<f32>(turn_clip.x * 0.5, -turn_clip.y * 0.5);
+    let k = lighting.light_color.w;
+    let h = fract(sin(dot(floor(shadow_uv * dims), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    let ang = h * 6.2831853;
+    let rot = vec2<f32>(cos(ang), sin(ang));
+    // the search reaches as far as the widest penumbra this map can hold
+    let search = clamp(0.5 * k * (depth_ref / ndc_per_m) * uv_per_m * dims.x, 2.0, 12.0);
+    let px_max = vec2<i32>(dims) - vec2<i32>(1);
+    var sum = 0.0;
+    var count = 0.0;
+    for (var i = 0; i < 8; i = i + 1) {
+        let fi = f32(i);
+        // a spiral of eight (golden angle), turned by the hash
+        let r = sqrt((fi + 0.5) / 8.0) * search;
+        let a = fi * 2.3999632;
+        let o = vec2<f32>(cos(a), sin(a)) * r;
+        let ro = vec2<f32>(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
+        let px = clamp(vec2<i32>(shadow_uv * dims + ro), vec2<i32>(0), px_max);
+        let d = textureLoad(shadow_tex, px, cascade, 0);
+        if (d < depth_ref) {
+            sum += d;
+            count += 1.0;
+        }
+    }
+    // (nothing over this receiver within the search: the plain one-texel filter)
+    var uv = shadow_uv;
+    var radius = 1.0;
+    var ref_wide = depth_ref;
+    if (count > 0.5) {
+        let gap_m = max(depth_ref - sum / count, 0.0) / ndc_per_m;
+        uv = shadow_uv + turn * gap_m;
+        radius = clamp(0.5 * k * gap_m * uv_per_m * dims.x, 1.0, 16.0);
+        // a wider disc reaches receiver texels further up a slope: a little more bias with it
+        ref_wide = depth_ref - (radius - 1.0) * 0.6 * ndc_per_m / (uv_per_m * dims.x);
+    }
+    let step_uv = texel * radius;
+    let rx = vec2<f32>(rot.x, rot.y) * step_uv.x;
+    let ry = vec2<f32>(-rot.y, rot.x) * step_uv.y;
+    var lit = 0.0;
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * -0.94201624 + ry * -0.39906216, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * 0.94558609 + ry * -0.76890725, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * -0.09418410 + ry * -0.92938870, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * 0.34495938 + ry * 0.29387760, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * -0.91588581 + ry * 0.45771432, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * -0.81544232 + ry * -0.87912464, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * -0.38277543 + ry * 0.27676845, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * 0.97484398 + ry * 0.75648379, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * 0.44323325 + ry * -0.97511554, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * 0.53742981 + ry * -0.47373420, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * -0.26496911 + ry * -0.41893023, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * 0.79197514 + ry * 0.19090188, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * -0.24188840 + ry * 0.99706507, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * -0.81409955 + ry * 0.91437590, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * 0.19984126 + ry * 0.78641367, cascade, ref_wide);
+    lit += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + rx * 0.14383161 + ry * -0.14100790, cascade, ref_wide);
+    return lit / 16.0;
+}
+
 // Sample one cascade (the shadow texture's layer) with 16-tap Poisson PCF, or
 // the 4-tap tent when dir_light_count.w selects it (set_shadow_filter_4tap).
 fn sample_cascade(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {
@@ -667,6 +748,10 @@ fn sample_cascade(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {
     }
     if (lighting.dir_light_count.w > 0.5) {
         return pcf_tent4(cascade, shadow_uv, texel, depth_ref) * 0.25;
+    }
+    // The light has a size (`set_sun_angular_diameter`): the penumbra filter.
+    if (lighting.light_color.w > 0.0) {
+        return sample_cascade_penumbra(cascade, shadow_uv, depth_ref);
     }
     // Tighter PCF radius (1.0 vs. prior 2.0). Softer was safer against
     // shadow acne / swim but produced a ~4-texel penumbra on every
