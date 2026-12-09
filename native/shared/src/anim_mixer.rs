@@ -320,18 +320,18 @@ mod tests {
         let (mut m, h) = rig();
         m.anim_play(h, 0, 0.0, 1.0, true);
         m.anim_set_blend(h, 0, 1, 0.5);
-        m.anim_set_blend_sync(h, 0, 0, 0.25);
+        m.anim_set_blend_sync(h, 0, 0, 0.25, 1.0);
         m.advance_and_update(h, 1.0);
         // clip 0 at phase 0.5 has the child at x 1.0; clip 1 moves only the root, whose
         // translation is stripped (no root motion), so its child is at 0: the mean is 0.5
         let x = child_x(&m, h);
         assert!((x - 0.5).abs() < 1e-4, "x {x}");
         // unbound it is mixed at the base clip's phase, as before
-        m.anim_set_blend_sync(h, 0, -1, 0.0);
+        m.anim_set_blend_sync(h, 0, -1, 0.0, 1.0);
         m.advance_and_update(h, 0.0);
         assert!((child_x(&m, h) - 0.5).abs() < 1e-4);
         // bound to a clip that is not on the track: not mixed at all
-        m.anim_set_blend_sync(h, 0, 1, 0.0);
+        m.anim_set_blend_sync(h, 0, 1, 0.0, 1.0);
         m.anim_play(h, 0, 0.0, 1.0, true);
         m.advance_and_update(h, 0.0);
         assert!((child_x(&m, h) - 1.0).abs() < 1e-4);

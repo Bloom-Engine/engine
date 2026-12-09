@@ -1540,7 +1540,7 @@ impl ModelManager {
                         continue;
                     }
                     if let Some(clip) = ma.animations.get(b.clip as usize) {
-                        let ph = (phase + b.phase).rem_euclid(1.0);
+                        let ph = (phase * b.cycles + b.phase).rem_euclid(1.0);
                         let p = sample_local_pose(skel, clip, ph * clip.duration, strip_root);
                         total += b.weight;
                         blend_pose(pose, &p, b.weight / total, None);
@@ -1587,8 +1587,8 @@ impl ModelManager {
                         continue;
                     }
                     if let Some(clip) = ma.animations.get(b.clip as usize) {
-                        let ph = if b.phase != 0.0 {
-                            (phase + b.phase).rem_euclid(1.0)
+                        let ph = if b.phase != 0.0 || b.cycles != 1.0 {
+                            (phase * b.cycles + b.phase).rem_euclid(1.0)
                         } else {
                             phase
                         };

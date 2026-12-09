@@ -322,7 +322,7 @@
 }
 #[no_mangle] pub extern "C" fn bloom_anim_set_ik_pole(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64) {
 }
-#[no_mangle] pub extern "C" fn bloom_anim_set_blend_sync(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
+#[no_mangle] pub extern "C" fn bloom_anim_set_blend_sync(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_anim_set_clip_rate(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
 }

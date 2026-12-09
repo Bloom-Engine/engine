@@ -1430,14 +1430,14 @@ macro_rules! __bloom_ffi_models {
         // bloom_anim_set_blend_sync  [gated: models3d]  gait: phase-bound blends, clip rates, foot locks
         #[cfg(feature = "models3d")]
         #[no_mangle]
-        pub extern "C" fn bloom_anim_set_blend_sync(handle: f64, slot: f64, of: f64, phase: f64) {
+        pub extern "C" fn bloom_anim_set_blend_sync(handle: f64, slot: f64, of: f64, phase: f64, cycles: f64) {
             $crate::ffi::guard("bloom_anim_set_blend_sync", move || {
-                engine().models.anim_set_blend_sync(handle, slot as usize, of as i32, phase as f32);
+                engine().models.anim_set_blend_sync(handle, slot as usize, of as i32, phase as f32, cycles as f32);
         })
         }
         #[cfg(not(feature = "models3d"))]
         #[no_mangle]
-        pub extern "C" fn bloom_anim_set_blend_sync(_handle: f64, _slot: f64, _of: f64, _phase: f64) {
+        pub extern "C" fn bloom_anim_set_blend_sync(_handle: f64, _slot: f64, _of: f64, _phase: f64, _cycles: f64) {
             $crate::ffi::feature_off_warn_once("bloom_anim_set_blend_sync", "models3d");
         }
 

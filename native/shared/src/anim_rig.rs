@@ -44,6 +44,10 @@ pub struct BlendSlot {
     /// a run whose cycle starts on the other foot, or a few frames later,
     /// than the walk it is mixed with.
     pub phase: f32,
+    /// The partner's cycles for one of the base clip's (1 by default): a
+    /// walk clip of four strides mixed with a run clip of two strides is 2.
+    /// Sampled at `base_phase * cycles + phase`.
+    pub cycles: f32,
 }
 
 /// A foot kept where it stands. While `planted`, the end joint is held at the
@@ -158,6 +162,7 @@ impl Default for AnimRig {
                 weight: 0.0,
                 of: -1,
                 phase: 0.0,
+                cycles: 1.0,
             }; BLEND_SLOTS],
             rots: [RotSlot {
                 joint: -1,
@@ -679,8 +684,8 @@ impl crate::models::ModelManager {
     }
 
     /// Bind blend partner `slot` to the base clip `of` (see `BlendSlot::of`)
-    /// and shift its phase. `of < 0` unbinds it. Kept across `anim_set_blend`.
-    pub fn anim_set_blend_sync(&mut self, handle: f64, slot: usize, of: i32, phase: f32) {
+    /// and set its phase offset and its cycles per base cycle. `of < 0` unbinds it. Kept across `anim_set_blend`.
+    pub fn anim_set_blend_sync(&mut self, handle: f64, slot: usize, of: i32, phase: f32, cycles: f32) {
         if let Some(ma) = self.animations.get_mut(handle) {
             if slot < BLEND_SLOTS {
                 let b = &mut ma.mixer.rig.blends[slot];
@@ -690,6 +695,7 @@ impl crate::models::ModelManager {
                     -1
                 };
                 b.phase = if phase.is_finite() { phase } else { 0.0 };
+                b.cycles = if cycles.is_finite() && cycles > 0.0 { cycles } else { 1.0 };
             }
         }
     }

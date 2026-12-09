@@ -1059,7 +1059,7 @@ declare function bloom_anim_set_blend(handle: number, slot: number, clip: number
 declare function bloom_anim_set_joint_rotation(handle: number, slot: number, joint: number, ax: number, ay: number, az: number, angle: number): void;
 declare function bloom_anim_set_ik(handle: number, slot: number, endJoint: number, tx: number, ty: number, tz: number, weight: number, keepRot: number): void;
 declare function bloom_anim_set_ik_pole(handle: number, slot: number, px: number, py: number, pz: number, on: number): void;
-declare function bloom_anim_set_blend_sync(handle: number, slot: number, of: number, phase: number): void;
+declare function bloom_anim_set_blend_sync(handle: number, slot: number, of: number, phase: number, cycles: number): void;
 declare function bloom_anim_set_clip_rate(handle: number, slot: number, clip: number, rate: number): void;
 declare function bloom_anim_set_foot_place(handle: number, dt: number, scale: number, px: number, py: number, pz: number, rotY: number): void;
 declare function bloom_anim_set_foot_lock(handle: number, slot: number, endJoint: number, planted: number, maxDist: number, blend: number, lift: number): void;
@@ -1168,12 +1168,14 @@ export function animSetIKPole(handle: number, slot: number, px: number, py: numb
 /// Bind blend partner `slot` (see `animSetBlend`) to the base clip `ofClip`:
 /// it is mixed into that clip's pose only, wherever that clip is on the base
 /// track (current, or fading out after an `animPlay` of something else), and
-/// at that track's own phase plus `phaseOffset` (0..1). A walk with its run
-/// bound to it is one gait: it crossfades to an idle as a whole, and the two
-/// stay in step whatever their lengths. `ofClip = -1` unbinds the slot (it is
-/// then mixed over the whole base track again, as `animSetBlend` describes).
-export function animSetBlendSync(handle: number, slot: number, ofClip: number, phaseOffset: number = 0.0): void {
-  bloom_anim_set_blend_sync(handle, slot, ofClip, phaseOffset);
+/// at that track's own phase times `cycles` plus `phaseOffset` (0..1). A walk
+/// with its run bound to it is one gait: it crossfades to an idle as a whole,
+/// and the two stay in step whatever their lengths. `cycles` is the partner's
+/// cycles for one of the base clip's (a walk clip of four strides mixed with
+/// a run clip of two: 2). `ofClip = -1` unbinds the slot (it is then mixed
+/// over the whole base track again, as `animSetBlend` describes).
+export function animSetBlendSync(handle: number, slot: number, ofClip: number, phaseOffset: number = 0.0, cycles: number = 1.0): void {
+  bloom_anim_set_blend_sync(handle, slot, ofClip, phaseOffset, cycles);
 }
 
 /// Run `clip`'s clock at `rate` (seconds of clip per second of the dt handed

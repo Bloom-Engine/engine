@@ -746,8 +746,8 @@ pub fn bloom_anim_set_ik_pole(handle: f64, slot: f64, px: f64, py: f64, pz: f64,
 }
 
 #[wasm_bindgen]
-pub fn bloom_anim_set_blend_sync(handle: f64, slot: f64, of: f64, phase: f64) {
-    engine().models.anim_set_blend_sync(handle, slot as usize, of as i32, phase as f32);
+pub fn bloom_anim_set_blend_sync(handle: f64, slot: f64, of: f64, phase: f64, cycles: f64) {
+    engine().models.anim_set_blend_sync(handle, slot as usize, of as i32, phase as f32, cycles as f32);
 }
 
 #[wasm_bindgen]
