@@ -1656,9 +1656,10 @@ impl ModelManager {
                     crate::anim_rig::apply_feet(
                         &mut ma.mixer.rig,
                         &topo,
-                        &pose.0,
+                        &mut pose.0,
                         &mut pose.1,
                         &pose.2,
+                        dt != 0.0,
                     );
                 }
             }

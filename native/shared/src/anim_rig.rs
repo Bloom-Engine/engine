@@ -152,6 +152,8 @@ pub struct AnimRig {
     pub feet: [FootSlot; FOOT_SLOTS],
     pub place: FootPlace,
     pub rates: [ClipRate; RATE_SLOTS],
+    /// How far the foot locks have let the hips down (model units), eased.
+    pub drop: f32,
 }
 
 impl Default for AnimRig {
@@ -189,6 +191,7 @@ impl Default for AnimRig {
                 clip: -1,
                 rate: 1.0,
             }; RATE_SLOTS],
+            drop: 0.0,
         }
     }
 }
@@ -521,17 +524,34 @@ fn wrap_pi(a: f32) -> f32 {
 }
 
 /// The foot locks, after `apply_post`: each planted foot is held at the world
-/// point where its plant began, each released one eased back to the clip.
+/// point where its plant began, each released one eased back to the clip;
+/// the hips come down a little when a held foot would be out of the leg's reach.
 /// Needs this frame's `FootPlace`; without it every foot is let go.
-pub fn apply_feet(rig: &mut AnimRig, topo: &Topology, t: &[V3], r: &mut [Q], s: &[V3]) {
-    let place = rig.place;
+///
+/// `advanced`: this update moved the clocks (dt != 0). An update that did not
+/// (the pose staged again for a second draw: a fur shell, a groom) and has no
+/// new place keeps the feet exactly as the last one left them.
+pub fn apply_feet(
+    rig: &mut AnimRig,
+    topo: &Topology,
+    t: &mut [V3],
+    r: &mut [Q],
+    s: &[V3],
+    advanced: bool,
+) {
+    let mut place = rig.place;
     rig.place.fresh = false;
+    let again = !place.fresh && !advanced;
+    if again {
+        place.dt = 0.0;
+    }
     let n = r.len().min(t.len()).min(s.len()).min(topo.parent.len());
-    if !place.fresh || place.scale.abs() < 1e-6 || n == 0 {
+    if !(place.fresh || again) || place.scale.abs() < 1e-6 || n == 0 {
         for f in rig.feet.iter_mut() {
             f.locked = false;
             f.off_on = false;
         }
+        rig.drop = 0.0;
         return;
     }
     let mut pos = vec![[0.0f32; 3]; n];
@@ -541,7 +561,11 @@ pub fn apply_feet(rig: &mut AnimRig, topo: &Topology, t: &[V3], r: &mut [Q], s: 
     let (sy, cy) = place.yaw.sin_cos();
     let k = place.scale;
 
-    for f in rig.feet.iter_mut() {
+    // Pass 1: each foot's state, and where it should be (model space).
+    // (joint chain, target, turn) of every foot to solve.
+    let mut todo: [Option<(usize, usize, usize, V3, f32)>; FOOT_SLOTS] = [None; FOOT_SLOTS];
+    let mut want_drop = 0.0f32;
+    for (i, f) in rig.feet.iter_mut().enumerate() {
         if f.end < 0 || (f.end as usize) >= n {
             f.locked = false;
             f.off_on = false;
@@ -589,21 +613,51 @@ pub fn apply_feet(rig: &mut AnimRig, topo: &Topology, t: &[V3], r: &mut [Q], s: 
             let u = f.rel_t / f.blend.max(1e-3);
             if u >= 1.0 {
                 f.off_on = false;
-                continue;
+                (wx, wz, 0.0, 0.0)
+            } else {
+                let e = 1.0 - u * u * (3.0 - 2.0 * u);
+                (
+                    wx + f.off[0] * e,
+                    wz + f.off[1] * e,
+                    f.off_yaw * e,
+                    f.off_lift * (u * std::f32::consts::PI).sin(),
+                )
             }
-            let e = 1.0 - u * u * (3.0 - 2.0 * u);
-            (
-                wx + f.off[0] * e,
-                wz + f.off[1] * e,
-                f.off_yaw * e,
-                f.off_lift * (u * std::f32::consts::PI).sin(),
-            )
         } else {
-            continue;
+            (wx, wz, 0.0, 0.0)
         };
         let (dx, dz) = ((tx - place.pos[0]) / k, (tz - place.pos[2]) / k);
         let target = [dx * cy - dz * sy, c[1] + lift / k, dx * sy + dz * cy];
-        if len(sub(target, c)) < 1e-5 && turn.abs() < 1e-4 {
+        todo[i] = Some((c_j, b_j, a_j, target, turn));
+        // how far the hips must come down for a held foot to stay in reach
+        if f.locked {
+            let a = pos[a_j];
+            let leg = (len(sub(pos[b_j], a)) + len(sub(c, pos[b_j]))) * 0.995;
+            let h2 = (target[0] - a[0]).powi(2) + (target[2] - a[2]).powi(2);
+            let need = (a[1] - target[1]) - (leg * leg - h2).max(0.0).sqrt();
+            want_drop = want_drop.max(need.clamp(0.0, leg * 0.12));
+        }
+    }
+
+    // The hips: let down (quickly) as far as the held feet need, back up slowly.
+    let rate = if want_drop > rig.drop { 45.0 } else { 9.0 };
+    rig.drop += (want_drop - rig.drop) * (1.0 - (-place.dt.max(0.0) * rate).exp());
+    if rig.drop < 1e-5 {
+        rig.drop = 0.0;
+    }
+    if rig.drop > 0.0 {
+        for j in 0..n {
+            if topo.parent[j] == usize::MAX {
+                t[j][1] -= rig.drop;
+            }
+        }
+        fk(topo, t, r, s, &mut pos, &mut rot, &mut scl);
+    }
+
+    // Pass 2: every foot to its place (a swinging foot too once the hips are down: it keeps the clip's height).
+    for item in todo.iter().flatten() {
+        let (c_j, b_j, a_j, target, turn) = *item;
+        if len(sub(target, pos[c_j])) < 1e-5 && turn.abs() < 1e-4 {
             continue;
         }
         solve_two_bone(
@@ -1070,9 +1124,9 @@ mod tests {
     }
 
     fn step(rig: &mut AnimRig, place: FootPlace) -> V3 {
-        let (topo, t, mut r, s) = leg();
+        let (topo, mut t, mut r, s) = leg();
         rig.place = place;
-        apply_feet(rig, &topo, &t, &mut r, &s);
+        apply_feet(rig, &topo, &mut t, &mut r, &s, true);
         let (p, _) = end_of(&topo, &t, &r, &s, 3);
         world(&place, p)
     }
@@ -1109,6 +1163,26 @@ mod tests {
             // the height is the clip's own
             assert!((last[1] - first[1]).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn pose_staged_again_keeps_the_lock() {
+        let mut rig = AnimRig::default();
+        rig.feet[0].end = 3;
+        rig.feet[0].planted = true;
+        rig.feet[0].max_dist = 0.3;
+        let first = step(&mut rig, at(2.0, 3.0, 0.4, 1.0));
+        let moved = step(&mut rig, at(2.05, 3.05, 0.5, 1.0));
+        // the same pose staged a second time (dt 0, no new place): the same foot
+        let (topo, mut t, mut r, s) = leg();
+        apply_feet(&mut rig, &topo, &mut t, &mut r, &s, false);
+        assert!(rig.feet[0].locked);
+        let (p, _) = end_of(&topo, &t, &r, &s, 3);
+        let again = world(&at(2.05, 3.05, 0.5, 1.0), p);
+        assert!((again[0] - moved[0]).abs() < 1e-4 && (again[2] - moved[2]).abs() < 1e-4);
+        // and it still holds on the next real step
+        let next = step(&mut rig, at(2.1, 3.1, 0.55, 1.0));
+        assert!((next[0] - first[0]).abs() < 2e-3 && (next[2] - first[2]).abs() < 2e-3);
     }
 
     #[test]
@@ -1152,9 +1226,9 @@ mod tests {
         rig.feet[0].planted = true;
         step(&mut rig, at(0.0, 0.16, 0.0, 1.0));
         assert!(rig.feet[0].locked);
-        let (topo, t, mut r, s) = leg();
+        let (topo, mut t, mut r, s) = leg();
         let orig = r.clone();
-        apply_feet(&mut rig, &topo, &t, &mut r, &s);
+        apply_feet(&mut rig, &topo, &mut t, &mut r, &s, true);
         assert_eq!(r, orig);
         assert!(!rig.feet[0].locked);
     }
