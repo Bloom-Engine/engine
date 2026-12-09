@@ -212,14 +212,32 @@ impl Renderer {
         self.shadow_map.sun_penumbra = 2.0 * (0.5 * degrees).to_radians().tan();
     }
 
+    /// Night vision, opt-in: the composite takes each pixel's colour toward
+    /// what a dark-adapted eye sees at that pixel's luminance (rods below
+    /// about 5 cd/m2: no colour, a slightly blue grey, blues and greens
+    /// brighter against reds), before the tone curve. `nits_per_unit` says
+    /// how many cd/m2 one unit of the scene's radiance is (a game that lights
+    /// its scene with lux times k passes 1 / k); 0 turns it off. Lights bright
+    /// enough for the cones (a fire's pool, a lamp-lit wall, the moon's disc)
+    /// keep their colour. `blue_shift` 0..1: none to Jensen's full shift.
+    pub fn set_night_vision(&mut self, nits_per_unit: f32, blue_shift: f32) {
+        self.light_config(4, nits_per_unit);
+        self.light_config(5, blue_shift);
+    }
+
     /// One entry for the light settings a game changes rarely. Keys:
     /// 1 `set_sun_angular_diameter` (degrees); 2 the radius in metres of the
     /// flame or lamp of the shadowed point lights submitted from now on
     /// (0 = a point, the default: see `local_light_shadows.rs`); 3 whether
     /// the shadowed point lights submitted from now on move (1) or stand
-    /// still (0, the default). False for an unknown key.
+    /// still (0, the default); 4 night vision: how many cd/m2 one unit of
+    /// scene radiance stands for (0 = off, the default: see
+    /// `set_night_vision`); 5 the strength of night vision's blue shift.
+    /// False for an unknown key.
     pub fn light_config(&mut self, key: u32, value: f32) -> bool {
         match key {
+            4 => self.night_vision[0] = if value.is_finite() { value.clamp(0.0, 1.0e9) } else { 0.0 },
+            5 => self.night_vision[1] = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 },
             1 => self.set_sun_angular_diameter(value),
             2 => self.shadow_map.local_lights.source_radius = if value.is_finite() { value.clamp(0.0, 2.0) } else { 0.0 },
             3 => self.shadow_map.local_lights.moving = value > 0.5,

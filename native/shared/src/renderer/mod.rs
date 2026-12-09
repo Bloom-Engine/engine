@@ -673,6 +673,9 @@ pub struct Renderer {
     /// Post-tonemap output saturation. 1.0 is neutral and preserves the
     /// established renderer output byte-for-byte.
     pub color_saturation: f32,
+    /// Night vision in the composite (`set_night_vision`): cd/m2 per unit of
+    /// scene radiance (0 = off, the default) and the blue shift's strength.
+    pub night_vision: [f32; 2],
     /// Auto-exposure on/off. Default off so validation against
     /// the path-traced reference (fixed exposure) stays meaningful.
     pub auto_exposure: bool,
@@ -8249,6 +8252,7 @@ impl Renderer {
             // primary-colour materials (red awnings, green storefronts).
             tonemap_kind: 1,
             color_saturation: 1.0,
+            night_vision: [0.0, 0.0],
             auto_exposure: false,
             manual_exposure: 1.0,
             auto_exposure_key: 0.18,

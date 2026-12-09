@@ -64,6 +64,7 @@ impl Renderer {
                 self.color_grade.size as f32,
                 self.lighting_uniforms.probe_step[3],
             ],
+            night: [self.night_vision[0], self.night_vision[1], 0.0, 0.0],
         };
         self.queue.write_buffer(
             &self.composite_uniform_buffer,

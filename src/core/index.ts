@@ -967,6 +967,18 @@ export function setLocalLightMoving(on: boolean): boolean {
 }
 
 /**
+ * Night vision, opt-in: before the tone curve the picture is taken, pixel by pixel, toward what a dark-adapted eye sees
+ * at that pixel's luminance. Under about 5 cd/m2 the rods take over (the CIE mesopic weight): colour goes (none under
+ * 0.003 cd/m2), what is left is a slightly blue grey, and blues and greens gain on reds. A fire's pool, a lamp-lit wall
+ * and the moon's disc are bright enough to keep their colour against it. `nitsPerUnit`: how many cd/m2 one unit of the
+ * scene's radiance stands for (a game that lights its scene with lux times k passes 1 / k); 0 = off, the default.
+ * `blueShift` 0..1: the rods' grey from neutral to Jensen's full blue.
+ */
+export function setNightVision(nitsPerUnit: number, blueShift: number = 0.35): boolean {
+  return bloom_light_config(4, nitsPerUnit) !== 0 && bloom_light_config(5, blueShift) !== 0;
+}
+
+/**
  * Static far sun shadows: sun shadows to the horizon over a large static world
  * (a city seen from a hill or from the air) at almost no cost per frame. With
  * it on, the third shadow cascade stops following the camera and becomes one
