@@ -961,6 +961,8 @@ pub struct Renderer {
     /// SSR strength (0 = off, 1 = full). The conservative 0.5 default avoids
     /// making diffuse surfaces look wet and applies on top of prefiltered IBL.
     pub ssr_strength: f32,
+    /// Opt-in (`set_ssr_view_fix`): march SSR from the true inverse projection. See ssr_pass.rs.
+    pub ssr_view_fix: bool,
     pub ssr_enabled: bool,
     /// SSR march: reach in metres, step count, and how the steps are spread
     /// (1 = even; above 1 = short steps near the surface, long ones far out,
@@ -8377,6 +8379,7 @@ impl Renderer {
             ssr_layout,
             ssr_uniform_buffer,
             ssr_strength: 0.5,
+            ssr_view_fix: false,
             ssr_enabled: true,
             ssr_range: [8.0, 8.0, 1.0],
             ssr_history_textures,

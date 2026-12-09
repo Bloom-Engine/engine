@@ -2781,6 +2781,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_ssr_view_fix",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_ssr_range",
           "params": [
             "f64",

@@ -1023,6 +1023,14 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_ssr_view_fix  [source: macos]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_ssr_view_fix(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_ssr_view_fix", move || {
+                engine().renderer.set_ssr_view_fix(on != 0.0);
+            })
+        }
+
         // bloom_set_ssr_range  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_ssr_range(max_distance: f64, steps: f64, curve: f64) -> f64 {

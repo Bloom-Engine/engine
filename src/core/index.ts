@@ -165,6 +165,7 @@ declare function bloom_set_cloud_shadows(strength: number, deckHeight: number, f
 declare function bloom_set_ssr_enabled(on: number): number;
 declare function bloom_set_ssr_strength(strength: number): number;
 declare function bloom_set_ssr_range(maxDistance: number, steps: number, curve: number): number;
+declare function bloom_set_ssr_view_fix(on: number): number;
 declare function bloom_set_motion_blur_enabled(on: number): number;
 declare function bloom_set_sss_enabled(on: number): number;
 declare function bloom_set_profiler_enabled(on: number): void;
@@ -1263,6 +1264,16 @@ export function setCloudShadows(
 /** Toggle screen-space reflections. Default on. */
 export function setSsrEnabled(on: boolean): boolean {
   return bloom_set_ssr_enabled(on ? 1 : 0) !== 0;
+}
+
+/**
+ * Opt-in: march screen-space reflections from the true inverse projection.
+ * Without it every ray takes the environment fallback (the march's view
+ * positions were reconstructed from a transposed inverse), so smooth floors
+ * show no traced reflection. Off by default, which keeps existing pictures.
+ */
+export function setSsrViewFix(on: boolean): boolean {
+  return bloom_set_ssr_view_fix(on ? 1 : 0) !== 0;
 }
 
 /**
