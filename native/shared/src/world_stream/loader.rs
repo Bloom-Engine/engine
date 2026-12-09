@@ -27,6 +27,9 @@ pub(crate) struct StagedPart {
     /// The key of each staged texture (1-based in the meshes' indices);
     /// `None` shows the white texture.
     pub textures: Vec<Option<TexKey>>,
+    /// Texture coordinates per metre of each mesh (the mip streamer's
+    /// measure), taken here so the frame does not take it.
+    pub densities: Vec<f32>,
 }
 
 pub(crate) struct Done {
@@ -144,10 +147,22 @@ pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
             }
             keys.push(Some(key));
         }
+        let densities = staged
+            .model
+            .meshes
+            .iter()
+            .map(|mesh| {
+                crate::renderer::texture_streaming::uv_density(
+                    &mesh.vertices.to_vertices(),
+                    &mesh.indices,
+                )
+            })
+            .collect();
         done.parts.push(StagedPart {
             class: *class,
             model: staged.model,
             textures: keys,
+            densities,
         });
     }
     if let Some(path) = &job.collision {

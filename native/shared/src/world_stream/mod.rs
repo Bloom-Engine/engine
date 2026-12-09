@@ -71,6 +71,14 @@ pub struct Config {
     /// Triangles of ray-tracing geometry (BLAS) built per frame for the
     /// tiles' nodes (where the renderer traces rays at all).
     pub blas_triangles: u32,
+    /// Draw the tiles' nodes batched: shared material bind groups and
+    /// uniform slots, sorted by material (`SceneGraph::set_static_batch`).
+    pub batch: bool,
+    /// Seconds a tile's two levels are cross-faded over when it switches
+    /// (0: a one-frame switch).
+    pub fade_seconds: f32,
+    /// Far stand-ins cast the sun's shadow (where a cascade reaches them).
+    pub far_shadows: bool,
 }
 
 impl Default for Config {
@@ -87,6 +95,9 @@ impl Default for Config {
             lead_seconds: 2.0,
             texture_linger: 1800,
             blas_triangles: 40_000,
+            batch: true,
+            fade_seconds: 0.7,
+            far_shadows: true,
         }
     }
 }
@@ -118,6 +129,14 @@ pub struct Stats {
     pub warm_bytes_frame: u32,
     pub switches: u32,
     pub triangles_shown: u64,
+    /// Tiles cross-fading between their levels this frame.
+    pub fading: u32,
+    /// Bytes of vertex and index data of the levels resident now.
+    pub mesh_bytes: u64,
+    /// Bytes of the streamed textures resident now, and what they would be
+    /// whole (the renderer's mip streamer: every streamed texture).
+    pub texture_bytes: u64,
+    pub texture_bytes_whole: u64,
 }
 
 #[cfg(feature = "models3d")]

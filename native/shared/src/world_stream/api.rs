@@ -49,7 +49,14 @@ pub fn close(eng: &mut EngineState) -> f64 {
 /// 0 commit milliseconds a frame, 1 warm bytes a frame, 2 worker threads
 /// (before the first update), 3 levels read at once, 4 lead seconds,
 /// 5 texture linger in updates, 6 entity wake radius, 7 entity sleep radius,
-/// 8 triangles of ray-tracing geometry built a frame.
+/// 8 triangles of ray-tracing geometry built a frame, 9 batched draws (1 on),
+/// 10 seconds of cross-fade between a tile's levels (0: a one-frame switch),
+/// 11 and 12 the near level's load and drop radius (they may change while the
+/// world is open: a quality governor's distance), 13 seconds a streamed texture
+/// may hold more detail than anything on screen asks for before it is lowered
+/// (0: only when the budget is full), 14 the largest side a streamed texture
+/// is raised to, in texels (0: its full size), 15 far stand-ins cast the sun's
+/// shadow (1 on; for levels registered afterwards).
 pub fn configure(eng: &mut EngineState, key: f64, value: f64) -> f64 {
     let EngineState {
         world_stream: ref mut stream,
@@ -69,6 +76,20 @@ pub fn configure(eng: &mut EngineState, key: f64, value: f64) -> f64 {
                 eng.renderer.blas_build_triangle_budget = stream.config.blas_triangles;
             }
         }
+        9 => stream.config.batch = value != 0.0,
+        10 => stream.config.fade_seconds = (value as f32).clamp(0.0, 10.0),
+        11 => {
+            stream.config.near_load = (value as f32).max(0.0);
+            stream.config.near_drop = stream.config.near_drop.max(stream.config.near_load);
+        }
+        12 => stream.config.near_drop = (value as f32).max(stream.config.near_load),
+        13 => eng
+            .renderer
+            .set_texture_streaming_trim((value.max(0.0) * 60.0) as u32),
+        14 => eng
+            .renderer
+            .set_texture_streaming_ceiling(value.max(0.0) as u32),
+        15 => stream.config.far_shadows = value != 0.0,
         6 => stream.entities.wake_radius = value as f32,
         7 => stream.entities.sleep_radius = value as f32,
         _ => return 0.0,

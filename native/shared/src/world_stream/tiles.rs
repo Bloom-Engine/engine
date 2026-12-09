@@ -57,6 +57,10 @@ struct Level {
     models: Vec<(u32, f64, usize)>,
     textures: Vec<TexKey>,
     triangles: u64,
+    /// Bytes of vertex and index data this level holds on the GPU.
+    mesh_bytes: u64,
+    /// The meshes whose texture density the mip streamer was told.
+    density_keys: Vec<usize>,
 }
 
 impl Level {
@@ -70,6 +74,8 @@ impl Level {
             models: Vec::new(),
             textures: Vec::new(),
             triangles: 0,
+            mesh_bytes: 0,
+            density_keys: Vec::new(),
         }
     }
     fn ready(&self) -> bool {
@@ -84,6 +90,10 @@ struct Tile {
     collision: Option<PathBuf>,
     /// The level whose nodes are visible: -1 none, else `LEVEL_*`.
     shown: i8,
+    /// A cross-fade in progress: the level going out (-1 none), still
+    /// drawn, and how far the fade is (0 to 1).
+    fade_from: i8,
+    fade: f32,
 }
 
 pub struct WorldStream {
@@ -214,6 +224,8 @@ impl WorldStream {
             levels: [Level::new(), Level::new()],
             collision: None,
             shown: -1,
+            fade_from: -1,
+            fade: 0.0,
         });
         self.tiles.len() as u32
     }
@@ -277,11 +289,22 @@ impl WorldStream {
         level: usize,
     ) {
         let was_ready = self.tiles[tile].levels[level].ready();
+        if matches!(self.tiles[tile].levels[level].state, State::Absent) {
+            return;
+        }
+        if self.tiles[tile].fade_from >= 0
+            && (self.tiles[tile].fade_from == level as i8 || self.tiles[tile].shown == level as i8)
+        {
+            // one of a cross-fading pair goes: the other stands alone
+            let other = if self.tiles[tile].fade_from == level as i8 {
+                self.tiles[tile].shown
+            } else {
+                self.tiles[tile].fade_from
+            };
+            self.end_fade(scene, tile, other);
+        }
         {
             let entry = &mut self.tiles[tile].levels[level];
-            if matches!(entry.state, State::Absent) {
-                return;
-            }
             // a read in flight comes back to a newer generation and is discarded
             entry.generation = entry.generation.wrapping_add(1);
             entry.state = State::Absent;
@@ -292,6 +315,10 @@ impl WorldStream {
                 free_model(renderer, models, handle);
             }
             entry.triangles = 0;
+            entry.mesh_bytes = 0;
+            for key in entry.density_keys.drain(..) {
+                renderer.forget_uv_density(key);
+            }
         }
         self.release_textures(tile, level);
         if level == LEVEL_NEAR {
@@ -413,6 +440,12 @@ impl WorldStream {
                 if part.class != 0 {
                     let part = commit.parts.pop_front().unwrap();
                     let mesh_count = part.model.meshes.len();
+                    entry.mesh_bytes += part
+                        .model
+                        .meshes
+                        .iter()
+                        .map(|mesh| (mesh.vertices.len() * 64 + mesh.indices.len() * 4) as u64)
+                        .sum::<u64>();
                     entry.triangles += part
                         .model
                         .meshes
@@ -437,20 +470,31 @@ impl WorldStream {
                 }
                 let index = commit.mesh;
                 let mesh = Arc::clone(&part.model.meshes[index]);
+                if let Some(&density) = part.densities.get(index) {
+                    let key = Arc::as_ptr(&mesh) as usize;
+                    renderer.note_uv_density(key, density);
+                    entry.density_keys.push(key);
+                }
                 entry.triangles += mesh.indices.len() as u64 / 3;
+                entry.mesh_bytes += (mesh.vertices.len() * 64 + mesh.indices.len() * 4) as u64;
                 let node = scene.create_node_hidden();
-                scene.attach_model_mesh(
-                    node,
-                    mesh,
-                    part.model.mesh_transform(index),
-                    part.model.mesh_cast_shadow(index) && !far,
-                );
+                // A stand-in casts the sun's shadow like the level it stands
+                // for (the cascades cull what they do not reach): a far wall's
+                // shadow neither goes missing nor appears with the switch.
+                let far_casts = self.config.far_shadows;
+                let casts = part.model.mesh_cast_shadow(index) && (!far || far_casts);
+                scene.attach_model_mesh(node, mesh, part.model.mesh_transform(index), casts);
                 if far {
-                    // a stand-in is beyond every shadow cascade and lamp
-                    scene.set_cast_shadow(node, false);
+                    if !far_casts {
+                        scene.set_cast_shadow(node, false);
+                    }
+                    // ... but is beyond every lamp
                     scene.set_local_cast_shadow(node, false);
                     // ... and beyond what traced light reaches
                     scene.set_no_ray_scene(node, true);
+                }
+                if self.config.batch {
+                    scene.set_static_batch(node, true);
                 }
                 entry.nodes.push(node);
                 commit.mesh += 1;
@@ -488,18 +532,66 @@ impl WorldStream {
         }
     }
 
+    /// End a tile's cross-fade with `keep` shown whole and the other level
+    /// of the pair hidden (kept warm: it may be shown again without a hitch).
+    fn end_fade(&mut self, scene: &mut SceneGraph, tile: usize, keep: i8) {
+        let (from, to) = (self.tiles[tile].fade_from, self.tiles[tile].shown);
+        for level in [from, to] {
+            if level < 0 {
+                continue;
+            }
+            for &node in &self.tiles[tile].levels[level as usize].nodes {
+                scene.set_dissolve(node, 0.0);
+                if level == keep {
+                    scene.set_warm(node, false);
+                    scene.set_visible(node, true);
+                } else {
+                    scene.set_visible(node, false);
+                    scene.set_warm(node, true);
+                }
+            }
+        }
+        self.tiles[tile].shown = keep;
+        self.tiles[tile].fade_from = -1;
+        self.tiles[tile].fade = 0.0;
+    }
+
+    /// Bring `level` in. Where the tile already shows another level and
+    /// cross-fades are on, the two are drawn together for `fade_seconds`,
+    /// dithered against each other (`SceneGraph::set_dissolve`); otherwise
+    /// the switch is one frame.
     fn show(&mut self, scene: &mut SceneGraph, tile: usize, level: i8) {
         let was = self.tiles[tile].shown;
         if was == level {
             return;
         }
+        if self.tiles[tile].fade_from >= 0 {
+            if self.tiles[tile].fade_from == level {
+                // back the way it came: the fade runs the other way from where it is
+                let entry = &mut self.tiles[tile];
+                entry.fade_from = was;
+                entry.shown = level;
+                entry.fade = 1.0 - entry.fade;
+                self.stats.switches += 1;
+                return;
+            }
+            self.end_fade(scene, tile, was);
+        }
+        let fade = self.config.fade_seconds > 0.0
+            && was >= 0
+            && level >= 0
+            && !self.tiles[tile].levels[was as usize].nodes.is_empty()
+            && !self.tiles[tile].levels[level as usize].nodes.is_empty();
         if level >= 0 {
             for &node in &self.tiles[tile].levels[level as usize].nodes {
+                if fade {
+                    scene.set_dissolve(node, 1.0);
+                }
                 scene.set_warm(node, false);
                 scene.set_visible(node, true);
             }
         }
-        if was >= 0 {
+        if was >= 0 && !fade {
             for &node in &self.tiles[tile].levels[was as usize].nodes {
                 scene.set_visible(node, false);
                 // kept warm: it may be shown again without a hitch
@@ -507,7 +599,39 @@ impl WorldStream {
             }
         }
         self.tiles[tile].shown = level;
+        if fade {
+            self.tiles[tile].fade_from = was;
+            self.tiles[tile].fade = 0.0;
+        }
         self.stats.switches += 1;
+    }
+
+    /// Move the cross-fades on by `dt` seconds.
+    fn advance_fades(&mut self, scene: &mut SceneGraph, dt: f32) {
+        let seconds = self.config.fade_seconds.max(1e-3);
+        let mut fading = 0;
+        for tile in 0..self.tiles.len() {
+            let from = self.tiles[tile].fade_from;
+            if from < 0 {
+                continue;
+            }
+            let to = self.tiles[tile].shown;
+            let progress = self.tiles[tile].fade + dt.clamp(0.0, 0.1) / seconds;
+            if progress >= 1.0 || to < 0 {
+                self.end_fade(scene, tile, to);
+                continue;
+            }
+            fading += 1;
+            self.tiles[tile].fade = progress;
+            // complementary: the pair covers every pixel once
+            for &node in &self.tiles[tile].levels[to as usize].nodes {
+                scene.set_dissolve(node, 1.0 - progress);
+            }
+            for &node in &self.tiles[tile].levels[from as usize].nodes {
+                scene.set_dissolve(node, -progress);
+            }
+        }
+        self.stats.fading = fading;
     }
 
     /// One frame of the streamer. Returns how many wanted levels are not
@@ -623,12 +747,20 @@ impl WorldStream {
             );
             let show = level_to_show(near.ready(), near.wanted, far.ready());
             self.show(scene, tile, show);
+            let fading = self.tiles[tile].fade_from;
             let (near, far) = (
                 &self.tiles[tile].levels[LEVEL_NEAR],
                 &self.tiles[tile].levels[LEVEL_FAR],
             );
-            let drop_near = near.ready() && !near.wanted && show != LEVEL_NEAR as i8;
-            let drop_far = far.ready() && !far.wanted && show != LEVEL_FAR as i8;
+            // (a level still fading out is dropped when its fade is over)
+            let drop_near = near.ready()
+                && !near.wanted
+                && show != LEVEL_NEAR as i8
+                && fading != LEVEL_NEAR as i8;
+            let drop_far = far.ready()
+                && !far.wanted
+                && show != LEVEL_FAR as i8
+                && fading != LEVEL_FAR as i8;
             if drop_near {
                 self.unload_level(renderer, scene, models, tile, LEVEL_NEAR);
             }
@@ -645,6 +777,8 @@ impl WorldStream {
                 }
             }
         }
+
+        self.advance_fades(scene, dt);
 
         // ask for what is missing, most urgent first
         for &(_, tile, level) in &order {
@@ -699,6 +833,7 @@ impl WorldStream {
             stats.holes,
         ) = (0, 0, 0, 0);
         (stats.nodes, stats.triangles_shown) = (0, 0);
+        stats.mesh_bytes = 0;
         let mut pending = 0u32;
         for tile in &self.tiles {
             match tile.shown {
@@ -714,6 +849,7 @@ impl WorldStream {
                 stats.triangles_shown += tile.levels[tile.shown as usize].triangles;
             }
             for level in &tile.levels {
+                stats.mesh_bytes += level.mesh_bytes;
                 stats.nodes += level.nodes.len() as u32;
                 if matches!(level.state, State::Committing(_)) {
                     stats.committing += 1;
@@ -730,6 +866,7 @@ impl WorldStream {
             0.0
         };
         stats.textures_resident = self.textures.lock().unwrap().resident() as u32;
+        (stats.texture_bytes, stats.texture_bytes_whole) = renderer.texture_streaming_bytes();
         stats.collision_tiles = self.collision.resident_tiles() as u32;
         pending
     }
@@ -808,6 +945,10 @@ impl WorldStream {
             17 => f64::from(s.warm_bytes_frame),
             18 => f64::from(s.switches),
             19 => s.triangles_shown as f64,
+            24 => f64::from(s.fading),
+            25 => s.mesh_bytes as f64,
+            26 => s.texture_bytes as f64,
+            27 => s.texture_bytes_whole as f64,
             20 => self.entities.count() as f64,
             21 => self.entities.awake_count() as f64,
             22 => f64::from(self.entities.moved_last_tick),

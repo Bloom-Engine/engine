@@ -132,6 +132,15 @@ pub(crate) fn needed_level(full_dim: u32, density: f32, distance: f32, pixel_met
     (texels_per_pixel.log2() - LEVEL_BIAS).floor().max(0.0) as u32
 }
 
+/// The first level of a texture `full_dim` texels across that is no larger
+/// than `ceiling` (0: no ceiling, level 0).
+pub(crate) fn ceiling_level(full_dim: u32, ceiling: u32) -> u32 {
+    if ceiling == 0 || full_dim <= ceiling {
+        return 0;
+    }
+    (full_dim as f32 / ceiling as f32).log2().ceil() as u32
+}
+
 /// Distance from `point` to the box `lo`..`hi` (0 inside it).
 fn distance_to_box(point: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
     let mut sum = 0.0;
@@ -149,6 +158,21 @@ pub(crate) fn plan_tick(
     entries: &[(u32, u32, u32, u32, &[u64])],
     budget: u64,
     raises: usize,
+) -> Vec<(u32, u32)> {
+    plan_tick_trimmed(entries, budget, raises, 0)
+}
+
+/// How many textures a tick lowers for being in surplus past `trim` ticks.
+const TRIMS_PER_TICK: usize = 2;
+
+/// [`plan_tick`], and with `trim` above 0 the textures that have held more
+/// than was asked for that many ticks are lowered whether or not the budget
+/// is full (a few a tick, longest in surplus first).
+pub(crate) fn plan_tick_trimmed(
+    entries: &[(u32, u32, u32, u32, &[u64])],
+    budget: u64,
+    raises: usize,
+    trim: u32,
 ) -> Vec<(u32, u32)> {
     let bytes = |chain: &[u64], level: u32| chain.get(level as usize).copied().unwrap_or(0);
     let mut resident: u64 = entries.iter().map(|e| bytes(e.4, e.1)).sum();
@@ -175,6 +199,17 @@ pub(crate) fn plan_tick(
     while resident > budget {
         if !lower_one(&mut resident, &mut plan) {
             break;
+        }
+    }
+    if trim > 0 {
+        let mut old: Vec<&(u32, u32, u32, u32, &[u64])> = entries
+            .iter()
+            .filter(|e| e.2 > e.1 && e.3 >= trim && !plan.iter().any(|p| p.0 == e.0))
+            .collect();
+        old.sort_by(|a, b| b.3.cmp(&a.3).then(a.0.cmp(&b.0)));
+        for e in old.into_iter().take(TRIMS_PER_TICK) {
+            resident -= bytes(e.4, e.1) - bytes(e.4, e.2);
+            plan.push((e.0, e.2));
         }
     }
     for e in short.into_iter().take(raises) {
@@ -268,6 +303,16 @@ pub(crate) struct TextureStreaming {
     uv_density: HashMap<usize, f32>,
     /// The worker that reads levels from disk, started with the first read.
     reader: Option<LevelReader>,
+    /// Ticks after which a texture holding more than anything asked for is
+    /// lowered even when the budget has room (0: only under pressure, the
+    /// default). A streamed world sets it, so that the textures of the land
+    /// left behind go back to their small levels and memory follows the
+    /// player rather than the high-water mark.
+    trim_ticks: u32,
+    /// The largest side a streamed texture is ever raised to, in texels (0:
+    /// its full size). The device's ceiling: the source may be authored far
+    /// larger than a phone has memory or pixels for.
+    ceiling_dim: u32,
 }
 
 /// A level chain read from a file on a worker thread: the read and the parse
@@ -765,6 +810,44 @@ impl Renderer {
         }
     }
 
+    /// The texture coordinates per metre of the mesh at `key` (a node's
+    /// `geometry_identity`), measured by whoever loaded it off the frame, so
+    /// that the first frame it is on screen does not measure it.
+    pub(crate) fn note_uv_density(&mut self, key: usize, density: f32) {
+        self.texture_streaming.uv_density.insert(key, density);
+    }
+
+    /// The mesh at `key` is gone (another may be allocated at its address).
+    pub(crate) fn forget_uv_density(&mut self, key: usize) {
+        self.texture_streaming.uv_density.remove(&key);
+    }
+
+    /// Lower textures that have held more than was asked for `ticks` frames
+    /// even when the budget has room (0: only under pressure).
+    pub fn set_texture_streaming_trim(&mut self, ticks: u32) {
+        self.texture_streaming.trim_ticks = ticks;
+    }
+
+    /// Never raise a streamed texture above `dim` texels a side (0: no
+    /// ceiling). Textures already larger come down as the trim or the budget
+    /// reaches them.
+    pub fn set_texture_streaming_ceiling(&mut self, dim: u32) {
+        self.texture_streaming.ceiling_dim = dim;
+    }
+
+    /// Bytes of the streamed textures resident now, and what they would be
+    /// whole.
+    pub fn texture_streaming_bytes(&self) -> (u64, u64) {
+        let mut resident = 0;
+        let mut whole = 0;
+        for entry in self.texture_streaming.entries.values() {
+            let at = |level: u32| entry.chain_bytes.get(level as usize).copied().unwrap_or(0);
+            resident += at(entry.resident_level);
+            whole += at(0);
+        }
+        (resident, whole)
+    }
+
     /// The model loader names the file it is importing (and `None` when
     /// done), so images found inside it can be streamed from it later.
     pub(crate) fn set_streaming_source(&mut self, path: Option<&Path>) {
@@ -868,8 +951,10 @@ impl Renderer {
             if slot == 0 {
                 continue;
             }
+            let ceiling = self.texture_streaming.ceiling_dim;
             if let Some(entry) = self.texture_streaming.entries.get_mut(&slot) {
-                let level = needed_level(entry.full_dim, density, distance, pixel_metres);
+                let level = needed_level(entry.full_dim, density, distance, pixel_metres)
+                    .max(ceiling_level(entry.full_dim, ceiling));
                 entry.wanted = entry.wanted.min(level);
             }
         }
@@ -1045,10 +1130,11 @@ impl Renderer {
                 .filter(|(_, e)| e.pending.is_some())
                 .count();
             let raises = SCHEDULED_RAISES_PER_FRAME.min(READS_IN_FLIGHT.saturating_sub(in_flight));
-            plan_tick(
+            plan_tick_trimmed(
                 &view,
                 self.texture_streaming.budget.unwrap_or_else(budget_bytes),
                 raises,
+                self.texture_streaming.trim_ticks,
             )
         };
         // Lowerings are reads too. The plan puts each one before the raise it
@@ -1198,6 +1284,20 @@ mod tests {
         // over budget with nothing asked for: the long-held surplus goes
         let entries = [(3, 0, 3, 500, c), (4, 0, 0, 0, c)];
         assert_eq!(plan_tick(&entries, 1500, 1), vec![(3, 3)]);
+    }
+
+    #[test]
+    fn a_trim_lowers_old_surplus_without_pressure_and_a_ceiling_caps_the_level() {
+        let chain = [1000u64, 250, 60, 15];
+        // slot 3 has held level 0 while only level 2 was asked, for 300 ticks
+        let entries = [(2u32, 1, 1, 0, &chain[..]), (3, 0, 2, 300, &chain[..])];
+        assert_eq!(plan_tick_trimmed(&entries, 1 << 30, 1, 0), vec![]);
+        assert_eq!(plan_tick_trimmed(&entries, 1 << 30, 1, 240), vec![(3, 2)]);
+        assert_eq!(plan_tick_trimmed(&entries, 1 << 30, 1, 400), vec![]);
+        assert_eq!(ceiling_level(8192, 0), 0);
+        assert_eq!(ceiling_level(8192, 2048), 2);
+        assert_eq!(ceiling_level(1024, 2048), 0);
+        assert_eq!(ceiling_level(4096, 1000), 3);
     }
 
     #[test]

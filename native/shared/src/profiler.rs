@@ -484,6 +484,30 @@ impl Profiler {
             return;
         }
 
+        // BLOOM_HITCH_MS=<ms>: a frame whose longest CPU phase reaches that
+        // many milliseconds prints its phases (what a hitch was made of).
+        static HITCH_MS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        let hitch_ms = *HITCH_MS.get_or_init(|| {
+            std::env::var("BLOOM_HITCH_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .unwrap_or(0.0)
+        });
+        if hitch_ms > 0.0
+            && self
+                .frame
+                .iter()
+                .any(|sample| sample.cpu_us >= hitch_ms * 1000.0)
+        {
+            let mut line = format!("bloom: hitch frame {}:", self.frame_count);
+            for sample in &self.frame {
+                if sample.cpu_us >= 500.0 {
+                    line.push_str(&format!(" {} {:.1}", sample.label, sample.cpu_us / 1000.0));
+                }
+            }
+            crate::ffi::log_error(&line);
+        }
+
         if self.gpu_enabled && self.next_query > 0 {
             if let Some(readback) = &self.readback_buffer {
                 let byte_count = (self.next_query as u64) * 8;

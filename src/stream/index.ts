@@ -70,6 +70,13 @@ export const WS_TEXTURE_LINGER = 5;
 export const WS_WAKE_RADIUS = 6;
 export const WS_SLEEP_RADIUS = 7;
 export const WS_BLAS_TRIANGLES = 8;
+export const WS_BATCH = 9;
+export const WS_FADE_SECONDS = 10;
+export const WS_NEAR_LOAD = 11;
+export const WS_NEAR_DROP = 12;
+export const WS_TEXTURE_TRIM_SECONDS = 13;
+export const WS_TEXTURE_MAX_DIM = 14;
+export const WS_FAR_SHADOWS = 15;
 
 // worldStat indices
 export const WS_STAT_TILES = 0;
@@ -96,6 +103,10 @@ export const WS_STAT_ENTITIES = 20;
 export const WS_STAT_AWAKE = 21;
 export const WS_STAT_MOVED = 22;
 export const WS_STAT_EVENTS = 23;
+export const WS_STAT_FADING = 24;
+export const WS_STAT_MESH_BYTES = 25;
+export const WS_STAT_TEXTURE_RESIDENT_BYTES = 26;
+export const WS_STAT_TEXTURE_WHOLE_BYTES = 27;
 
 // pollWorldEvent results
 export const WS_EVENT_NONE = 0;

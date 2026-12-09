@@ -152,6 +152,10 @@ struct VertexOutputScene {
     @location(3) world_pos: vec3<f32>,
     @location(4) tangent: vec4<f32>,
     @location(5) curr_clip: vec4<f32>,
+    // A level-of-detail cross-fade (SceneNode::dissolve): 0 solid; d in (0, 1] the
+    // part of the surface not drawn yet; d in [-1, 0) the part already handed over
+    // to the level replacing it. See `dissolved`.
+    @location(13) @interpolate(flat) dissolve: f32,
     @location(6) prev_clip: vec4<f32>,
 };
 
@@ -326,6 +330,8 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
     out.world_pos = world4.xyz;
     out.normal = normalize((u.model * vec4<f32>(in.normal, 0.0)).xyz);
     out.color = in.color * u.model_tint;
+    // (a static draw's misc.x is free: the joint offset of a skinned one)
+    out.dissolve = u.misc.x;
     out.uv = in.uv;
     out.tangent = vec4<f32>(
         safe_scene_tangent((u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz),
@@ -1028,6 +1034,21 @@ fn cutout_edge_on(world_pos: vec3<f32>, frag: vec2<f32>) -> bool {
     return facing < mix(lighting.frame_misc.y, hi, n);
 }
 
+// A cross-fade between two levels of detail of the same thing: the level coming in
+// draws the pixels whose noise is at or above its `d` (d falls from 1 to 0), the level
+// going out those below `1 + d` (d falls from 0 to -1): with d_out = d_in - 1 the two
+// draw complementary pixels, so the pair is never a hole and never doubled. The noise
+// (interleaved gradient noise) moves every frame, which the temporal filter resolves
+// into a blend. Used identically by the depth prepass and the main pass.
+fn dissolved(d: f32, frag: vec2<f32>) -> bool {
+    if (d == 0.0) { return false; }
+    let frame = floor(lighting.wind.w * 60.0) % 64.0;
+    let p = floor(frag) + 5.588238 * frame;
+    let n = fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+    if (d > 0.0) { return n < d; }
+    return n >= 1.0 + d;
+}
+
 // The prepass for a mesh with no alpha cutout. It has no work to do, and it
 // must be a SEPARATE entry point from the one below: a fragment stage that can
 // `discard` switches off hidden-surface removal on tile-based GPUs and early
@@ -1051,6 +1072,7 @@ fn fs_depth_prepass_opaque(in: VertexOutputScene) {
 // fragments before the shader ever runs.
 @fragment
 fn fs_depth_prepass(in: VertexOutputScene) {
+    if (dissolved(in.dissolve, in.clip_position.xy)) { discard; }
     let base_uv = material_uv(
         in.uv, material.uv_transforms[0], material.uv_transforms[1],
     );
@@ -1257,6 +1279,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         if (cutout_edge_on(in.world_pos, in.clip_position.xy)) { survives = false; }
         if (!survives) { discard; }
     }
+    if (dissolved(in.dissolve, in.clip_position.xy)) { discard; }
     //PREPASS_STRIP_END
 
     // Two-sided foliage normal. Alpha-cutout cards (leaves, grass blades)
