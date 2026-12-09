@@ -716,6 +716,14 @@ fn sample_cascade_penumbra(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -
         // a wider disc reaches receiver texels further up a slope: a little more bias with it
         ref_wide = depth_ref - (radius - 1.0) * 0.6 * ndc_per_m / (uv_per_m * dims.x);
     }
+    // Only a receiver in a penumbra needs the disc. Where the search found
+    // nothing over it, or found a caster at every one of its eight places and
+    // the disc lies inside the search, it is in plain light or in the umbra:
+    // four taps of one texel give the same answer as sixteen (most of every
+    // frame, by day and by night).
+    if (count < 0.5 || (count > 7.5 && radius <= search * 0.9)) {
+        return pcf_tent4(cascade, uv, texel, ref_wide) * 0.25;
+    }
     let step_uv = texel * radius;
     let rx = vec2<f32>(rot.x, rot.y) * step_uv.x;
     let ry = vec2<f32>(-rot.y, rot.x) * step_uv.y;

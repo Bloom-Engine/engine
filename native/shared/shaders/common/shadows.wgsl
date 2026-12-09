@@ -138,6 +138,15 @@ fn sample_shadow_cascade_penumbra(
     radius = clamp(0.5 * k * gap_m * uv_per_m * dims.x, 1.0, 16.0);
     ref_wide = depth_ref - (radius - 1.0) * 0.6 * ndc_per_m / (uv_per_m * dims.x);
   }
+  // (plain light or umbra: four taps of one texel, as in the deferred path)
+  if (count < 0.5 || (count > 7.5 && radius <= search * 0.9)) {
+    let hx = 0.5 * texel.x;
+    let hy = 0.5 * texel.y;
+    return 0.25 * (shadow_compare_at(cascade_idx, uv + vec2<f32>(-hx, -hy), ref_wide)
+                 + shadow_compare_at(cascade_idx, uv + vec2<f32>(hx, -hy), ref_wide)
+                 + shadow_compare_at(cascade_idx, uv + vec2<f32>(-hx, hy), ref_wide)
+                 + shadow_compare_at(cascade_idx, uv + vec2<f32>(hx, hy), ref_wide));
+  }
   let rx = vec2<f32>(rot.x, rot.y) * texel.x * radius;
   let ry = vec2<f32>(-rot.y, rot.x) * texel.y * radius;
   var lit = 0.0;
