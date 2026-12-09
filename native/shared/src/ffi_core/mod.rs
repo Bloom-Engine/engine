@@ -69,6 +69,7 @@ mod ragdoll_ffi;
 mod scene;
 mod vfx;
 mod visual;
+mod world_stream;
 
 /// Expand the full shared (non-physics) FFI surface. Composed from the
 /// per-subsystem section macros in this directory; platform crates invoke
@@ -89,6 +90,7 @@ macro_rules! define_core_ffi {
         $crate::__bloom_ffi_vfx!();
         $crate::__bloom_ffi_ragdoll!();
         $crate::__bloom_ffi_app_services!();
+        $crate::__bloom_ffi_world_stream!();
     };
 }
 

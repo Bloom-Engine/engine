@@ -23,6 +23,21 @@ pub struct StagedTexture {
     /// untouched when the adapter has the block format and is decoded at
     /// commit otherwise.
     pub compressed: Option<crate::compressed_texture::CompressedImage>,
+    /// Where the image's bytes are, when the load was asked to refer to its
+    /// images instead of decoding them (`load_gltf_staged_referenced`, the
+    /// world streamer's tiles): `data` is then empty and `compressed` None,
+    /// and whoever commits the model reads what it needs from there.
+    pub source: Option<StagedImageSource>,
+}
+
+/// A staged image left in its file: a byte range of `path`.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct StagedImageSource {
+    pub path: std::path::PathBuf,
+    pub offset: u64,
+    pub length: u64,
+    /// The cook tool's content hash of the image (`extras.bloomContentHash`).
+    pub content_hash: Option<u128>,
 }
 
 impl StagedTexture {
@@ -125,6 +140,7 @@ pub fn decode_and_stage_texture(file_data: &[u8]) -> f64 {
         is_srgb: true,
         alpha_coverage_reference: None,
         compressed: None,
+        source: None,
     })
 }
 

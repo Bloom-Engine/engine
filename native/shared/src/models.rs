@@ -564,9 +564,11 @@ pub use texture_cap::{capped_texture_size, max_model_texture_size, set_max_model
 #[path = "models_gltf.rs"]
 mod gltf_load;
 #[cfg(feature = "models3d")]
+pub(crate) use gltf_load::decode_image_rgba;
+#[cfg(feature = "models3d")]
 pub use gltf_load::{
     load_gltf_animation, load_gltf_animation_file, load_gltf_staged,
-    load_gltf_staged_from_source_path, require_source_geometry_hash,
+    load_gltf_staged_from_source_path, load_gltf_staged_referenced, require_source_geometry_hash,
 };
 
 pub struct ModelAnimation {

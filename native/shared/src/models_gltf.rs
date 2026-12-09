@@ -1082,8 +1082,35 @@ fn import_gltf_with_textures(
 
 /// Like load_gltf_with_textures but decodes textures to RGBA without GPU registration.
 /// Returns a StagedModel with decoded textures that can later be committed on the main thread.
+/// Decode an image file's bytes (PNG, JPEG, DDS, ...) to RGBA8, capped to
+/// the model texture size, as the model loaders do. For the world streamer's
+/// workers.
+pub(crate) fn decode_image_rgba(bytes: &[u8], name: &str) -> Option<(Vec<u8>, u32, u32)> {
+    decode_texture_bytes(bytes, name)
+}
+
 pub fn load_gltf_staged(data: &[u8]) -> Option<crate::staging::StagedModel> {
-    load_gltf_staged_impl(data, None, "<staged glTF>")
+    load_gltf_staged_impl(data, None, "<staged glTF>", None)
+}
+
+/// As [`load_gltf_staged_from_source_path`], but the images that live in a
+/// file (inside this GLB, or beside it by URI) are not read: each staged
+/// texture names its byte range (`StagedTexture::source`). For the world
+/// streamer, which shares textures between tiles and reads only the levels
+/// it will show.
+pub fn load_gltf_staged_referenced(
+    data: &[u8],
+    source_path: &std::path::Path,
+) -> Option<crate::staging::StagedModel> {
+    let base_dir = source_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    load_gltf_staged_impl(
+        data,
+        Some(base_dir),
+        &source_path.display().to_string(),
+        Some(source_path),
+    )
 }
 
 /// Path-aware staged import for the offline cooker. External buffers/images
@@ -1095,13 +1122,19 @@ pub fn load_gltf_staged_from_source_path(
     let base_dir = source_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
-    load_gltf_staged_impl(data, Some(base_dir), &source_path.display().to_string())
+    load_gltf_staged_impl(
+        data,
+        Some(base_dir),
+        &source_path.display().to_string(),
+        None,
+    )
 }
 
 fn load_gltf_staged_impl(
     data: &[u8],
     base_dir: Option<&std::path::Path>,
     source_label: &str,
+    reference_images_of: Option<&std::path::Path>,
 ) -> Option<crate::staging::StagedModel> {
     use crate::staging::{StagedModel, StagedTexture};
 
@@ -1135,6 +1168,62 @@ fn load_gltf_staged_impl(
     let mut texture_indices: Vec<u32> = Vec::new();
     for (image_idx, image) in gltf.images().enumerate() {
         let masked = mask_coverage_references.contains_key(&image_idx);
+        // Reference mode: leave the image where it is and say where that is.
+        let referenced = reference_images_of.and_then(|file| {
+            let content_hash = crate::renderer::shared_textures::content_hash(
+                image.extras().as_ref().map(|raw| raw.get()),
+            );
+            match image.source() {
+                gltf::image::Source::View { view, .. } => {
+                    crate::renderer::texture_streaming::glb_view_file_range(
+                        data,
+                        view.offset(),
+                        view.length(),
+                    )
+                    .map(|(offset, length)| {
+                        crate::staging::StagedImageSource {
+                            path: file.to_path_buf(),
+                            offset,
+                            length,
+                            content_hash,
+                        }
+                    })
+                }
+                gltf::image::Source::Uri { uri, .. } => {
+                    if uri.starts_with("data:") {
+                        return None;
+                    }
+                    let path = base_dir?.join(uri);
+                    let length = std::fs::metadata(&path).ok()?.len();
+                    Some(crate::staging::StagedImageSource {
+                        path,
+                        offset: 0,
+                        length,
+                        content_hash,
+                    })
+                }
+            }
+        });
+        if let Some(source) = referenced {
+            let first = staged_textures.len();
+            let index = stage_image_variants(
+                image_idx,
+                (Vec::new(), None),
+                0,
+                0,
+                normal_image_set.contains(&image_idx),
+                srgb_image_set.contains(&image_idx),
+                mask_only_images.contains(&image_idx),
+                mask_coverage_references.get(&image_idx).map(Vec::as_slice),
+                &mut staged_textures,
+                &mut mask_texture_indices,
+            );
+            for staged in &mut staged_textures[first..] {
+                staged.source = Some(source.clone());
+            }
+            texture_indices.push(index);
+            continue;
+        }
         let decoded = match image.source() {
             gltf::image::Source::View { view, .. } => {
                 let buf_idx = view.buffer().index();
@@ -1520,6 +1609,7 @@ fn stage_image_variants(
             is_srgb: !is_normal && is_srgb,
             alpha_coverage_reference: None,
             compressed,
+            source: None,
         });
         primary = Some(staged.len() as u32);
     }
@@ -1533,6 +1623,7 @@ fn stage_image_variants(
                 is_srgb: true,
                 alpha_coverage_reference: Some(*reference),
                 compressed: None,
+                source: None,
             });
             mask_indices.insert((image_index, reference.to_bits()), staged.len() as u32);
             primary.get_or_insert(staged.len() as u32);

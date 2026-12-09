@@ -312,6 +312,24 @@ fn load_levels(source: &StreamSource, level: u32) -> Option<(u32, CompressedImag
     Some((level, CompressedImage::from_ktx2_from(&bytes, level)?))
 }
 
+/// The shape of the image at `source` (one empty level per level): its
+/// header and level index are read, nothing else.
+fn read_shape(source: &StreamSource) -> Option<CompressedImage> {
+    let mut file = std::fs::File::open(&source.path).ok()?;
+    let length = usize::try_from(source.length).ok()?;
+    let mut bytes = vec![0u8; length];
+    let mut read_at = |bytes: &mut [u8], from: usize, to: usize| {
+        file.seek(SeekFrom::Start(source.offset + from as u64))
+            .ok()?;
+        file.read_exact(bytes.get_mut(from..to)?).ok()
+    };
+    read_at(&mut bytes, 0, 80.min(length))?;
+    let count = u32::from_le_bytes(bytes.get(40..44)?.try_into().ok()?).max(1) as usize;
+    let index_end = 80usize.checked_add(count.checked_mul(24)?)?;
+    read_at(&mut bytes, 80, index_end)?;
+    CompressedImage::from_ktx2_from(&bytes, u32::MAX)
+}
+
 impl LevelReader {
     /// `None` where threads cannot be started (the web): reads then stay on
     /// the frame.
@@ -431,7 +449,98 @@ pub(crate) fn sub_image(image: &CompressedImage, level: u32) -> CompressedImage 
     }
 }
 
+/// A KTX2 image read off the frame, ready to be registered: the levels that
+/// will be resident and, when the image is to be streamed, what the scheduler
+/// needs to know about the rest.
+pub(crate) struct PreparedCompressed {
+    source: StreamSource,
+    /// The levels to upload (from `level` down, or the whole chain).
+    resident: CompressedImage,
+    /// The level `resident` starts at; 0 with `chain_bytes` empty when the
+    /// image is not streamed.
+    level: u32,
+    chain_bytes: Vec<u64>,
+    full_dim: u32,
+    streamed: bool,
+}
+
+impl PreparedCompressed {
+    /// Bytes this registration uploads.
+    pub(crate) fn upload_bytes(&self) -> usize {
+        self.resident.levels.iter().map(Vec::len).sum()
+    }
+}
+
+/// Read the KTX2 image at `source` for registration: with `streaming` only
+/// its small levels (`FLOOR_DIM` and below), else all of it. `None` when the
+/// bytes are not a KTX2 image the engine uploads as blocks (the caller then
+/// decodes it). Touches no renderer: the world streamer calls it on a worker.
+pub(crate) fn prepare_compressed(
+    source: &StreamSource,
+    streaming: bool,
+) -> Option<PreparedCompressed> {
+    let shape = read_shape(source)?;
+    let level = block_aligned_level(
+        &shape,
+        floor_level(
+            shape.width,
+            shape.height,
+            shape.levels.len() as u32,
+            FLOOR_DIM,
+        ),
+    )
+    .unwrap_or(0);
+    let streamed = streaming && level > 0 && every_level_is_whole_blocks(&shape, level);
+    let (level, resident) = load_levels(source, if streamed { level } else { 0 })?;
+    Some(PreparedCompressed {
+        source: source.clone(),
+        resident,
+        level: if streamed { level } else { 0 },
+        chain_bytes: chain_bytes(&shape),
+        full_dim: shape.width.max(shape.height),
+        streamed,
+    })
+}
+
 impl Renderer {
+    /// Whether textures loaded now are streamed (the game's
+    /// `setTextureStreaming`, else the environment).
+    pub(crate) fn texture_streaming_on(&self) -> bool {
+        self.texture_streaming
+            .enabled
+            .unwrap_or_else(enabled_by_environment)
+    }
+
+    /// Register an image read by [`prepare_compressed`]. `None` when the
+    /// adapter lacks the block format.
+    pub(crate) fn register_prepared_compressed(
+        &mut self,
+        prepared: PreparedCompressed,
+        is_normal: bool,
+        srgb: bool,
+    ) -> Option<u32> {
+        let index = self.register_texture_compressed(&prepared.resident, is_normal, srgb)?;
+        if prepared.streamed {
+            self.texture_streaming.entries.insert(
+                index,
+                StreamedTexture {
+                    source: prepared.source,
+                    resident_level: prepared.level,
+                    floor_level: prepared.level,
+                    is_normal,
+                    srgb,
+                    chain_bytes: prepared.chain_bytes,
+                    full_dim: prepared.full_dim,
+                    wanted: u32::MAX,
+                    planned: prepared.level,
+                    pending: None,
+                    surplus_ticks: 0,
+                },
+            );
+        }
+        Some(index)
+    }
+
     /// Register the KTX2 image `ktx2` found at `file_range` (offset, length)
     /// of the file being imported. With streaming on and the image larger
     /// than the floor, only its small levels are uploaded and the rest stays

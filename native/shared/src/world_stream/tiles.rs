@@ -1,0 +1,818 @@
+//! The tiles and their life (see the module's own comment).
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use super::collision::{Collision, TileCollision};
+use super::entities::Entities;
+use super::loader::{Done, Job, Loader, StagedPart};
+use super::textures::{Resolve, SharedTexTable, TexKey, TexTable};
+use super::{distance_xz, level_to_show, wanted, Config, Stats, LEVEL_FAR, LEVEL_NEAR};
+use crate::models::ModelManager;
+use crate::renderer::Renderer;
+use crate::scene::SceneGraph;
+
+enum Phase {
+    Textures,
+    Build,
+    Warm,
+}
+
+struct Commit {
+    parts: VecDeque<StagedPart>,
+    collision: Option<TileCollision>,
+    phase: Phase,
+    /// Textures phase: the part and texture being resolved, and the slots so far.
+    part: usize,
+    texture: usize,
+    slots: Vec<Vec<u32>>,
+    /// Build phase: the next mesh of the front part.
+    mesh: usize,
+    /// Warm phase: nodes before this one have been told to warm.
+    warmed: usize,
+}
+
+enum State {
+    Absent,
+    Reading,
+    Committing(Box<Commit>),
+    Ready,
+}
+
+#[derive(PartialEq)]
+enum Step {
+    More,
+    Wait,
+    Done,
+}
+
+struct Level {
+    parts: Vec<(PathBuf, u32)>,
+    state: State,
+    generation: u32,
+    wanted: bool,
+    nodes: Vec<f64>,
+    /// Parts the game draws: (class, model handle, mesh count).
+    models: Vec<(u32, f64, usize)>,
+    textures: Vec<TexKey>,
+    triangles: u64,
+}
+
+impl Level {
+    fn new() -> Self {
+        Self {
+            parts: Vec::new(),
+            state: State::Absent,
+            generation: 0,
+            wanted: false,
+            nodes: Vec::new(),
+            models: Vec::new(),
+            textures: Vec::new(),
+            triangles: 0,
+        }
+    }
+    fn ready(&self) -> bool {
+        matches!(self.state, State::Ready)
+    }
+}
+
+struct Tile {
+    min: [f32; 3],
+    max: [f32; 3],
+    levels: [Level; 2],
+    collision: Option<PathBuf>,
+    /// The level whose nodes are visible: -1 none, else `LEVEL_*`.
+    shown: i8,
+}
+
+pub struct WorldStream {
+    pub open: bool,
+    pub config: Config,
+    tiles: Vec<Tile>,
+    loader: Option<Loader>,
+    textures: SharedTexTable,
+    focus: [f32; 3],
+    velocity: [f32; 3],
+    has_focus: bool,
+    tick: u64,
+    reading: u32,
+    read_ms_sum: f64,
+    read_jobs: u32,
+    pub stats: Stats,
+    pub collision: Collision,
+    pub entities: Entities,
+}
+
+impl Default for WorldStream {
+    fn default() -> Self {
+        Self {
+            open: false,
+            config: Config::default(),
+            tiles: Vec::new(),
+            loader: None,
+            textures: Arc::new(Mutex::new(TexTable::default())),
+            focus: [0.0; 3],
+            velocity: [0.0; 3],
+            has_focus: false,
+            tick: 0,
+            reading: 0,
+            read_ms_sum: 0.0,
+            read_jobs: 0,
+            stats: Stats::default(),
+            collision: Collision::default(),
+            entities: Entities::default(),
+        }
+    }
+}
+
+fn free_model(renderer: &mut Renderer, models: &mut ModelManager, handle: f64) {
+    renderer.detach_model_virtual_geometry(handle.to_bits());
+    renderer.evict_model_cache(handle.to_bits());
+    models.unload_model(handle);
+}
+
+/// Point the meshes of a staged model at their renderer texture slots
+/// (`slots[i]` for the 1-based staged index `i + 1`), as `commitModel` does.
+fn remap_textures(model: &mut crate::models::ModelData, slots: &[u32]) {
+    let remap = |index: &mut Option<u32>| {
+        if let Some(i) = *index {
+            let s = i as usize;
+            *index = (s > 0 && s <= slots.len() && slots[s - 1] != 0).then(|| slots[s - 1]);
+        }
+    };
+    for mesh in &mut model.meshes {
+        let mesh = Arc::make_mut(mesh);
+        remap(&mut mesh.texture_idx);
+        remap(&mut mesh.normal_texture_idx);
+        remap(&mut mesh.metallic_roughness_texture_idx);
+        remap(&mut mesh.emissive_texture_idx);
+        remap(&mut mesh.occlusion_texture_idx);
+        if let Some(binding) = &mut mesh.transmission.texture {
+            remap(&mut binding.runtime_texture_idx);
+        }
+        if let Some(binding) = &mut mesh.transmission.thickness_texture {
+            remap(&mut binding.runtime_texture_idx);
+        }
+    }
+}
+
+impl WorldStream {
+    /// Start a world: the old one, if any, is dropped first.
+    pub fn open_world(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &mut SceneGraph,
+        models: &mut ModelManager,
+        config: Config,
+    ) {
+        self.close_world(renderer, scene, models);
+        renderer.blas_build_triangle_budget = config.blas_triangles;
+        self.config = config;
+        self.open = true;
+    }
+
+    pub fn close_world(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &mut SceneGraph,
+        models: &mut ModelManager,
+    ) {
+        for tile in 0..self.tiles.len() {
+            for level in 0..2 {
+                self.unload_level(renderer, scene, models, tile, level);
+            }
+        }
+        self.tiles.clear();
+        // the workers end when their channel closes; a job still running
+        // writes into the table, which it shares
+        self.loader = None;
+        self.textures.lock().unwrap().clear(renderer);
+        self.textures = Arc::new(Mutex::new(TexTable::default()));
+        self.collision.clear();
+        self.entities.clear();
+        self.stats = Stats::default();
+        self.reading = 0;
+        self.read_ms_sum = 0.0;
+        self.read_jobs = 0;
+        self.has_focus = false;
+        self.velocity = [0.0; 3];
+        if self.open {
+            renderer.blas_build_triangle_budget = 0;
+        }
+        self.open = false;
+    }
+
+    /// A tile's box; returns its number (1-based), 0 when no world is open.
+    pub fn add_tile(&mut self, min: [f32; 3], max: [f32; 3]) -> u32 {
+        if !self.open {
+            return 0;
+        }
+        self.tiles.push(Tile {
+            min,
+            max,
+            levels: [Level::new(), Level::new()],
+            collision: None,
+            shown: -1,
+        });
+        self.tiles.len() as u32
+    }
+
+    pub fn add_part(&mut self, tile: u32, level: usize, class: u32, path: PathBuf) -> bool {
+        let Some(tile) = (tile as usize)
+            .checked_sub(1)
+            .and_then(|t| self.tiles.get_mut(t))
+        else {
+            return false;
+        };
+        if level > LEVEL_FAR || !matches!(tile.levels[level].state, State::Absent) {
+            return false;
+        }
+        tile.levels[level].parts.push((path, class));
+        true
+    }
+
+    pub fn set_tile_collision(&mut self, tile: u32, path: PathBuf) -> bool {
+        match (tile as usize)
+            .checked_sub(1)
+            .and_then(|t| self.tiles.get_mut(t))
+        {
+            Some(tile) => {
+                tile.collision = Some(path);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn tile_count(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// The level tile `tile` (1-based) shows: -1 none, 0 near, 1 far.
+    pub fn tile_shown(&self, tile: u32) -> i32 {
+        (tile as usize)
+            .checked_sub(1)
+            .and_then(|t| self.tiles.get(t))
+            .map_or(-1, |t| t.shown as i32)
+    }
+
+    fn release_textures(&mut self, tile: usize, level: usize) {
+        let keys = std::mem::take(&mut self.tiles[tile].levels[level].textures);
+        if !keys.is_empty() {
+            let mut table = self.textures.lock().unwrap();
+            for key in &keys {
+                table.release(key, self.tick);
+            }
+        }
+    }
+
+    /// Drop everything a level holds, in whatever state it is.
+    fn unload_level(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &mut SceneGraph,
+        models: &mut ModelManager,
+        tile: usize,
+        level: usize,
+    ) {
+        let was_ready = self.tiles[tile].levels[level].ready();
+        {
+            let entry = &mut self.tiles[tile].levels[level];
+            if matches!(entry.state, State::Absent) {
+                return;
+            }
+            // a read in flight comes back to a newer generation and is discarded
+            entry.generation = entry.generation.wrapping_add(1);
+            entry.state = State::Absent;
+            for node in entry.nodes.drain(..) {
+                scene.destroy_node(node);
+            }
+            for (_, handle, _) in entry.models.drain(..) {
+                free_model(renderer, models, handle);
+            }
+            entry.triangles = 0;
+        }
+        self.release_textures(tile, level);
+        if level == LEVEL_NEAR {
+            self.collision.remove(tile as u32);
+        }
+        if self.tiles[tile].shown == level as i8 {
+            self.tiles[tile].shown = -1;
+        }
+        if was_ready {
+            self.stats.levels_dropped += 1;
+        }
+    }
+
+    fn take_results(&mut self) {
+        let mut arrived: Vec<Done> = Vec::new();
+        if let Some(loader) = &self.loader {
+            while let Ok(done) = loader.done.try_recv() {
+                arrived.push(done);
+            }
+        }
+        for done in arrived {
+            self.reading = self.reading.saturating_sub(1);
+            self.stats.bytes_read += done.bytes_read;
+            self.read_ms_sum += f64::from(done.millis);
+            self.read_jobs += 1;
+            self.stats.read_ms_max = self.stats.read_ms_max.max(done.millis);
+            let keys: Vec<TexKey> = done
+                .parts
+                .iter()
+                .flat_map(|part| part.textures.iter().flatten().cloned())
+                .collect();
+            let (tile, level) = (done.tile as usize, done.level as usize);
+            let current = self.tiles.get(tile).is_some_and(|t| {
+                t.levels[level].generation == done.generation
+                    && matches!(t.levels[level].state, State::Reading)
+            });
+            if !current || done.failed {
+                // nobody wants it any more (or it is broken): let its holds go
+                let mut table = self.textures.lock().unwrap();
+                for key in &keys {
+                    table.release(key, self.tick);
+                }
+                if current {
+                    // broken: do not ask again every frame
+                    let entry = &mut self.tiles[tile].levels[level];
+                    entry.state = State::Absent;
+                    entry.parts.clear();
+                }
+                continue;
+            }
+            let entry = &mut self.tiles[tile].levels[level];
+            entry.textures = keys;
+            let slots = done.parts.iter().map(|_| Vec::new()).collect();
+            entry.state = State::Committing(Box::new(Commit {
+                parts: done.parts.into(),
+                collision: done.collision,
+                phase: Phase::Textures,
+                part: 0,
+                texture: 0,
+                slots,
+                mesh: 0,
+                warmed: 0,
+            }));
+        }
+    }
+
+    /// One slice of a level's commit.
+    fn commit_step(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &mut SceneGraph,
+        models: &mut ModelManager,
+        tile: usize,
+        level: usize,
+        warm_left: &mut usize,
+    ) -> Step {
+        let far = level == LEVEL_FAR;
+        let entry = &mut self.tiles[tile].levels[level];
+        let State::Committing(commit) = &mut entry.state else {
+            return Step::Done;
+        };
+        let commit: &mut Commit = commit;
+        match commit.phase {
+            Phase::Textures => {
+                let parts: Vec<&mut StagedPart> = commit.parts.iter_mut().collect();
+                if commit.part >= parts.len() {
+                    for (part, slots) in parts.into_iter().zip(&commit.slots) {
+                        remap_textures(&mut part.model, slots);
+                    }
+                    commit.phase = Phase::Build;
+                    return Step::More;
+                }
+                let keys = &parts[commit.part].textures;
+                if commit.texture >= keys.len() {
+                    commit.part += 1;
+                    commit.texture = 0;
+                    return Step::More;
+                }
+                let slot = match &keys[commit.texture] {
+                    None => 0,
+                    Some(key) => {
+                        let (found, bytes) = self.textures.lock().unwrap().resolve(key, renderer);
+                        self.stats.texture_bytes_uploaded += bytes as u64;
+                        match found {
+                            Resolve::Slot(slot) => slot,
+                            Resolve::Wait => return Step::Wait,
+                        }
+                    }
+                };
+                commit.slots[commit.part].push(slot);
+                commit.texture += 1;
+                Step::More
+            }
+            Phase::Build => {
+                let Some(part) = commit.parts.front() else {
+                    commit.phase = Phase::Warm;
+                    return Step::More;
+                };
+                if part.class != 0 {
+                    let part = commit.parts.pop_front().unwrap();
+                    let mesh_count = part.model.meshes.len();
+                    entry.triangles += part
+                        .model
+                        .meshes
+                        .iter()
+                        .map(|mesh| mesh.indices.len() as u64 / 3)
+                        .sum::<u64>();
+                    let handle = models.models.alloc(part.model);
+                    if let Some(model) = models.models.get(handle) {
+                        renderer.cache_model_if_static_with_transforms(
+                            handle.to_bits(),
+                            &model.meshes,
+                            &model.mesh_transforms,
+                        );
+                    }
+                    entry.models.push((part.class, handle, mesh_count));
+                    return Step::More;
+                }
+                if commit.mesh >= part.model.meshes.len() {
+                    commit.parts.pop_front();
+                    commit.mesh = 0;
+                    return Step::More;
+                }
+                let index = commit.mesh;
+                let mesh = Arc::clone(&part.model.meshes[index]);
+                entry.triangles += mesh.indices.len() as u64 / 3;
+                let node = scene.create_node_hidden();
+                scene.attach_model_mesh(
+                    node,
+                    mesh,
+                    part.model.mesh_transform(index),
+                    part.model.mesh_cast_shadow(index) && !far,
+                );
+                if far {
+                    // a stand-in is beyond every shadow cascade and lamp
+                    scene.set_cast_shadow(node, false);
+                    scene.set_local_cast_shadow(node, false);
+                    // ... and beyond what traced light reaches
+                    scene.set_no_ray_scene(node, true);
+                }
+                entry.nodes.push(node);
+                commit.mesh += 1;
+                Step::More
+            }
+            Phase::Warm => {
+                let budget = self.config.warm_bytes;
+                while commit.warmed < entry.nodes.len() {
+                    let node = entry.nodes[commit.warmed];
+                    let bytes = scene.node_upload_bytes(node);
+                    // at least one node a frame, however large
+                    if bytes > *warm_left && *warm_left < budget {
+                        break;
+                    }
+                    scene.set_warm(node, true);
+                    *warm_left = warm_left.saturating_sub(bytes.max(1));
+                    self.stats.warm_bytes_frame += bytes as u32;
+                    commit.warmed += 1;
+                    if *warm_left == 0 {
+                        break;
+                    }
+                }
+                if commit.warmed < entry.nodes.len()
+                    || !entry.nodes.iter().all(|&node| scene.node_gpu_ready(node))
+                {
+                    return Step::Wait;
+                }
+                if let Some(collision) = commit.collision.take() {
+                    self.collision.insert(tile as u32, collision);
+                }
+                entry.state = State::Ready;
+                self.stats.levels_loaded += 1;
+                Step::Done
+            }
+        }
+    }
+
+    fn show(&mut self, scene: &mut SceneGraph, tile: usize, level: i8) {
+        let was = self.tiles[tile].shown;
+        if was == level {
+            return;
+        }
+        if level >= 0 {
+            for &node in &self.tiles[tile].levels[level as usize].nodes {
+                scene.set_warm(node, false);
+                scene.set_visible(node, true);
+            }
+        }
+        if was >= 0 {
+            for &node in &self.tiles[tile].levels[was as usize].nodes {
+                scene.set_visible(node, false);
+                // kept warm: it may be shown again without a hitch
+                scene.set_warm(node, true);
+            }
+        }
+        self.tiles[tile].shown = level;
+        self.stats.switches += 1;
+    }
+
+    /// One frame of the streamer. Returns how many wanted levels are not
+    /// ready yet (0: the world round the focus is all there).
+    pub fn update(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &mut SceneGraph,
+        models: &mut ModelManager,
+        focus: [f32; 3],
+        dt: f32,
+    ) -> u32 {
+        if !self.open {
+            return 0;
+        }
+        self.tick += 1;
+        // where the focus is going (a jump of more than 50 m is a cut, not travel)
+        if self.has_focus && dt > 1e-4 {
+            let step = [
+                focus[0] - self.focus[0],
+                focus[1] - self.focus[1],
+                focus[2] - self.focus[2],
+            ];
+            let length = (step[0] * step[0] + step[2] * step[2]).sqrt();
+            let target = if length > 50.0 {
+                [0.0; 3]
+            } else {
+                [step[0] / dt, 0.0, step[2] / dt]
+            };
+            let blend = (dt * 2.0).min(1.0);
+            for a in 0..3 {
+                self.velocity[a] += (target[a] - self.velocity[a]) * blend;
+            }
+        }
+        self.focus = focus;
+        self.has_focus = true;
+        let lead = [
+            focus[0] + self.velocity[0] * self.config.lead_seconds,
+            focus[1],
+            focus[2] + self.velocity[2] * self.config.lead_seconds,
+        ];
+
+        if self.loader.is_none() && !self.tiles.is_empty() {
+            self.loader = Loader::start(self.config.readers, self.textures.clone());
+        }
+        self.take_results();
+
+        // who is wanted
+        let config = self.config.clone();
+        let mut order: Vec<(f32, usize, usize)> = Vec::new();
+        for (index, tile) in self.tiles.iter_mut().enumerate() {
+            let distance = distance_xz(focus, tile.min, tile.max);
+            let lead_distance = distance_xz(lead, tile.min, tile.max);
+            for level in 0..2 {
+                let (load, drop) = if level == LEVEL_NEAR {
+                    (config.near_load, config.near_drop)
+                } else {
+                    (config.far_load, config.far_drop)
+                };
+                let entry = &mut tile.levels[level];
+                entry.wanted = !entry.parts.is_empty()
+                    && wanted(entry.wanted, distance, lead_distance, load, drop);
+                if entry.wanted && !entry.ready() {
+                    // the stand-in of a tile that shows nothing comes first
+                    let urgency = if level == LEVEL_FAR { 0.25 } else { 1.0 };
+                    order.push((distance.min(lead_distance) * urgency, index, level));
+                }
+            }
+        }
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+
+        // let go of what is being read or committed for nobody
+        for tile in 0..self.tiles.len() {
+            for level in 0..2 {
+                let entry = &self.tiles[tile].levels[level];
+                if !entry.wanted && matches!(entry.state, State::Reading | State::Committing(_)) {
+                    self.unload_level(renderer, scene, models, tile, level);
+                }
+            }
+        }
+
+        // commit, nearest first, inside the frame's slice
+        let started = std::time::Instant::now();
+        let budget = std::time::Duration::from_secs_f32(self.config.commit_ms.max(0.05) / 1000.0);
+        let mut warm_left = self.config.warm_bytes;
+        self.stats.warm_bytes_frame = 0;
+        'commit: for &(_, tile, level) in &order {
+            if !matches!(self.tiles[tile].levels[level].state, State::Committing(_)) {
+                continue;
+            }
+            loop {
+                match self.commit_step(renderer, scene, models, tile, level, &mut warm_left) {
+                    Step::More => {}
+                    Step::Wait | Step::Done => break,
+                }
+                if started.elapsed() >= budget {
+                    break 'commit;
+                }
+            }
+            if started.elapsed() >= budget {
+                break;
+            }
+        }
+        let spent = started.elapsed().as_secs_f32() * 1000.0;
+        self.stats.commit_ms = spent;
+        self.stats.commit_ms_max = self.stats.commit_ms_max.max(spent);
+
+        // switch levels (one frame: the new one in, the old one out), then drop
+        for tile in 0..self.tiles.len() {
+            let (near, far) = (
+                &self.tiles[tile].levels[LEVEL_NEAR],
+                &self.tiles[tile].levels[LEVEL_FAR],
+            );
+            let show = level_to_show(near.ready(), near.wanted, far.ready());
+            self.show(scene, tile, show);
+            let (near, far) = (
+                &self.tiles[tile].levels[LEVEL_NEAR],
+                &self.tiles[tile].levels[LEVEL_FAR],
+            );
+            let drop_near = near.ready() && !near.wanted && show != LEVEL_NEAR as i8;
+            let drop_far = far.ready() && !far.wanted && show != LEVEL_FAR as i8;
+            if drop_near {
+                self.unload_level(renderer, scene, models, tile, LEVEL_NEAR);
+            }
+            if drop_far {
+                self.unload_level(renderer, scene, models, tile, LEVEL_FAR);
+            }
+            // nothing wants this tile at all: a far level still shown goes too
+            let tile_ref = &self.tiles[tile];
+            if !tile_ref.levels[LEVEL_NEAR].wanted && !tile_ref.levels[LEVEL_FAR].wanted {
+                for level in 0..2 {
+                    if self.tiles[tile].levels[level].ready() {
+                        self.unload_level(renderer, scene, models, tile, level);
+                    }
+                }
+            }
+        }
+
+        // ask for what is missing, most urgent first
+        for &(_, tile, level) in &order {
+            if self.reading as usize >= self.config.in_flight.max(1) {
+                break;
+            }
+            let streaming = renderer.texture_streaming_on();
+            let entry = &mut self.tiles[tile].levels[level];
+            if !matches!(entry.state, State::Absent) {
+                continue;
+            }
+            let Some(loader) = &self.loader else {
+                break;
+            };
+            let job = Job {
+                tile: tile as u32,
+                level: level as u8,
+                generation: entry.generation,
+                parts: entry.parts.clone(),
+                collision: (level == LEVEL_NEAR)
+                    .then(|| self.tiles[tile].collision.clone())
+                    .flatten(),
+                streaming,
+            };
+            if loader.submit(job) {
+                self.tiles[tile].levels[level].state = State::Reading;
+                self.reading += 1;
+            }
+        }
+
+        if self.tick % 60 == 0 {
+            let linger = self.config.texture_linger;
+            self.textures
+                .lock()
+                .unwrap()
+                .sweep(self.tick, linger, renderer);
+        }
+
+        // the off-screen life
+        let collision = &self.collision;
+        self.entities.tick(f64::from(dt.max(0.0)), focus, |x, z| {
+            collision.ground_coarse(x, z)
+        });
+
+        // the numbers
+        let stats = &mut self.stats;
+        stats.tiles = self.tiles.len() as u32;
+        (
+            stats.near_shown,
+            stats.far_shown,
+            stats.committing,
+            stats.holes,
+        ) = (0, 0, 0, 0);
+        (stats.nodes, stats.triangles_shown) = (0, 0);
+        let mut pending = 0u32;
+        for tile in &self.tiles {
+            match tile.shown {
+                0 => stats.near_shown += 1,
+                1 => stats.far_shown += 1,
+                _ => {
+                    if tile.levels.iter().any(|level| level.wanted) {
+                        stats.holes += 1;
+                    }
+                }
+            }
+            if tile.shown >= 0 {
+                stats.triangles_shown += tile.levels[tile.shown as usize].triangles;
+            }
+            for level in &tile.levels {
+                stats.nodes += level.nodes.len() as u32;
+                if matches!(level.state, State::Committing(_)) {
+                    stats.committing += 1;
+                }
+                if level.wanted && !level.ready() {
+                    pending += 1;
+                }
+            }
+        }
+        stats.reading = self.reading;
+        stats.read_ms_mean = if self.read_jobs > 0 {
+            (self.read_ms_sum / f64::from(self.read_jobs)) as f32
+        } else {
+            0.0
+        };
+        stats.textures_resident = self.textures.lock().unwrap().resident() as u32;
+        stats.collision_tiles = self.collision.resident_tiles() as u32;
+        pending
+    }
+
+    /// Draw, with the game's `material`, the parts of class `class` of every
+    /// tile's shown level that the camera can see. Returns the draws made.
+    pub fn draw_class(
+        &self,
+        renderer: &mut Renderer,
+        models: &ModelManager,
+        class: u32,
+        material: u32,
+    ) -> u32 {
+        if !self.open || class == 0 {
+            return 0;
+        }
+        let planes = crate::scene::extract_frustum_planes(&renderer.vp_matrix());
+        let mut draws = 0;
+        for tile in &self.tiles {
+            if tile.shown < 0 {
+                continue;
+            }
+            let level = &tile.levels[tile.shown as usize];
+            if level.models.is_empty()
+                || crate::scene::aabb_outside_frustum(&planes, tile.min, tile.max)
+            {
+                continue;
+            }
+            for &(part_class, handle, mesh_count) in &level.models {
+                if part_class != class {
+                    continue;
+                }
+                if let Some(model) = models.get(handle) {
+                    renderer.cache_model_if_static_with_transforms(
+                        handle.to_bits(),
+                        &model.meshes,
+                        &model.mesh_transforms,
+                    );
+                }
+                for mesh in 0..mesh_count {
+                    renderer.submit_material_draw(
+                        material,
+                        handle.to_bits(),
+                        mesh,
+                        [0.0; 3],
+                        1.0,
+                        [1.0; 4],
+                    );
+                    draws += 1;
+                }
+            }
+        }
+        draws
+    }
+
+    pub fn stat(&self, index: u32) -> f64 {
+        let s = &self.stats;
+        match index {
+            0 => f64::from(s.tiles),
+            1 => f64::from(s.near_shown),
+            2 => f64::from(s.far_shown),
+            3 => f64::from(s.reading),
+            4 => f64::from(s.committing),
+            5 => f64::from(s.commit_ms),
+            6 => f64::from(s.commit_ms_max),
+            7 => f64::from(s.levels_loaded),
+            8 => f64::from(s.levels_dropped),
+            9 => s.bytes_read as f64,
+            10 => s.texture_bytes_uploaded as f64,
+            11 => f64::from(s.textures_resident),
+            12 => f64::from(s.nodes),
+            13 => f64::from(s.read_ms_mean),
+            14 => f64::from(s.read_ms_max),
+            15 => f64::from(s.holes),
+            16 => f64::from(s.collision_tiles),
+            17 => f64::from(s.warm_bytes_frame),
+            18 => f64::from(s.switches),
+            19 => s.triangles_shown as f64,
+            20 => self.entities.count() as f64,
+            21 => self.entities.awake_count() as f64,
+            22 => f64::from(self.entities.moved_last_tick),
+            23 => self.entities.pending_events() as f64,
+            _ => 0.0,
+        }
+    }
+}

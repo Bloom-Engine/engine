@@ -20,6 +20,7 @@
     "./scene": "./src/scene/index.ts",
     "./physics": "./src/physics/index.ts",
     "./world": "./src/world/index.ts",
+    "./stream": "./src/stream/index.ts",
     "./vfx": "./src/vfx/index.ts",
     "./weather": "./src/weather/index.ts",
     "./quality": "./src/quality/index.ts"
@@ -2325,6 +2326,274 @@
           "name": "bloom_set_texture_streaming",
           "params": [
             "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_open",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_close",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_config",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_add_tile",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_tile_part",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_tile_collision",
+          "params": [
+            "f64",
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_coarse_ground",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_update",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_draw_class",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_stat",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_tile_shown",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_ground",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_ground_fine",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_blocked",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_slide",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_slide_x",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_slide_z",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_entity_create",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_entity_remove",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_entity_set",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_entity_get",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_entity_slot",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_entity_set_slot",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_entity_course",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_entity_next",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_poll_event",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_event_entity",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_time",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_set_time",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_set_fact",
+          "params": [
+            "string",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_fact",
+          "params": [
+            "string",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_save",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_load",
+          "params": [
+            "string"
           ],
           "returns": "f64"
         },

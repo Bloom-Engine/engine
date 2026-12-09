@@ -328,6 +328,16 @@ pub struct SceneNode {
     /// Active LOD this frame: -1 = base geometry, otherwise an index
     /// into `lods`. Driven by prepare(); render() binds accordingly.
     active_lod: i32,
+    /// Hidden, but prepared as if it were visible: its vertex and index
+    /// buffers, uniform slot and material bind groups are made, so that the
+    /// frame it is shown costs nothing. Set by the world streamer for the
+    /// nodes of a tile that is coming in; nothing draws a warm node.
+    pub(crate) warm: bool,
+    /// Out of the ray scene: no GI cards, no BLAS, no TLAS instance. Set by
+    /// the world streamer for a tile's far stand-in, which lies beyond what
+    /// traced light reaches and would otherwise cost card texels and ray
+    /// scene entries for every tile of the world.
+    pub(crate) no_ray_scene: bool,
 }
 
 /// One reduced-detail variant for a SceneNode.
@@ -456,6 +466,8 @@ impl SceneNode {
             geo_dirty: true,
             lods: Vec::new(),
             active_lod: -1,
+            warm: false,
+            no_ray_scene: false,
         }
     }
 
@@ -687,6 +699,51 @@ impl SceneGraph {
                 node.blas_ready = true;
             }
         }
+    }
+
+    /// Prepare a hidden node as if it were visible (see `SceneNode::warm`).
+    pub fn set_warm(&mut self, handle: f64, warm: bool) {
+        if let Some(node) = self.nodes.get_mut(handle) {
+            node.warm = warm;
+        }
+    }
+
+    /// Whether everything the node draws with is on the GPU: true for a node
+    /// with no geometry, and for one that `prepare` and `prepare_materials`
+    /// have been through since its geometry and material last changed.
+    pub fn node_gpu_ready(&self, handle: f64) -> bool {
+        self.nodes.get(handle).is_none_or(|node| {
+            node.indices().is_empty()
+                || (node.gpu_vb.is_some()
+                    && node.gpu_ib.is_some()
+                    && !node.geo_dirty
+                    && !node.mat_dirty)
+        })
+    }
+
+    /// Bytes of vertex and index data the node uploads when first prepared.
+    pub fn node_upload_bytes(&self, handle: f64) -> usize {
+        self.nodes.get(handle).map_or(0, |node| {
+            node.vertex_count() * 96 + node.indices().len() * 4
+        })
+    }
+
+    /// A node that starts hidden. Unlike `create_node` followed by
+    /// `set_visible(false)`, the scene's shadow and TLAS versions do not
+    /// move: nothing that is drawn has changed, so the cached shadow depth
+    /// stays. The world streamer builds a tile's nodes this way.
+    /// Keep a node out of the ray scene (see `SceneNode::no_ray_scene`).
+    /// Call before the node is first prepared.
+    pub fn set_no_ray_scene(&mut self, handle: f64, out: bool) {
+        if let Some(node) = self.nodes.get_mut(handle) {
+            node.no_ray_scene = out;
+        }
+    }
+
+    pub fn create_node_hidden(&mut self) -> f64 {
+        let mut node = SceneNode::new();
+        node.visible = false;
+        self.nodes.alloc(node)
     }
 
     pub fn create_node(&mut self) -> f64 {
@@ -1715,14 +1772,15 @@ impl SceneGraph {
                 }
                 node.gpu_geometry = None;
             }
-            if !node.visible || node.indices().is_empty() {
+            if !(node.visible || node.warm) || node.indices().is_empty() {
                 continue;
             }
-            if !node.gi_only && node.material.alpha_mode == MaterialAlphaMode::Blend {
+            if node.visible && !node.gi_only && node.material.alpha_mode == MaterialAlphaMode::Blend
+            {
                 self.has_transparent_nodes = true;
                 self.has_layered_transparent_nodes |= node.material.layered_pbr.is_active();
             }
-            if node.material.transmission.is_active() {
+            if node.visible && node.material.transmission.is_active() {
                 if node.material.has_gi_transmission() {
                     self.has_transmission_gi_nodes = true;
                 }
@@ -2038,7 +2096,7 @@ impl SceneGraph {
                     // signed AABB axis and schedule the capture pass.
                     // Runs on both HW and SW paths so the SDF trace's
                     // broad-phase hit can sample textured radiance.
-                    if node.render_layer == 0 && node.card_first_slot.is_none() {
+                    if node.render_layer == 0 && !node.no_ray_scene && node.card_first_slot.is_none() {
                         let first = match free_card_blocks.pop() {
                             Some(reused) => reused,
                             None => {
@@ -2055,7 +2113,7 @@ impl SceneGraph {
                         }
                     }
 
-                    if node.render_layer == 0 && hw_rt && !reused_resources {
+                    if node.render_layer == 0 && !node.no_ray_scene && hw_rt && !reused_resources {
                         // BLAS creation only on HW-RT adapters.
                         let size_desc = wgpu::BlasTriangleGeometrySizeDescriptor {
                             vertex_format: wgpu::VertexFormat::Float32x3,
@@ -2295,7 +2353,7 @@ impl SceneGraph {
         // the memcpy into scratch.
         let mut max_byte_offset: usize = 0;
         for (_handle, node) in self.nodes.iter_mut() {
-            if !node.visible || node.indices().is_empty() {
+            if !(node.visible || node.warm) || node.indices().is_empty() {
                 continue;
             }
             let Some(slot) = node.uniform_slot else {
@@ -2374,7 +2432,7 @@ impl SceneGraph {
             if !replaced.is_empty() && node.material.shows_any_texture(&replaced) {
                 node.mat_dirty = true;
             }
-            if !node.visible || node.indices().is_empty() {
+            if !(node.visible || node.warm) || node.indices().is_empty() {
                 continue;
             }
             let material_changed = node.mat_dirty;

@@ -44,6 +44,10 @@ pub struct EngineState {
     /// their own beyond the buffer handles they were given at creation.
     pub particles: crate::particles::ParticleManager,
     pub decals: crate::decals::DecalManager,
+    /// The world streamer (tiles round a focus, their collision, the
+    /// entities of the world and its save). Empty and idle until a game
+    /// opens a streamed world.
+    pub world_stream: crate::world_stream::WorldStream,
     /// EN-025 — ragdoll slots. Bodies live in the Jolt world; this owns the
     /// bone->body mapping that turns them back into a skinned pose.
     #[cfg(all(feature = "models3d", feature = "jolt"))]
@@ -121,6 +125,7 @@ impl EngineState {
             drs: DrsController::new(),
             particles: crate::particles::ParticleManager::new(),
             decals: crate::decals::DecalManager::new(),
+            world_stream: crate::world_stream::WorldStream::default(),
             #[cfg(all(feature = "models3d", feature = "jolt"))]
             ragdolls: crate::ragdoll::RagdollManager::new(),
             target_fps: 60.0,

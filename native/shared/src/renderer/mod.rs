@@ -129,7 +129,7 @@ mod ssr_temporal_diagnostics;
 mod temporal_diagnostics;
 mod temporal_history;
 mod temporal_reactive;
-mod texture_store;
+pub(crate) mod texture_store;
 pub(crate) mod texture_streaming;
 mod tonemap_lut;
 pub use color_grade::write_neutral as write_color_grade_neutral;
@@ -1054,6 +1054,10 @@ pub struct Renderer {
     /// rounded up to 1024 instances; resized only when exceeded.
     pub tlas: Option<wgpu::Tlas>,
     pub tlas_max_instances: u32,
+    /// Triangles of new BLAS admitted to the ray scene per frame; 0 (the
+    /// default) admits one BLAS a frame whatever its size. Set by the world
+    /// streamer while a streamed world is open.
+    pub blas_build_triangle_budget: u32,
     /// Capacity the CURRENT tlas object was created with. The dynamic
     /// (skinned) instance count grows mid-run when waves spawn, so the
     /// TLAS must be recreated when the total exceeds what it was built
@@ -8433,6 +8437,7 @@ impl Renderer {
             hw_rt_enabled,
             tlas: None,
             tlas_max_instances: 1024,
+            blas_build_triangle_budget: 0,
             tlas_created_cap: 0,
             tlas_built_version: 0,
             tlas_instance_data_buffer: None,
@@ -10512,10 +10517,32 @@ impl Renderer {
         // progressively without ever turning import into a multi-second GPU
         // submission or a many-gigabyte transient spike.
         const BLAS_BUILD_MAX_PER_FRAME: usize = 1;
-        let build_count = scene
-            .pending_blas_builds
-            .len()
-            .min(BLAS_BUILD_MAX_PER_FRAME);
+        // A streamed world (`world_stream`) is the opposite case: a tile is
+        // hundreds of small primitives, and one a frame would leave the ray
+        // scene minutes behind the raster one, rebuilding the TLAS every
+        // frame meanwhile. There the batch is bounded by triangles instead
+        // (`blas_build_triangle_budget`, 0 elsewhere: one a frame as before).
+        let build_count = if self.blas_build_triangle_budget == 0 {
+            scene
+                .pending_blas_builds
+                .len()
+                .min(BLAS_BUILD_MAX_PER_FRAME)
+        } else {
+            let mut triangles = 0u32;
+            let mut count = 0usize;
+            for handle in &scene.pending_blas_builds {
+                let cost = scene
+                    .nodes
+                    .get(*handle)
+                    .map_or(0, |node| node.gpu_index_count / 3);
+                if count > 0 && triangles + cost > self.blas_build_triangle_budget {
+                    break;
+                }
+                triangles += cost;
+                count += 1;
+            }
+            count
+        };
         let pending_handles: Vec<f64> = scene.pending_blas_builds.drain(..build_count).collect();
         // Nodes can be destroyed or have their geometry replaced between
         // prepare() queuing a build and this frame consuming it. Keep the
@@ -10543,6 +10570,7 @@ impl Renderer {
         for (h, n) in scene.nodes.iter() {
             if n.visible
                 && n.render_layer == 0
+                && !n.no_ray_scene
                 && if self.hw_rt_enabled {
                     n.blas.is_some()
                         && (n.blas_ready
