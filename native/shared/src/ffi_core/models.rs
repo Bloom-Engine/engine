@@ -1427,6 +1427,76 @@ macro_rules! __bloom_ffi_models {
             $crate::ffi::feature_off_warn_once("bloom_anim_set_ik_pole", "models3d");
         }
 
+        // bloom_anim_set_blend_sync  [gated: models3d]  gait: phase-bound blends, clip rates, foot locks
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_blend_sync(handle: f64, slot: f64, of: f64, phase: f64) {
+            $crate::ffi::guard("bloom_anim_set_blend_sync", move || {
+                engine().models.anim_set_blend_sync(handle, slot as usize, of as i32, phase as f32);
+        })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_blend_sync(_handle: f64, _slot: f64, _of: f64, _phase: f64) {
+            $crate::ffi::feature_off_warn_once("bloom_anim_set_blend_sync", "models3d");
+        }
+
+        // bloom_anim_set_clip_rate  [gated: models3d]  gait: phase-bound blends, clip rates, foot locks
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_clip_rate(handle: f64, slot: f64, clip: f64, rate: f64) {
+            $crate::ffi::guard("bloom_anim_set_clip_rate", move || {
+                engine().models.anim_set_clip_rate(handle, slot as usize, clip as i32, rate as f32);
+        })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_clip_rate(_handle: f64, _slot: f64, _clip: f64, _rate: f64) {
+            $crate::ffi::feature_off_warn_once("bloom_anim_set_clip_rate", "models3d");
+        }
+
+        // bloom_anim_set_foot_place  [gated: models3d]  gait: phase-bound blends, clip rates, foot locks
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_foot_place(handle: f64, dt: f64, scale: f64, px: f64, py: f64, pz: f64, rot_y: f64) {
+            $crate::ffi::guard("bloom_anim_set_foot_place", move || {
+                engine().models.anim_set_foot_place(handle, dt as f32, scale as f32, [px as f32, py as f32, pz as f32], rot_y as f32);
+        })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_foot_place(_handle: f64, _dt: f64, _scale: f64, _px: f64, _py: f64, _pz: f64, _rot_y: f64) {
+            $crate::ffi::feature_off_warn_once("bloom_anim_set_foot_place", "models3d");
+        }
+
+        // bloom_anim_set_foot_lock  [gated: models3d]  gait: phase-bound blends, clip rates, foot locks
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_foot_lock(handle: f64, slot: f64, end_joint: f64, planted: f64, max_dist: f64, blend: f64, lift: f64) {
+            $crate::ffi::guard("bloom_anim_set_foot_lock", move || {
+                engine().models.anim_set_foot_lock(handle, slot as usize, end_joint as i32, planted != 0.0, max_dist as f32, blend as f32, lift as f32);
+        })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_foot_lock(_handle: f64, _slot: f64, _end_joint: f64, _planted: f64, _max_dist: f64, _blend: f64, _lift: f64) {
+            $crate::ffi::feature_off_warn_once("bloom_anim_set_foot_lock", "models3d");
+        }
+
+        // bloom_anim_joint_info  [gated: models3d]  gait: phase-bound blends, clip rates, foot locks
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_joint_info(handle: f64, joint: f64, which: f64) -> f64 {
+            $crate::ffi::guard("bloom_anim_joint_info", move || {
+                engine().models.anim_joint_info(handle, joint as i32, which as u32) as f64
+        })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_joint_info(_handle: f64, _joint: f64, _which: f64) -> f64 {
+            -1.0
+        }
+
         // bloom_anim_time  [gated: models3d]  EN-064
         #[cfg(feature = "models3d")]
         #[no_mangle]

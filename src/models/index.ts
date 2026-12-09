@@ -1059,6 +1059,11 @@ declare function bloom_anim_set_blend(handle: number, slot: number, clip: number
 declare function bloom_anim_set_joint_rotation(handle: number, slot: number, joint: number, ax: number, ay: number, az: number, angle: number): void;
 declare function bloom_anim_set_ik(handle: number, slot: number, endJoint: number, tx: number, ty: number, tz: number, weight: number, keepRot: number): void;
 declare function bloom_anim_set_ik_pole(handle: number, slot: number, px: number, py: number, pz: number, on: number): void;
+declare function bloom_anim_set_blend_sync(handle: number, slot: number, of: number, phase: number): void;
+declare function bloom_anim_set_clip_rate(handle: number, slot: number, clip: number, rate: number): void;
+declare function bloom_anim_set_foot_place(handle: number, dt: number, scale: number, px: number, py: number, pz: number, rotY: number): void;
+declare function bloom_anim_set_foot_lock(handle: number, slot: number, endJoint: number, planted: number, maxDist: number, blend: number, lift: number): void;
+declare function bloom_anim_joint_info(handle: number, joint: number, which: number): number;
 declare function bloom_anim_time(handle: number, which: number): number;
 declare function bloom_anim_seek(handle: number, which: number, t: number): void;
 declare function bloom_anim_restart(handle: number, fade: number): void;
@@ -1155,6 +1160,60 @@ export function animSetIK(handle: number, slot: number, endJoint: number, tx: nu
 export function animSetIKPole(handle: number, slot: number, px: number, py: number, pz: number, on: boolean = true): void {
   bloom_anim_set_ik_pole(handle, slot, px, py, pz, on ? 1 : 0);
 }
+
+// ---- gait: a walk and its run as one clip, the clock by the ground, feet that stay put ----
+// All opt-in and per instance: an instance that calls none of these is posed
+// exactly as before.
+
+/// Bind blend partner `slot` (see `animSetBlend`) to the base clip `ofClip`:
+/// it is mixed into that clip's pose only, wherever that clip is on the base
+/// track (current, or fading out after an `animPlay` of something else), and
+/// at that track's own phase plus `phaseOffset` (0..1). A walk with its run
+/// bound to it is one gait: it crossfades to an idle as a whole, and the two
+/// stay in step whatever their lengths. `ofClip = -1` unbinds the slot (it is
+/// then mixed over the whole base track again, as `animSetBlend` describes).
+export function animSetBlendSync(handle: number, slot: number, ofClip: number, phaseOffset: number = 0.0): void {
+  bloom_anim_set_blend_sync(handle, slot, ofClip, phaseOffset);
+}
+
+/// Run `clip`'s clock at `rate` (seconds of clip per second of the dt handed
+/// to `animUpdate`) wherever it is on the base track, in place of the speed
+/// given to `animPlay`. Set it each frame from the distance the character
+/// really moved and the clip's stride, and the gait's clock stops with the
+/// character while the idle fades in over it at its own speed. `slot` is
+/// 0..1; `clip = -1` frees it.
+export function animSetClipRate(handle: number, slot: number, clip: number, rate: number): void {
+  bloom_anim_set_clip_rate(handle, slot, clip, rate);
+}
+
+/// Where the model stands this frame, for the foot locks: the scale,
+/// position and turn the next `animUpdate` is handed, and the frame's real
+/// dt. Call before every `animUpdate` of an instance with foot locks; an
+/// update without it lets every foot go.
+export function animSetFootPlace(handle: number, dt: number, scale: number, px: number, py: number, pz: number, rotY: number): void {
+  bloom_anim_set_foot_place(handle, dt, scale, px, py, pz, rotY);
+}
+
+/// Foot lock `slot` (0..3): while `planted`, the joint `endJoint` (an ankle,
+/// a fetlock; its parent and grandparent bend) is held at the WORLD point
+/// (x, z) it had when the plant began, whatever the model does over it; its
+/// height stays the clip's, and it is turned back by as much as the model
+/// has turned since. A foot whose clip position is more than `maxDist`
+/// world metres from the held point gives way and steps to the clip's place
+/// over `blend` seconds, lifted `lift` metres at the middle; a foot no
+/// longer `planted` eases back to the clip over `blend` without the lift.
+/// The game says when a foot is planted (from the clip's phase: see
+/// `animPhase`). `endJoint = -1` frees the slot.
+export function animSetFootLock(handle: number, slot: number, endJoint: number, planted: boolean, maxDist: number = 0.2, blend: number = 0.15, lift: number = 0.0): void {
+  bloom_anim_set_foot_lock(handle, slot, endJoint, planted ? 1 : 0, maxDist, blend, lift);
+}
+
+/// Number of joints in the instance's skeleton.
+export function animJointCount(handle: number): number { return bloom_anim_joint_info(handle, 0, 0); }
+/// Parent of a joint (-1 for a root). Load-time: it searches.
+export function animJointParent(handle: number, joint: number): number { return bloom_anim_joint_info(handle, joint, 1); }
+/// Whether foot lock `slot` holds its foot now (after the last `animUpdate`).
+export function animFootLocked(handle: number, slot: number): boolean { return bloom_anim_joint_info(handle, slot, 2) > 0.5; }
 
 /// Seconds into the base clip (the mixer owns the clock; this reads it).
 export function animTime(handle: number): number { return bloom_anim_time(handle, 0); }

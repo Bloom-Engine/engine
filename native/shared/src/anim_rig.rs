@@ -23,12 +23,99 @@ pub const BLEND_SLOTS: usize = 3;
 // offsets; 32 since the face work: neck, head and look-at on top of that.)
 pub const ROT_SLOTS: usize = 32;
 pub const IK_SLOTS: usize = 2;
+/// Foot locks (`FootSlot`): two for a biped, four for a quadruped.
+pub const FOOT_SLOTS: usize = 4;
+/// Clips whose clock the game drives by a rate of its own (`ClipRate`).
+pub const RATE_SLOTS: usize = 2;
 
 #[derive(Clone, Copy)]
 pub struct BlendSlot {
     /// `< 0` = unused.
     pub clip: i32,
     pub weight: f32,
+    /// `>= 0`: this partner belongs to that base clip and to nothing else
+    /// (a walk and its run). It is mixed into that clip's own pose wherever
+    /// the clip is on the base track, current or fading out, and at that
+    /// track's phase: the pair crossfades to an idle as one gait. `< 0`
+    /// (the default): mixed over the whole base track at the current
+    /// clip's phase, as before.
+    pub of: i32,
+    /// Added to the base clip's phase before this partner is sampled (0..1):
+    /// a run whose cycle starts on the other foot, or a few frames later,
+    /// than the walk it is mixed with.
+    pub phase: f32,
+}
+
+/// A foot kept where it stands. While `planted`, the end joint is held at the
+/// WORLD point (x, z) it had when the plant began; the height stays the
+/// clip's. The world comes from `FootPlace`, restated each frame.
+#[derive(Clone, Copy)]
+pub struct FootSlot {
+    /// The END joint (ankle, fetlock); parent and grandparent bend. `< 0` = unused.
+    pub end: i32,
+    pub planted: bool,
+    /// World metres the clip's foot may be from the held point before the
+    /// hold gives way (the foot then steps to where the clip has it).
+    pub max_dist: f32,
+    /// Seconds a released foot takes to rejoin the clip.
+    pub blend: f32,
+    /// World metres a foot that gave way lifts at the middle of its step
+    /// (0 for a release at the end of a contact, which is already a lift).
+    pub lift: f32,
+    // ---- state
+    pub locked: bool,
+    pub lock: [f32; 2],
+    pub lock_yaw: f32,
+    /// The held point less the clip's, at the release (world x, z), and the
+    /// turn; eased out over `blend`.
+    pub off: [f32; 2],
+    pub off_yaw: f32,
+    pub off_lift: f32,
+    pub rel_t: f32,
+    pub off_on: bool,
+}
+
+impl FootSlot {
+    pub const OFF: FootSlot = FootSlot {
+        end: -1,
+        planted: false,
+        max_dist: 0.2,
+        blend: 0.15,
+        lift: 0.0,
+        locked: false,
+        lock: [0.0; 2],
+        lock_yaw: 0.0,
+        off: [0.0; 2],
+        off_yaw: 0.0,
+        off_lift: 0.0,
+        rel_t: 0.0,
+        off_on: false,
+    };
+}
+
+/// Where the model stands this frame: what the game hands `animUpdate`, said
+/// once more for the foot locks (which hold WORLD points), and the frame's
+/// real dt (the dt of `animUpdate` is often scaled by a play rate).
+#[derive(Clone, Copy)]
+pub struct FootPlace {
+    /// Set by the game since the last update. An update without it lets
+    /// every foot go at once (no place, no world).
+    pub fresh: bool,
+    pub dt: f32,
+    pub scale: f32,
+    pub pos: [f32; 3],
+    pub yaw: f32,
+}
+
+/// A base clip whose clock runs at `rate` (seconds of clip per second of
+/// the `dt` handed to the update) wherever it is on the base track, in
+/// place of the speed given to `anim_play`: the gait's clock stops with the
+/// character while an idle fades in over it at its own speed.
+#[derive(Clone, Copy)]
+pub struct ClipRate {
+    /// `< 0` = unused.
+    pub clip: i32,
+    pub rate: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -58,6 +145,9 @@ pub struct AnimRig {
     pub blends: [BlendSlot; BLEND_SLOTS],
     pub rots: [RotSlot; ROT_SLOTS],
     pub iks: [IkSlot; IK_SLOTS],
+    pub feet: [FootSlot; FOOT_SLOTS],
+    pub place: FootPlace,
+    pub rates: [ClipRate; RATE_SLOTS],
 }
 
 impl Default for AnimRig {
@@ -66,6 +156,8 @@ impl Default for AnimRig {
             blends: [BlendSlot {
                 clip: -1,
                 weight: 0.0,
+                of: -1,
+                phase: 0.0,
             }; BLEND_SLOTS],
             rots: [RotSlot {
                 joint: -1,
@@ -80,6 +172,18 @@ impl Default for AnimRig {
                 pole: [0.0; 3],
                 pole_on: false,
             }; IK_SLOTS],
+            feet: [FootSlot::OFF; FOOT_SLOTS],
+            place: FootPlace {
+                fresh: false,
+                dt: 0.0,
+                scale: 1.0,
+                pos: [0.0; 3],
+                yaw: 0.0,
+            },
+            rates: [ClipRate {
+                clip: -1,
+                rate: 1.0,
+            }; RATE_SLOTS],
         }
     }
 }
@@ -90,6 +194,19 @@ impl AnimRig {
     pub fn has_post(&self) -> bool {
         self.rots.iter().any(|r| r.joint >= 0 && r.angle != 0.0)
             || self.iks.iter().any(|k| k.end >= 0 && k.weight > 0.0)
+    }
+
+    /// True when a foot lock is set (they run after `apply_post`).
+    pub fn has_feet(&self) -> bool {
+        self.feet.iter().any(|f| f.end >= 0)
+    }
+
+    /// The rate the game set for `clip`'s clock, if any.
+    pub fn rate_of(&self, clip: usize) -> Option<f32> {
+        self.rates
+            .iter()
+            .find(|r| r.clip >= 0 && r.clip as usize == clip)
+            .map(|r| r.rate)
     }
 }
 
@@ -265,83 +382,241 @@ pub fn apply_post(rig: &AnimRig, topo: &Topology, t: &[V3], r: &mut [Q], s: &[V3
         if a_j == usize::MAX {
             continue;
         }
-        let end_rot_before = rot[c_j];
-        let (a, b, c) = (pos[a_j], pos[b_j], pos[c_j]);
-        let w = ik.weight.min(1.0);
-        let target = add(c, mul(sub(ik.target, c), w));
-
-        let lab = len(sub(b, a));
-        let lcb = len(sub(c, b));
-        if lab < 1e-5 || lcb < 1e-5 {
-            continue;
-        }
-        let lat = len(sub(target, a)).clamp(0.01, lab + lcb - 0.001);
-        let acos = |x: f32| x.clamp(-1.0, 1.0).acos();
-        let ac_ab_0 = acos(dot(norm(sub(c, a)), norm(sub(b, a))));
-        let ba_bc_0 = acos(dot(norm(sub(a, b)), norm(sub(c, b))));
-        let ac_at_0 = acos(dot(norm(sub(c, a)), norm(sub(target, a))));
-        let ac_ab_1 = acos((lcb * lcb - lab * lab - lat * lat) / (-2.0 * lab * lat));
-        let ba_bc_1 = acos((lat * lat - lab * lab - lcb * lcb) / (-2.0 * lab * lcb));
-
-        // Bend axis: the chain's own plane. A dead-straight arm has none, so
-        // fall back to the pole, then to anything perpendicular to the arm.
-        let mut axis0 = norm(cross(sub(c, a), sub(b, a)));
-        if axis0 == [0.0; 3] && ik.pole_on {
-            axis0 = norm(cross(sub(c, a), sub(ik.pole, a)));
-        }
-        if axis0 == [0.0; 3] {
-            let d = norm(sub(c, a));
-            let helper = if d[1].abs() < 0.9 {
-                [0.0, 1.0, 0.0]
-            } else {
-                [1.0, 0.0, 0.0]
-            };
-            axis0 = norm(cross(d, helper));
-        }
-        let axis1 = norm(cross(sub(c, a), sub(target, a)));
-
-        // Lengthen / shorten the chain in its plane (root and middle), then
-        // swing the root so the end lands on the target.
-        let bend_root = axis_angle(axis0, ac_ab_1 - ac_ab_0);
-        let bend_mid = axis_angle(axis0, ba_bc_1 - ba_bc_0);
-        rotate_model_space(topo, r, &rot, a_j, bend_root);
-        fk(topo, t, r, s, &mut pos, &mut rot, &mut scl);
-        rotate_model_space(
+        solve_two_bone(
             topo,
+            t,
             r,
-            &rot,
+            s,
+            &mut pos,
+            &mut rot,
+            &mut scl,
+            c_j,
             b_j,
-            qmul(bend_root, qmul(bend_mid, qconj(bend_root))),
+            a_j,
+            ik.target,
+            ik.weight,
+            ik.pole_on.then_some(ik.pole),
+            ik.keep_end_rotation.then_some([0.0, 0.0, 0.0, 1.0]),
         );
-        fk(topo, t, r, s, &mut pos, &mut rot, &mut scl);
-        if axis1 != [0.0; 3] {
-            rotate_model_space(topo, r, &rot, a_j, axis_angle(axis1, ac_at_0));
-            fk(topo, t, r, s, &mut pos, &mut rot, &mut scl);
-        }
+    }
+}
 
-        // Pole: spin the chain about the root->target line until the middle
-        // joint is on the pole's side.
-        if ik.pole_on {
-            let a2 = pos[a_j];
-            let line = norm(sub(pos[c_j], a2));
-            if line != [0.0; 3] {
-                let u0 = sub(pos[b_j], a2);
-                let v0 = sub(ik.pole, a2);
-                let u = sub(u0, mul(line, dot(u0, line)));
-                let v = sub(v0, mul(line, dot(v0, line)));
-                if len(u) > 1e-4 && len(v) > 1e-4 {
-                    let (un, vn) = (norm(u), norm(v));
-                    let ang = dot(cross(un, vn), line).atan2(dot(un, vn)) * w;
-                    rotate_model_space(topo, r, &rot, a_j, axis_angle(line, ang));
-                    fk(topo, t, r, s, &mut pos, &mut rot, &mut scl);
-                }
+/// One two-bone solve: bend `c_j`'s parent and grandparent so it lands on
+/// `target` (model space), `weight` of the way. `keep_end`: give the end
+/// joint back the model-space rotation it had, turned by that much more.
+#[allow(clippy::too_many_arguments)]
+fn solve_two_bone(
+    topo: &Topology,
+    t: &[V3],
+    r: &mut [Q],
+    s: &[V3],
+    pos: &mut [V3],
+    rot: &mut [Q],
+    scl: &mut [V3],
+    c_j: usize,
+    b_j: usize,
+    a_j: usize,
+    target: V3,
+    weight: f32,
+    pole: Option<V3>,
+    keep_end: Option<Q>,
+) {
+    let end_rot_before = rot[c_j];
+    let (a, b, c) = (pos[a_j], pos[b_j], pos[c_j]);
+    let w = weight.min(1.0);
+    let target = add(c, mul(sub(target, c), w));
+
+    let lab = len(sub(b, a));
+    let lcb = len(sub(c, b));
+    if lab < 1e-5 || lcb < 1e-5 {
+        return;
+    }
+    let lat = len(sub(target, a)).clamp(0.01, lab + lcb - 0.001);
+    let acos = |x: f32| x.clamp(-1.0, 1.0).acos();
+    let ac_ab_0 = acos(dot(norm(sub(c, a)), norm(sub(b, a))));
+    let ba_bc_0 = acos(dot(norm(sub(a, b)), norm(sub(c, b))));
+    let ac_at_0 = acos(dot(norm(sub(c, a)), norm(sub(target, a))));
+    let ac_ab_1 = acos((lcb * lcb - lab * lab - lat * lat) / (-2.0 * lab * lat));
+    let ba_bc_1 = acos((lat * lat - lab * lab - lcb * lcb) / (-2.0 * lab * lcb));
+
+    // Bend axis: the chain's own plane. A dead-straight arm has none, so
+    // fall back to the pole, then to anything perpendicular to the arm.
+    let mut axis0 = norm(cross(sub(c, a), sub(b, a)));
+    if axis0 == [0.0; 3] && pole.is_some() {
+        axis0 = norm(cross(sub(c, a), sub(pole.unwrap_or([0.0; 3]), a)));
+    }
+    if axis0 == [0.0; 3] {
+        let d = norm(sub(c, a));
+        let helper = if d[1].abs() < 0.9 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        axis0 = norm(cross(d, helper));
+    }
+    let axis1 = norm(cross(sub(c, a), sub(target, a)));
+
+    // Lengthen / shorten the chain in its plane (root and middle), then
+    // swing the root so the end lands on the target.
+    let bend_root = axis_angle(axis0, ac_ab_1 - ac_ab_0);
+    let bend_mid = axis_angle(axis0, ba_bc_1 - ba_bc_0);
+    rotate_model_space(topo, r, rot, a_j, bend_root);
+    fk(topo, t, r, s, pos, rot, scl);
+    rotate_model_space(
+        topo,
+        r,
+        rot,
+        b_j,
+        qmul(bend_root, qmul(bend_mid, qconj(bend_root))),
+    );
+    fk(topo, t, r, s, pos, rot, scl);
+    if axis1 != [0.0; 3] {
+        rotate_model_space(topo, r, rot, a_j, axis_angle(axis1, ac_at_0));
+        fk(topo, t, r, s, pos, rot, scl);
+    }
+
+    // Pole: spin the chain about the root->target line until the middle
+    // joint is on the pole's side.
+    if pole.is_some() {
+        let a2 = pos[a_j];
+        let line = norm(sub(pos[c_j], a2));
+        if line != [0.0; 3] {
+            let u0 = sub(pos[b_j], a2);
+            let v0 = sub(pole.unwrap_or([0.0; 3]), a2);
+            let u = sub(u0, mul(line, dot(u0, line)));
+            let v = sub(v0, mul(line, dot(v0, line)));
+            if len(u) > 1e-4 && len(v) > 1e-4 {
+                let (un, vn) = (norm(u), norm(v));
+                let ang = dot(cross(un, vn), line).atan2(dot(un, vn)) * w;
+                rotate_model_space(topo, r, rot, a_j, axis_angle(line, ang));
+                fk(topo, t, r, s, pos, rot, scl);
             }
         }
+    }
 
-        if ik.keep_end_rotation {
-            r[c_j] = qnorm(qmul(qconj(rot[b_j]), end_rot_before));
-            fk(topo, t, r, s, &mut pos, &mut rot, &mut scl);
+    if let Some(turn) = keep_end {
+        r[c_j] = qnorm(qmul(qconj(rot[b_j]), qmul(turn, end_rot_before)));
+        fk(topo, t, r, s, pos, rot, scl);
+    }
+}
+
+/// How far a planted foot may be turned from the way it was set down before
+/// it gives way and steps round (radians).
+const FOOT_MAX_TURN: f32 = 0.75;
+
+fn wrap_pi(a: f32) -> f32 {
+    let mut a = a % std::f32::consts::TAU;
+    if a > std::f32::consts::PI {
+        a -= std::f32::consts::TAU;
+    }
+    if a < -std::f32::consts::PI {
+        a += std::f32::consts::TAU;
+    }
+    a
+}
+
+/// The foot locks, after `apply_post`: each planted foot is held at the world
+/// point where its plant began, each released one eased back to the clip.
+/// Needs this frame's `FootPlace`; without it every foot is let go.
+pub fn apply_feet(rig: &mut AnimRig, topo: &Topology, t: &[V3], r: &mut [Q], s: &[V3]) {
+    let place = rig.place;
+    rig.place.fresh = false;
+    let n = r.len().min(t.len()).min(s.len()).min(topo.parent.len());
+    if !place.fresh || place.scale.abs() < 1e-6 || n == 0 {
+        for f in rig.feet.iter_mut() {
+            f.locked = false;
+            f.off_on = false;
         }
+        return;
+    }
+    let mut pos = vec![[0.0f32; 3]; n];
+    let mut rot = vec![[0.0f32, 0.0, 0.0, 1.0]; n];
+    let mut scl = vec![[1.0f32; 3]; n];
+    fk(topo, t, r, s, &mut pos, &mut rot, &mut scl);
+    let (sy, cy) = place.yaw.sin_cos();
+    let k = place.scale;
+
+    for f in rig.feet.iter_mut() {
+        if f.end < 0 || (f.end as usize) >= n {
+            f.locked = false;
+            f.off_on = false;
+            continue;
+        }
+        let c_j = f.end as usize;
+        let b_j = topo.parent[c_j];
+        if b_j == usize::MAX {
+            continue;
+        }
+        let a_j = topo.parent[b_j];
+        if a_j == usize::MAX {
+            continue;
+        }
+        // the clip's foot, in the world (x, z)
+        let c = pos[c_j];
+        let wx = place.pos[0] + k * (c[0] * cy + c[2] * sy);
+        let wz = place.pos[2] + k * (-c[0] * sy + c[2] * cy);
+
+        if f.locked {
+            let d = [f.lock[0] - wx, f.lock[1] - wz];
+            let dist = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            let turn = wrap_pi(f.lock_yaw - place.yaw);
+            let gave_way = dist > f.max_dist || turn.abs() > FOOT_MAX_TURN;
+            if !f.planted || gave_way {
+                f.locked = false;
+                f.off = d;
+                f.off_yaw = turn;
+                f.off_lift = if f.planted { f.lift } else { 0.0 };
+                f.rel_t = 0.0;
+                // carried off (a new place altogether): nothing to ease from
+                f.off_on = dist <= f.max_dist * 4.0 + 0.5;
+            }
+        }
+        if !f.locked && f.planted && !f.off_on {
+            f.locked = true;
+            f.lock = [wx, wz];
+            f.lock_yaw = place.yaw;
+        }
+
+        let (tx, tz, turn, lift) = if f.locked {
+            (f.lock[0], f.lock[1], wrap_pi(f.lock_yaw - place.yaw), 0.0)
+        } else if f.off_on {
+            f.rel_t += place.dt.max(0.0);
+            let u = f.rel_t / f.blend.max(1e-3);
+            if u >= 1.0 {
+                f.off_on = false;
+                continue;
+            }
+            let e = 1.0 - u * u * (3.0 - 2.0 * u);
+            (
+                wx + f.off[0] * e,
+                wz + f.off[1] * e,
+                f.off_yaw * e,
+                f.off_lift * (u * std::f32::consts::PI).sin(),
+            )
+        } else {
+            continue;
+        };
+        let (dx, dz) = ((tx - place.pos[0]) / k, (tz - place.pos[2]) / k);
+        let target = [dx * cy - dz * sy, c[1] + lift / k, dx * sy + dz * cy];
+        if len(sub(target, c)) < 1e-5 && turn.abs() < 1e-4 {
+            continue;
+        }
+        solve_two_bone(
+            topo,
+            t,
+            r,
+            s,
+            &mut pos,
+            &mut rot,
+            &mut scl,
+            c_j,
+            b_j,
+            a_j,
+            target,
+            1.0,
+            None,
+            Some(axis_angle([0.0, 1.0, 0.0], turn)),
+        );
     }
 }
 
@@ -352,10 +627,9 @@ impl crate::models::ModelManager {
         if let Some(ma) = self.animations.get_mut(handle) {
             if slot < BLEND_SLOTS {
                 let ok = clip >= 0 && (clip as usize) < ma.animations.len() && weight > 0.0;
-                ma.mixer.rig.blends[slot] = BlendSlot {
-                    clip: if ok { clip } else { -1 },
-                    weight: if ok { weight.min(1.0) } else { 0.0 },
-                };
+                let b = &mut ma.mixer.rig.blends[slot];
+                b.clip = if ok { clip } else { -1 };
+                b.weight = if ok { weight.min(1.0) } else { 0.0 };
             }
         }
     }
@@ -401,6 +675,109 @@ impl crate::models::ModelManager {
                 ma.mixer.rig.iks[slot].pole = pole;
                 ma.mixer.rig.iks[slot].pole_on = on;
             }
+        }
+    }
+
+    /// Bind blend partner `slot` to the base clip `of` (see `BlendSlot::of`)
+    /// and shift its phase. `of < 0` unbinds it. Kept across `anim_set_blend`.
+    pub fn anim_set_blend_sync(&mut self, handle: f64, slot: usize, of: i32, phase: f32) {
+        if let Some(ma) = self.animations.get_mut(handle) {
+            if slot < BLEND_SLOTS {
+                let b = &mut ma.mixer.rig.blends[slot];
+                b.of = if of >= 0 && (of as usize) < ma.animations.len() {
+                    of
+                } else {
+                    -1
+                };
+                b.phase = if phase.is_finite() { phase } else { 0.0 };
+            }
+        }
+    }
+
+    /// Drive `clip`'s clock at `rate` wherever it is on the base track (see
+    /// `ClipRate`). `clip < 0` frees the slot.
+    pub fn anim_set_clip_rate(&mut self, handle: f64, slot: usize, clip: i32, rate: f32) {
+        if let Some(ma) = self.animations.get_mut(handle) {
+            if slot < RATE_SLOTS {
+                ma.mixer.rig.rates[slot] = ClipRate {
+                    clip,
+                    rate: if rate.is_finite() { rate } else { 1.0 },
+                };
+            }
+        }
+    }
+
+    /// Where the model stands this frame, for the foot locks: what the next
+    /// `animUpdate` is handed, and the frame's real dt. Restate every frame
+    /// the locks should hold.
+    pub fn anim_set_foot_place(&mut self, handle: f64, dt: f32, scale: f32, pos: [f32; 3], yaw: f32) {
+        if let Some(ma) = self.animations.get_mut(handle) {
+            ma.mixer.rig.place = FootPlace {
+                fresh: true,
+                dt,
+                scale,
+                pos,
+                yaw,
+            };
+        }
+    }
+
+    /// Foot lock `slot` (see `FootSlot`). `end < 0` frees it. The lock's own
+    /// state is kept while the end joint stays the same.
+    #[allow(clippy::too_many_arguments)]
+    pub fn anim_set_foot_lock(
+        &mut self,
+        handle: f64,
+        slot: usize,
+        end: i32,
+        planted: bool,
+        max_dist: f32,
+        blend: f32,
+        lift: f32,
+    ) {
+        if let Some(ma) = self.animations.get_mut(handle) {
+            if slot < FOOT_SLOTS {
+                let f = &mut ma.mixer.rig.feet[slot];
+                if f.end != end {
+                    *f = FootSlot::OFF;
+                    f.end = end;
+                }
+                f.planted = planted;
+                f.max_dist = max_dist.max(0.0);
+                f.blend = blend.max(0.0);
+                f.lift = lift;
+            }
+        }
+    }
+
+    /// Skeleton facts for code that finds a rig's feet by itself: `which` 0
+    /// the number of joints, 1 the parent of `joint` (-1 for a root), 2
+    /// whether foot lock `joint` (a slot here) holds its foot now.
+    pub fn anim_joint_info(&self, handle: f64, joint: i32, which: u32) -> f32 {
+        let Some(ma) = self.animations.get(handle) else {
+            return if which == 0 { 0.0 } else { -1.0 };
+        };
+        match which {
+            0 => ma.skeleton.as_ref().map(|s| s.joints.len()).unwrap_or(0) as f32,
+            1 => {
+                let Some(sk) = &ma.skeleton else {
+                    return -1.0;
+                };
+                if joint < 0 {
+                    return -1.0;
+                }
+                let j = joint as usize;
+                sk.joints
+                    .iter()
+                    .position(|p| p.children.contains(&j))
+                    .map(|p| p as f32)
+                    .unwrap_or(-1.0)
+            }
+            2 => {
+                let f = ma.mixer.rig.feet.get(joint.max(0) as usize);
+                f.map(|f| (f.end >= 0 && f.locked) as i32 as f32).unwrap_or(0.0)
+            }
+            _ => -1.0,
         }
     }
 
@@ -654,5 +1031,132 @@ mod tests {
         rig.iks[0].target = [9.0, 9.0, 9.0];
         apply_post(&rig, &topo, &t, &mut r, &s);
         assert_eq!(r, orig);
+    }
+
+    /// hip at 1 m, knee 0.5 below, ankle 0.45 below that, a little bent.
+    fn leg() -> (Topology, Vec<V3>, Vec<Q>, Vec<V3>) {
+        let ch: Vec<Vec<usize>> = vec![vec![1], vec![2], vec![3], vec![]];
+        let refs: Vec<&[usize]> = ch.iter().map(|c| c.as_slice()).collect();
+        let topo = topology(&refs, &[0]);
+        let t = vec![
+            [0.0, 1.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.0, -0.5, 0.0],
+            [0.0, -0.45, 0.0],
+        ];
+        let r = vec![
+            ID,
+            axis_angle([1.0, 0.0, 0.0], -0.3),
+            axis_angle([1.0, 0.0, 0.0], 0.5),
+            ID,
+        ];
+        let s = vec![[1.0; 3]; 4];
+        (topo, t, r, s)
+    }
+
+    fn world(place: &FootPlace, m: V3) -> V3 {
+        let (sy, cy) = place.yaw.sin_cos();
+        [
+            place.pos[0] + place.scale * (m[0] * cy + m[2] * sy),
+            place.pos[1] + place.scale * m[1],
+            place.pos[2] + place.scale * (-m[0] * sy + m[2] * cy),
+        ]
+    }
+
+    fn step(rig: &mut AnimRig, place: FootPlace) -> V3 {
+        let (topo, t, mut r, s) = leg();
+        rig.place = place;
+        apply_feet(rig, &topo, &t, &mut r, &s);
+        let (p, _) = end_of(&topo, &t, &r, &s, 3);
+        world(&place, p)
+    }
+
+    fn at(x: f32, z: f32, yaw: f32, scale: f32) -> FootPlace {
+        FootPlace {
+            fresh: true,
+            dt: 1.0 / 60.0,
+            scale,
+            pos: [x, 0.0, z],
+            yaw,
+        }
+    }
+
+    #[test]
+    fn planted_foot_stays_in_the_world_while_the_body_moves_and_turns() {
+        for scale in [1.0f32, 0.6] {
+            let mut rig = AnimRig::default();
+            rig.feet[0] = FootSlot::OFF;
+            rig.feet[0].end = 3;
+            rig.feet[0].planted = true;
+            rig.feet[0].max_dist = 0.3;
+            let first = step(&mut rig, at(2.0, 3.0, 0.4, scale));
+            assert!(rig.feet[0].locked);
+            // the body walks on 12 cm and turns a little: the foot does not
+            let mut last = first;
+            for i in 1..=6 {
+                let f = i as f32 / 6.0;
+                last = step(&mut rig, at(2.0 + 0.07 * f, 3.0 + 0.1 * f, 0.4 + 0.2 * f, scale));
+            }
+            assert!(rig.feet[0].locked);
+            assert!((last[0] - first[0]).abs() < 2e-3 && (last[2] - first[2]).abs() < 2e-3,
+                "foot went from {:?} to {:?}", first, last);
+            // the height is the clip's own
+            assert!((last[1] - first[1]).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn foot_gives_way_past_its_reach_and_eases_back_to_the_clip() {
+        let mut rig = AnimRig::default();
+        rig.feet[0].end = 3;
+        rig.feet[0].planted = true;
+        rig.feet[0].max_dist = 0.1;
+        rig.feet[0].blend = 0.1;
+        rig.feet[0].lift = 0.05;
+        let first = step(&mut rig, at(0.0, 0.0, 0.0, 1.0));
+        let held = step(&mut rig, at(0.0, 0.08, 0.0, 1.0));
+        assert!((held[2] - first[2]).abs() < 2e-3);
+        // 15 cm on: past max_dist, it lets go and steps (lifted) to the clip's place
+        let mut p = step(&mut rig, at(0.0, 0.15, 0.0, 1.0));
+        assert!(!rig.feet[0].locked);
+        let mut top = p[1];
+        for _ in 0..12 {
+            p = step(&mut rig, at(0.0, 0.15, 0.0, 1.0));
+            top = top.max(p[1]);
+        }
+        assert!(top > first[1] + 0.03, "the step lifts the foot");
+        assert!((p[2] - (first[2] + 0.15)).abs() < 2e-3, "ends where the clip has it");
+        assert!(rig.feet[0].locked, "and stands again");
+    }
+
+    #[test]
+    fn released_foot_follows_the_clip_and_no_place_lets_go() {
+        let mut rig = AnimRig::default();
+        rig.feet[0].end = 3;
+        rig.feet[0].planted = true;
+        rig.feet[0].blend = 0.05;
+        let first = step(&mut rig, at(0.0, 0.0, 0.0, 1.0));
+        rig.feet[0].planted = false;
+        let mut p = first;
+        for i in 1..=8 {
+            p = step(&mut rig, at(0.0, 0.02 * i as f32, 0.0, 1.0));
+        }
+        assert!((p[2] - (first[2] + 0.16)).abs() < 1e-3);
+        // an update with no place said: the lock is dropped, the pose is the clip's
+        rig.feet[0].planted = true;
+        step(&mut rig, at(0.0, 0.16, 0.0, 1.0));
+        assert!(rig.feet[0].locked);
+        let (topo, t, mut r, s) = leg();
+        let orig = r.clone();
+        apply_feet(&mut rig, &topo, &t, &mut r, &s);
+        assert_eq!(r, orig);
+        assert!(!rig.feet[0].locked);
+    }
+
+    #[test]
+    fn no_foot_slots_change_nothing() {
+        let rig = AnimRig::default();
+        assert!(!rig.has_feet());
+        assert_eq!(rig.rate_of(3), None);
     }
 }
