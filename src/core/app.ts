@@ -89,7 +89,6 @@ export function getDeviceMemoryGb(): number { return bloom_get_device_metric(2);
 /** Active processor cores; -1 where unknown. */
 export function getDeviceCores(): number { return bloom_get_device_metric(3); }
 
-/** The hardware model: "iPad14,5", "iPhone16,1", "AppleTV14,1" (hw.machine), "MacBookPro18,2" (hw.model); "" unknown. */
 /** The process's memory footprint in MiB (what the system's memory limit counts); -1 where unknown. */
 export function getMemoryFootprintMb(): number { return bloom_get_device_metric(4); }
 
@@ -102,6 +101,7 @@ export function getMemoryAvailableMb(): number { return bloom_get_device_metric(
  */
 export function getFrameCounter(what: number): number { return bloom_get_device_metric(10 + what); }
 
+/** The hardware model: "iPad14,5", "iPhone16,1", "AppleTV14,1" (hw.machine), "MacBookPro18,2" (hw.model); "" unknown. */
 export function getDeviceModel(): string { return bloom_get_device_model(); }
 
 /**
@@ -110,6 +110,13 @@ export function getDeviceModel(): string { return bloom_get_device_model(); }
  * is serialised: with vsync and any headroom it still makes its deadline. Read the result with `getGpuFrameMs`.
  */
 export function setGpuFrameSampling(n: number): void { bloom_set_gpu_frame_sampling(n); }
+
+/**
+ * As setGpuFrameSampling, but the sampled frame does not wait for the frames before it, only for its own work: one
+ * stall instead of two on a GPU that is behind (on an A12Z about 100 ms became one frame). With headroom the time is
+ * the same; behind, it includes the queue, so take the smaller of it and the frame's wall time.
+ */
+export function setGpuFrameSamplingLight(n: number): void { bloom_set_gpu_frame_sampling(-n); }
 
 /** The last sampled GPU frame time in ms (0 before the first sample). */
 export function getGpuFrameMs(): number { return bloom_get_gpu_frame_ms(0); }

@@ -229,9 +229,22 @@ static FRAME: AtomicU32 = AtomicU32::new(0);
 static LAST_MS_BITS: AtomicU64 = AtomicU64::new(0);
 static SAMPLES: AtomicU32 = AtomicU32::new(0);
 
-/// Sample every `n` frames (0 off).
-pub fn set_gpu_frame_sampling(n: u32) {
-    SAMPLE_EVERY.store(n, Ordering::Relaxed);
+static SAMPLE_NO_DRAIN: AtomicU32 = AtomicU32::new(0);
+
+/// Sample every `|n|` frames (0 off). Negative: the sampled frame does not
+/// wait for the frames before it first, only for its own work after its
+/// submission. With headroom (the GPU idle at the submission) the time is the
+/// same; on a GPU that is behind it includes the queue, so a caller takes
+/// the smaller of it and the frame's wall time, and the frame stalls for one
+/// wait instead of two.
+pub fn set_gpu_frame_sampling(n: i32) {
+    SAMPLE_NO_DRAIN.store((n < 0) as u32, Ordering::Relaxed);
+    SAMPLE_EVERY.store(n.unsigned_abs(), Ordering::Relaxed);
+}
+
+/// Whether a sampled frame first waits for the frames before it.
+pub fn gpu_sample_drains() -> bool {
+    SAMPLE_NO_DRAIN.load(Ordering::Relaxed) == 0
 }
 
 /// Whether this frame is a sample (advances the frame counter).

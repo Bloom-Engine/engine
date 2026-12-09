@@ -20,7 +20,7 @@ export {
   kvSet, kvGet, kvRemove, kvSync, kvSetCloud, kvCloudAvailable, kvCloudChanges,
   getThermalState, getLowPowerMode, getDeviceMemoryGb, getDeviceCores, getDeviceModel,
   getMemoryFootprintMb, getMemoryAvailableMb, getFrameCounter,
-  setGpuFrameSampling, getGpuFrameMs, getGpuFrameSamples, setFramePacing, setSurfaceScale,
+  setGpuFrameSampling, setGpuFrameSamplingLight, getGpuFrameMs, getGpuFrameSamples, setFramePacing, setSurfaceScale,
 } from './app';
 export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,

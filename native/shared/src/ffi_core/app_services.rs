@@ -136,7 +136,7 @@ macro_rules! __bloom_ffi_app_services {
         #[no_mangle]
         pub extern "C" fn bloom_set_gpu_frame_sampling(n: f64) {
             $crate::ffi::guard("bloom_set_gpu_frame_sampling", move || {
-                $crate::app_services::device_info::set_gpu_frame_sampling(n.max(0.0) as u32)
+                $crate::app_services::device_info::set_gpu_frame_sampling(n as i32)
             })
         }
 

@@ -13561,7 +13561,7 @@ impl Renderer {
             profiler.begin("queue_submit");
             // (opt-in, setGpuFrameSampling: one frame in N drains the GPU first and times its own submission)
             let sample = crate::app_services::device_info::gpu_sample_this_frame();
-            if sample {
+            if sample && crate::app_services::device_info::gpu_sample_drains() {
                 let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
             }
             let sample_start = std::time::Instant::now();
