@@ -103,7 +103,14 @@ impl EngineState {
         let quality_fixed_timestep =
             parse_quality_fixed_timestep(quality_fixed_timestep_value.as_deref());
         let mut profiler = Profiler::new();
-        profiler.init_gpu(&renderer.device, &renderer.queue);
+        // BLOOM_HITCH_CPU=1 (with BLOOM_HITCH_MS): the hitch line at the pace a
+        // player gets. CPU phases only, no GPU timestamps, so no blocking
+        // read-back serialises the frame.
+        if std::env::var("BLOOM_HITCH_CPU").is_ok_and(|v| v.trim() == "1") {
+            profiler.set_enabled(true);
+        } else {
+            profiler.init_gpu(&renderer.device, &renderer.queue);
+        }
         // Ticket 007b: tell the scene graph whether the device was
         // created with HW ray-query so geometry upload pays the BLAS /
         // BLAS_INPUT cost only when it can be used.
