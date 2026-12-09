@@ -9,8 +9,14 @@
 //! Mips are built exactly as the runtime builds them for RGBA8 uploads:
 //! sRGB-aware averaging for colour, plain averaging for data, and
 //! renormalised direction with accumulated variance in alpha for normal maps.
-//! Images that feed an alpha-MASK material are left alone: their coverage
-//! mips depend on the material cutoff and the runtime bakes them from texels.
+//! Images that feed an alpha-MASK material are left alone by default: their
+//! coverage mips depend on the material cutoff and the runtime bakes them from
+//! texels. `--mask-astc WxH` (opt-in) compresses those too: the mips are built
+//! here with the runtime's own coverage recipe for the one cutoff the image is
+//! used with, and the image is marked (`extras.bloomCoverageReference`) so the
+//! runtime uploads the blocks as they are instead of decoding to RGBA8. A 4096²
+//! leaf atlas is then 22 MB instead of 85 MB, and it streams like any other
+//! compressed texture.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -29,6 +35,8 @@ struct Options {
     color: (u8, u8),
     /// `None` leaves normal maps as they are.
     normal: Option<(u8, u8)>,
+    /// `None` leaves alpha-MASK base colours as they are (the default).
+    mask: Option<(u8, u8)>,
     preset: ctt_astcenc::Preset,
 }
 
@@ -52,6 +60,7 @@ fn parse_options(flags: &[String]) -> Result<Options, String> {
     let mut options = Options {
         color: (4, 4),
         normal: Some((4, 4)),
+        mask: None,
         preset: ctt_astcenc::Preset::Thorough,
     };
     let mut iter = flags.iter();
@@ -67,6 +76,7 @@ fn parse_options(flags: &[String]) -> Result<Options, String> {
                     Some(parse_block(value)?)
                 };
             }
+            "--mask-astc" => options.mask = Some(parse_block(value()?)?),
             "--quality" => {
                 options.preset = match value()?.as_str() {
                     "fast" => ctt_astcenc::Preset::Fast,
@@ -98,6 +108,9 @@ struct Roles {
     normal: BTreeSet<usize>,
     srgb: BTreeSet<usize>,
     alpha_mask: BTreeSet<usize>,
+    /// The coverage references (cutoff over the base colour factor's alpha,
+    /// as the runtime computes them) each alpha-MASK image is used with.
+    mask_references: BTreeMap<usize, BTreeSet<u32>>,
 }
 
 /// Mirrors the runtime's classification in `models_gltf*.rs`.
@@ -140,6 +153,33 @@ fn classify(root: &Value) -> Roles {
             .extend(extension("KHR_materials_sheen", "sheenColorTexture"));
         if material.get("alphaMode").and_then(Value::as_str) == Some("MASK") {
             roles.alpha_mask.extend(base.or(diffuse));
+            if let Some(image) = base.or(diffuse) {
+                let cutoff = material
+                    .get("alphaCutoff")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.5) as f32;
+                let factor_alpha = if base.is_some() {
+                    pbr.and_then(|pbr| pbr.get("baseColorFactor"))
+                } else {
+                    material
+                        .get("extensions")
+                        .and_then(|e| e.get("KHR_materials_pbrSpecularGlossiness"))
+                        .and_then(|e| e.get("diffuseFactor"))
+                }
+                .and_then(|factor| factor.get(3))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32;
+                let reference = if factor_alpha > 0.0 {
+                    cutoff.max(0.0) / factor_alpha
+                } else {
+                    2.0
+                };
+                roles
+                    .mask_references
+                    .entry(image)
+                    .or_default()
+                    .insert(reference.to_bits());
+            }
         }
     }
     roles
@@ -197,6 +237,7 @@ fn encode_image(
     bytes: &[u8],
     is_normal: bool,
     is_srgb: bool,
+    coverage_reference: Option<f32>,
     block: (u8, u8),
     preset: ctt_astcenc::Preset,
 ) -> Result<Encoded, String> {
@@ -211,7 +252,7 @@ fn encode_image(
             width,
             height,
             image.as_raw(),
-            None,
+            coverage_reference,
             is_srgb,
         )
     };
@@ -399,6 +440,8 @@ pub(crate) fn compress_glb(data: &[u8], flags: &[String]) -> Result<(Vec<u8>, St
 
     // image index -> (buffer view, block size)
     let mut jobs: BTreeMap<usize, (usize, (u8, u8))> = BTreeMap::new();
+    // image index -> the coverage reference its mips are built for (--mask-astc)
+    let mut coverage: BTreeMap<usize, f32> = BTreeMap::new();
     let mut notes = Vec::new();
     let images = root.get("images").and_then(Value::as_array).cloned();
     for (index, image) in images.unwrap_or_default().iter().enumerate() {
@@ -408,9 +451,22 @@ pub(crate) fn compress_glb(data: &[u8], flags: &[String]) -> Result<(Vec<u8>, St
         };
         let is_normal = roles.normal.contains(&index);
         if roles.alpha_mask.contains(&index) {
-            notes.push(format!(
-                "  image {index}: alpha-MASK base colour, left as it is"
-            ));
+            let single = roles
+                .mask_references
+                .get(&index)
+                .filter(|references| references.len() == 1)
+                .and_then(|references| references.iter().next().copied())
+                .map(f32::from_bits)
+                .filter(|reference| *reference > 0.0);
+            match (options.mask, single) {
+                (Some(block), Some(reference)) if !is_normal => {
+                    jobs.insert(index, (view as usize, block));
+                    coverage.insert(index, reference);
+                }
+                _ => notes.push(format!(
+                    "  image {index}: alpha-MASK base colour, left as it is"
+                )),
+            }
         } else if let Some(block) = if is_normal {
             options.normal
         } else {
@@ -429,10 +485,12 @@ pub(crate) fn compress_glb(data: &[u8], flags: &[String]) -> Result<(Vec<u8>, St
     let images = root.get("images").and_then(Value::as_array).cloned();
     for (index, image) in images.unwrap_or_default().iter().enumerate() {
         if let Some(view) = image.get("bufferView").and_then(Value::as_u64) {
+            // (a masked image's block is told apart from a plain one's by its
+            // reference: the two never share bytes)
             let plan = jobs.get(&index).map(|&(_, block)| {
                 (
                     roles.normal.contains(&index),
-                    roles.srgb.contains(&index),
+                    roles.srgb.contains(&index) != coverage.contains_key(&index),
                     block,
                 )
             });
@@ -468,12 +526,20 @@ pub(crate) fn compress_glb(data: &[u8], flags: &[String]) -> Result<(Vec<u8>, St
             source,
             is_normal,
             roles.srgb.contains(&index),
+            coverage.get(&index).copied(),
             block,
             options.preset,
         )?;
         notes.push(encoded.report);
         replacements.insert(view, encoded.ktx2);
         root["images"][index]["mimeType"] = Value::from("image/ktx2");
+        if let Some(reference) = coverage.get(&index) {
+            let image = &mut root["images"][index];
+            if !image.get("extras").is_some_and(Value::is_object) {
+                image["extras"] = serde_json::json!({});
+            }
+            image["extras"]["bloomCoverageReference"] = Value::from(f64::from(*reference));
+        }
     }
 
     // Rebuild the binary chunk view by view so the replaced PNG bytes are gone.
@@ -784,6 +850,19 @@ mod tests {
         )
         .unwrap();
         assert!(worst <= 1, "flat normal drifted by {worst}");
+    }
+
+    #[test]
+    fn mask_astc_compresses_the_mask_base_colour_and_marks_its_reference() {
+        let flags = ["--mask-astc".to_string(), "4x4".to_string()];
+        let (out, _) = compress_glb(&sample_glb("MASK"), &flags).unwrap();
+        let (root, bin, _) = split_glb(&out).unwrap();
+        assert_eq!(root["images"][0]["mimeType"], "image/ktx2");
+        assert!(bloom_shared::compressed_texture::is_ktx2(image_bytes(&root, bin, 0)));
+        let reference = root["images"][0]["extras"]["bloomCoverageReference"]
+            .as_f64()
+            .unwrap();
+        assert!((reference - 0.5).abs() < 1e-6, "{reference}");
     }
 
     #[test]

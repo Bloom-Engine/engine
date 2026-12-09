@@ -1250,3 +1250,25 @@ fn missing_physical_texcoord_1_preserves_material_and_uses_scalar_fallback() {
         );
     }
 }
+
+#[test]
+fn mask_image_with_cooked_coverage_mips_is_not_a_coverage_image() {
+    let source = |extras: &str| {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "images":[{{"uri":"leaf.ktx2"{extras}}}],
+            "textures":[{{"source":0}}],
+            "materials":[{{"alphaMode":"MASK","alphaCutoff":0.4,
+              "pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}}]}}"#
+        )
+    };
+    let plain = gltf::Gltf::from_slice(source("").as_bytes()).unwrap();
+    assert_eq!(mask_texture_coverage_references(&plain).len(), 1);
+    let cooked = source(r#","extras":{"bloomCoverageReference":0.4}"#);
+    let cooked = gltf::Gltf::from_slice(cooked.as_bytes()).unwrap();
+    assert!(mask_texture_coverage_references(&cooked).is_empty());
+    // mips built for another cutoff are not this material's: the runtime bakes its own
+    let other = source(r#","extras":{"bloomCoverageReference":0.6}"#);
+    let other = gltf::Gltf::from_slice(other.as_bytes()).unwrap();
+    assert_eq!(mask_texture_coverage_references(&other).len(), 1);
+}

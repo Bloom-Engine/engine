@@ -1913,10 +1913,38 @@ fn mask_texture_coverage_references(
                 .insert(reference.to_bits(), reference);
         }
     }
+    // An image whose coverage mips were built offline for the one reference it
+    // is used with (bloom-cook glb-compress --mask-astc marks it) is not a
+    // coverage image to the loader: its blocks upload as they are.
+    let cooked: Vec<Option<f32>> = gltf
+        .images()
+        .map(|image| cooked_coverage_reference(image.extras().as_ref().map(|raw| raw.get())))
+        .collect();
     by_image
         .into_iter()
-        .map(|(image, references)| (image, references.into_values().collect()))
+        .map(|(image, references)| {
+            let references: Vec<f32> = references.into_values().collect();
+            (image, references)
+        })
+        .filter(|(image, references)| {
+            let baked = cooked.get(*image).copied().flatten();
+            !(references.len() == 1
+                && baked.is_some_and(|baked| (baked - references[0]).abs() <= 1e-4))
+        })
         .collect()
+}
+
+/// `extras.bloomCoverageReference` of an image: the coverage reference its
+/// compressed mips were built for offline, if any.
+#[cfg(any(not(target_os = "android"), test))]
+fn cooked_coverage_reference(extras: Option<&str>) -> Option<f32> {
+    let text = extras?;
+    let at = text.find("\"bloomCoverageReference\"")? + "\"bloomCoverageReference\"".len();
+    let rest = text[at..].trim_start().strip_prefix(':')?.trim_start();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
+        .unwrap_or(rest.len());
+    rest[..end].parse::<f32>().ok().filter(|value| value.is_finite() && *value > 0.0)
 }
 
 fn target_mask_texture_coverage_references(
