@@ -22,7 +22,9 @@ pub const BLEND_SLOTS: usize = 3;
 // (24 for a hand closing on what it holds: two joints of four fingers, on top of spine and limb
 // offsets; 32 since the face work: neck, head and look-at on top of that.)
 pub const ROT_SLOTS: usize = 32;
-pub const IK_SLOTS: usize = 2;
+// (2 for a pair of hands; 4 since a climber's feet are set against the wall as well: slots 2 and 3 are
+// free for whoever asks, and an instance that sets none of them is posed as before.)
+pub const IK_SLOTS: usize = 4;
 /// Foot locks (`FootSlot`): two for a biped, four for a quadruped.
 pub const FOOT_SLOTS: usize = 4;
 /// Clips whose clock the game drives by a rate of its own (`ClipRate`).

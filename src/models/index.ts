@@ -1167,7 +1167,8 @@ export function animSetJointRotation(handle: number, slot: number, joint: number
 }
 
 /// Two-bone IK. `endJoint` is the hand or foot; its parent and grandparent
-/// bend so it lands on the model-space target. `slot` is 0..1. `weight`
+/// bend so it lands on the model-space target. `slot` is 0..3 (two hands and
+/// two feet, say; they are solved in slot order). `weight`
 /// blends from the animated position to the target. With `keepEndRotation`
 /// the end joint keeps the model-space rotation the clip gave it instead of
 /// turning with the arm. `endJoint = -1` or `weight = 0` switches it off.
