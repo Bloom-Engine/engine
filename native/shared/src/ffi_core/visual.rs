@@ -445,6 +445,8 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_shadow_cascade_stagger(on: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_shadow_cascade_stagger", move || {
+                // (a value of 2 or more is also the period: each far cascade redrawn once in that many frames)
+                engine().renderer.set_shadow_cascade_stagger_period(if on >= 2.0 { on as u32 } else { 2 });
                 engine().renderer.set_shadow_cascade_stagger(on != 0.0);
             })
         }
@@ -1069,12 +1071,12 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_profiler_enabled(on: f64) {
             $crate::ffi::guard("bloom_set_profiler_enabled", move || {
-                engine().profiler.set_enabled(on != 0.0);
-            })
                 // 2: on, with GPU time attributed in order of completion (a tile-based GPU)
                 if on != 0.0 {
                     $crate::profiler::set_completion_shares(on == 2.0);
                 }
+                engine().profiler.set_enabled(on != 0.0);
+            })
         }
 
         // bloom_set_music_volume  [source: macos]

@@ -189,6 +189,10 @@ impl Renderer {
     /// frame old every other frame, which at those distances is hard to see,
     /// and a scene whose casters all move every frame draws a third fewer
     /// cascade passes. The nearest cascade is always current.
+    pub fn set_shadow_cascade_stagger_period(&mut self, period: u32) {
+        self.shadow_map.stagger_period = period.clamp(2, 8);
+    }
+
     pub fn set_shadow_cascade_stagger(&mut self, on: bool) {
         self.shadow_map.stagger = on;
     }

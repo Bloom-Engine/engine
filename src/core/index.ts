@@ -921,6 +921,18 @@ export function setShadowCascadeStagger(on: boolean): boolean {
 }
 
 /**
+ * As setShadowCascadeStagger, with the period: each sun-shadow cascade beyond the nearest is redrawn once in
+ * `period` frames (2..8; 2 is setShadowCascadeStagger(true)), each on a frame of its own, so a frame draws the
+ * nearest cascade and at most one other. 0 turns the stagger off. For a GPU whose shadow pass is bound by the
+ * casters' triangles: at 4 a frame draws 1.5 cascades on average instead of 3. While the stagger is on, the maps also
+ * keep the light direction they were drawn from until the light has turned 0.15 degrees: a sun or moon that moves a
+ * little every frame no longer redraws every caster every frame (the static casters' cached depth is reused).
+ */
+export function setShadowCascadeStaggerPeriod(period: number): boolean {
+  return bloom_set_shadow_cascade_stagger(period >= 2 ? Math.min(8, Math.floor(period)) : 0) !== 0;
+}
+
+/**
  * Static far sun shadows: sun shadows to the horizon over a large static world
  * (a city seen from a hill or from the air) at almost no cost per frame. With
  * it on, the third shadow cascade stops following the camera and becomes one

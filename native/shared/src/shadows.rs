@@ -375,6 +375,9 @@ pub struct ShadowMap {
     /// Redraw the cascades beyond the first on alternate frames (default
     /// off). See `Renderer::set_shadow_cascade_stagger`.
     pub stagger: bool,
+    /// With `stagger`: a cascade beyond the first is redrawn once in this many
+    /// frames, each on a frame of its own (2: alternate frames, the default).
+    pub stagger_period: u32,
     /// Frame counter for `stagger`.
     pub stagger_frame: u32,
     /// How far from the camera the cascades reach, in metres (default 80).
@@ -962,6 +965,7 @@ impl ShadowMap {
             always_fresh: false,
             distance: 80.0,
             stagger: false,
+            stagger_period: 2,
             stagger_frame: 0,
             filter_4tap: cfg!(target_os = "android"),
             rendered_light_vps: None,
