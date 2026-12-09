@@ -109,6 +109,7 @@ mod tests {
         let mut vertex = Vertex3D::default();
         vertex.position = [x, 0.0, 0.0];
         Arc::new(MeshData {
+            material_name: None,
             vertices: vec![vertex; 3].into(),
             secondary_tex_coords: None,
             indices: vec![0, 1, 2],

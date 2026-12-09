@@ -62,7 +62,47 @@ struct Lighting {
     weather: vec4<f32>, // x=cloud cover (<0 = unset), y=surface wetness
     spot_light_count: vec4<f32>,
     spot_lights: array<SpotLight, 32>,
+    probe_origin: vec4<f32>,
+    probe_step: vec4<f32>,
+    probe_sh: array<mat4x4<f32>, 48>,
 };
+
+override BLOOM_DETAILED_SURFACE: bool = true;
+
+// Interpolate incoming diffuse radiance and directional sky visibility together.
+fn indirect_irradiance(p: vec3<f32>, n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
+    let grid = (p - lighting.probe_origin.xyz) * lighting.probe_step.xyz;
+    let hi = vec3<f32>(3.0, 2.0, 3.0);
+    let cell = clamp(grid, vec3<f32>(0.0), hi);
+    let ijk = vec3<u32>(min(floor(cell), hi - 1.0));
+    let f = cell - vec3<f32>(ijk);
+    let index = ijk.x + 4u*ijk.y + 12u*ijk.z;
+    let basis = vec4<f32>(1.0, n);
+    let open_sky = sky * (0.82 + 0.58*n.y + 0.18*dot(n, normalize(lighting.light_dir.xyz)));
+    let edge = saturate(1.0 - length(grid - cell));
+    if (edge <= 0.0) { return open_sky; }
+    var field = vec4<f32>(0.0);
+    if (!BLOOM_DETAILED_SURFACE || lighting.probe_step.w == 0.0) {
+        // A tetrahedral cell interpolant needs four SH records. Sorting
+        // fractional coordinates selects the shared face of adjacent cells.
+        let largest = max(f.x,max(f.y,f.z));
+        let smallest = min(f.x,min(f.y,f.z));
+        let middle = f.x+f.y+f.z-largest-smallest;
+        let first = select(select(12u,4u,f.y >= f.z),1u,f.x >= max(f.y,f.z));
+        let last = select(select(12u,4u,f.y < f.z),1u,f.x < min(f.y,f.z));
+        field = (basis * lighting.probe_sh[index]) * (1.0-largest)
+              + (basis * lighting.probe_sh[index+first]) * (largest-middle)
+              + (basis * lighting.probe_sh[index+17u-last]) * (middle-smallest)
+              + (basis * lighting.probe_sh[index+17u]) * smallest;
+    } else {
+      for (var k = 0u; k < 8u; k++) {
+        let corner = vec3<u32>(k & 1u, (k >> 1u) & 1u, k >> 2u);
+        let w = select(1.0 - f, f, corner != vec3<u32>(0u));
+        field += (basis * lighting.probe_sh[index + corner.x + 4u*corner.y + 12u*corner.z]) * w.x*w.y*w.z;
+      }
+    }
+    return mix(open_sky, max(field.rgb, vec3<f32>(0.0)) * (lighting.probe_origin.w - 1.0) + sky * max(field.a, 0.06), edge);
+}
 
 struct MaterialFactors {
     metal_rough: vec4<f32>, // x=metallic, y=roughness
@@ -381,6 +421,95 @@ fn mask_coverage_threshold(
     return bayer4(x, y);
 }
 
+// A continuous material-space hash varies the cutoff within a fraction of
+// the reconstructed edge width. TAA jitter samples the same contour each frame.
+fn footprint_survives(uv: vec2<f32>, extent: vec2<u32>, alpha: f32, cutoff: f32, level: f32, mips: bool) -> bool {
+    let grid = uv * vec2<f32>(extent) * exp2(-floor(level));
+    let cell = floor(grid);
+    let h = fract(sin(vec4<f32>(dot(cell, vec2<f32>(12.9898, 78.233))) +
+                      vec4<f32>(0.0,12.9898,78.233,91.2228)) * 43758.5453);
+    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), fract(grid));
+    let noise = mix(mix(h.x,h.y,f.x), mix(h.z,h.w,f.x), f.y);
+    let boundary = mix(cutoff, 0.39, select(0.0, smoothstep(0.0,1.0,level), mips));
+    let distance = (alpha-boundary) / max(fwidth(alpha),0.015);
+    return distance >= (noise-0.5)*0.45;
+}
+
+// The tear film reflects a finite lamp. The iris lies beneath the curved
+// surface and shifts under it when viewed obliquely.
+var<private> eye_strength: f32;
+var<private> cornea_normal: vec3<f32>;
+var<private> iris_mask: f32;
+fn eye_uv(uv: vec2<f32>, in: VertexOutputScene, strength: f32) -> vec2<f32> {
+    eye_strength = select(0.0, strength, BLOOM_DETAILED_SURFACE);
+    if (eye_strength <= 0.0) { return uv; }
+    let n = normalize(in.normal);
+    cornea_normal = n;
+    iris_mask = 0.0;
+    if (strength < 0.75) { return uv; } // separate lid waterline
+    let basis = compute_tbn(dpdx(in.world_pos), dpdy(in.world_pos), dpdx(uv), dpdy(uv), n);
+    let rel = (uv - vec2<f32>(0.5)) / 0.125;
+    let dome = 1.0 - smoothstep(0.7, 1.35, length(rel));
+    iris_mask = dome;
+    cornea_normal = normalize(n + (basis[0]*rel.x-basis[1]*rel.y)*0.25*dome);
+    let view = normalize(lighting.camera_pos.xyz-in.world_pos);
+    return uv - vec2<f32>(dot(view,basis[0]),-dot(view,basis[1]))*0.018*dome;
+}
+
+fn eye_tissue(uv: vec2<f32>, strength: f32) -> f32 {
+    if (strength < 0.75) { return 1.0; }
+    // Light is occluded most strongly along the upper lid. The periorbital
+    // shell contributes the remaining contact gradient around the canthi.
+    let upper_lid = 1.0-smoothstep(-0.13,0.055,uv.y-0.5);
+    let radius = length(uv-vec2<f32>(0.5))/0.125;
+    let limbus = smoothstep(0.75,0.95,radius)*(1.0-smoothstep(0.95,1.04,radius));
+    return (1.0 - 0.28*upper_lid) * (1.0 - 0.16*limbus);
+}
+
+var<private> strand_flow: vec3<f32>;
+var<private> strand_strength: f32;
+fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f32) {
+    strand_strength = select(0.0, strength, BLOOM_DETAILED_SURFACE);
+    // Woven surfaces set a grazing response after sampling the garment mask.
+    if (strand_strength == -2.0) { strand_strength = 0.0; }
+    if (strand_strength <= 0.0) { return; }
+    // Card V follows the strands, including when a skinned head turns.
+    let orientation = sign(dpdx(uv.x)*dpdy(uv.y) - dpdx(uv.y)*dpdy(uv.x));
+    let dv = orientation * (dpdy(pos)*dpdx(uv.x) - dpdx(pos)*dpdy(uv.x));
+    strand_flow = safe_scene_tangent(dv - normal*dot(normal,dv));
+}
+
+// A plain weave alternates which yarn crosses above its neighbour. Integrate
+// each direction over the pixel footprint before applying its tangent slope.
+fn costume_weave(uv: vec2<f32>, tangent: vec4<f32>, n: vec3<f32>, mask: f32, profile: f32) -> vec4<f32> {
+    if (!BLOOM_DETAILED_SURFACE || profile != -2.0) { return vec4<f32>(n, 0.0); }
+    let coverage = smoothstep(0.03, 0.40, mask);
+    let wool = smoothstep(0.55, 0.92, mask);
+    strand_strength = -coverage * mix(0.23, 0.71, wool);
+    let thread = uv * mix(vec2<f32>(900.0, 770.0), vec2<f32>(490.0, 560.0), wool);
+    let visible = vec2<f32>(1.0) - smoothstep(vec2<f32>(0.12), vec2<f32>(0.53), fwidth(thread));
+    let phase = thread * 6.2831853;
+    let crossing = cos(phase * 0.5);
+    let slopes = sin(phase) * (0.65 + 0.35 * crossing.yx) * visible;
+    let t = safe_scene_tangent(tangent.xyz - n * dot(n, tangent.xyz));
+    let b = cross(n, t) * tangent.w;
+    let relief = coverage * mix(0.14, 0.24, wool);
+    let roughness_delta = coverage * (0.04*wool + 0.045*dot(cos(phase), visible));
+    return vec4<f32>(normalize(n + relief*(t*slopes.x + b*slopes.y)), roughness_delta);
+}
+
+// The ribbon encloses the physical shaft and a narrow transparent margin.
+fn ribbon_coverage(uv: vec2<f32>, pixel: f32) -> f32 {
+    let taper = pow(1.0-clamp(uv.y, 0.0, 1.0), 0.70);
+    let radius = 0.5 * (taper+0.035) / (2.35*taper+0.50);
+    let half_pixel = max(0.055, 0.5*pixel);
+    let x = uv.x-0.5;
+    let overlap = max(0.0, min(x+half_pixel, radius) - max(x-half_pixel, -radius));
+    // The first fraction emerges through the opaque sculpt. Feather a root
+    // exposed by a facial morph so it cannot end in a square on the lip or chin.
+    return smoothstep(0.0, 0.26, uv.y) * overlap / (2.0*half_pixel);
+}
+
 fn mask_texture_lod(
     uv: vec2<f32>,
     dimensions: vec2<u32>,
@@ -527,6 +656,9 @@ fn pcf_tent4(layer: i32, uv: vec2<f32>, texel: vec2<f32>, depth_ref: f32) -> f32
 // the 4-tap tent when dir_light_count.w selects it (set_shadow_filter_4tap).
 fn sample_cascade(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {
     let texel = 1.0 / vec2<f32>(textureDimensions(shadow_tex));
+    if (BLOOM_DETAILED_SURFACE && cascade == 0 && lighting.weather.w > 0.0) {
+        return pcf_poisson16(cascade, shadow_uv, texel * 4.0, depth_ref) / 16.0;
+    }
     if (lighting.dir_light_count.w > 0.5) {
         return pcf_tent4(cascade, shadow_uv, texel, depth_ref) * 0.25;
     }
@@ -811,15 +943,21 @@ fn shade_pbr_f0(
     roughness: f32,
 ) -> vec3<f32> {
     let n_dot_l = max(dot(n, l_dir), 0.0);
+    var transmission = vec3<f32>(0.0);
+    if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0) {
+        let backlight = max(dot(-l_dir, v), 0.0);
+        let grazing = 1.0 - clamp(abs(dot(n, v)), 0.0, 1.0);
+        transmission = (0.012 + 0.16 * sqrt(diffuse_color)) * backlight * backlight * grazing;
+    }
     if (n_dot_l <= 0.0 || intensity <= 0.0) {
-        return vec3<f32>(0.0);
+        return transmission * light_color * max(intensity, 0.0);
     }
     let n_dot_v = max(dot(n, v), 1e-4);
     let h_raw = l_dir + v;
     let h_len2 = dot(h_raw, h_raw);
     if (h_len2 <= 1e-12) {
         let kd0 = vec3<f32>(1.0) - authored_f0;
-        return kd0 * diffuse_color / PI * light_color * intensity * n_dot_l;
+        return (kd0 * diffuse_color / PI * n_dot_l + transmission) * light_color * intensity;
     }
     let h = h_raw * inverseSqrt(h_len2);
     let n_dot_h = clamp(dot(n, h), 0.0, 1.0);
@@ -832,9 +970,31 @@ fn shade_pbr_f0(
     let specular_raw = d * vis * f;
     let direct_luma = dot(specular_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
     let direct_cap = 1.0 / (1.0 + direct_luma / 4.0);
-    let specular = specular_raw * direct_cap;
+    var specular = specular_raw * direct_cap;
+    if (eye_strength > 0.0) {
+        let nh = max(dot(cornea_normal,h),0.0);
+        // A narrow tear-film core inside a softer finite-source reflection.
+        let wet_film = select(0.17+0.83*iris_mask, 0.7, eye_strength < 0.75);
+        let glint = wet_film*(1.9*pow(nh,780.0) + 0.075*pow(nh,100.0));
+        specular = mix(specular, vec3<f32>(glint), 0.68*eye_strength);
+    }
+    if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0) {
+        // Individual ribbons already resolve the shape of the highlight. A weak
+        // achromatic surface lobe and wider pigmented lobe follow their UV flow.
+        let along = dot(strand_flow, h);
+        let primary = clamp(along + 0.10 * n_dot_h, -1.0, 1.0);
+        let secondary = clamp(along - 0.22 * n_dot_h, -1.0, 1.0);
+        specular = vec3<f32>(0.006) * pow(1.0-primary*primary, 28.0)
+                 + 0.033 * sqrt(diffuse_color) * pow(1.0-secondary*secondary, 9.0);
+    } else if (strand_strength > 0.0) {
+        let th = clamp(dot(strand_flow, h) + 0.12*n_dot_h, -1.0, 1.0);
+        let longitude = pow(max(1.0-th*th, 0.0), 18.0);
+        specular = mix(specular, (vec3<f32>(0.046) + 0.11*sqrt(diffuse_color))*longitude, strand_strength);
+    } else if (strand_strength < 0.0) {
+        specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;
+    }
     let diffuse = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-    return (diffuse + specular) * light_color * intensity * n_dot_l;
+    return ((diffuse + specular) * n_dot_l + transmission) * light_color * intensity;
 }
 
 struct SceneOut {
@@ -898,7 +1058,11 @@ fn fs_depth_prepass(in: VertexOutputScene) {
     if (alpha_cutoff > 0.0) {
         let lod_bias = lighting.shadow_cascade_splits.w;
         var survives = true;
-        if (material.emissive.w > 0.5) {
+        if (BLOOM_DETAILED_SURFACE && lighting.weather.z > 0.5) {
+            let mask_lod = mask_texture_lod(base_uv, textureDimensions(base_color_tex), lod_bias);
+            let coverage = textureSampleLevel(base_color_tex, base_color_samp, base_uv, mask_lod).a * in.color.a;
+            survives = footprint_survives(base_uv, textureDimensions(base_color_tex), coverage, alpha_cutoff, mask_lod, material.emissive.w > 0.5);
+        } else if (material.emissive.w > 0.5) {
             let mask_lod = mask_texture_lod(
                 base_uv,
                 textureDimensions(base_color_tex),
@@ -945,8 +1109,10 @@ fn fs_depth_prepass(in: VertexOutputScene) {
 
 fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     var n = normalize(in.normal);
+    set_strand_flow(in.world_pos, in.uv, n, material.uv_transforms[0].w);
+    let optical_uv = eye_uv(in.uv, in, material.uv_transforms[1].w);
     let base_uv = material_uv(
-        in.uv, material.uv_transforms[0], material.uv_transforms[1],
+        optical_uv, material.uv_transforms[0], material.uv_transforms[1],
     );
     let normal_uv = material_uv(
         in.uv, material.uv_transforms[2], material.uv_transforms[3],
@@ -1033,8 +1199,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // was (1,1,1,1), and silently darkened every legitimate tint
     // (Bistro's spec-gloss diffuse factors land in the 0.5–0.9 range
     // where the double-conversion is visibly off).
-    var base_color = srgb_to_linear_v(base_tex.rgb) * in.color.rgb;
-    let base_alpha = base_tex.a * in.color.a;
+    var base_color = srgb_to_linear_v(base_tex.rgb) * in.color.rgb * eye_tissue(optical_uv,eye_strength);
+    let authored_alpha = base_tex.a * in.color.a;
+    let base_alpha = authored_alpha + max(0.0,-eye_strength)*authored_alpha*(1.0-authored_alpha);
 
     // glTF alpha mode tag: MASK carries its positive authored cutoff,
     // OPAQUE is zero, and BLEND is negative. Only MASK discards here;
@@ -1048,7 +1215,11 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // per frame on an Adreno 618). See mod.rs scene_shader_prepassed.
     if (alpha_cutoff > 0.0) {
         var survives = base_alpha >= alpha_cutoff;
-        if (material.emissive.w > 0.5) {
+        if (BLOOM_DETAILED_SURFACE && lighting.weather.z > 0.5) {
+            let mask_lod = mask_texture_lod(base_uv, textureDimensions(base_color_tex), lod_bias);
+            let coverage = textureSampleLevel(base_color_tex, base_color_samp, base_uv, mask_lod).a * in.color.a;
+            survives = footprint_survives(base_uv, textureDimensions(base_color_tex), coverage, alpha_cutoff, mask_lod, material.emissive.w > 0.5);
+        } else if (material.emissive.w > 0.5) {
             let mask_lod = mask_texture_lod(
                 base_uv,
                 textureDimensions(base_color_tex),
@@ -1111,6 +1282,8 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // produces incorrect material values. Use the factors directly in
     // that case.
     let mr_tex_sample = textureSample(mr_tex, mr_samp, mr_uv);
+    let yarn = costume_weave(in.uv, in.tangent, n, mr_tex_sample.r, material.uv_transforms[0].w);
+    n = yarn.xyz;
     let has_mr = material.metal_rough.z > 0.5 && material.metal_rough.z < 1.5;
     let has_spec_gloss = material.metal_rough.z > 1.5;
     var roughness_raw = select(
@@ -1151,7 +1324,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // MR path retains Bloom's conservative dielectric floor; specular AA
     // below still controls highlight shimmer for this exact workflow.
     let dielectric_floor = select(0.15, 0.045, has_spec_gloss);
-    var roughness = max(roughness_raw,
+    var roughness = max(roughness_raw + yarn.w,
                         dielectric_floor * (1.0 - metallic));
     // Weather wetness (set_weather). Water in the pores of a rough surface
     // darkens it; a film on top makes it shine. Surfaces facing the sky take
@@ -1229,6 +1402,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // surfaces that receive no direct light and are outside the IBL
     // environment's strongest region (e.g. shadowed interiors).
     var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;
+    if (lighting.probe_origin.w > 0.0) {
+        lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
+    }
 
     // Legacy primary directional (kept for back-compat). Shadow-
     // mapped: only this primary light casts because we currently
@@ -1251,7 +1427,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let direct_shadow = direct_shadow_raw * cloud_shadow_at_weather(
         in.world_pos, legacy_dir, lighting.wind.xy, lighting.wind.w, lighting.cloud,
         lighting.weather.x);
-    if (alpha_cutoff > 0.0) {
+    if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
         // Foliage wrap-lambert (energy-conserving wrap, w = 0.45): a leaf
         // turning from the sun rolls off softly — light transmits and
         // inter-scatters through a canopy — instead of clipping to black
@@ -1276,7 +1452,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // Round-2 audit: this block was pasted TWICE (1.7x strength) and ran
     // unshadowed — a canopy in another tree's shadow still glowed at full
     // transmission. De-duplicated and multiplied by the sun shadow factor.
-    if (alpha_cutoff > 0.0) {
+    if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
         let trans = pow(max(dot(v, -legacy_dir), 0.0), 3.0) * 0.85;
         lit += base_color * lighting.light_color.rgb * lighting.light_dir.w * trans
              * direct_shadow;
@@ -1495,7 +1671,10 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // behind it and make output depend on submission order. BLEND uses a
     // negative sentinel and keeps fractional alpha for forward compositing.
     let non_opaque_alpha = select(base_alpha, 1.0, alpha_cutoff > 0.0);
-    let out_alpha = select(in.color.a, non_opaque_alpha, alpha_cutoff != 0.0);
+    var out_alpha = select(in.color.a, non_opaque_alpha, alpha_cutoff != 0.0);
+    if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0 && alpha_cutoff < 0.0) {
+        out_alpha *= ribbon_coverage(in.uv, fwidth(in.uv.x));
+    }
 
     return SceneOut(
         vec4<f32>(hdr, out_alpha),

@@ -115,5 +115,49 @@ macro_rules! __bloom_ffi_app_services {
                 $crate::app_services::kv::kv_cloud_changes() as f64
             })
         }
+
+        // bloom_get_device_metric — 0 thermal state (0..3), 1 Low Power Mode, 2 memory GiB, 3 cores; -1 unknown.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_device_metric(what: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_device_metric", move || {
+                $crate::app_services::device_info::device_metric(what.max(0.0) as u32)
+            })
+        }
+
+        // bloom_get_device_model — the hardware model identifier ("" when unknown).
+        #[no_mangle]
+        pub extern "C" fn bloom_get_device_model() -> *const u8 {
+            $crate::ffi::guard("bloom_get_device_model", move || {
+                $crate::string_header::alloc_perry_string(&$crate::app_services::device_info::device_model())
+            })
+        }
+
+        // bloom_set_gpu_frame_sampling — time one frame in n on the GPU (0 off).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_gpu_frame_sampling(n: f64) {
+            $crate::ffi::guard("bloom_set_gpu_frame_sampling", move || {
+                $crate::app_services::device_info::set_gpu_frame_sampling(n.max(0.0) as u32)
+            })
+        }
+
+        // bloom_get_gpu_frame_ms — what: 0 the last sampled GPU frame in ms, 1 how many samples so far.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gpu_frame_ms(what: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_gpu_frame_ms", move || {
+                if what < 0.5 {
+                    $crate::app_services::device_info::gpu_frame_ms()
+                } else {
+                    $crate::app_services::device_info::gpu_frame_samples() as f64
+                }
+            })
+        }
+
+        // bloom_set_frame_pacing — under vsync, hold each frame to at least 1/fps (0 off: the display's rate).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_frame_pacing(fps: f64) {
+            $crate::ffi::guard("bloom_set_frame_pacing", move || {
+                engine().pace_fps = fps.max(0.0);
+            })
+        }
     };
 }

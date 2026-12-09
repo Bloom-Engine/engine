@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
+#[path = "golden_render/skin_profile.rs"]
+mod skin_profile;
 #[path = "golden_render/metrics.rs"]
 mod metrics;
 use metrics::{calculate_diff_metrics, select_outlier_gate};
@@ -688,6 +690,7 @@ fn gltf_blend_is_fractional_and_not_cutout_or_opaque() {
         vertex.color[3] = 0.5;
     }
     let cached_mesh = |vertices, alpha_mode| MeshData {
+        material_name: None,
         vertices,
         secondary_tex_coords: None,
         indices: cached_indices.clone(),
@@ -824,6 +827,7 @@ fn mask_coverage_mips_preserve_subpixel_silhouette_area() {
     ];
     let indices = vec![0, 1, 2, 0, 2, 3];
     let mask_mesh = |texture_idx, alpha_coverage_mips| MeshData {
+        material_name: None,
         vertices: vertices.clone().into(),
         secondary_tex_coords: None,
         indices: indices.clone(),
@@ -963,6 +967,7 @@ fn gltf_transmission_uses_physical_retained_and_cached_paths() {
     assert!(eng.renderer.cache_model_if_static(
         TRANSMISSION_HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: glass_vertices.into(),
             secondary_tex_coords: None,
             indices: glass_indices,
@@ -1081,6 +1086,7 @@ fn physical_texcoord_1_matches_between_retained_cached_shadow_and_reactive_paths
     const UV1_HANDLE: u64 = 0x7A11_5101;
     const FALLBACK_HANDLE: u64 = 0x7A11_5102;
     let mesh = |secondary_tex_coords| MeshData {
+        material_name: None,
         vertices: glass_vertices.clone().into(),
         secondary_tex_coords,
         indices: glass_indices.clone(),

@@ -289,7 +289,7 @@ impl Renderer {
             proj_z: [p22, p32, 1.0 / p00, 1.0 / p11],
             light_dir_vs,
             size: [half_w, half_h, frame_phase, force_refresh],
-            temporal: [alpha, halton5, 0.0, 0.0],
+            temporal: [alpha, halton5, self.lighting_uniforms.probe_step[3], 0.0],
         };
         self.queue
             .write_buffer(&self.ssao_uniform_buffer, 0, bytemuck::bytes_of(&sp));

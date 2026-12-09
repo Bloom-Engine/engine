@@ -30,6 +30,19 @@
 #[no_mangle] pub extern "C" fn bloom_get_app_state() -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_get_device_metric(_p0: f64) -> f64 {
+    -1.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_device_model() -> i64 {
+    0
+}
+#[no_mangle] pub extern "C" fn bloom_set_gpu_frame_sampling(_p0: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_get_gpu_frame_ms(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_frame_pacing(_p0: f64) {
+}
 #[no_mangle] pub extern "C" fn bloom_get_app_state_changes() -> f64 {
     0.0
 }
@@ -432,6 +445,13 @@
 #[no_mangle] pub extern "C" fn bloom_set_shadow_map_size(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_irradiance_volume(_data: *const u8, _contact: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_irradiance_intensity(_value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_fiber_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_cutout_reconstruction(_value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_eye_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_portrait_shadow_range(_value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_skin_material_profile(_name: *const u8, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_shadow_filter_4tap(_p0: f64) -> f64 {
     0.0
 }
@@ -637,6 +657,9 @@
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_ssr_range(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_ssr_view_fix(_p0: f64) -> f64 {
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_motion_blur_enabled(_p0: f64) -> f64 {

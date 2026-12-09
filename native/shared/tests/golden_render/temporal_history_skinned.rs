@@ -79,6 +79,7 @@ fn fs_reactive(in: VsOut) -> ReactiveTranslucentOut {
     assert!(eng.renderer.cache_model_if_static(
         HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: vec![
                 vertex([-0.55, -0.55, 0.0]),
                 vertex([0.55, -0.55, 0.0]),
@@ -335,6 +336,7 @@ fn cached_skinned_motion_sequence_bounds_animation_trails() {
     assert!(eng.renderer.cache_model_if_static(
         HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: vertices.into(),
             secondary_tex_coords: None,
             indices,
@@ -451,6 +453,7 @@ fn cached_alpha_tested_card_motion_writes_velocity_and_bounds_trails() {
     assert!(eng.renderer.cache_model_if_static(
         HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: vertices.into(),
             secondary_tex_coords: None,
             indices: vec![0, 1, 2, 0, 2, 3],

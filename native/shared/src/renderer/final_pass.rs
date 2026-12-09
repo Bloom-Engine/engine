@@ -60,7 +60,7 @@ impl Renderer {
                 self.color_saturation,
                 self.color_grade.strength,
                 self.color_grade.size as f32,
-                0.0,
+                self.lighting_uniforms.probe_step[3],
             ],
         };
         self.queue.write_buffer(
@@ -119,6 +119,10 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 9,
                         resource: wgpu::BindingResource::TextureView(&self.color_grade.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::TextureView(&self.albedo_rt_view),
                     },
                 ],
             });

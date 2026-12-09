@@ -320,6 +320,7 @@ pub struct ShadowUniforms {
 
 /// Shadow map resources for cascaded shadow mapping.
 pub struct ShadowMap {
+    pub(crate) portrait_range: f32,
     /// The live cascades, one layer each (see `ShadowMap::new`).
     pub depth_texture: wgpu::Texture,
     /// Layer `i` of `depth_texture` as a 2D view.
@@ -866,6 +867,7 @@ impl ShadowMap {
             rendered_light_vps: None,
             rendered_light_dir: None,
             rendered_scene_version: 0,
+            portrait_range: 0.,
             pancake_hysteresis: [[0.0; 2]; NUM_CASCADES],
             rendered_cascade_sig: [0; NUM_CASCADES],
             had_dynamic: [false; NUM_CASCADES],
@@ -947,6 +949,9 @@ impl ShadowMap {
             let log_split = near * ratio.powf(p);
             let uniform_split = near + (far - near) * p;
             splits[i] = lambda * log_split + (1.0 - lambda) * uniform_split;
+        }
+        if self.portrait_range > near && camera_cascades > 1 {
+            splits[1] = splits[1].min(self.portrait_range);
         }
         for split in splits.iter_mut().skip(camera_cascades) {
             *split = far;

@@ -259,6 +259,9 @@ pub(crate) fn scene_shader(source: &str) -> String {
         "{SCENE_POINT_INTENSITY} * local_light_shadow({light_index}, in.world_pos, in.normal)"
     );
     let mut output = scene_helper();
+    if source.contains("override BLOOM_DETAILED_SURFACE") {
+        output = output.replace("local_shadows.words.y != 0u", "BLOOM_DETAILED_SURFACE && local_shadows.words.y != 0u");
+    }
     output.push_str(&source.replace(SCENE_POINT_INTENSITY, &shadowed));
     output
 }
@@ -547,6 +550,7 @@ pub(crate) struct FrameStats {
 }
 
 pub(crate) struct LocalLightShadows {
+    pub(super) portrait: bool,
     gpu: Option<Gpu>,
     budget: usize,
     requests: Vec<Request>,
@@ -601,6 +605,7 @@ impl LocalLightShadows {
         });
         Self {
             gpu,
+            portrait: false,
             budget: 0,
             requests: Vec::new(),
             slots: std::array::from_fn(|_| None),
@@ -1167,6 +1172,7 @@ impl LocalLightShadows {
         }
         let mut params = Box::new(<SamplingParams as bytemuck::Zeroable>::zeroed());
         if self.budget > 0 {
+            params.words[1] = self.portrait as u32;
             for (slot_index, slot) in self.slots.iter().enumerate() {
                 let Some(slot) = slot else { continue };
                 if slot.last_selected_frame != self.frame || !slot.in_view || slot.strength <= 0.0 {

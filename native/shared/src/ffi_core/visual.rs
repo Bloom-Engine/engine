@@ -353,6 +353,56 @@ macro_rules! __bloom_ffi_visual {
             }
         }
 
+        #[no_mangle]
+        pub extern "C" fn bloom_set_irradiance_volume(data: *const u8, contact: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_irradiance_volume", move || {
+                engine().renderer.set_irradiance_volume($crate::string_header::str_from_header(data), contact != 0.) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_irradiance_intensity(value: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_irradiance_intensity", move || {
+                engine().renderer.set_irradiance_intensity(value as f32);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_fiber_material_profile(name: *const u8, value: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_fiber_material_profile", move || {
+                engine().renderer.set_fiber_material_profile($crate::string_header::str_from_header(name), value as f32) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_cutout_reconstruction(value: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_cutout_reconstruction", move || {
+                engine().renderer.set_cutout_reconstruction(value != 0.);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_eye_material_profile(name: *const u8, value: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_eye_material_profile", move || {
+                engine().renderer.set_eye_material_profile($crate::string_header::str_from_header(name), value as f32) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_portrait_shadow_range", move || {
+                engine().renderer.set_portrait_shadow_range(value as f32);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_skin_material_profile(name: *const u8, r: f64, g: f64, b: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_skin_material_profile", move || {
+                let suffix = $crate::string_header::str_from_header(name);
+                engine().renderer.set_skin_material_profile(suffix, [r as f32, g as f32, b as f32]) as u8 as f64
+            })
+        }
+
         // bloom_set_shadow_filter_4tap
         #[no_mangle]
         pub extern "C" fn bloom_set_shadow_filter_4tap(on: f64) -> f64 {
@@ -970,6 +1020,14 @@ macro_rules! __bloom_ffi_visual {
         pub extern "C" fn bloom_set_ssr_enabled(on: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_ssr_enabled", move || {
                 engine().renderer.set_ssr_enabled(on != 0.0);
+            })
+        }
+
+        // bloom_set_ssr_view_fix  [source: macos]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_ssr_view_fix(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_ssr_view_fix", move || {
+                engine().renderer.set_ssr_view_fix(on != 0.0);
             })
         }
 

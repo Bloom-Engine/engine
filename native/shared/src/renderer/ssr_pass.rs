@@ -35,6 +35,21 @@ impl Renderer {
         }
     }
 
+    /// Opt-in: reconstruct SSR's view-space positions from the true inverse
+    /// projection. `current_inv_proj_matrix` holds `mat4_invert`'s result,
+    /// which is the transpose of the inverse (the temporal pass and SSGI
+    /// transpose it back); the march multiplied it as it was, so every pixel
+    /// reconstructed to about one metre in front of the camera, the
+    /// derivative normals faced the camera and the rays all took the
+    /// environment fallback. Off (the default) keeps that picture unchanged.
+    pub fn set_ssr_view_fix(&mut self, on: bool) {
+        if self.ssr_view_fix != on {
+            self.ssr_view_fix = on;
+            self.ssr_history_idx = 0;
+            self.ssr_history_valid = false;
+        }
+    }
+
     /// How far SSR rays reach. The default (8 m in 8 even steps) suits rooms;
     /// an open scene with a wet road wants a few hundred metres, more steps
     /// and `curve` around 2 so near reflections keep their short steps.
@@ -148,7 +163,11 @@ impl Renderer {
         // PT-1: skipped while the path tracer owns the frame — it marches
         // the raster-lit HDR, which PT has already overwritten.
         if self.ssr_enabled && !self.pt_owns_frame() {
-            let inv_proj = self.current_inv_proj_matrix;
+            let inv_proj = if self.ssr_view_fix {
+                super::mat4_transpose(self.current_inv_proj_matrix)
+            } else {
+                self.current_inv_proj_matrix
+            };
             // EN-021 — view→world rotation for the env-miss fallback: the
             // transpose of the view matrix's 3×3 (rigid view ⇒ inverse
             // rotation = transpose). Column j of the inverse is row j of

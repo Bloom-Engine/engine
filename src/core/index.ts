@@ -18,6 +18,8 @@ export { Key, MouseButton } from './keys';
 export {
   AppState, getAppState, getAppStateChanges, getBackgroundSeconds, getDeviceGravity,
   kvSet, kvGet, kvRemove, kvSync, kvSetCloud, kvCloudAvailable, kvCloudChanges,
+  getThermalState, getLowPowerMode, getDeviceMemoryGb, getDeviceCores, getDeviceModel,
+  setGpuFrameSampling, getGpuFrameMs, getGpuFrameSamples, setFramePacing,
 } from './app';
 export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,
@@ -53,6 +55,44 @@ declare function bloom_set_far_shadow(cx: number, cz: number, halfX: number, hal
 declare function bloom_far_shadow_stat(which: number): number;
 declare function bloom_set_max_texture_size(px: number): number;
 declare function bloom_set_texture_streaming(budgetMb: number): number;
+declare function bloom_set_irradiance_volume(data: string, contact: number): number;
+/** Set a baked 4×3×4 L1 irradiance volume (origin, spacing, 48×16 floats). Empty string disables it. Contact enables enhanced GTAO. */
+export function setIrradianceVolume(data: string, contact: number): boolean {
+  return bloom_set_irradiance_volume(data, contact) !== 0;
+}
+declare function bloom_set_irradiance_intensity(value: number): number;
+/** Scale the local bounce in the active volume independently of its sky transfer. */
+export function setIrradianceIntensity(value: number): void {
+  bloom_set_irradiance_intensity(value);
+}
+declare function bloom_set_fiber_material_profile(suffix: string, value: number): number;
+/** Skinned glTF suffix. Use (0, 1] for hair cards, 2 for individual fibre ribbons, [-1, 0) for fleece, -2 for woven costume or 0 to clear.
+ * Woven costume reads coverage and yarn type from the otherwise unused red channel of its metallic-roughness map. */
+export function setFiberMaterialProfile(suffix: string, value: number): boolean {
+  return bloom_set_fiber_material_profile(suffix, value) !== 0;
+}
+declare function bloom_set_cutout_reconstruction(value: number): number;
+/** Enable footprint-filtered MASK silhouettes and pre-TAA contour reconstruction (1 or 0). */
+export function setCutoutReconstruction(value: number): void {
+  bloom_set_cutout_reconstruction(value);
+}
+declare function bloom_set_eye_material_profile(suffix: string, value: number): number;
+/** Set wet eye or socket shading on skinned material names ending in suffix. Positive values add a corneal lobe, negative values strengthen the authored occlusion shell. Zero clears the profile. */
+export function setEyeMaterialProfile(suffix: string, value: number): boolean {
+  return bloom_set_eye_material_profile(suffix, value) !== 0;
+}
+declare function bloom_set_portrait_shadow_range(value: number): number;
+/** Set the near shadow cascade reach in metres for a portrait and soften lamp penumbrae. Zero restores the standard fit and filtering. */
+export function setPortraitShadowRange(value: number): void {
+  bloom_set_portrait_shadow_range(value);
+}
+declare function bloom_set_skin_material_profile(nameSuffix: string, red: number, green: number, blue: number): number;
+/** Match opaque metallic/roughness materials on skinned GLBs by case-sensitive name suffix.
+ * Channel widths (0..1) control diffuse wrap. Three zeros remove the profile.
+ * The longest matching suffix wins, including for previously loaded models. */
+export function setSkinMaterialProfile(nameSuffix: string, red: number, green: number, blue: number): boolean {
+  return bloom_set_skin_material_profile(nameSuffix, red, green, blue) !== 0;
+}
 declare function bloom_set_shadow_filter_4tap(on: number): number;
 declare function bloom_set_shadow_map_size(texels: number): number;
 declare function bloom_set_ssao_downscale(divisor: number): number;
@@ -125,6 +165,7 @@ declare function bloom_set_cloud_shadows(strength: number, deckHeight: number, f
 declare function bloom_set_ssr_enabled(on: number): number;
 declare function bloom_set_ssr_strength(strength: number): number;
 declare function bloom_set_ssr_range(maxDistance: number, steps: number, curve: number): number;
+declare function bloom_set_ssr_view_fix(on: number): number;
 declare function bloom_set_motion_blur_enabled(on: number): number;
 declare function bloom_set_sss_enabled(on: number): number;
 declare function bloom_set_profiler_enabled(on: number): void;
@@ -1223,6 +1264,16 @@ export function setCloudShadows(
 /** Toggle screen-space reflections. Default on. */
 export function setSsrEnabled(on: boolean): boolean {
   return bloom_set_ssr_enabled(on ? 1 : 0) !== 0;
+}
+
+/**
+ * Opt-in: march screen-space reflections from the true inverse projection.
+ * Without it every ray takes the environment fallback (the march's view
+ * positions were reconstructed from a transposed inverse), so smooth floors
+ * show no traced reflection. Off by default, which keeps existing pictures.
+ */
+export function setSsrViewFix(on: boolean): boolean {
+  return bloom_set_ssr_view_fix(on ? 1 : 0) !== 0;
 }
 
 /**

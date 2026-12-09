@@ -1,0 +1,154 @@
+//! What a game needs to pick and govern its graphics quality on the device it
+//! runs on: the hardware model, memory, cores, the thermal state and Low Power
+//! Mode, and an occasional measured GPU frame time.
+//!
+//! Opt-in: nothing here runs until a game calls `getDeviceMetric`,
+//! `getDeviceModel`, `setGpuFrameSampling` or `getGpuFrameMs`. A game that
+//! never calls them behaves exactly as before.
+//!
+//! Apple platforms read `NSProcessInfo` (thermal state, Low Power Mode, cores,
+//! memory) through plain `msg_send!` and the model through `sysctlbyname`
+//! (`hw.machine` on iOS/tvOS, e.g. "iPad14,5"; `hw.model` on macOS, e.g.
+//! "MacBookPro18,2"). Elsewhere the metrics report -1 and the model "".
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+/// Device metric `what`: 0 thermal state (0 nominal, 1 fair, 2 serious,
+/// 3 critical), 1 Low Power Mode (1 on, 0 off), 2 physical memory in GiB,
+/// 3 active processor cores. -1 when the platform does not say.
+pub fn device_metric(what: u32) -> f64 {
+    imp::metric(what)
+}
+
+/// The hardware model identifier ("" when unknown).
+pub fn device_model() -> String {
+    imp::model()
+}
+
+#[cfg(target_vendor = "apple")]
+mod imp {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use std::ffi::c_void;
+
+    fn process_info() -> Option<*mut AnyObject> {
+        let cls = AnyClass::get(c"NSProcessInfo")?;
+        let pi: *mut AnyObject = unsafe { msg_send![cls, processInfo] };
+        if pi.is_null() {
+            None
+        } else {
+            Some(pi)
+        }
+    }
+
+    pub fn metric(what: u32) -> f64 {
+        let Some(pi) = process_info() else { return -1.0 };
+        unsafe {
+            let obj: &AnyObject = &*pi;
+            match what {
+                0 => {
+                    let s: isize = msg_send![obj, thermalState];
+                    s as f64
+                }
+                1 => {
+                    let sel = objc2::sel!(isLowPowerModeEnabled);
+                    let responds: Bool = msg_send![obj, respondsToSelector: sel];
+                    if !responds.as_bool() {
+                        return 0.0;
+                    }
+                    let on: Bool = msg_send![obj, isLowPowerModeEnabled];
+                    if on.as_bool() {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                2 => {
+                    let bytes: u64 = msg_send![obj, physicalMemory];
+                    bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+                }
+                3 => {
+                    let n: usize = msg_send![obj, activeProcessorCount];
+                    n as f64
+                }
+                _ => -1.0,
+            }
+        }
+    }
+
+    fn sysctl_string(name: &std::ffi::CStr) -> String {
+        let mut len: libc::size_t = 0;
+        unsafe {
+            if libc::sysctlbyname(name.as_ptr(), std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) != 0 || len == 0 {
+                return String::new();
+            }
+            let mut buf = vec![0u8; len];
+            if libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr() as *mut c_void, &mut len, std::ptr::null_mut(), 0) != 0 {
+                return String::new();
+            }
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            String::from_utf8_lossy(&buf[..end]).into_owned()
+        }
+    }
+
+    pub fn model() -> String {
+        #[cfg(target_os = "macos")]
+        {
+            sysctl_string(c"hw.model")
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            sysctl_string(c"hw.machine")
+        }
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+mod imp {
+    pub fn metric(_what: u32) -> f64 {
+        -1.0
+    }
+    pub fn model() -> String {
+        String::new()
+    }
+}
+
+// ---- the sampled GPU frame time ---------------------------------------------
+//
+// Every Nth frame (N set by the game, 0 off) the renderer drains the GPU before
+// it submits the frame and waits for that one submission to finish, so the time
+// from submit to completion is this frame's GPU work alone. Unlike the
+// `BLOOM_GPU_TIME` diagnostic only one frame in N is serialised; with vsync and
+// any headroom that frame still makes its deadline.
+
+static SAMPLE_EVERY: AtomicU32 = AtomicU32::new(0);
+static FRAME: AtomicU32 = AtomicU32::new(0);
+static LAST_MS_BITS: AtomicU64 = AtomicU64::new(0);
+static SAMPLES: AtomicU32 = AtomicU32::new(0);
+
+/// Sample every `n` frames (0 off).
+pub fn set_gpu_frame_sampling(n: u32) {
+    SAMPLE_EVERY.store(n, Ordering::Relaxed);
+}
+
+/// Whether this frame is a sample (advances the frame counter).
+pub fn gpu_sample_this_frame() -> bool {
+    let n = SAMPLE_EVERY.load(Ordering::Relaxed);
+    if n == 0 {
+        return false;
+    }
+    let f = FRAME.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    f % n == 0
+}
+
+pub fn record_gpu_frame_ms(ms: f64) {
+    LAST_MS_BITS.store(ms.to_bits(), Ordering::Relaxed);
+    SAMPLES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The last sample in ms (0 before the first) and how many samples so far.
+pub fn gpu_frame_ms() -> f64 {
+    f64::from_bits(LAST_MS_BITS.load(Ordering::Relaxed))
+}
+pub fn gpu_frame_samples() -> u32 {
+    SAMPLES.load(Ordering::Relaxed)
+}

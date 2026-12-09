@@ -49,6 +49,7 @@ fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {
     assert!(eng.renderer.cache_model_if_static(
         HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: vertices.into(),
             secondary_tex_coords: None,
             indices,
@@ -147,6 +148,7 @@ fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {
     assert!(eng.renderer.cache_model_if_static(
         REFRACTIVE_HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: refractive_vertices.into(),
             secondary_tex_coords: None,
             indices: refractive_indices,
@@ -231,6 +233,7 @@ fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {
     assert!(eng.renderer.cache_model_if_static(
         REFRACTIVE_UV1_HANDLE,
         &[MeshData {
+            material_name: None,
             vertices: uv1_vertices.into(),
             secondary_tex_coords: Some(uv1),
             indices: uv1_indices,
@@ -457,6 +460,7 @@ fn weighted_transparency_is_order_independent_for_intersecting_imported_blend() 
         let (red_vertices, indices) = cube_verts(0.8, [1.0, 0.04, 0.02, 0.55]);
         let (blue_vertices, _) = cube_verts(0.8, [0.02, 0.12, 1.0, 0.62]);
         let blend_mesh = |vertices| MeshData {
+            material_name: None,
             vertices,
             secondary_tex_coords: None,
             indices: indices.clone(),

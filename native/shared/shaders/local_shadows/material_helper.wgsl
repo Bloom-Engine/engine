@@ -78,6 +78,26 @@ fn local_light_shadow(light_index: u32, world_pos: vec3<f32>, geo_n: vec3<f32>) 
     vec2<f32>(-0.75, -0.25), vec2<f32>( 0.25, -0.75),
     vec2<f32>(-0.25,  0.75), vec2<f32>( 0.75,  0.25),
   );
+  if (local_shadows.words.y != 0u) {
+    // Estimate blocker separation in perspective depth, then project a
+    // four-centimetre lamp across that gap. Touching surfaces stay sharp.
+    let dim = vec2<i32>(textureDimensions(local_shadow_maps));
+    var gap = 0.0;
+    var blockers = 0.0;
+    for (var i = 0; i < 4; i++) {
+      let px = clamp(vec2<i32>((uv + offs[i] * texel * 4.0) * vec2<f32>(dim)), vec2<i32>(0), dim-1);
+      let delta = ndc.z - textureLoad(local_shadow_maps, px, layer, 0);
+      if (delta > 0.00002) { gap += delta; blockers += 1.0; }
+    }
+    let radius = clamp(gap / max(1.0, blockers) * clip.w * 10.0 * 0.04 / max(texel_ws, 0.0001), 1.2, 6.0);
+    var filtered = 0.0;
+    for (var i = 0; i < 4; i++) {
+      let a = offs[i] * texel * radius;
+      filtered += textureSampleCompareLevel(local_shadow_maps, shadow_samp, uv+a, layer, ndc.z);
+      filtered += textureSampleCompareLevel(local_shadow_maps, shadow_samp, uv+vec2<f32>(a.x-a.y,a.x+a.y)*0.43, layer, ndc.z);
+    }
+    return mix(1.0, filtered*0.125, params.y);
+  }
   var lit = 0.0;
   for (var i = 0; i < 4; i = i + 1) {
     lit += textureSampleCompareLevel(

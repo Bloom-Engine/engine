@@ -80,6 +80,9 @@ mod layered_pbr;
 mod layered_pbr_pt;
 mod layered_pbr_refraction;
 pub(crate) mod layered_pbr_scene;
+mod surface_profile;
+mod skin_profile;
+mod skin_boundary;
 pub(crate) mod layered_pbr_ssr;
 pub(crate) mod lazy_pipeline;
 mod light_api;
@@ -261,6 +264,9 @@ pub use vertex_formats::{StaticVertex3D, VertexLayout};
 // ============================================================
 
 struct GpuMesh {
+    profile_name: Option<std::sync::Arc<str>>,
+    skin_candidate: Option<std::sync::Arc<str>>,
+    skin_mask: Option<wgpu::Buffer>,
     geometry: gpu_driven::MeshGeometry,
     index_count: u32,
     /// Primitive-local → model placement imported from glTF. Draw-call object
@@ -949,6 +955,8 @@ pub struct Renderer {
     /// SSR strength (0 = off, 1 = full). The conservative 0.5 default avoids
     /// making diffuse surfaces look wet and applies on top of prefiltered IBL.
     pub ssr_strength: f32,
+    /// Opt-in (`set_ssr_view_fix`): march SSR from the true inverse projection. See ssr_pass.rs.
+    pub ssr_view_fix: bool,
     pub ssr_enabled: bool,
     /// SSR march: reach in metres, step count, and how the steps are spread
     /// (1 = even; above 1 = short steps near the surface, long ones far out,
@@ -1726,6 +1734,10 @@ pub struct Renderer {
     /// compatible with the inline packed visibility attachment.
     #[cfg(not(target_arch = "wasm32"))]
     scene_depth_visibility_pipeline: Option<MeshPipelines>,
+    detailed_surface: bool,
+    alternate_surface_passes: surface_profile::SurfacePasses,
+    surface_profiles: [surface_profile::Profiles; 2],
+    skin_profiles: skin_profile::SkinProfiles,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
     pub scene_pipeline_prepassed: MeshPipelines,
     /// The retained scene nodes' depth prepass and prepassed pipeline: as
@@ -3458,19 +3470,8 @@ impl Renderer {
         // LRZ/early-Z for the draw, which defeated EN-044's whole point on
         // mobile: every overlapping canopy card shaded the full lighting
         // shader (~250 ms/frame measured on a Pixel 4a at render scale 0.5).
-        let scene_shader_prepassed_source: String = {
-            let src: &str = &scene_shader_source;
-            match (
-                src.find("//PREPASS_STRIP_BEGIN"),
-                src.find("//PREPASS_STRIP_END"),
-            ) {
-                (Some(b), Some(e)) if e > b => {
-                    let end = e + "//PREPASS_STRIP_END".len();
-                    format!("{}{}", &src[..b], &src[end..])
-                }
-                _ => src.to_string(),
-            }
-        };
+        let scene_shader_prepassed_source =
+            layered_pbr_scene::strip_prepassed_discard(&scene_shader_source);
         // #28 derives the indirect scene shader from this exact post-froxel /
         // post-diagnostic source so both paths execute identical lighting.
         let gpu_scene_shader_source = scene_shader_source.to_string();
@@ -3845,7 +3846,7 @@ impl Renderer {
                 ],
                 immediate_size: 0,
             });
-        let scene_pipeline = MeshPipelines::lazy(
+        let (scene_pipeline, scene_pipeline_full) = surface_profile::variants(
             &device,
             &wgpu::RenderPipelineDescriptor {
                 label: Some("scene_pipeline"),
@@ -3922,11 +3923,12 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             },
+            MeshPipelines::lazy,
         );
 
         let create_scene_transparent_pipeline =
             |label: &'static str, cull_mode: Option<wgpu::Face>| {
-                MeshPipelines::lazy(
+                surface_profile::variants(
                     &device,
                     &wgpu::RenderPipelineDescriptor {
                         label: Some(label),
@@ -3967,11 +3969,12 @@ impl Renderer {
                         multiview_mask: None,
                         cache: None,
                     },
+                    MeshPipelines::lazy,
                 )
             };
-        let scene_transparent_pipeline =
+        let (scene_transparent_pipeline, scene_transparent_pipeline_full) =
             create_scene_transparent_pipeline("scene_transparent_pipeline", Some(wgpu::Face::Back));
-        let scene_transparent_double_sided_pipeline =
+        let (scene_transparent_double_sided_pipeline, scene_transparent_double_sided_pipeline_full) =
             create_scene_transparent_pipeline("scene_transparent_double_sided_pipeline", None);
 
         // EN-044 — depth prepass pipeline. Identical layout and vertex stage to
@@ -4020,7 +4023,7 @@ impl Renderer {
         // scene_pipeline: their prepass culls the same faces.
         let create_scene_pipeline_prepassed =
             |label: &'static str, cull_mode: Option<wgpu::Face>| {
-                MeshPipelines::lazy(
+                surface_profile::variants(
                     &device,
                     &wgpu::RenderPipelineDescriptor {
                         label: Some(label),
@@ -4102,14 +4105,15 @@ impl Renderer {
                         multiview_mask: None,
                         cache: None,
                     },
+                    MeshPipelines::lazy,
                 )
             };
-        let scene_pipeline_prepassed =
+        let (scene_pipeline_prepassed, scene_pipeline_prepassed_full) =
             create_scene_pipeline_prepassed("scene_pipeline_prepassed", None);
         let scene_node_pipeline_prepassed = create_scene_pipeline_prepassed(
             "scene_node_pipeline_prepassed",
             Some(wgpu::Face::Back),
-        );
+        ).1;
 
         // Default flat-normal 1×1 texture for meshes that have tangents
         // but no normal map. RGB encodes tangent-space (0, 0, 1), while
@@ -4247,6 +4251,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let composite_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -4254,7 +4268,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&composite_layout)],
             immediate_size: 0,
         });
-        let composite_pipeline = LazyRenderPipeline::new(
+        let (composite_pipeline, composite_pipeline_full) = surface_profile::variants(
             &device,
             &wgpu::RenderPipelineDescriptor {
                 label: Some("composite_pipeline"),
@@ -4289,6 +4303,7 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             },
+            LazyRenderPipeline::new,
         );
         let composite_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("composite_sampler"),
@@ -7589,7 +7604,7 @@ impl Renderer {
                 bind_group_layouts: &[Some(&scene_compose_layout)],
                 immediate_size: 0,
             });
-        let scene_compose_pipeline = LazyRenderPipeline::new(
+        let (scene_compose_pipeline, scene_compose_pipeline_full) = surface_profile::variants(
             &device,
             &wgpu::RenderPipelineDescriptor {
                 label: Some("scene_compose_pipeline"),
@@ -7624,6 +7639,7 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             },
+            LazyRenderPipeline::new,
         );
         let scene_compose_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene_compose_uniform_buffer"),
@@ -8351,6 +8367,7 @@ impl Renderer {
             ssr_layout,
             ssr_uniform_buffer,
             ssr_strength: 0.5,
+            ssr_view_fix: false,
             ssr_enabled: true,
             ssr_range: [8.0, 8.0, 1.0],
             ssr_history_textures,
@@ -8756,6 +8773,17 @@ impl Renderer {
             scene_depth_opaque_pipeline,
             #[cfg(not(target_arch = "wasm32"))]
             scene_depth_visibility_pipeline,
+            detailed_surface: false,
+            alternate_surface_passes: surface_profile::SurfacePasses {
+                opaque: scene_pipeline_full,
+                prepassed: scene_pipeline_prepassed_full,
+                transparent: scene_transparent_pipeline_full,
+                double_sided: scene_transparent_double_sided_pipeline_full,
+                compose: scene_compose_pipeline_full,
+                composite: composite_pipeline_full,
+            },
+            surface_profiles: Default::default(),
+            skin_profiles: Default::default(),
             scene_pipeline_prepassed,
             scene_node_depth_pipeline,
             scene_node_pipeline_prepassed,
@@ -9365,7 +9393,8 @@ impl Renderer {
         } else {
             cloud_cover.min(1.0)
         };
-        self.weather_params = [cover, wetness.clamp(0.0, 1.0), 0.0, 0.0];
+        self.weather_params[0] = cover;
+        self.weather_params[1] = wetness.clamp(0.0, 1.0);
     }
 
     pub fn set_cloud_shadows(
@@ -12684,7 +12713,13 @@ impl Renderer {
         // So are the cut-out card settings in frame_misc.yzw (x is rewritten every frame).
         let preserved_env_intensity = self.lighting_uniforms.camera_pos[3];
         let preserved_frame_misc = self.lighting_uniforms.frame_misc;
-        self.lighting_uniforms = LightingUniforms::defaults();
+        // Baked irradiance belongs to the loaded scene, including across begin_frame.
+        self.lighting_uniforms = LightingUniforms {
+            probe_origin: self.lighting_uniforms.probe_origin,
+            probe_step: self.lighting_uniforms.probe_step,
+            probe_sh: self.lighting_uniforms.probe_sh,
+            ..LightingUniforms::defaults()
+        };
         self.lighting_uniforms.camera_pos[3] = preserved_env_intensity;
         self.lighting_uniforms.frame_misc = preserved_frame_misc;
         // The weather is a setting, not per-frame state: it must be in the
@@ -12832,6 +12867,7 @@ impl Renderer {
     }
 
     pub fn end_frame(&mut self) {
+        self.select_surface_passes();
         self.prewarm_pipelines(false);
         if !self.material_per_view_bg_live {
             self.refresh_material_per_view_bg();
@@ -13097,6 +13133,7 @@ impl Renderer {
         scene: &mut crate::scene::SceneGraph,
         profiler: &mut crate::profiler::Profiler,
     ) {
+        self.select_surface_passes();
         self.prewarm_pipelines(true);
         self.texture_streaming_observe_scene(scene);
         self.has_refractive_scene_nodes =
@@ -13498,9 +13535,19 @@ impl Renderer {
             self.finish_frame_readback(readback);
         } else {
             profiler.begin("queue_submit");
+            // (opt-in, setGpuFrameSampling: one frame in N drains the GPU first and times its own submission)
+            let sample = crate::app_services::device_info::gpu_sample_this_frame();
+            if sample {
+                let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            }
+            let sample_start = std::time::Instant::now();
             let gpu_clock = formats::gpu_frame_clock();
             self.submit_frame_commands(encoder.finish());
             profiler.end("queue_submit");
+            if sample {
+                let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+                crate::app_services::device_info::record_gpu_frame_ms(sample_start.elapsed().as_secs_f64() * 1000.0);
+            }
             formats::finish_gpu_frame_clock(gpu_clock, &self.device);
         }
         #[cfg(target_arch = "wasm32")]
@@ -14493,7 +14540,21 @@ impl Renderer {
                 } else {
                     (None, None)
                 };
+                let skin_candidate = skin_profile::candidate(mesh, is_skinned);
+                let skin_mask = self.skin_profiles.bind(
+                    &self.device, &self.queue, skin_candidate.as_deref(), &material_uniform,
+                    &whole, &mesh.indices, None,
+                );
+                let profile_name = if is_skinned { mesh.material_name.clone() } else { None };
+                if let Some(name) = profile_name.as_deref() {
+                    for (row, profile) in self.surface_profiles.iter().enumerate() {
+                        profile.write(&self.queue, &material_uniform, name, row, false);
+                    }
+                }
                 GpuMesh {
+                    profile_name,
+                    skin_candidate,
+                    skin_mask,
                     geometry,
                     index_count: mesh.indices.len() as u32,
                     source_transform,

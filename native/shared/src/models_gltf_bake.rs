@@ -225,6 +225,7 @@ mod tests {
 
     fn one_vertex_mesh() -> MeshData {
         MeshData {
+            material_name: None,
             vertices: vec![Vertex3D {
                 position: [1.0, 2.0, 3.0],
                 normal: [0.0, 1.0, 0.0],

@@ -258,6 +258,39 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_get_device_metric",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_device_model",
+          "params": [],
+          "returns": "string"
+        },
+        {
+          "name": "bloom_set_gpu_frame_sampling",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_get_gpu_frame_ms",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_frame_pacing",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_get_app_state_changes",
           "params": [],
           "returns": "f64"
@@ -2192,6 +2225,41 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_irradiance_volume",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_irradiance_intensity",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_fiber_material_profile",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_cutout_reconstruction",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_eye_material_profile",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_portrait_shadow_range",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_skin_material_profile",
+          "params": ["string", "f64", "f64", "f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_shadow_filter_4tap",
           "params": [
             "f64"
@@ -2707,6 +2775,13 @@
         },
         {
           "name": "bloom_set_ssr_strength",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_ssr_view_fix",
           "params": [
             "f64"
           ],

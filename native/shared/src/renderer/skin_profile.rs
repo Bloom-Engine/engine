@@ -1,0 +1,163 @@
+//! Opt-in forward shading for opaque, skinned glTF primitives. Substituting
+//! the direct BRDF keeps light selection, attenuation, shadows and IBL in the
+//! scene shader. No additional pass, textures, or ordinary-shader instructions.
+use super::*;
+
+pub(super) fn candidate(
+    mesh: &crate::models::MeshData,
+    skinned: bool,
+) -> Option<std::sync::Arc<str>> {
+    if skinned
+        && !mesh.vertices.is_empty()
+        && mesh.alpha_mode == MaterialAlphaMode::Opaque
+        && !mesh.transmission.is_active()
+        && !mesh.layered_pbr.is_active()
+        && mesh.specular_glossiness_factor.is_none()
+    {
+        mesh.material_name.clone()
+    } else {
+        None
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SkinProfiles {
+    widths: HashMap<String, [f32; 3]>,
+    pipelines: Option<[MeshPipelines; 2]>,
+}
+
+impl SkinProfiles {
+    pub(super) fn pipeline(&self, prepassed: bool) -> &MeshPipelines {
+        &self.pipelines.as_ref().expect("registered skin profile")[prepassed as usize]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn bind(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        name: Option<&str>,
+        uniform: &wgpu::Buffer,
+        vertices: &[Vertex3D],
+        indices: &[u32],
+        previous: Option<wgpu::Buffer>,
+    ) -> Option<wgpu::Buffer> {
+        use wgpu::util::DeviceExt;
+        let name = name?;
+        let (_, width) = self
+            .widths
+            .iter()
+            .filter(|(suffix, _)| name.ends_with(suffix.as_str()))
+            .max_by_key(|(suffix, _)| suffix.len())?;
+        queue.write_buffer(
+            uniform,
+            std::mem::offset_of!(SceneMaterialUniforms, spec_gloss) as u64,
+            bytemuck::bytes_of(width),
+        );
+        Some(previous.unwrap_or_else(|| {
+            let weights = skin_boundary::weights(vertices, indices);
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("skin_boundary_weights"),
+                contents: bytemuck::cast_slice(&weights),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        }))
+    }
+}
+
+impl Renderer {
+    pub fn set_skin_material_profile(&mut self, suffix: &str, width: [f32; 3]) -> bool {
+        if suffix.is_empty() || width.iter().any(|w| !(0.0..=1.0).contains(w)) {
+            return false;
+        }
+        if width == [0.0; 3] {
+            if self.skin_profiles.widths.remove(suffix).is_none() {
+                return true;
+            }
+        } else {
+            if self.skin_profiles.widths.get(suffix) == Some(&width) {
+                return true;
+            }
+            if self.skin_profiles.pipelines.is_none() {
+                self.skin_profiles.pipelines = Some(self.create_skin_pipelines());
+            }
+            self.skin_profiles.widths.insert(suffix.to_owned(), width);
+        }
+        for mesh in self.model_gpu_cache.values_mut().flatten().flatten() {
+            mesh.skin_mask = self.skin_profiles.bind(
+                &self.device,
+                &self.queue,
+                mesh.skin_candidate.as_deref(),
+                &mesh._material_uniform,
+                mesh.cpu_vertices.as_deref().unwrap_or_default(),
+                mesh.cpu_indices.as_deref().unwrap_or_default(),
+                mesh.skin_mask.take(),
+            );
+        }
+        true
+    }
+
+    fn create_skin_pipelines(&self) -> [MeshPipelines; 2] {
+        let base = specialized_scene_shader_source_from(
+            mobile_shading::scene_shader(SCENE_SHADER),
+            self.froxel.is_some(),
+            self.shadow_map.virtual_map.requested(),
+        );
+        let source = base
+            .replace("struct VertexInputScene {", "struct VertexInputScene {\n    @location(7) skin_weight: f32,")
+            .replace("struct VertexOutputScene {", "struct VertexOutputScene {\n    @location(7) skin_weight: f32,")
+            .replace("o.uv = in.uv;", "o.uv = in.uv; o.skin_weight = in.skin_weight;")
+            .replace("out.uv = in.uv;", "out.uv = in.uv; out.skin_weight = in.skin_weight;")
+            .replace("fn shade_pbr_f0(", "fn skin_base_brdf(")
+            .replace("fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {",
+                     "fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {\n    skin_weight = in.skin_weight;");
+        let source = format!(
+            "{}\n{}",
+            source,
+            include_str!("../../shaders/common/skin_profile.wgsl")
+        );
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("skin_material_layout"),
+                bind_group_layouts: &[
+                    Some(&self.uniform_3d_layout),
+                    Some(&self.lighting_layout),
+                    Some(&self.scene_material_layout),
+                    Some(&self.joint_layout),
+                ],
+                immediate_size: 0,
+            });
+        [false, true].map(|prepassed| {
+            let code = if prepassed {
+                layered_pbr_scene::strip_prepassed_discard(&source)
+            } else {
+                source.clone()
+            };
+            let shader = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("skin_material_shader"),
+                    source: wgpu::ShaderSource::Wgsl(code.into()),
+                });
+            layered_pbr_scene::opaque_material_pipeline(
+                &self.device,
+                &layout,
+                &shader,
+                &shader,
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: 4,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![7 => Float32],
+                }),
+                prepassed,
+                if prepassed {
+                    None
+                } else {
+                    Some(wgpu::Face::Back)
+                },
+                "skin_material",
+            )
+        })
+    }
+}

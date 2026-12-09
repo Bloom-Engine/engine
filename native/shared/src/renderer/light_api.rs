@@ -8,6 +8,36 @@ impl Renderer {
     // Lighting
     // ============================================================
 
+    /// Six header floats (origin, spacing), then 4x3x4 probes in x-major order.
+    /// Each probe contains four L0/L1 rows: red, green, blue and sky visibility.
+    pub fn set_irradiance_volume(&mut self, data: &str, contact: bool) -> bool {
+        if data.is_empty() {
+            self.lighting_uniforms.probe_origin[3] = 0.;
+            self.lighting_uniforms.probe_step[3] = 0.;
+            return true;
+        }
+        let mut words = data.split_ascii_whitespace();
+        let mut header = [0f32; 6];
+        let mut probes = [[[0f32; 4]; 4]; 48];
+        for value in header.iter_mut().chain(probes.iter_mut().flatten().flatten()) {
+            let Some(number) = words.next().and_then(|s| s.parse::<f32>().ok()) else { return false };
+            if !number.is_finite() { return false; }
+            *value = number;
+        }
+        let [x, y, z, dx, dy, dz] = header;
+        if dx <= 0. || dy <= 0. || dz <= 0. || words.next().is_some() { return false; }
+        self.lighting_uniforms.probe_origin = [x, y, z, 2.];
+        self.lighting_uniforms.probe_step = [1./dx, 1./dy, 1./dz, contact as u8 as f32];
+        self.lighting_uniforms.probe_sh = probes;
+        true
+    }
+
+    pub fn set_irradiance_intensity(&mut self, value: f32) {
+        if self.lighting_uniforms.probe_origin[3] > 0. && value.is_finite() {
+            self.lighting_uniforms.probe_origin[3] = 1. + value.max(0.);
+        }
+    }
+
     pub fn set_ambient_light(&mut self, r: f64, g: f64, b: f64, intensity: f64) {
         self.lighting_uniforms.ambient = [
             (r / 255.0) as f32,
