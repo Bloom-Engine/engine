@@ -43,6 +43,8 @@
 }
 #[no_mangle] pub extern "C" fn bloom_set_frame_pacing(_p0: f64) {
 }
+#[no_mangle] pub extern "C" fn bloom_set_surface_scale(_p0: f64) {
+}
 #[no_mangle] pub extern "C" fn bloom_get_app_state_changes() -> f64 {
     0.0
 }

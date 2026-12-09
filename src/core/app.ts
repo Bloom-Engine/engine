@@ -7,6 +7,7 @@ declare function bloom_get_device_model(): string;
 declare function bloom_set_gpu_frame_sampling(n: number): void;
 declare function bloom_get_gpu_frame_ms(what: number): number;
 declare function bloom_set_frame_pacing(fps: number): void;
+declare function bloom_set_surface_scale(scale: number): void;
 declare function bloom_get_app_state_changes(): number;
 declare function bloom_get_background_seconds(): number;
 declare function bloom_kv_set(key: string, value: string): number;
@@ -121,3 +122,11 @@ export function getGpuFrameSamples(): number { return bloom_get_gpu_frame_ms(1);
  * (ProMotion) display then shows a 60 fps game on every second refresh, evenly, instead of spending twice the GPU.
  */
 export function setFramePacing(fps: number): void { bloom_set_frame_pacing(fps); }
+
+/**
+ * The drawable's linear share of the display's pixels (0.4..1; 1 the default, the display's own). On a dense display
+ * (an iPad's 5.6 million pixels) a smaller drawable, scaled to the screen by the system, makes every pass at the
+ * surface's size cost that much less: the temporal upscale, the composite, the 2D overlay. getScreenWidth/Height, the
+ * safe area, touches and getDisplayScale follow from the next frame. iOS and iPadOS; ignored elsewhere.
+ */
+export function setSurfaceScale(scale: number): void { bloom_set_surface_scale(scale); }

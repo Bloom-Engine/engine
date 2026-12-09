@@ -157,3 +157,29 @@ pub fn set_monitor(index: usize) -> bool {
         None => index == 0,
     }
 }
+
+// ---- the surface's share of the display's pixels -----------------------------
+//
+// A game on a dense display can ask for a smaller drawable (`setSurfaceScale`):
+// the system scales it to the screen, and every pass that runs at the surface's
+// size (temporal upscale, composite, the 2D overlay) costs that much less.
+// Opt-in; 1 (the display's own pixels) until a game sets it. The platform crate
+// applies it (iOS and iPadOS); elsewhere it is ignored.
+static SURFACE_SCALE: AtomicU64 = AtomicU64::new(0);
+
+/// Set the surface's linear share of the display's pixels (0.4..1).
+pub fn set_surface_scale(scale: f64) {
+    if scale.is_finite() {
+        SURFACE_SCALE.store(scale.clamp(0.4, 1.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The surface's linear share of the display's pixels (1 unless set).
+pub fn surface_scale() -> f64 {
+    let v = f64::from_bits(SURFACE_SCALE.load(Ordering::Relaxed));
+    if v > 0.0 {
+        v
+    } else {
+        1.0
+    }
+}

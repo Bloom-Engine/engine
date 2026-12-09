@@ -65,6 +65,9 @@ pub fn bloom_get_gpu_frame_ms(_what: f64) -> f64 {
 }
 #[wasm_bindgen]
 pub fn bloom_set_frame_pacing(_fps: f64) {}
+/// A smaller drawable than the display (iOS): the canvas has its own size in a browser.
+#[wasm_bindgen]
+pub fn bloom_set_surface_scale(_scale: f64) {}
 
 /// Device gravity (iOS accelerometer): none in a browser.
 #[wasm_bindgen]

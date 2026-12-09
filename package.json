@@ -291,6 +291,13 @@
           "returns": "void"
         },
         {
+          "name": "bloom_set_surface_scale",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_get_app_state_changes",
           "params": [],
           "returns": "f64"
