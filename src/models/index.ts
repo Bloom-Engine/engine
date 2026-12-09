@@ -1674,6 +1674,18 @@ export function setModelFoliageWind(model: Model, amount: number): boolean {
   return bloom_set_model_foliage_wind(model.handle, amount) !== 0;
 }
 
+/// Mark a model as foliage moved by the wind as a FIELD rather than by the three
+/// sines of `setModelFoliageWind` (see `common/foliage_wind.wgsl`).
+///
+/// With this, `setWind`'s amplitude is the weather's strength, 0 (still) to 1 (a
+/// storm): gusts travel downwind across the world so neighbouring trees answer at
+/// different times, trunks and boughs stay rigid until the wind is strong, branches
+/// wander slowly, leaves tremble in patches, and nothing repeats. `amount` is the
+/// plant's own give (1 a tree, less for a stiff one).
+export function setModelFoliageWindField(model: Model, amount: number): boolean {
+  return bloom_set_model_foliage_wind(model.handle, amount > 0 ? 2.0 + amount : 0.0) !== 0;
+}
+
 /// Let foliage sway in the SHADOW pass too, so a bending tree and its shadow bend
 /// together and the canopy dapple on the ground actually moves.
 ///
