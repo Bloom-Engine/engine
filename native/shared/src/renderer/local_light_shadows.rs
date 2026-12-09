@@ -274,6 +274,8 @@ struct SlotParams {
     /// x = radius of the light's source in metres (0 = a point), y = the far
     /// plane of the faces (the cube's range), z = their near plane.
     source: [f32; 4],
+    /// xyz = where the cube was drawn from.
+    origin: [f32; 4],
 }
 
 #[repr(C)]
@@ -398,6 +400,10 @@ fn select(
 fn same_place(a: [f32; 3], b: [f32; 3]) -> bool {
     (0..3).all(|axis| (a[axis] - b[axis]).abs() < 0.01)
 }
+
+/// The share of its source's radius a moving light may go from where its cube
+/// was drawn before the cube is drawn again.
+const MOVING_HOLD: f32 = 0.2;
 
 /// How far a moving light may go in a frame and still be the same light.
 const MOVING_REACH: f32 = 1.5;
@@ -759,10 +765,17 @@ impl LocalLightShadows {
                     slot.in_view = *in_view;
                     slot.light_index = request.light_index;
                     slot.source = request.source;
+                    // A source with a size hides a small move of itself in
+                    // its own penumbra: the cube is drawn again only once
+                    // the light is a fifth of its radius from where the cube
+                    // was drawn (a camp fire's wandering flame: a few times
+                    // a second instead of every frame; a point source, or
+                    // one carried at a walk, every frame it moves, as before).
+                    let hold = (MOVING_HOLD * request.source).max(0.002);
                     if slot.moving
                         && (slot.range != request.range
                             || (0..3).any(|axis| {
-                                (slot.position[axis] - request.position[axis]).abs() > 0.002
+                                (slot.position[axis] - request.position[axis]).abs() > hold
                             }))
                     {
                         // The light has moved: its cube is drawn again from
@@ -1256,8 +1269,12 @@ impl LocalLightShadows {
                 params.words[0] += 1;
                 params.light_slot[slot.light_index as usize][0] = slot_index as u32 + 1;
                 // The other lights submitted at this place (`merge_co_located`).
+                // (a moving light's cube may be held a little behind it)
+                let held = if slot.moving { MOVING_HOLD * slot.source + 0.012 } else { 0.01 };
                 for request in &self.requests {
-                    if same_place(request.position, slot.position) && request.range <= slot.range {
+                    if (0..3).all(|axis| (request.position[axis] - slot.position[axis]).abs() < held)
+                        && request.range <= slot.range
+                    {
                         params.light_slot[request.light_index as usize][0] = slot_index as u32 + 1;
                     }
                 }
@@ -1270,6 +1287,7 @@ impl LocalLightShadows {
                         1.0 / resolution as f32,
                     ],
                     source: [slot.source, slot.range, NEAR.min(slot.range * 0.5), 0.0],
+                    origin: [slot.position[0], slot.position[1], slot.position[2], 0.0],
                 };
             }
         }
@@ -1539,8 +1557,8 @@ mod tests {
 
     #[test]
     fn the_parameter_block_matches_the_wgsl_layout() {
-        // words 16 + light_slot 256 * 16 + 8 slots of (6 * 64 + 16 + 16).
-        assert_eq!(PARAMS_BYTES, 16 + 4096 + 8 * 416);
+        // words 16 + light_slot 256 * 16 + 8 slots of (6 * 64 + 16 + 16 + 16).
+        assert_eq!(PARAMS_BYTES, 16 + 4096 + 8 * 432);
         assert!(MATERIAL_HELPER.contains("array<vec4<u32>, 256>"));
         assert!(MATERIAL_HELPER.contains("array<LocalLightShadowSlot, 8>"));
         assert!(MATERIAL_HELPER.contains("@group(1) @binding(13)"));

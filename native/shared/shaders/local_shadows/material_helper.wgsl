@@ -17,6 +17,9 @@ struct LocalLightShadowSlot {
   // x = radius of the light's source in metres (0 = a point), y = the far
   // plane of the faces, z = their near plane.
   source: vec4<f32>,
+  // xyz = where the cube was drawn from: the light's place, or for a moving
+  // light with a size the place it had when its cube was last drawn.
+  origin: vec4<f32>,
 };
 
 struct LocalLightShadowParams {
@@ -56,7 +59,7 @@ fn local_light_shadow(light_index: u32, world_pos: vec3<f32>, geo_n: vec3<f32>) 
   }
   let slot = entry - 1u;
   let params = local_shadows.slots[slot].params;
-  let light_pos = view.point_lights[light_index].position.xyz;
+  let light_pos = local_shadows.slots[slot].origin.xyz;
   let from_light = world_pos - light_pos;
   let dist = length(from_light);
   let to_light = -from_light / max(dist, 0.0001);
