@@ -748,51 +748,98 @@ impl Renderer {
         &self,
         image: &crate::compressed_texture::CompressedImage,
     ) -> Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)> {
+        let texture = self.create_compressed_texture_empty(image)?;
+        for mip in 0..image.levels.len() {
+            self.write_compressed_rows(&texture, image, mip, 0, u32::MAX);
+        }
+        let (view, bind_group) = self.finish_compressed_texture(&texture);
+        Some((texture, view, bind_group))
+    }
+
+    /// The texture `image` goes into, with nothing written to it yet
+    /// (`write_compressed_rows`, then `finish_compressed_texture`).
+    pub(crate) fn create_compressed_texture_empty(
+        &self,
+        image: &crate::compressed_texture::CompressedImage,
+    ) -> Option<wgpu::Texture> {
         if !self.supports_compressed_image(image) {
             return None;
         }
         let format = image.format.texture_format()?;
-        let (block_width, block_height) = image.format.block_size();
-        let (width, height) = (image.width, image.height);
-        let mip_count = image.levels.len() as u32;
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        Some(self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("compressed_texture"),
             size: wgpu::Extent3d {
-                width,
-                height,
+                width: image.width,
+                height: image.height,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: mip_count,
+            mip_level_count: image.levels.len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-        });
-        for (mip, data) in image.levels.iter().enumerate() {
-            let blocks_w = (width >> mip).max(1).div_ceil(block_width);
-            let blocks_h = (height >> mip).max(1).div_ceil(block_height);
-            // Compressed copies are expressed in whole physical blocks.
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: mip as u32,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(blocks_w * 16),
-                    rows_per_image: Some(blocks_h),
-                },
-                wgpu::Extent3d {
-                    width: blocks_w * block_width,
-                    height: blocks_h * block_height,
-                    depth_or_array_layers: 1,
-                },
-            );
+        }))
+    }
+
+    /// Write `rows` rows of blocks of level `mip` of `image`, from block row
+    /// `first_row`, into `texture` (clamped to the level). Returns the bytes
+    /// written.
+    pub(crate) fn write_compressed_rows(
+        &self,
+        texture: &wgpu::Texture,
+        image: &crate::compressed_texture::CompressedImage,
+        mip: usize,
+        first_row: u32,
+        rows: u32,
+    ) -> usize {
+        let Some(data) = image.levels.get(mip) else {
+            return 0;
+        };
+        let (block_width, block_height) = image.format.block_size();
+        let blocks_w = (image.width >> mip).max(1).div_ceil(block_width);
+        let blocks_h = (image.height >> mip).max(1).div_ceil(block_height);
+        if first_row >= blocks_h {
+            return 0;
         }
+        let rows = rows.min(blocks_h - first_row);
+        let row_bytes = blocks_w as usize * 16;
+        let from = first_row as usize * row_bytes;
+        let Some(bytes) = data.get(from..from + rows as usize * row_bytes) else {
+            return 0;
+        };
+        // Compressed copies are expressed in whole physical blocks.
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: mip as u32,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: first_row * block_height,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(blocks_w * 16),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width: blocks_w * block_width,
+                height: rows * block_height,
+                depth_or_array_layers: 1,
+            },
+        );
+        bytes.len()
+    }
+
+    /// The view and bind group of a compressed texture.
+    pub(crate) fn finish_compressed_texture(
+        &self,
+        texture: &wgpu::Texture,
+    ) -> (wgpu::TextureView, wgpu::BindGroup) {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("compressed_texture_bg"),
@@ -808,7 +855,7 @@ impl Renderer {
                 },
             ],
         });
-        Some((texture, view, bind_group))
+        (view, bind_group)
     }
 
     /// Register a cooked DDS texture (output of bloom-cook).

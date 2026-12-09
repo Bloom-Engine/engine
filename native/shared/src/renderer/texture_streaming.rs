@@ -287,6 +287,13 @@ fn chain_bytes(image: &CompressedImage) -> Vec<u64> {
 
 /// One renderer's streamed textures. Slot indices mean nothing outside the
 /// renderer that handed them out, so this is a field of it, not process state.
+/// What the level uploads of the frame cost (bytes handed to the GPU,
+/// microseconds on the frame), for the profiler's hitch line.
+pub(crate) static UPLOAD_DETAIL: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
 #[derive(Default)]
 pub(crate) struct TextureStreaming {
     /// The file being imported, set by the model loader round its work.
@@ -314,6 +321,28 @@ pub(crate) struct TextureStreaming {
     /// its full size). The device's ceiling: the source may be authored far
     /// larger than a phone has memory or pixels for.
     ceiling_dim: u32,
+    /// Bytes of texture data handed to the GPU in one frame (0: each level
+    /// chain whole on the frame its read comes back, the default). An 8K
+    /// chain is 40 MB; written in one frame it is a stall. With a limit the
+    /// new texture is filled a band of block rows at a time over as many
+    /// frames as it takes and put in its slot when it is whole.
+    upload_bytes: usize,
+    /// The texture being filled (`upload_bytes`).
+    uploading: Option<Upload>,
+    /// Bytes of level chains handed to the GPU since launch (the hitch line
+    /// reports a frame's share).
+    uploaded_total: u64,
+}
+
+/// A level chain on its way to the GPU a band at a time.
+struct Upload {
+    slot: u32,
+    level: u32,
+    image: CompressedImage,
+    texture: wgpu::Texture,
+    /// The level being written and the first block row of it not yet written.
+    mip: usize,
+    row: u32,
 }
 
 /// A level chain read from a file on a worker thread: the read and the parse
@@ -712,8 +741,15 @@ impl Renderer {
     }
 
     /// Put the level chains the worker has finished reading into their slots,
-    /// at most `UPLOADS_PER_FRAME` of them: the upload is on the frame.
+    /// at most `UPLOADS_PER_FRAME` of them: the upload is on the frame. With
+    /// an upload limit (`set_texture_streaming_upload_bytes`) instead that
+    /// many bytes a frame, a chain larger than it over several frames.
     fn finish_level_reads(&mut self) {
+        let budget = self.texture_streaming.upload_bytes;
+        if budget > 0 {
+            self.finish_level_reads_sliced(budget);
+            return;
+        }
         for _ in 0..UPLOADS_PER_FRAME {
             let Some(done) = self
                 .texture_streaming
@@ -743,6 +779,107 @@ impl Renderer {
         }
     }
 
+    /// `finish_level_reads` under an upload limit of `budget` bytes a frame.
+    fn finish_level_reads_sliced(&mut self, budget: usize) {
+        let mut left = budget;
+        loop {
+            if let Some(mut upload) = self.texture_streaming.uploading.take() {
+                // The slot may have been unloaded or pinned while it filled.
+                let wanted = self
+                    .texture_streaming
+                    .entries
+                    .get(&upload.slot)
+                    .is_some_and(|entry| entry.pending.is_some());
+                if !wanted {
+                    continue;
+                }
+                let (_, block_height) = upload.image.format.block_size();
+                while left > 0 && upload.mip < upload.image.levels.len() {
+                    let height = (upload.image.height >> upload.mip).max(1);
+                    let block_rows = height.div_ceil(block_height);
+                    let level_bytes = upload.image.levels[upload.mip].len();
+                    let row_bytes = (level_bytes / block_rows.max(1) as usize).max(16);
+                    let rows = ((left / row_bytes) as u32).max(1);
+                    let written = self.write_compressed_rows(
+                        &upload.texture,
+                        &upload.image,
+                        upload.mip,
+                        upload.row,
+                        rows,
+                    );
+                    left = left.saturating_sub(written.max(1));
+                    self.texture_streaming.uploaded_total += written as u64;
+                    upload.row = upload.row.saturating_add(rows);
+                    if written == 0 || upload.row >= block_rows {
+                        upload.mip += 1;
+                        upload.row = 0;
+                    }
+                }
+                if upload.mip < upload.image.levels.len() {
+                    self.texture_streaming.uploading = Some(upload);
+                    return;
+                }
+                let (is_normal, srgb) = self
+                    .texture_streaming
+                    .entries
+                    .get(&upload.slot)
+                    .map_or((false, false), |entry| (entry.is_normal, entry.srgb));
+                let (view, bind_group) = self.finish_compressed_texture(&upload.texture);
+                let swapped = self.install_compressed_texture(
+                    upload.slot,
+                    upload.texture,
+                    view,
+                    bind_group,
+                    &upload.image,
+                    is_normal,
+                    srgb,
+                );
+                if !swapped {
+                    self.forget_streamed_texture(upload.slot);
+                } else if let Some(entry) = self.texture_streaming.entries.get_mut(&upload.slot) {
+                    entry.resident_level = upload.level;
+                    entry.pending = None;
+                }
+            }
+            if left == 0 {
+                return;
+            }
+            let Some((slot, level, image)) = self
+                .texture_streaming
+                .reader
+                .as_ref()
+                .and_then(|reader| reader.results.try_recv().ok())
+            else {
+                return;
+            };
+            let pending = self
+                .texture_streaming
+                .entries
+                .get(&slot)
+                .is_some_and(|entry| entry.pending.is_some());
+            if !pending {
+                continue;
+            }
+            let made = image.and_then(|image| {
+                self.create_compressed_texture_empty(&image)
+                    .map(|texture| (image, texture))
+            });
+            match made {
+                Some((image, texture)) => {
+                    self.texture_streaming.uploading = Some(Upload {
+                        slot,
+                        level,
+                        image,
+                        texture,
+                        mip: 0,
+                        row: 0,
+                    });
+                }
+                None => self.forget_streamed_texture(slot), // unreadable: leave it as it is
+            }
+        }
+    }
+
     /// Put another block-compressed texture in an existing slot. The slot's
     /// index and its global texture id stay as they are.
     fn replace_texture_compressed(
@@ -759,6 +896,27 @@ impl Renderer {
         let Some((texture, view, bind_group)) = self.create_compressed_texture(image) else {
             return false;
         };
+        self.texture_streaming.uploaded_total +=
+            image.levels.iter().map(|level| level.len() as u64).sum::<u64>();
+        self.install_compressed_texture(idx, texture, view, bind_group, image, is_normal, srgb_rgb)
+    }
+
+    /// Put `texture` (which holds `image`) in slot `idx`.
+    #[allow(clippy::too_many_arguments)]
+    fn install_compressed_texture(
+        &mut self,
+        idx: u32,
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+        bind_group: wgpu::BindGroup,
+        image: &CompressedImage,
+        is_normal: bool,
+        srgb_rgb: bool,
+    ) -> bool {
+        let i = idx as usize;
+        if i == 0 || i >= self.textures.len() {
+            return false;
+        }
         let srgb = srgb_rgb && !is_normal;
         let resident = ResidentTexture {
             view,
@@ -834,6 +992,14 @@ impl Renderer {
     /// reaches them.
     pub fn set_texture_streaming_ceiling(&mut self, dim: u32) {
         self.texture_streaming.ceiling_dim = dim;
+    }
+
+    /// Bytes of streamed texture data handed to the GPU in one frame (0, the
+    /// default: each level chain whole on the frame its read comes back).
+    /// With large sources (4K, 8K) a chain is tens of megabytes; with a limit
+    /// it is written over several frames and shown when it is whole.
+    pub fn set_texture_streaming_upload_bytes(&mut self, bytes: usize) {
+        self.texture_streaming.upload_bytes = bytes;
     }
 
     /// Bytes of the streamed textures resident now, and what they would be
@@ -1086,7 +1252,14 @@ impl Renderer {
 
     /// Once a frame: turn what was asked for into at most a few swaps.
     fn texture_streaming_schedule(&mut self) {
+        let began = std::time::Instant::now();
+        let before = self.texture_streaming.uploaded_total;
         self.finish_level_reads();
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            UPLOAD_DETAIL[0].fetch_add(self.texture_streaming.uploaded_total - before, Relaxed);
+            UPLOAD_DETAIL[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        }
         if self.texture_streaming.entries.is_empty() {
             return;
         }

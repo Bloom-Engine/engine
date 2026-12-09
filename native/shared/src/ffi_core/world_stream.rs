@@ -77,6 +77,64 @@ macro_rules! __bloom_ffi_world_stream {
             })
         }
 
+        // A file of instances of a tile's level (BINS: nine floats an
+        // instance), drawn by the game with bloom_ws_draw_instances(class).
+        #[no_mangle]
+        pub extern "C" fn bloom_ws_tile_instances(
+            tile: f64,
+            level: f64,
+            class: f64,
+            path_ptr: *const u8,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_ws_tile_instances", move || {
+                let path = $crate::string_header::str_from_header(path_ptr);
+                let path: &str = &bloom_resolve_asset_path(path);
+                $crate::world_stream::api::tile_instances(engine(), tile, level, class, path)
+            })
+        }
+
+        // The distance thinning of an instance class (as
+        // bloom_create_instance_buffer_lod_scratch takes it).
+        #[no_mangle]
+        pub extern "C" fn bloom_ws_class_lod(
+            class: f64,
+            start: f64,
+            end: f64,
+            min_fraction: f64,
+            band: f64,
+            min_density: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_ws_class_lod", move || {
+                $crate::world_stream::api::class_lod(
+                    engine(),
+                    class,
+                    [start, end, min_fraction, band, min_density],
+                )
+            })
+        }
+
+        // The shown tiles' instances of a class, with the game's instanced
+        // material and mesh; `keep` the share of them drawn.
+        #[no_mangle]
+        pub extern "C" fn bloom_ws_draw_instances(
+            class: f64,
+            material: f64,
+            mesh_handle: f64,
+            mesh_index: f64,
+            keep: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_ws_draw_instances", move || {
+                $crate::world_stream::api::draw_instances(
+                    engine(),
+                    class,
+                    material,
+                    mesh_handle,
+                    mesh_index,
+                    keep,
+                )
+            })
+        }
+
         #[no_mangle]
         pub extern "C" fn bloom_ws_tile_collision(tile: f64, path_ptr: *const u8) -> f64 {
             $crate::ffi::guard("bloom_ws_tile_collision", move || {
@@ -116,7 +174,21 @@ macro_rules! __bloom_ffi_world_stream {
         #[no_mangle]
         pub extern "C" fn bloom_ws_draw_class(class: f64, material: f64) -> f64 {
             $crate::ffi::guard("bloom_ws_draw_class", move || {
-                $crate::world_stream::api::draw_class(engine(), class, material)
+                $crate::world_stream::api::draw_class(engine(), class, material, 0.0)
+            })
+        }
+
+        // As bloom_ws_draw_class, and a tile cross-fading between its levels
+        // draws both with `fade_material` (a material that discards by
+        // `draw_dissolved`, material_abi.wgsl).
+        #[no_mangle]
+        pub extern "C" fn bloom_ws_draw_class_fade(
+            class: f64,
+            material: f64,
+            fade_material: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_ws_draw_class_fade", move || {
+                $crate::world_stream::api::draw_class(engine(), class, material, fade_material)
             })
         }
 

@@ -2464,6 +2464,48 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_ws_draw_class_fade",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_tile_instances",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_class_lod",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ws_draw_instances",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_ws_stat",
           "params": [
             "f64"

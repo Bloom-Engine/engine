@@ -10,6 +10,7 @@ use super::loader::{Done, Job, Loader, StagedPart};
 use super::textures::{Resolve, SharedTexTable, TexKey, TexTable};
 use super::{distance_xz, level_to_show, wanted, Config, Stats, LEVEL_FAR, LEVEL_NEAR};
 use crate::models::ModelManager;
+use crate::renderer::material_instancing::{InstanceLod, PackedInstances};
 use crate::renderer::Renderer;
 use crate::scene::SceneGraph;
 
@@ -21,6 +22,8 @@ enum Phase {
 
 struct Commit {
     parts: VecDeque<StagedPart>,
+    /// Instance buffers still to upload: (class, instances).
+    instances: Vec<(u32, PackedInstances)>,
     collision: Option<TileCollision>,
     phase: Phase,
     /// Textures phase: the part and texture being resolved, and the slots so far.
@@ -61,6 +64,10 @@ struct Level {
     mesh_bytes: u64,
     /// The meshes whose texture density the mip streamer was told.
     density_keys: Vec<usize>,
+    /// Instance files of this level: (file, class).
+    instance_parts: Vec<(PathBuf, u32)>,
+    /// Their buffers once resident: (class, instance buffer, instances).
+    instances: Vec<(u32, u32, u32)>,
 }
 
 impl Level {
@@ -76,7 +83,13 @@ impl Level {
             triangles: 0,
             mesh_bytes: 0,
             density_keys: Vec::new(),
+            instance_parts: Vec::new(),
+            instances: Vec::new(),
         }
+    }
+    /// Whether the level has anything to load.
+    fn has_parts(&self) -> bool {
+        !self.parts.is_empty() || !self.instance_parts.is_empty()
     }
     fn ready(&self) -> bool {
         matches!(self.state, State::Ready)
@@ -112,6 +125,8 @@ pub struct WorldStream {
     pub stats: Stats,
     pub collision: Collision,
     pub entities: Entities,
+    /// The distance thinning of each instance class (`set_class_lod`).
+    class_lod: std::collections::BTreeMap<u32, InstanceLod>,
 }
 
 impl Default for WorldStream {
@@ -132,6 +147,7 @@ impl Default for WorldStream {
             stats: Stats::default(),
             collision: Collision::default(),
             entities: Entities::default(),
+            class_lod: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -201,6 +217,7 @@ impl WorldStream {
         self.textures = Arc::new(Mutex::new(TexTable::default()));
         self.collision.clear();
         self.entities.clear();
+        self.class_lod.clear();
         self.stats = Stats::default();
         self.reading = 0;
         self.read_ms_sum = 0.0;
@@ -242,6 +259,36 @@ impl WorldStream {
         }
         tile.levels[level].parts.push((path, class));
         true
+    }
+
+    /// A file of instances (`loader::read_instances`) of a tile's level,
+    /// which the game draws with `draw_instances(class, ...)`: ground cover,
+    /// stones, anything scattered by the thousand. They are thinned with
+    /// distance as `set_class_lod` says for the class (set it first). A far
+    /// level given the same file as the near one holds only what that
+    /// thinning leaves far off, so the change of level shows nothing.
+    pub fn add_instances(&mut self, tile: u32, level: usize, class: u32, path: PathBuf) -> bool {
+        let Some(tile) = (tile as usize)
+            .checked_sub(1)
+            .and_then(|t| self.tiles.get_mut(t))
+        else {
+            return false;
+        };
+        if level > LEVEL_FAR || class == 0 || !matches!(tile.levels[level].state, State::Absent) {
+            return false;
+        }
+        tile.levels[level].instance_parts.push((path, class));
+        true
+    }
+
+    /// The distance thinning of instance class `class`, as
+    /// `createInstanceBufferLod` takes it: start, end, least fraction, band,
+    /// least density. For instance files registered afterwards.
+    pub fn set_class_lod(&mut self, class: u32, lod: [f32; 5]) {
+        match InstanceLod::new(lod[0], lod[1], lod[2], lod[3], lod[4]) {
+            Some(lod) => self.class_lod.insert(class, lod),
+            None => self.class_lod.remove(&class),
+        };
     }
 
     pub fn set_tile_collision(&mut self, tile: u32, path: PathBuf) -> bool {
@@ -314,6 +361,9 @@ impl WorldStream {
             for (_, handle, _) in entry.models.drain(..) {
                 free_model(renderer, models, handle);
             }
+            for (_, buffer, _) in entry.instances.drain(..) {
+                renderer.destroy_instance_buffer(buffer);
+            }
             entry.triangles = 0;
             entry.mesh_bytes = 0;
             for key in entry.density_keys.drain(..) {
@@ -374,6 +424,7 @@ impl WorldStream {
             let slots = done.parts.iter().map(|_| Vec::new()).collect();
             entry.state = State::Committing(Box::new(Commit {
                 parts: done.parts.into(),
+                instances: done.instances,
                 collision: done.collision,
                 phase: Phase::Textures,
                 part: 0,
@@ -434,6 +485,17 @@ impl WorldStream {
             }
             Phase::Build => {
                 let Some(part) = commit.parts.front() else {
+                    // the instance buffers, one a step
+                    if let Some((class, packed)) = commit.instances.pop() {
+                        let (count, bytes) = (packed.count, packed.bytes());
+                        if count > 0 {
+                            let buffer = renderer.create_instance_buffer_packed(packed);
+                            entry.instances.push((class, buffer, count));
+                            entry.mesh_bytes += bytes as u64;
+                            *warm_left = warm_left.saturating_sub(bytes);
+                        }
+                        return Step::More;
+                    }
                     commit.phase = Phase::Warm;
                     return Step::More;
                 };
@@ -580,11 +642,14 @@ impl WorldStream {
             }
             self.end_fade(scene, tile, was);
         }
+        // (a pair of levels fades when both have something to show: nodes,
+        // or parts the game draws, which `draw_class` fades)
+        let shows = |level: &Level| !level.nodes.is_empty() || !level.models.is_empty();
         let fade = self.config.fade_seconds > 0.0
             && was >= 0
             && level >= 0
-            && !self.tiles[tile].levels[was as usize].nodes.is_empty()
-            && !self.tiles[tile].levels[level as usize].nodes.is_empty();
+            && shows(&self.tiles[tile].levels[was as usize])
+            && shows(&self.tiles[tile].levels[level as usize]);
         if level >= 0 {
             for &node in &self.tiles[tile].levels[level as usize].nodes {
                 if fade {
@@ -694,9 +759,26 @@ impl WorldStream {
                 } else {
                     (config.far_load, config.far_drop)
                 };
+                // (the near level is decided first: the far one may lean on it)
+                let near_alone = level == LEVEL_FAR
+                    && !config.far_under_near
+                    && tile.levels[LEVEL_NEAR].wanted
+                    && tile.levels[LEVEL_NEAR].ready()
+                    && tile.shown == LEVEL_NEAR as i8
+                    && tile.fade_from < 0;
                 let entry = &mut tile.levels[level];
-                entry.wanted = !entry.parts.is_empty()
+                let was = entry.wanted;
+                entry.wanted = entry.has_parts()
                     && wanted(entry.wanted, distance, lead_distance, load, drop);
+                if near_alone && entry.wanted {
+                    // under a near level shown alone and well inside its
+                    // radius the stand-in is not needed: let go inside
+                    // FAR_RELEASE of the radius, fetched back beyond FAR_RETURN
+                    let share = if was { super::FAR_RELEASE } else { super::FAR_RETURN };
+                    if distance.max(lead_distance) < config.near_load * share {
+                        entry.wanted = false;
+                    }
+                }
                 if entry.wanted && !entry.ready() {
                     // the stand-in of a tile that shows nothing comes first
                     let urgency = if level == LEVEL_FAR { 0.25 } else { 1.0 };
@@ -796,10 +878,19 @@ impl WorldStream {
             let Some(loader) = &self.loader else {
                 break;
             };
+            let instances = entry
+                .instance_parts
+                .iter()
+                .map(|(path, class)| {
+                    let lod = self.class_lod.get(class).copied();
+                    (path.clone(), *class, lod, level == LEVEL_FAR)
+                })
+                .collect();
             let job = Job {
                 tile: tile as u32,
                 level: level as u8,
                 generation: entry.generation,
+                instances,
                 parts: entry.parts.clone(),
                 collision: (level == LEVEL_NEAR)
                     .then(|| self.tiles[tile].collision.clone())
@@ -837,6 +928,7 @@ impl WorldStream {
         ) = (0, 0, 0, 0);
         (stats.nodes, stats.triangles_shown) = (0, 0);
         stats.mesh_bytes = 0;
+        stats.instances = 0;
         let mut pending = 0u32;
         for tile in &self.tiles {
             match tile.shown {
@@ -853,6 +945,7 @@ impl WorldStream {
             }
             for level in &tile.levels {
                 stats.mesh_bytes += level.mesh_bytes;
+                stats.instances += level.instances.iter().map(|i| u64::from(i.2)).sum::<u64>();
                 stats.nodes += level.nodes.len() as u32;
                 if matches!(level.state, State::Committing(_)) {
                     stats.committing += 1;
@@ -876,17 +969,24 @@ impl WorldStream {
 
     /// Draw, with the game's `material`, the parts of class `class` of every
     /// tile's shown level that the camera can see. Returns the draws made.
+    ///
+    /// With a `fade_material` (not 0), a tile that is cross-fading between
+    /// its levels draws the part of both, each with its share of the dissolve
+    /// (`draw_dissolved` in material_abi.wgsl, which `fade_material` discards
+    /// by): the game-drawn ground changes level as the tile's nodes do.
     pub fn draw_class(
         &self,
         renderer: &mut Renderer,
         models: &ModelManager,
         class: u32,
         material: u32,
+        fade_material: u32,
     ) -> u32 {
         if !self.open || class == 0 {
             return 0;
         }
         let planes = crate::scene::extract_frustum_planes(&renderer.vp_matrix());
+        let has = |level: &Level| level.models.iter().any(|part| part.0 == class);
         let mut draws = 0;
         for tile in &self.tiles {
             if tile.shown < 0 {
@@ -898,28 +998,110 @@ impl WorldStream {
             {
                 continue;
             }
-            for &(part_class, handle, mesh_count) in &level.models {
+            // the outgoing level of a cross-fade, where both have this class
+            let from = (fade_material != 0 && tile.fade_from >= 0)
+                .then(|| &tile.levels[tile.fade_from as usize])
+                .filter(|from| has(from) && has(level));
+            // the same steps as the nodes' (`SceneGraph::set_dissolve`)
+            let step = (tile.fade.clamp(0.0, 1.0) * 32.0).round() / 32.0;
+            let passes: [Option<(&Level, u32, f32)>; 2] = match from {
+                Some(from) => [
+                    Some((level, fade_material, 1.0 - step)),
+                    Some((from, fade_material, -step)),
+                ],
+                None => [Some((level, material, 0.0)), None],
+            };
+            for (level, material, dissolve) in passes.into_iter().flatten() {
+                for &(part_class, handle, mesh_count) in &level.models {
+                    if part_class != class {
+                        continue;
+                    }
+                    if let Some(model) = models.get(handle) {
+                        renderer.cache_model_if_static_with_transforms(
+                            handle.to_bits(),
+                            &model.meshes,
+                            &model.mesh_transforms,
+                        );
+                    }
+                    for mesh in 0..mesh_count {
+                        if dissolve == 0.0 {
+                            renderer.submit_material_draw(
+                                material,
+                                handle.to_bits(),
+                                mesh,
+                                [0.0; 3],
+                                1.0,
+                                [1.0; 4],
+                            );
+                        } else {
+                            renderer.submit_material_draw_dissolve(
+                                material,
+                                handle.to_bits(),
+                                mesh,
+                                dissolve,
+                            );
+                        }
+                        draws += 1;
+                    }
+                }
+            }
+        }
+        draws
+    }
+
+    /// Draw, with the game's instanced `material` and the mesh `mesh_index`
+    /// of the cached model `mesh_handle`, the instances of class `class` of
+    /// every tile's shown level that the camera can see and the class's
+    /// thinning has not emptied. `keep` is the share of them drawn (a quality
+    /// tier's thinning; 1 for all). Returns the draws made.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_instances(
+        &self,
+        renderer: &mut Renderer,
+        class: u32,
+        material: u32,
+        mesh_handle: u64,
+        mesh_index: usize,
+        keep: f32,
+    ) -> u32 {
+        if !self.open || class == 0 {
+            return 0;
+        }
+        let planes = crate::scene::extract_frustum_planes(&renderer.vp_matrix());
+        let eye = renderer.camera_pos();
+        // beyond this the class's thinning leaves nothing of a near level
+        let reach = self
+            .class_lod
+            .get(&class)
+            .filter(|lod| lod.min_fraction <= 0.0 && lod.min_density <= 0.0)
+            .map(|lod| lod.end);
+        let mut draws = 0;
+        for tile in &self.tiles {
+            if tile.shown < 0 {
+                continue;
+            }
+            let level = &tile.levels[tile.shown as usize];
+            if level.instances.is_empty()
+                || crate::scene::aabb_outside_frustum(&planes, tile.min, tile.max)
+            {
+                continue;
+            }
+            if reach.is_some_and(|reach| distance_xz(eye, tile.min, tile.max) > reach) {
+                continue;
+            }
+            for &(part_class, buffer, count) in &level.instances {
                 if part_class != class {
                     continue;
                 }
-                if let Some(model) = models.get(handle) {
-                    renderer.cache_model_if_static_with_transforms(
-                        handle.to_bits(),
-                        &model.meshes,
-                        &model.mesh_transforms,
-                    );
-                }
-                for mesh in 0..mesh_count {
-                    renderer.submit_material_draw(
-                        material,
-                        handle.to_bits(),
-                        mesh,
-                        [0.0; 3],
-                        1.0,
-                        [1.0; 4],
-                    );
-                    draws += 1;
-                }
+                renderer.submit_material_draw_instanced_kept(
+                    material,
+                    mesh_handle,
+                    mesh_index,
+                    buffer,
+                    count,
+                    keep,
+                );
+                draws += 1;
             }
         }
         draws
@@ -952,6 +1134,7 @@ impl WorldStream {
             25 => s.mesh_bytes as f64,
             26 => s.texture_bytes as f64,
             27 => s.texture_bytes_whole as f64,
+            28 => s.instances as f64,
             20 => self.entities.count() as f64,
             21 => self.entities.awake_count() as f64,
             22 => f64::from(self.entities.moved_last_tick),

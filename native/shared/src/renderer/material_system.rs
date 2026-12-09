@@ -174,6 +174,11 @@ pub struct MaterialDrawCommand {
 pub struct InstanceDrawInfo {
     pub buffer_handle: u32,
     pub count: u32,
+    /// The share of every tile of a tiled buffer that is drawn, its
+    /// leading instances (1: all of them). A quality tier's thinning of a
+    /// scatter that was uploaded once: with a distance-thinned buffer the
+    /// leading instances are spread evenly over the tile.
+    pub keep: f32,
 }
 
 /// EN-001 — owned wgpu::Buffer + element count for an instance buffer.
@@ -1912,6 +1917,7 @@ impl MaterialSystem {
         _legacy_prev_mvp: [[f32; 4]; 4],
         tint: [f32; 4],
         skin_info: [u32; 4],
+        keep: f32,
     ) {
         let idx = material as usize;
         if material == 0 || idx > self.pipelines.len() {
@@ -1963,6 +1969,11 @@ impl MaterialSystem {
             instance: Some(InstanceDrawInfo {
                 buffer_handle: instance_buffer,
                 count: instance_count,
+                keep: if keep.is_finite() {
+                    keep.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                },
             }),
             model,
         };

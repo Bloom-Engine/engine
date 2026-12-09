@@ -121,6 +121,158 @@ fn lod_shuffle_key(i: usize) -> u32 {
     x ^ (x >> 16)
 }
 
+/// An instance buffer's contents as they are uploaded, made without the
+/// device (a worker thread can make them): see
+/// [`MaterialSystem::create_instance_buffer_lod`].
+pub struct PackedInstances {
+    /// 12 floats an instance.
+    pub data: Vec<f32>,
+    pub count: u32,
+    pub tiles: Vec<InstanceTile>,
+    pub lod: Option<InstanceLod>,
+}
+
+impl PackedInstances {
+    pub fn bytes(&self) -> usize {
+        self.data.len() * std::mem::size_of::<f32>()
+    }
+}
+
+/// Order, tile and pack `instance_count` instances of 9 floats each
+/// (`InstanceData3D`: pos.xyz, rot_y, scale, tint.rgba) into the 12 floats
+/// the GPU reads, as [`MaterialSystem::create_instance_buffer_lod`] uploads
+/// them.
+///
+/// `far_only` (with `lod`) keeps of every tile only the instances the
+/// thinning leaves beyond its `end` distance, with the ranks they have in the
+/// whole set, and no thinning of its own: the stand-in of a scatter for where
+/// it is only ever seen from afar (the world streamer's far level). It shows
+/// exactly what the whole buffer shows from beyond `end`.
+pub fn pack_instances(
+    raw: &[f32],
+    instance_count: u32,
+    lod: Option<InstanceLod>,
+    far_only: bool,
+) -> PackedInstances {
+    let far_only = far_only && lod.is_some();
+    let count = (instance_count as usize).min(raw.len() / 9);
+
+    // Spatial tiling: reorder instances into an XZ grid so each tile
+    // is a contiguous range the dispatcher can frustum-cull as a
+    // unit. Reordering is invisible to opaque/cutout draws (depth
+    // tested) and the per-instance attributes travel with the
+    // instance, so @builtin(instance_index) consumers stay
+    // consistent with their data. Small buffers stay untiled.
+    const TILE_TARGET: usize = 128;
+    const TILE_MIN_COUNT: usize = 512;
+    let mut order: Vec<usize> = (0..count).collect();
+    // The instances that are uploaded, in their order: all of `order`, or
+    // with `far_only` the leading part of each cell.
+    let mut kept_order: Vec<usize> = Vec::new();
+    let mut tiles: Vec<InstanceTile> = Vec::new();
+    // Per-instance (rank, tile floor) for `extra.xy`, by position in `order`.
+    let mut ranks: Vec<[f32; 2]> = Vec::new();
+    if count >= TILE_MIN_COUNT || (lod.is_some() && count > 0) {
+        let mut xz_min = [f32::MAX; 2];
+        let mut xz_max = [f32::MIN; 2];
+        for i in 0..count {
+            let p = &raw[i * 9..i * 9 + 3];
+            if p[0] < xz_min[0] {
+                xz_min[0] = p[0];
+            }
+            if p[0] > xz_max[0] {
+                xz_max[0] = p[0];
+            }
+            if p[2] < xz_min[1] {
+                xz_min[1] = p[2];
+            }
+            if p[2] > xz_max[1] {
+                xz_max[1] = p[2];
+            }
+        }
+        let grid = ((count as f32 / TILE_TARGET as f32).sqrt().ceil() as usize).max(1);
+        let ext_x = (xz_max[0] - xz_min[0]).max(1e-3);
+        let ext_z = (xz_max[1] - xz_min[1]).max(1e-3);
+        let cell_of = |i: usize| -> usize {
+            let p = &raw[i * 9..i * 9 + 3];
+            let cx = (((p[0] - xz_min[0]) / ext_x * grid as f32) as usize).min(grid - 1);
+            let cz = (((p[2] - xz_min[1]) / ext_z * grid as f32) as usize).min(grid - 1);
+            cz * grid + cx
+        };
+        order.sort_by_key(|&i| cell_of(i));
+        // Emit one tile per non-empty cell (contiguous after the sort).
+        let mut start = 0usize;
+        while start < count {
+            let cell = cell_of(order[start]);
+            let mut end = start + 1;
+            while end < count && cell_of(order[end]) == cell {
+                end += 1;
+            }
+            let mut pmin = [f32::MAX; 3];
+            let mut pmax = [f32::MIN; 3];
+            let mut max_scale = 0.0f32;
+            for &i in &order[start..end] {
+                let inst = &raw[i * 9..i * 9 + 9];
+                for a in 0..3 {
+                    if inst[a] < pmin[a] {
+                        pmin[a] = inst[a];
+                    }
+                    if inst[a] > pmax[a] {
+                        pmax[a] = inst[a];
+                    }
+                }
+                if inst[4].abs() > max_scale {
+                    max_scale = inst[4].abs();
+                }
+            }
+            let mut lod_floor = 0.0;
+            let mut kept = end - start;
+            if let Some(lod) = lod {
+                order[start..end].sort_by_key(|&i| lod_shuffle_key(i));
+                let n = (end - start) as f32;
+                let cell_area = (ext_x / grid as f32) * (ext_z / grid as f32);
+                lod_floor = lod.tile_floor((end - start) as u32, cell_area);
+                if far_only {
+                    // what the thinning leaves of this cell beyond `end`
+                    kept = lod.prefix((end - start) as u32, f32::MAX, lod_floor) as usize;
+                }
+                ranks.extend((0..kept).map(|k| [(k as f32 + 0.5) / n, lod_floor]));
+            }
+            tiles.push(InstanceTile {
+                first: kept_order.len() as u32,
+                count: kept as u32,
+                pmin,
+                pmax,
+                max_scale,
+                lod_floor,
+            });
+            kept_order.extend_from_slice(&order[start..start + kept]);
+            start = end;
+        }
+    }
+
+    if tiles.is_empty() {
+        kept_order = order;
+    }
+    let mut packed: Vec<f32> = Vec::with_capacity(kept_order.len() * 12);
+    for (k, &i) in kept_order.iter().enumerate() {
+        let off = i * 9;
+        packed.extend_from_slice(&raw[off..off + 3]); // pos.xyz
+        packed.push(raw[off + 3]); // rot_y
+        packed.push(raw[off + 4]); // scale
+        packed.extend_from_slice(&raw[off + 5..off + 9]); // tint.rgba
+                                                          // extra.xyz: zero, or the EN-060 rank and tile floor in x, y.
+        let [rank, floor] = ranks.get(k).copied().unwrap_or([0.0; 2]);
+        packed.extend_from_slice(&[rank, floor, 0.0]);
+    }
+    PackedInstances {
+        count: (packed.len() / 12) as u32,
+        data: packed,
+        tiles,
+        lod: if far_only { None } else { lod },
+    }
+}
+
 impl MaterialSystem {
     /// Issue the draw(s) of one opaque/cutout command whose mesh and
     /// instance buffer are bound. Untiled: one draw of `instance_range`.
@@ -155,6 +307,14 @@ impl MaterialSystem {
             return;
         };
         let lod = buffer.lod.zip(lod_eye);
+        let keep = instance.map_or(1.0, |inst| inst.keep);
+        let kept = |count: u32| -> u32 {
+            if keep >= 1.0 {
+                count
+            } else {
+                ((count as f32 * keep).ceil() as u32).min(count)
+            }
+        };
         let half_diag = 0.5
             * ((lmax[0] - lmin[0]).powi(2)
                 + (lmax[1] - lmin[1]).powi(2)
@@ -182,7 +342,8 @@ impl MaterialSystem {
                         tile.lod_floor,
                     ),
                     None => tile.count,
-                };
+                }
+                .min(kept(tile.count));
             run = match run {
                 Some((s, e)) if e == tile.first => Some((s, end)),
                 Some((s, e)) => {
@@ -197,6 +358,32 @@ impl MaterialSystem {
                 pass.draw_indexed(mesh.index_range(), mesh.base_vertex, s..e);
             }
         }
+    }
+
+    /// The instance ranges of a draw that keeps only a share of every tile
+    /// (`InstanceDrawInfo::keep` below 1, on a tiled buffer), for a pass that
+    /// draws a buffer whole (the translucent bucket). `None`: draw `0..count`.
+    pub(crate) fn kept_instance_ranges(
+        &self,
+        instance: Option<&InstanceDrawInfo>,
+    ) -> Option<Vec<std::ops::Range<u32>>> {
+        let inst = instance.filter(|inst| inst.keep < 1.0)?;
+        let buffer = self
+            .instance_buffers
+            .get((inst.buffer_handle as usize).wrapping_sub(1))
+            .and_then(|s| s.as_ref())
+            .filter(|b| !b.tiles.is_empty())?;
+        Some(
+            buffer
+                .tiles
+                .iter()
+                .map(|tile| {
+                    let n = ((tile.count as f32 * inst.keep).ceil() as u32).min(tile.count);
+                    tile.first..tile.first + n
+                })
+                .filter(|range| range.end > range.start)
+                .collect(),
+        )
     }
 
     /// EN-001 — see [`Self::create_instance_buffer_lod`]; this is the
@@ -231,104 +418,23 @@ impl MaterialSystem {
         instance_count: u32,
         lod: Option<InstanceLod>,
     ) -> u32 {
-        let count = (instance_count as usize).min(raw.len() / 9);
+        let packed = pack_instances(raw, instance_count, lod, false);
+        self.create_instance_buffer_packed(device, queue, packed)
+    }
 
-        // Spatial tiling: reorder instances into an XZ grid so each tile
-        // is a contiguous range the dispatcher can frustum-cull as a
-        // unit. Reordering is invisible to opaque/cutout draws (depth
-        // tested) and the per-instance attributes travel with the
-        // instance, so @builtin(instance_index) consumers stay
-        // consistent with their data. Small buffers stay untiled.
-        const TILE_TARGET: usize = 128;
-        const TILE_MIN_COUNT: usize = 512;
-        let mut order: Vec<usize> = (0..count).collect();
-        let mut tiles: Vec<InstanceTile> = Vec::new();
-        // Per-instance (rank, tile floor) for `extra.xy`, by position in `order`.
-        let mut ranks: Vec<[f32; 2]> = Vec::new();
-        if count >= TILE_MIN_COUNT || (lod.is_some() && count > 0) {
-            let mut xz_min = [f32::MAX; 2];
-            let mut xz_max = [f32::MIN; 2];
-            for i in 0..count {
-                let p = &raw[i * 9..i * 9 + 3];
-                if p[0] < xz_min[0] {
-                    xz_min[0] = p[0];
-                }
-                if p[0] > xz_max[0] {
-                    xz_max[0] = p[0];
-                }
-                if p[2] < xz_min[1] {
-                    xz_min[1] = p[2];
-                }
-                if p[2] > xz_max[1] {
-                    xz_max[1] = p[2];
-                }
-            }
-            let grid = ((count as f32 / TILE_TARGET as f32).sqrt().ceil() as usize).max(1);
-            let ext_x = (xz_max[0] - xz_min[0]).max(1e-3);
-            let ext_z = (xz_max[1] - xz_min[1]).max(1e-3);
-            let cell_of = |i: usize| -> usize {
-                let p = &raw[i * 9..i * 9 + 3];
-                let cx = (((p[0] - xz_min[0]) / ext_x * grid as f32) as usize).min(grid - 1);
-                let cz = (((p[2] - xz_min[1]) / ext_z * grid as f32) as usize).min(grid - 1);
-                cz * grid + cx
-            };
-            order.sort_by_key(|&i| cell_of(i));
-            // Emit one tile per non-empty cell (contiguous after the sort).
-            let mut start = 0usize;
-            while start < count {
-                let cell = cell_of(order[start]);
-                let mut end = start + 1;
-                while end < count && cell_of(order[end]) == cell {
-                    end += 1;
-                }
-                let mut pmin = [f32::MAX; 3];
-                let mut pmax = [f32::MIN; 3];
-                let mut max_scale = 0.0f32;
-                for &i in &order[start..end] {
-                    let inst = &raw[i * 9..i * 9 + 9];
-                    for a in 0..3 {
-                        if inst[a] < pmin[a] {
-                            pmin[a] = inst[a];
-                        }
-                        if inst[a] > pmax[a] {
-                            pmax[a] = inst[a];
-                        }
-                    }
-                    if inst[4].abs() > max_scale {
-                        max_scale = inst[4].abs();
-                    }
-                }
-                let mut lod_floor = 0.0;
-                if let Some(lod) = lod {
-                    order[start..end].sort_by_key(|&i| lod_shuffle_key(i));
-                    let n = (end - start) as f32;
-                    let cell_area = (ext_x / grid as f32) * (ext_z / grid as f32);
-                    lod_floor = lod.tile_floor((end - start) as u32, cell_area);
-                    ranks.extend((0..end - start).map(|k| [(k as f32 + 0.5) / n, lod_floor]));
-                }
-                tiles.push(InstanceTile {
-                    first: start as u32,
-                    count: (end - start) as u32,
-                    pmin,
-                    pmax,
-                    max_scale,
-                    lod_floor,
-                });
-                start = end;
-            }
-        }
-
-        let mut packed: Vec<f32> = Vec::with_capacity(count * 12);
-        for (k, &i) in order.iter().enumerate() {
-            let off = i * 9;
-            packed.extend_from_slice(&raw[off..off + 3]); // pos.xyz
-            packed.push(raw[off + 3]); // rot_y
-            packed.push(raw[off + 4]); // scale
-            packed.extend_from_slice(&raw[off + 5..off + 9]); // tint.rgba
-                                                              // extra.xyz: zero, or the EN-060 rank and tile floor in x, y.
-            let [rank, floor] = ranks.get(k).copied().unwrap_or([0.0; 2]);
-            packed.extend_from_slice(&[rank, floor, 0.0]);
-        }
+    /// Upload what [`pack_instances`] made. Returns the buffer's handle.
+    pub fn create_instance_buffer_packed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        instances: PackedInstances,
+    ) -> u32 {
+        let PackedInstances {
+            data: packed,
+            count,
+            tiles,
+            lod,
+        } = instances;
         let size = (packed.len() * std::mem::size_of::<f32>()) as u64;
         // Empty buffers can't be created (size 0 is invalid in wgpu).
         // Reserve at least one stride so the BG/binding remains valid.
@@ -344,7 +450,7 @@ impl MaterialSystem {
         }
         self.instance_buffers.push(Some(InstanceBuffer {
             buffer,
-            count: count as u32,
+            count,
             tiles,
             lod,
         }));
@@ -419,6 +525,56 @@ impl MaterialSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 9 floats an instance, scattered over a 60 m square by a fixed rule.
+    fn scatter(count: usize) -> Vec<f32> {
+        (0..count)
+            .flat_map(|i| {
+                let k = lod_shuffle_key(i);
+                let x = (k % 6000) as f32 * 0.01;
+                let z = ((k >> 12) % 6000) as f32 * 0.01;
+                [x, 0.0, z, 0.0, 1.0, 1.0, 1.0, 1.0, i as f32]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_far_only_pack_is_what_the_whole_one_shows_beyond_end() {
+        let raw = scatter(3000);
+        let lod = InstanceLod::new(20.0, 60.0, 0.1, 0.15, 0.0).unwrap();
+        let whole = pack_instances(&raw, 3000, Some(lod), false);
+        let far = pack_instances(&raw, 3000, Some(lod), true);
+        assert_eq!(whole.count, 3000);
+        assert!(far.lod.is_none(), "the stand-in does no thinning of its own");
+        // every tile keeps the prefix the whole buffer draws from beyond `end`
+        let expected: u32 = whole
+            .tiles
+            .iter()
+            .map(|tile| lod.prefix(tile.count, f32::MAX, tile.lod_floor))
+            .sum();
+        assert_eq!(far.count, expected);
+        assert!(far.count >= 300 && far.count < 400, "a tenth, rounded up per tile: {}", far.count);
+        assert_eq!(far.data.len(), far.count as usize * 12);
+        assert_eq!(far.tiles.iter().map(|tile| tile.count).sum::<u32>(), far.count);
+        // the same instances, in the same order, as the head of each of the whole buffer's tiles
+        let mut at = 0usize;
+        for tile in &whole.tiles {
+            let keep = lod.prefix(tile.count, f32::MAX, tile.lod_floor) as usize;
+            for k in 0..keep {
+                let a = &whole.data[(tile.first as usize + k) * 12..][..9];
+                let b = &far.data[(at + k) * 12..][..9];
+                assert_eq!(a, b);
+            }
+            at += keep;
+        }
+    }
+
+    #[test]
+    fn far_only_without_thinning_is_the_whole_set() {
+        let raw = scatter(700);
+        let packed = pack_instances(&raw, 700, None, true);
+        assert_eq!(packed.count, 700);
+    }
 
     /// The shader's half, transcribed: 0 = the instance is gone.
     fn visible(rank: f32, level: f32, band: f32) -> f32 {

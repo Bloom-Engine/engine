@@ -92,7 +92,7 @@ pub(crate) mod local_light_shadows;
 pub mod low_tier;
 mod material_api;
 pub mod material_indirection;
-mod material_instancing;
+pub(crate) mod material_instancing;
 mod mobile_shading;
 mod model_draw;
 mod model_material;

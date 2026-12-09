@@ -228,12 +228,33 @@ struct PerDraw {
   model:      mat4x4<f32>,
   prev_mvp:   mat4x4<f32>,  // for motion vectors
   model_tint: vec4<f32>,
-  skin_info:  vec4<u32>,    // x=joint_offset into global buffer, y=joint_count, zw=0
+  skin_info:  vec4<u32>,    // x=joint_offset into global buffer, y=joint_count, z=bits of the draw's dissolve (draw_dissolved), w=0
 };
 
 struct JointMatrices {
   matrices: array<mat4x4<f32>, 1024>,  // global joint buffer; draws read slices by offset
 };
+
+// A cross-fade between two levels of detail of the same thing, for a draw the
+// engine submitted with a dissolve (the world streamer's `drawWorldClassFaded`:
+// a tile's ground while its two levels change over). `skin_info.z` carries the
+// bits of d: 0 solid; d in (0, 1] the level coming in, which draws the pixels
+// whose noise is at or above d; d in [-1, 0) the level going out, which draws
+// those below 1 + d. With d_out = d_in - 1 the pair covers every pixel exactly
+// once. The noise moves every frame and the temporal filter resolves it into a
+// blend. The same function as the scene shader's `dissolved`.
+//
+// A fragment stage that can `discard` loses hidden-surface removal on
+// tile-based GPUs, so call this only from a material compiled for the fading
+// draws, and draw everything else with one that has no `discard`.
+fn draw_dissolved(frag: vec2<f32>) -> bool {
+  let d = bitcast<f32>(draw.skin_info.z);
+  if (d == 0.0) { return false; }
+  let p = floor(frag) + 5.588238 * f32(frame.frame_index % 64u);
+  let n = fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+  if (d > 0.0) { return n < d; }
+  return n >= 1.0 + d;
+}
 
 @group(3) @binding(0) var<uniform> draw:   PerDraw;
 @group(3) @binding(1) var<uniform> joints: JointMatrices;

@@ -27,6 +27,15 @@ pub fn tile_part(_: &mut EngineState, _: f64, _: f64, _: f64, _: &str) -> f64 {
 pub fn tile_collision(_: &mut EngineState, _: f64, _: &str) -> f64 {
     0.0
 }
+pub fn tile_instances(_: &mut EngineState, _: f64, _: f64, _: f64, _: &str) -> f64 {
+    0.0
+}
+pub fn class_lod(_: &mut EngineState, _: f64, _: [f64; 5]) -> f64 {
+    0.0
+}
+pub fn draw_instances(_: &mut EngineState, _: f64, _: f64, _: f64, _: f64, _: f64) -> f64 {
+    0.0
+}
 pub fn update(eng: &mut EngineState, x: f64, y: f64, z: f64, dt: f64) -> f64 {
     let stream = &mut eng.world_stream;
     let collision = &stream.collision;
@@ -37,7 +46,7 @@ pub fn update(eng: &mut EngineState, x: f64, y: f64, z: f64, dt: f64) -> f64 {
         });
     0.0
 }
-pub fn draw_class(_: &mut EngineState, _: f64, _: f64) -> f64 {
+pub fn draw_class(_: &mut EngineState, _: f64, _: f64, _: f64) -> f64 {
     0.0
 }
 pub fn stat(_: &mut EngineState, _: f64) -> f64 {

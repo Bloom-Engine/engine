@@ -1391,6 +1391,18 @@
 #[no_mangle] pub extern "C" fn bloom_ws_draw_class(_p0: f64, _p1: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_ws_draw_class_fade(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_tile_instances(_p0: f64, _p1: f64, _p2: f64, _p3: i64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_class_lod(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_draw_instances(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_ws_stat(_p0: f64) -> f64 {
     0.0
 }

@@ -32,6 +32,10 @@ declare function bloom_ws_tile_collision(tile: number, path: number): number;
 declare function bloom_ws_coarse_ground(path: number): number;
 declare function bloom_ws_update(x: number, y: number, z: number, dt: number): number;
 declare function bloom_ws_draw_class(cls: number, material: number): number;
+declare function bloom_ws_draw_class_fade(cls: number, material: number, fadeMaterial: number): number;
+declare function bloom_ws_tile_instances(tile: number, level: number, cls: number, path: number): number;
+declare function bloom_ws_class_lod(cls: number, start: number, end: number, minFraction: number, band: number, minDensity: number): number;
+declare function bloom_ws_draw_instances(cls: number, material: number, meshHandle: number, meshIndex: number, keep: number): number;
 declare function bloom_ws_stat(index: number): number;
 declare function bloom_ws_tile_shown(tile: number): number;
 declare function bloom_ws_ground(x: number, z: number): number;
@@ -77,6 +81,12 @@ export const WS_NEAR_DROP = 12;
 export const WS_TEXTURE_TRIM_SECONDS = 13;
 export const WS_TEXTURE_MAX_DIM = 14;
 export const WS_FAR_SHADOWS = 15;
+/** 1 (the default): a tile's far stand-in stays resident under its near level. 0: it is dropped while the near
+ *  level is shown and the player is well inside the near radius, and read again before the tile can change back. */
+export const WS_FAR_UNDER_NEAR = 16;
+/** Bytes of streamed texture data handed to the GPU in one frame (0, the default: a level chain whole on the frame
+ *  its read comes back). Set it where the sources are large: a 4K chain is 10 MB, an 8K one 40 MB. */
+export const WS_TEXTURE_UPLOAD_BYTES = 17;
 
 // worldStat indices
 export const WS_STAT_TILES = 0;
@@ -107,6 +117,7 @@ export const WS_STAT_FADING = 24;
 export const WS_STAT_MESH_BYTES = 25;
 export const WS_STAT_TEXTURE_RESIDENT_BYTES = 26;
 export const WS_STAT_TEXTURE_WHOLE_BYTES = 27;
+export const WS_STAT_INSTANCES = 28;
 
 // pollWorldEvent results
 export const WS_EVENT_NONE = 0;
@@ -158,6 +169,40 @@ export function updateWorld(x: number, y: number, z: number, dt: number): number
 /** Draw the shown tiles' parts of `cls` with the game's material. Returns the draws. */
 export function drawWorldClass(cls: number, material: number): number {
   return bloom_ws_draw_class(cls, material);
+}
+/**
+ * As `drawWorldClass`, and a tile that is cross-fading between its levels draws the part of both with
+ * `fadeMaterial`: the same shader with `if (draw_dissolved(in.clip_pos.xy)) { discard; }` at the top of its
+ * fragment stage (material_abi.wgsl), so the ground changes level as invisibly as the tile's own meshes.
+ * Keep `material` free of `discard`: a fragment stage that can discard loses hidden-surface removal on phones.
+ */
+export function drawWorldClassFaded(cls: number, material: number, fadeMaterial: number): number {
+  return bloom_ws_draw_class_fade(cls, material, fadeMaterial);
+}
+/**
+ * The distance thinning of an instance class, as `createInstanceBufferLod` takes it. Call it before the tiles'
+ * instance files of that class are registered.
+ */
+export function setWorldClassLod(cls: number, start: number, end: number, minFraction: number, band: number, minDensity: number): void {
+  bloom_ws_class_lod(cls, start, end, minFraction, band, minDensity);
+}
+/**
+ * A file of instances of a tile's level (ground cover, stones: anything scattered by the thousand), loaded and
+ * dropped with it and drawn by the game with `drawWorldInstances(cls, ...)`. The file is `BINS`, a u32 version
+ * (1), a u32 count, then nine f32 an instance: x, y, z, rotation about Y, scale, tint r g b a (the layout of
+ * `createInstanceBuffer`). Give a far level the near level's file: it keeps only what the class's thinning
+ * leaves far off, so the change of level shows nothing.
+ */
+export function addTileInstances(tile: number, level: number, cls: number, path: string): boolean {
+  return bloom_ws_tile_instances(tile, level, cls, path as any) !== 0;
+}
+/**
+ * Draw the shown tiles' instances of `cls` with an instanced material and a mesh (as
+ * `drawMeshWithMaterialInstanced`). `keep` is the share of them drawn, evenly spread (a quality tier's thinning;
+ * 1 for all). Returns the draws.
+ */
+export function drawWorldInstances(cls: number, material: number, meshHandle: number, meshIndex: number, keep: number): number {
+  return bloom_ws_draw_instances(cls, material, meshHandle, meshIndex, keep);
 }
 export function worldStat(index: number): number {
   return bloom_ws_stat(index);

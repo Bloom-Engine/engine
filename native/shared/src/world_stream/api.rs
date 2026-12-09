@@ -56,7 +56,12 @@ pub fn close(eng: &mut EngineState) -> f64 {
 /// may hold more detail than anything on screen asks for before it is lowered
 /// (0: only when the budget is full), 14 the largest side a streamed texture
 /// is raised to, in texels (0: its full size), 15 far stand-ins cast the sun's
-/// shadow (1 on; for levels registered afterwards).
+/// shadow (1 on; for levels registered afterwards), 16 a tile's far stand-in
+/// stays resident under its near level (1, the default; 0: it is dropped while
+/// the near level is shown and the focus is well inside the near radius, and
+/// read again before the tile can change back: memory follows what is near),
+/// 17 bytes of streamed texture data handed to the GPU in one frame (0: each
+/// level chain whole on the frame its read comes back).
 pub fn configure(eng: &mut EngineState, key: f64, value: f64) -> f64 {
     let EngineState {
         world_stream: ref mut stream,
@@ -90,6 +95,10 @@ pub fn configure(eng: &mut EngineState, key: f64, value: f64) -> f64 {
             .renderer
             .set_texture_streaming_ceiling(value.max(0.0) as u32),
         15 => stream.config.far_shadows = value != 0.0,
+        16 => stream.config.far_under_near = value != 0.0,
+        17 => eng
+            .renderer
+            .set_texture_streaming_upload_bytes(value.max(0.0) as usize),
         6 => stream.entities.wake_radius = value as f32,
         7 => stream.entities.sleep_radius = value as f32,
         _ => return 0.0,
@@ -116,6 +125,58 @@ pub fn tile_part(eng: &mut EngineState, tile: f64, level: f64, class: f64, path:
     } else {
         0.0
     }
+}
+
+pub fn tile_instances(eng: &mut EngineState, tile: f64, level: f64, class: f64, path: &str) -> f64 {
+    let added = eng.world_stream.add_instances(
+        tile as u32,
+        level as usize,
+        class.max(0.0) as u32,
+        PathBuf::from(path),
+    );
+    if added {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+pub fn class_lod(eng: &mut EngineState, class: f64, lod: [f64; 5]) -> f64 {
+    eng.world_stream
+        .set_class_lod(class.max(0.0) as u32, lod.map(|v| v as f32));
+    1.0
+}
+
+pub fn draw_instances(
+    eng: &mut EngineState,
+    class: f64,
+    material: f64,
+    mesh_handle: f64,
+    mesh_index: f64,
+    keep: f64,
+) -> f64 {
+    let EngineState {
+        ref world_stream,
+        ref mut renderer,
+        ref models,
+        ..
+    } = *eng;
+    let handle_bits = mesh_handle.to_bits();
+    if let Some(model) = models.get(mesh_handle) {
+        renderer.cache_model_if_static_with_transforms(
+            handle_bits,
+            &model.meshes,
+            &model.mesh_transforms,
+        );
+    }
+    f64::from(world_stream.draw_instances(
+        renderer,
+        class.max(0.0) as u32,
+        material as u32,
+        handle_bits,
+        mesh_index.max(0.0) as usize,
+        keep as f32,
+    ))
 }
 
 pub fn tile_collision(eng: &mut EngineState, tile: f64, path: &str) -> f64 {
@@ -146,14 +207,20 @@ pub fn update(eng: &mut EngineState, x: f64, y: f64, z: f64, dt: f64) -> f64 {
     ))
 }
 
-pub fn draw_class(eng: &mut EngineState, class: f64, material: f64) -> f64 {
+pub fn draw_class(eng: &mut EngineState, class: f64, material: f64, fade_material: f64) -> f64 {
     let EngineState {
         ref world_stream,
         ref mut renderer,
         ref models,
         ..
     } = *eng;
-    f64::from(world_stream.draw_class(renderer, models, class as u32, material as u32))
+    f64::from(world_stream.draw_class(
+        renderer,
+        models,
+        class as u32,
+        material as u32,
+        fade_material.max(0.0) as u32,
+    ))
 }
 
 pub fn stat(eng: &mut EngineState, index: f64) -> f64 {

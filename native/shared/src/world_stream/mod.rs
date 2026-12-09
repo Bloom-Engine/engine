@@ -79,7 +79,17 @@ pub struct Config {
     pub fade_seconds: f32,
     /// Far stand-ins cast the sun's shadow (where a cascade reaches them).
     pub far_shadows: bool,
+    /// A tile's far stand-in stays resident under its near level. False: it
+    /// is dropped once the near level is shown alone and the focus is within
+    /// `FAR_RELEASE` of the near load radius, and read again when the focus
+    /// is beyond `FAR_RETURN` of it, well before the near level can go.
+    pub far_under_near: bool,
 }
+
+/// Shares of the near load radius inside which a far stand-in under a shown
+/// near level is let go, and beyond which it is fetched back.
+pub(crate) const FAR_RELEASE: f32 = 0.6;
+pub(crate) const FAR_RETURN: f32 = 0.75;
 
 impl Default for Config {
     fn default() -> Self {
@@ -98,6 +108,7 @@ impl Default for Config {
             batch: true,
             fade_seconds: 0.7,
             far_shadows: true,
+            far_under_near: true,
         }
     }
 }
@@ -137,6 +148,8 @@ pub struct Stats {
     /// whole (the renderer's mip streamer: every streamed texture).
     pub texture_bytes: u64,
     pub texture_bytes_whole: u64,
+    /// Instances resident in the tiles' instance buffers.
+    pub instances: u64,
 }
 
 #[cfg(feature = "models3d")]

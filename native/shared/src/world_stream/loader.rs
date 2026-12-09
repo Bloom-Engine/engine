@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::collision::TileCollision;
 use super::textures::{SharedTexTable, TexId, TexKey, TexState};
 use crate::models::ModelData;
+use crate::renderer::material_instancing::{pack_instances, InstanceLod, PackedInstances};
 use crate::renderer::texture_streaming::{prepare_compressed, StreamSource};
 use crate::staging::{StagedImageSource, StagedTexture};
 
@@ -19,6 +20,10 @@ pub(crate) struct Job {
     pub collision: Option<PathBuf>,
     /// Whether KTX2 images are to be streamed (small levels only).
     pub streaming: bool,
+    /// Instance files (`read_instances`): the file, its class, the class's
+    /// thinning, and whether only what the thinning leaves far off is kept
+    /// (a far level's).
+    pub instances: Vec<(PathBuf, u32, Option<InstanceLod>, bool)>,
 }
 
 pub(crate) struct StagedPart {
@@ -40,6 +45,8 @@ pub(crate) struct Done {
     pub generation: u32,
     pub parts: Vec<StagedPart>,
     pub collision: Option<TileCollision>,
+    /// (class, the instances as they are uploaded)
+    pub instances: Vec<(u32, PackedInstances)>,
     pub bytes_read: u64,
     pub millis: f32,
     pub failed: bool,
@@ -107,6 +114,22 @@ fn prepare_texture(
     }
 }
 
+/// A tile's instance file: `BINS`, a version (1), a count, then nine floats
+/// an instance (position, rotation about Y, scale, tint rgba: the layout of
+/// `createInstanceBuffer`), little-endian. Returns the floats.
+pub(crate) fn read_instances(bytes: &[u8]) -> Option<Vec<f32>> {
+    if bytes.get(0..4)? != b"BINS" || bytes.get(4..8)? != 1u32.to_le_bytes() {
+        return None;
+    }
+    let count = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?) as usize;
+    let data = bytes.get(12..12 + count.checked_mul(36)?)?;
+    Some(
+        data.chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect(),
+    )
+}
+
 /// Everything of `job` that can be done without the renderer.
 pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
     let started = std::time::Instant::now();
@@ -116,6 +139,7 @@ pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
         generation: job.generation,
         parts: Vec::new(),
         collision: None,
+        instances: Vec::new(),
         bytes_read: 0,
         millis: 0.0,
         failed: false,
@@ -170,6 +194,22 @@ pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
             geometry_keys,
         });
     }
+    for (path, class, lod, far_only) in &job.instances {
+        match std::fs::read(path).ok().and_then(|bytes| {
+            done.bytes_read += bytes.len() as u64;
+            read_instances(&bytes)
+        }) {
+            Some(raw) => {
+                let count = (raw.len() / 9) as u32;
+                done.instances
+                    .push((*class, pack_instances(&raw, count, *lod, *far_only)));
+            }
+            None => eprintln!(
+                "bloom: world stream: cannot read instances {}",
+                path.display()
+            ),
+        }
+    }
     if let Some(path) = &job.collision {
         done.collision = TileCollision::read(path);
         if done.collision.is_none() {
@@ -212,5 +252,27 @@ impl Loader {
 
     pub fn submit(&self, job: Job) -> bool {
         self.jobs.send(job).is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_instance_file_is_read_whole_or_not_at_all() {
+        let mut bytes = b"BINS".to_vec();
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
+        for v in 0..18 {
+            bytes.extend((v as f32 * 0.5).to_le_bytes());
+        }
+        let floats = read_instances(&bytes).unwrap();
+        assert_eq!(floats.len(), 18);
+        assert_eq!(floats[17], 8.5);
+        assert!(read_instances(&bytes[..bytes.len() - 1]).is_none(), "cut short");
+        bytes[4] = 2;
+        assert!(read_instances(&bytes).is_none(), "another version");
+        assert!(read_instances(b"BIN").is_none());
     }
 }

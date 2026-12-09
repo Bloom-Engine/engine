@@ -501,6 +501,9 @@ impl Profiler {
             let detail = crate::scene::PREPARE_DETAIL
                 .each_ref()
                 .map(|v| v.swap(0, Relaxed));
+            let uploads = crate::renderer::texture_streaming::UPLOAD_DETAIL
+                .each_ref()
+                .map(|v| v.swap(0, Relaxed));
             let now = std::time::Instant::now();
             let wall_ms = LAST_END
                 .lock()
@@ -526,6 +529,11 @@ impl Profiler {
                     detail[2] as f64 / 1000.0,
                     detail[3] as f64 / 1000.0,
                     detail[4] as f64 / 1000.0
+                ));
+                line.push_str(&format!(
+                    "; texture levels: {} bytes {:.1} ms",
+                    uploads[0],
+                    uploads[1] as f64 / 1000.0
                 ));
                 crate::ffi::log_error(&line);
             }
