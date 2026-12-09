@@ -15,8 +15,79 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 /// Device metric `what`: 0 thermal state (0 nominal, 1 fair, 2 serious,
 /// 3 critical), 1 Low Power Mode (1 on, 0 off), 2 physical memory in GiB,
 /// 3 active processor cores. -1 when the platform does not say.
+///
+/// For a diagnostics readout: 4 the process's memory footprint in MiB (what
+/// the system's memory limit counts), 5 the memory still available to the
+/// process in MiB before that limit (iOS, tvOS; -1 elsewhere), 10 draw calls
+/// of the last frame, 11 its triangles, 12 its render passes, 13 its compute
+/// passes (Apple platforms, counted by the patched wgpu-core; -1 elsewhere),
+/// 14 the CPU time of the last frame's `animUpdate` calls in ms (pose blend,
+/// IK and joint matrices), 15 how many there were.
 pub fn device_metric(what: u32) -> f64 {
-    imp::metric(what)
+    match what {
+        4 | 5 => imp::memory(what),
+        10..=13 => frame_counter(what - 10),
+        14 => ANIM_FRAME[0].load(Ordering::Relaxed) as f64 / 1.0e6,
+        15 => ANIM_FRAME[1].load(Ordering::Relaxed) as f64,
+        _ => imp::metric(what),
+    }
+}
+
+// ---- the last frame's draw calls, triangles and passes -----------------------
+static COUNTER_TOTALS: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static COUNTER_FRAME: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+fn counters_now() -> Option<[u64; 4]> {
+    extern "C" {
+        fn bloom_wgpu_counters(out: *mut u64);
+    }
+    let mut out = [0u64; 4];
+    unsafe { bloom_wgpu_counters(out.as_mut_ptr()) };
+    Some(out)
+}
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
+fn counters_now() -> Option<[u64; 4]> {
+    None
+}
+
+// the frame's animation updates: [nanoseconds, calls], running and last frame's
+static ANIM_RUNNING: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static ANIM_FRAME: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Around one `animUpdate`: `anim_done(anim_clock())`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn anim_clock() -> std::time::Instant {
+    std::time::Instant::now()
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub fn anim_done(start: std::time::Instant) {
+    ANIM_RUNNING[0].fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    ANIM_RUNNING[1].fetch_add(1, Ordering::Relaxed);
+}
+#[cfg(target_arch = "wasm32")]
+pub fn anim_clock() {}
+#[cfg(target_arch = "wasm32")]
+pub fn anim_done(_start: ()) {}
+
+/// Called by the renderer once a frame, after its commands are recorded: what
+/// was drawn since the previous call is the frame's.
+pub fn frame_counters_mark() {
+    for i in 0..2 {
+        ANIM_FRAME[i].store(ANIM_RUNNING[i].swap(0, Ordering::Relaxed), Ordering::Relaxed);
+    }
+    let Some(now) = counters_now() else { return };
+    for i in 0..4 {
+        let before = COUNTER_TOTALS[i].swap(now[i], Ordering::Relaxed);
+        COUNTER_FRAME[i].store(now[i].wrapping_sub(before), Ordering::Relaxed);
+    }
+}
+
+fn frame_counter(i: u32) -> f64 {
+    if counters_now().is_none() {
+        return -1.0;
+    }
+    COUNTER_FRAME[i as usize].load(Ordering::Relaxed) as f64
 }
 
 /// The hardware model identifier ("" when unknown).
@@ -75,6 +146,36 @@ mod imp {
         }
     }
 
+    /// 4: the footprint (`task_vm_info.phys_footprint`), 5: what is left before the limit
+    /// (`os_proc_available_memory`, iOS and tvOS), both in MiB.
+    pub fn memory(what: u32) -> f64 {
+        const MIB: f64 = 1024.0 * 1024.0;
+        if what == 5 {
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+            {
+                extern "C" {
+                    fn os_proc_available_memory() -> usize;
+                }
+                return unsafe { os_proc_available_memory() } as f64 / MIB;
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
+            return -1.0;
+        }
+        // TASK_VM_INFO (flavor 22): phys_footprint is the 19th 64-bit-aligned field, at byte 144.
+        extern "C" {
+            static mach_task_self_: u32;
+            fn task_info(task: u32, flavor: u32, info: *mut i32, count: *mut u32) -> i32;
+        }
+        let mut info = [0u64; 48];
+        let mut count = (std::mem::size_of_val(&info) / 4) as u32;
+        let ok = unsafe { task_info(mach_task_self_, 22, info.as_mut_ptr() as *mut i32, &mut count) } == 0;
+        if !ok || (count as usize) * 4 < 152 {
+            return -1.0;
+        }
+        let bytes = unsafe { std::ptr::read_unaligned((info.as_ptr() as *const u8).add(144) as *const u64) };
+        bytes as f64 / MIB
+    }
+
     fn sysctl_string(name: &std::ffi::CStr) -> String {
         let mut len: libc::size_t = 0;
         unsafe {
@@ -105,6 +206,9 @@ mod imp {
 #[cfg(not(target_vendor = "apple"))]
 mod imp {
     pub fn metric(_what: u32) -> f64 {
+        -1.0
+    }
+    pub fn memory(_what: u32) -> f64 {
         -1.0
     }
     pub fn model() -> String {

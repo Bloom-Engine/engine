@@ -13548,6 +13548,7 @@ impl Renderer {
         self.flush_lighting_uniforms();
         profiler.resolve(&mut encoder);
         self.finish_frame_resource_stats();
+        crate::app_services::device_info::frame_counters_mark();
 
         // Capture copies were encoded by the terminal graph node. Mapping must
         // happen after submission; synchronous GPU readback remains unavailable

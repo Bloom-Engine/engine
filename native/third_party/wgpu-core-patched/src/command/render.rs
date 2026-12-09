@@ -1610,6 +1610,8 @@ impl Global {
         encoder_id: id::CommandEncoderId,
         desc: &RenderPassDescriptor<'_>,
     ) -> (RenderPass, Option<CommandEncoderError>) {
+        // Bloom patch: frame statistics (see `bloom_wgpu_counters`).
+        crate::command::bloom_count_pass(false);
         use EncoderStateError as SErr;
 
         fn fill_arc_desc(
@@ -2668,6 +2670,8 @@ fn draw(
         .limits
         .validate_instance_limit(first_instance, instance_count)?;
 
+    // Bloom patch: frame statistics (see `bloom_wgpu_counters`).
+    crate::command::bloom_count_draw(vertex_count, instance_count);
     unsafe {
         if instance_count > 0 && vertex_count > 0 {
             state.pass.base.raw_encoder.draw(
@@ -2708,6 +2712,8 @@ fn draw_indexed(
         .limits
         .validate_instance_limit(first_instance, instance_count)?;
 
+    // Bloom patch: frame statistics (see `bloom_wgpu_counters`).
+    crate::command::bloom_count_draw(index_count, instance_count);
     unsafe {
         if instance_count > 0 && index_count > 0 {
             state.pass.base.raw_encoder.draw_indexed(
@@ -2785,6 +2791,8 @@ fn multi_draw_indirect(
         "RenderPass::draw_indirect (family:{family:?}) {} {offset} {count:?}",
         indirect_buffer.error_ident()
     );
+    // Bloom patch: frame statistics (see `bloom_wgpu_counters`).
+    crate::command::bloom_count_indirect();
 
     state.is_ready(family)?;
     state.flush_bindings()?;

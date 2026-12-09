@@ -89,6 +89,18 @@ export function getDeviceMemoryGb(): number { return bloom_get_device_metric(2);
 export function getDeviceCores(): number { return bloom_get_device_metric(3); }
 
 /** The hardware model: "iPad14,5", "iPhone16,1", "AppleTV14,1" (hw.machine), "MacBookPro18,2" (hw.model); "" unknown. */
+/** The process's memory footprint in MiB (what the system's memory limit counts); -1 where unknown. */
+export function getMemoryFootprintMb(): number { return bloom_get_device_metric(4); }
+
+/** Memory still available to the process before the system's limit, in MiB (iOS, tvOS); -1 elsewhere. */
+export function getMemoryAvailableMb(): number { return bloom_get_device_metric(5); }
+
+/**
+ * The last frame's work, for a diagnostics readout: 0 draw calls, 1 triangles (direct draws), 2 render passes,
+ * 3 compute passes (Apple platforms; -1 elsewhere), 4 the CPU time of its animUpdate calls in ms, 5 how many.
+ */
+export function getFrameCounter(what: number): number { return bloom_get_device_metric(10 + what); }
+
 export function getDeviceModel(): string { return bloom_get_device_model(); }
 
 /**

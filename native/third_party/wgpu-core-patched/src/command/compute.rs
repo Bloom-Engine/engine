@@ -386,6 +386,8 @@ impl Global {
         encoder_id: id::CommandEncoderId,
         desc: &ComputePassDescriptor<'_>,
     ) -> (ComputePass, Option<CommandEncoderError>) {
+        // Bloom patch: frame statistics (see `bloom_wgpu_counters`).
+        crate::command::bloom_count_pass(true);
         use EncoderStateError as SErr;
 
         let scope = PassErrorScope::Pass;

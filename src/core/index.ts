@@ -19,6 +19,7 @@ export {
   AppState, getAppState, getAppStateChanges, getBackgroundSeconds, getDeviceGravity,
   kvSet, kvGet, kvRemove, kvSync, kvSetCloud, kvCloudAvailable, kvCloudChanges,
   getThermalState, getLowPowerMode, getDeviceMemoryGb, getDeviceCores, getDeviceModel,
+  getMemoryFootprintMb, getMemoryAvailableMb, getFrameCounter,
   setGpuFrameSampling, getGpuFrameMs, getGpuFrameSamples, setFramePacing,
 } from './app';
 export {

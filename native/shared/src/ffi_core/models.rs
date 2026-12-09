@@ -1269,6 +1269,7 @@ macro_rules! __bloom_ffi_models {
                 let rot_y_f = rot_y as f32;
                 let rot_sin = rot_y_f.sin();
                 let rot_cos = rot_y_f.cos();
+                let anim_clock = $crate::app_services::device_info::anim_clock();
                 let eng = engine();
                 eng.models.advance_and_update(handle, dt as f32);
                 if let Some(anim) = eng.models.get_animation(handle) {
@@ -1280,6 +1281,7 @@ macro_rules! __bloom_ffi_models {
                         $crate::anim_morph::stage_weights(&mut eng.models, &mut eng.renderer, handle);
                     }
                 }
+                $crate::app_services::device_info::anim_done(anim_clock);
         })
         }
         #[cfg(not(feature = "models3d"))]
@@ -1303,6 +1305,7 @@ macro_rules! __bloom_ffi_models {
                     [m8 as f32, m9 as f32, m10 as f32, m11 as f32],
                     [m12 as f32, m13 as f32, m14 as f32, m15 as f32],
                 ];
+                let anim_clock = $crate::app_services::device_info::anim_clock();
                 let eng = engine();
                 eng.models.advance_and_update(handle, dt as f32);
                 if let Some(anim) = eng.models.get_animation(handle) {
@@ -1312,6 +1315,7 @@ macro_rules! __bloom_ffi_models {
                         $crate::anim_morph::stage_weights(&mut eng.models, &mut eng.renderer, handle);
                     }
                 }
+                $crate::app_services::device_info::anim_done(anim_clock);
         })
         }
         #[cfg(not(feature = "models3d"))]
