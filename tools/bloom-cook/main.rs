@@ -142,6 +142,26 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("texture-pool-cap") if args.len() == 4 => {
+            let Ok(max_dim) = args[3].parse::<u32>() else {
+                eprintln!("bloom-cook: texture-pool-cap needs a size in texels");
+                return ExitCode::FAILURE;
+            };
+            match world_tiles::texture_pool_cap_command(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                max_dim,
+            ) {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("bloom-cook: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("geometry") if args.len() >= 3 => {
             match geometry_cook::cook_geometry_command(
                 Path::new(&args[1]),
@@ -292,6 +312,9 @@ fn main() -> ExitCode {
                 "       bloom-cook world-tiles <in.glb> <out-dir> <prefix> [--tile M] \
                  [--origin X Z] [--region X0 Z0 X1 Z1] [--horizon-tile M] [--far-error M] \
                  [--far-min-size M] [--far-foliage F] [--skirt M] [--no-shadow a,b]"
+            );
+            eprintln!(
+                "       bloom-cook texture-pool-cap <in-tex-dir> <out-tex-dir> <max-texels>"
             );
             eprintln!("       bloom-cook geometry-inspect <in.bgeo>");
             eprintln!(

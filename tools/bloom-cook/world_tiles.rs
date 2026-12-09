@@ -1256,9 +1256,94 @@ pub(crate) fn world_tiles_command(
     ))
 }
 
+/// One KTX2 image with every level larger than `max_dim` texels a side left
+/// out: the levels kept are the source's own bytes, so the derived image is
+/// exactly the source seen from further away. `None` when the bytes are not
+/// a KTX2 image the engine reads; the source itself when it is small enough.
+pub(crate) fn cap_ktx2(bytes: &[u8], max_dim: u32) -> Option<Vec<u8>> {
+    use bloom_shared::compressed_texture::CompressedImage;
+    let whole = CompressedImage::from_ktx2(bytes)?;
+    let largest = whole.width.max(whole.height);
+    if max_dim == 0 || largest <= max_dim {
+        return Some(bytes.to_vec());
+    }
+    let mut first = 0u32;
+    while (largest >> first) > max_dim && (first as usize) + 1 < whole.levels.len() {
+        first += 1;
+    }
+    CompressedImage::from_ktx2_from(bytes, first)?.to_ktx2()
+}
+
+/// `bloom-cook texture-pool-cap <in-dir> <out-dir> <max-dim>`: a device's
+/// copy of a texture pool (the `tex/` folder `world-tiles` writes). The
+/// source pool holds every image at the size it was authored (4K, 8K); a
+/// device ships and streams the copy capped at what its memory and screen
+/// can use. File names (the content hashes the tiles name their images by)
+/// stay, so the same tile files work with either pool.
+pub(crate) fn texture_pool_cap_command(
+    input: &Path,
+    output: &Path,
+    max_dim: u32,
+) -> Result<String, String> {
+    std::fs::create_dir_all(output).map_err(|error| error.to_string())?;
+    let (mut count, mut bytes_in, mut bytes_out) = (0usize, 0usize, 0usize);
+    let mut names: Vec<_> = std::fs::read_dir(input)
+        .map_err(|error| format!("read {}: {error}", input.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "ktx2"))
+        .collect();
+    names.sort();
+    for path in names {
+        let source =
+            std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
+        let capped = cap_ktx2(&source, max_dim)
+            .ok_or_else(|| format!("{} is not a KTX2 image the engine reads", path.display()))?;
+        let target = output.join(path.file_name().unwrap_or_default());
+        std::fs::write(&target, &capped)
+            .map_err(|error| format!("write {}: {error}", target.display()))?;
+        count += 1;
+        bytes_in += source.len();
+        bytes_out += capped.len();
+    }
+    Ok(format!(
+        "{} -> {}: {count} images capped at {max_dim} texels, {bytes_in} bytes -> {bytes_out} bytes",
+        input.display(),
+        output.display()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capped_image_keeps_the_small_levels_byte_for_byte() {
+        use bloom_shared::compressed_texture::{BlockFormat, CompressedImage};
+        let levels: Vec<Vec<u8>> = (0..5u32)
+            .map(|level| {
+                let side = (64u32 >> level).max(4);
+                vec![level as u8 + 1; ((side / 4) * (side / 4) * 16) as usize]
+            })
+            .collect();
+        let source = CompressedImage {
+            format: BlockFormat::Astc {
+                width: 4,
+                height: 4,
+            },
+            srgb: true,
+            width: 64,
+            height: 64,
+            levels: levels.clone(),
+        }
+        .to_ktx2()
+        .unwrap();
+        let capped = cap_ktx2(&source, 16).unwrap();
+        let image = CompressedImage::from_ktx2(&capped).unwrap();
+        assert_eq!((image.width, image.height), (16, 16));
+        assert_eq!(image.levels, levels[2..].to_vec());
+        assert_eq!(cap_ktx2(&source, 64).unwrap(), source);
+        assert_eq!(cap_ktx2(&source, 0).unwrap(), source);
+    }
 
     /// A flat 8 x 8 m grid of 1 m quads at y = 0 (plus a bump), one material.
     fn grid_glb() -> Vec<u8> {
