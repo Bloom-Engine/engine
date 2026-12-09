@@ -1316,6 +1316,15 @@ export function setProfilerEnabled(on: boolean): void {
   bloom_set_profiler_enabled(on ? 1 : 0);
 }
 
+/**
+ * The profiler on with per-pass GPU time attributed in order of completion: on a tile-based GPU (every Apple GPU)
+ * the passes of a frame submitted at once overlap, and the default even split between overlapping passes says little.
+ * Here a pass gets the time from the previous pass's end to its own. `setProfilerEnabled(false)` turns it off.
+ */
+export function setProfilerByCompletion(): void {
+  bloom_set_profiler_enabled(2);
+}
+
 /** Average total CPU frame time (sum of all phases) over the rolling window, in microseconds. */
 export function getProfilerFrameCpuUs(): number {
   return bloom_get_profiler_frame_cpu_us();

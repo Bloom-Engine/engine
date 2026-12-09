@@ -1071,6 +1071,10 @@ macro_rules! __bloom_ffi_visual {
             $crate::ffi::guard("bloom_set_profiler_enabled", move || {
                 engine().profiler.set_enabled(on != 0.0);
             })
+                // 2: on, with GPU time attributed in order of completion (a tile-based GPU)
+                if on != 0.0 {
+                    $crate::profiler::set_completion_shares(on == 2.0);
+                }
         }
 
         // bloom_set_music_volume  [source: macos]

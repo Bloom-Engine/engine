@@ -146,6 +146,46 @@ fn fair_shares(spans: &[(u64, u64)]) -> Vec<f64> {
     out
 }
 
+/// GPU time per pass on a tile-based GPU that was handed the whole frame at
+/// once: its fragment work runs one pass after another in submission order
+/// while the vertex work of later passes runs ahead, so every interval starts
+/// early and [`fair_shares`] spreads the frame evenly over the passes. Here a
+/// pass gets the time from the previous pass's end (in order of completion) to
+/// its own end, which is its fragment work plus whatever it waited for. The
+/// parts add up to the busy time. One value per input interval, in ticks.
+fn completion_shares(spans: &[(u64, u64)]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..spans.len()).filter(|&i| spans[i].1 > spans[i].0).collect();
+    order.sort_unstable_by_key(|&i| spans[i].1);
+    let mut out = vec![0.0; spans.len()];
+    let mut done: Option<u64> = None;
+    for (rank, &i) in order.iter().enumerate() {
+        let (begin, end) = spans[i];
+        // the GPU was idle from `done` until the earliest pass still unfinished began
+        let earliest = order[rank..].iter().map(|&j| spans[j].0).min().unwrap_or(begin);
+        let from = done.map_or(earliest, |d| d.max(earliest));
+        out[i] = end.saturating_sub(from) as f64;
+        done = Some(end);
+    }
+    out
+}
+
+/// `BLOOM_PROFILE_GPU=completion`, or `set_completion_shares(true)`: attribute
+/// GPU time by [`completion_shares`] instead of [`fair_shares`].
+static COMPLETION_SHARES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn set_completion_shares(on: bool) {
+    // (off: back to what the environment says)
+    COMPLETION_SHARES.store(if on { 2 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+}
+fn use_completion_shares() -> bool {
+    match COMPLETION_SHARES.load(std::sync::atomic::Ordering::Relaxed) {
+        2 => true,
+        _ => {
+            static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ENV.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").is_ok_and(|v| v == "completion"))
+        }
+    }
+}
+
 struct RollingStats {
     cpu: [f64; ROLLING_FRAMES],
     gpu: [f64; ROLLING_FRAMES],
@@ -479,7 +519,8 @@ impl Profiler {
                 // Each label reports its SHARE of the GPU's busy time (see
                 // `fair_shares`), so the rows add up to the frame total.
                 let mut by_label: HashMap<&'static str, f64> = HashMap::new();
-                for (label, share) in labels.iter().zip(fair_shares(&all)) {
+                let shares = if use_completion_shares() { completion_shares(&all) } else { fair_shares(&all) };
+                for (label, share) in labels.iter().zip(shares) {
                     *by_label.entry(*label).or_default() += ticks_to_us(share);
                 }
                 if !all.is_empty() {
