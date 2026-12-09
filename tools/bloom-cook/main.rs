@@ -49,6 +49,7 @@ mod scene_cook;
 mod scene_store;
 mod texture_cook;
 mod texture_store;
+mod world_tiles;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -113,6 +114,23 @@ fn main() -> ExitCode {
                 Path::new(&args[1]),
                 Path::new(&args[2]),
                 &args[3..],
+            ) {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("bloom-cook: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("world-tiles") if args.len() >= 4 => {
+            match world_tiles::world_tiles_command(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                &args[3],
+                &args[4..],
             ) {
                 Ok(report) => {
                     println!("{report}");
@@ -269,6 +287,11 @@ fn main() -> ExitCode {
                 "       bloom-cook geometry <in.glb|gltf> <out.bgeo> \
                  [--max-vertices N] [--max-triangles N] [--page-bytes N] \
                  [--hierarchy-levels N] [--vertex-format float32|quantized32]"
+            );
+            eprintln!(
+                "       bloom-cook world-tiles <in.glb> <out-dir> <prefix> [--tile M] \
+                 [--origin X Z] [--region X0 Z0 X1 Z1] [--horizon-tile M] [--far-error M] \
+                 [--far-min-size M] [--far-foliage F] [--skirt M] [--no-shadow a,b]"
             );
             eprintln!("       bloom-cook geometry-inspect <in.bgeo>");
             eprintln!(
