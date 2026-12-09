@@ -14,6 +14,9 @@ struct LocalLightShadowSlot {
   // y = strength (0 = unshadowed, 1 = full; a new slot fades in),
   // z = first layer of this slot, w = 1 / map resolution.
   params: vec4<f32>,
+  // x = radius of the light's source in metres (0 = a point), y = the far
+  // plane of the faces, z = their near plane.
+  source: vec4<f32>,
 };
 
 struct LocalLightShadowParams {
@@ -21,7 +24,7 @@ struct LocalLightShadowParams {
   words: vec4<u32>,
   // x = slot + 1 for a shadowed light, 0 for an ordinary one.
   light_slot: array<vec4<u32>, 256>,
-  slots: array<LocalLightShadowSlot, 4>,
+  slots: array<LocalLightShadowSlot, 8>,
 };
 
 @group(1) @binding(13) var local_shadow_maps: texture_depth_2d_array;
@@ -78,25 +81,57 @@ fn local_light_shadow(light_index: u32, world_pos: vec3<f32>, geo_n: vec3<f32>) 
     vec2<f32>(-0.75, -0.25), vec2<f32>( 0.25, -0.75),
     vec2<f32>(-0.25,  0.75), vec2<f32>( 0.75,  0.25),
   );
-  if (local_shadows.words.y != 0u) {
-    // Estimate blocker separation in perspective depth, then project a
-    // four-centimetre lamp across that gap. Touching surfaces stay sharp.
+  // A source with a size (a flame, a lamp: `source.x` metres, or the four
+  // centimetres of the portrait look): find what stands between the receiver
+  // and the light, and spread the filter over the penumbra a source that
+  // wide leaves at the receiver, 2 r (d_receiver - d_caster) / d_caster.
+  // Touching surfaces stay sharp; a shadow thrown across a room is soft.
+  var src = local_shadows.slots[slot].source.x;
+  if (local_shadows.words.y != 0u) { src = max(src, 0.04); }
+  if (src > 0.0) {
     let dim = vec2<i32>(textureDimensions(local_shadow_maps));
-    var gap = 0.0;
+    let fdim = vec2<f32>(dim);
+    let far = local_shadows.slots[slot].source.y;
+    let near = local_shadows.slots[slot].source.z;
+    let d_recv = clip.w;
+    let h = fract(sin(dot(floor(uv * fdim), vec2<f32>(12.9898, 78.233)) + f32(face)) * 43758.5453);
+    let ang = h * 6.2831853;
+    let rot = vec2<f32>(cos(ang), sin(ang));
+    // (the widest penumbra is the source's own width, from a caster halfway)
+    let search = clamp(src / max(texel_ws, 0.0001), 2.0, 10.0);
+    var sum = 0.0;
     var blockers = 0.0;
-    for (var i = 0; i < 4; i++) {
-      let px = clamp(vec2<i32>((uv + offs[i] * texel * 4.0) * vec2<f32>(dim)), vec2<i32>(0), dim-1);
-      let delta = ndc.z - textureLoad(local_shadow_maps, px, layer, 0);
-      if (delta > 0.00002) { gap += delta; blockers += 1.0; }
+    for (var i = 0; i < 8; i++) {
+      let fi = f32(i);
+      let r = sqrt((fi + 0.5) / 8.0) * search;
+      let a = fi * 2.3999632;
+      let o = vec2<f32>(cos(a), sin(a)) * r;
+      let ro = vec2<f32>(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
+      let px = clamp(vec2<i32>(uv * fdim + ro), vec2<i32>(0), dim - 1);
+      let z = textureLoad(local_shadow_maps, px, layer, 0);
+      if (z < ndc.z - 0.00002) {
+        // back to metres along the face's axis
+        sum += near * far / (far - z * (far - near));
+        blockers += 1.0;
+      }
     }
-    let radius = clamp(gap / max(1.0, blockers) * clip.w * 10.0 * 0.04 / max(texel_ws, 0.0001), 1.2, 6.0);
+    if (blockers < 0.5) {
+      return 1.0;
+    }
+    let d_block = sum / blockers;
+    let radius = clamp(src * max(d_recv - d_block, 0.0) / max(d_block, 0.02) / max(texel_ws, 0.0001), 1.0, 12.0);
+    // a wider disc reaches further up a sloping receiver: more bias with it
+    let ref_z = ndc.z - (radius - 1.0) * 0.5 * texel_ws * near * far / (d_recv * d_recv * (far - near));
     var filtered = 0.0;
-    for (var i = 0; i < 4; i++) {
-      let a = offs[i] * texel * radius;
-      filtered += textureSampleCompareLevel(local_shadow_maps, shadow_samp, uv+a, layer, ndc.z);
-      filtered += textureSampleCompareLevel(local_shadow_maps, shadow_samp, uv+vec2<f32>(a.x-a.y,a.x+a.y)*0.43, layer, ndc.z);
+    for (var i = 0; i < 12; i++) {
+      let fi = f32(i);
+      let r = sqrt((fi + 0.5) / 12.0) * radius * texel;
+      let a = fi * 2.3999632 + 1.0;
+      let o = vec2<f32>(cos(a), sin(a)) * r;
+      let ro = vec2<f32>(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
+      filtered += textureSampleCompareLevel(local_shadow_maps, shadow_samp, uv + ro, layer, ref_z);
     }
-    return mix(1.0, filtered*0.125, params.y);
+    return mix(1.0, filtered / 12.0, params.y);
   }
   var lit = 0.0;
   for (var i = 0; i < 4; i = i + 1) {
