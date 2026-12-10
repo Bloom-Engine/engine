@@ -378,16 +378,45 @@ impl<P: 'static> Lazy<P> {
     }
 }
 
+/// The prewarm threads of one renderer. Dropping it tells them to start nothing more and waits
+/// for what they are compiling: a compile cannot be interrupted, so that is at most one pipeline
+/// per thread. Without the wait a thread could still be inside the driver's shader compiler when
+/// the process exits (on Vulkan a crash at exit: the driver's own state is gone by then).
+#[derive(Default)]
+pub struct Prewarming {
+    #[cfg(not(target_arch = "wasm32"))]
+    batches: Vec<(Arc<std::sync::atomic::AtomicBool>, Vec<std::thread::JoinHandle<()>>)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Prewarming {
+    fn drop(&mut self) {
+        for (stop, _) in &self.batches {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        for (_, threads) in self.batches.drain(..) {
+            for thread in threads {
+                let _ = thread.join();
+            }
+        }
+    }
+}
+
 /// Compile these pipelines in parallel on background threads (a few at a
 /// time: the GPU driver compiles in its own processes). Returns at once.
+/// The threads belong to `owner` and end with it (`Prewarming`).
 /// On the web this does nothing; pipelines build on first use there.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn prewarm(pipelines: Vec<WarmHandle>) {
+pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    owner.batches.retain(|(_, threads)| threads.iter().any(|thread| !thread.is_finished()));
     let queue: VecDeque<WarmHandle> = pipelines.into_iter().filter(|p| !p.is_built()).collect();
     if queue.is_empty() {
         return;
     }
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut threads = Vec::new();
     // Apple TV: one at a time. The Apple TV HD has 2 GB, and each compile in flight adds to
     // the memory of Metal's compiler service (see `create_checked`).
     let most = if cfg!(target_os = "tvos") { 1 } else { 8 };
@@ -399,9 +428,13 @@ pub fn prewarm(pipelines: Vec<WarmHandle>) {
     let queue = Arc::new(Mutex::new(queue));
     for _ in 0..workers {
         let queue = queue.clone();
+        let stop = stop.clone();
         let spawned = std::thread::Builder::new()
             .name("bloom-pipeline-warm".to_owned())
             .spawn(move || loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 match next {
                     Some(p) => p.build(),
@@ -409,14 +442,16 @@ pub fn prewarm(pipelines: Vec<WarmHandle>) {
                 }
             });
         // no thread: the pipelines build on first use instead
-        if spawned.is_err() {
-            break;
+        match spawned {
+            Ok(thread) => threads.push(thread),
+            Err(_) => break,
         }
     }
+    owner.batches.push((stop, threads));
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn prewarm(_pipelines: Vec<WarmHandle>) {}
+pub fn prewarm(_owner: &mut Prewarming, _pipelines: Vec<WarmHandle>) {}
 
 // ------------------------------------------------------------ what a frame needs
 
@@ -573,7 +608,7 @@ impl super::Renderer {
                 );
             }
         }
-        prewarm(wanted);
+        prewarm(&mut self.prewarming, wanted);
     }
 }
 
@@ -634,13 +669,41 @@ mod tests {
             .collect();
         let mut handles = vec![slow.warm_handle()];
         handles.extend(others.iter().map(|p| p.warm_handle()));
-        prewarm(handles);
+        let mut owner = Prewarming::default();
+        prewarm(&mut owner, handles);
         // racing the warm thread: either way it is built exactly once
         assert_eq!(*slow, 9);
         for p in &others {
             assert_eq!(**p, 7);
         }
         assert_eq!(n.load(Ordering::SeqCst), 7);
+    }
+
+    /// Dropping the owner: nothing more is started, and what is being built is waited for.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn dropping_the_owner_ends_its_prewarm_threads() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let slow: Vec<Lazy<u32>> = (0..40)
+            .map(|i| {
+                let n = n.clone();
+                Lazy::from_init(
+                    format!("slow{i}"),
+                    Box::new(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                        n.fetch_add(1, Ordering::SeqCst);
+                        1
+                    }),
+                )
+            })
+            .collect();
+        let mut owner = Prewarming::default();
+        prewarm(&mut owner, slow.iter().map(|p| p.warm_handle()).collect());
+        drop(owner);
+        let built = n.load(Ordering::SeqCst);
+        assert!(built < 40, "the threads went on to the end: {built} built");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(n.load(Ordering::SeqCst), built, "a thread was still building after the drop");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -1711,6 +1711,8 @@ pub struct Renderer {
     pub scene_pipeline: MeshPipelines,
     /// The settings the pipelines were last prewarmed for (lazy_pipeline.rs).
     prewarm_signature: u64,
+    /// The prewarm threads; they end with the renderer (lazy_pipeline.rs).
+    prewarming: lazy_pipeline::Prewarming,
     scene_transparent_pipeline: MeshPipelines,
     scene_transparent_double_sided_pipeline: MeshPipelines,
     scene_transparent_reactive_pipeline: Option<MeshPipelines>,
@@ -8657,6 +8659,7 @@ impl Renderer {
             env_diffuse_texture: None,
             scene_pipeline,
             prewarm_signature: u64::MAX,
+            prewarming: Default::default(),
             scene_transparent_pipeline,
             scene_transparent_double_sided_pipeline,
             scene_transparent_reactive_pipeline: None,
