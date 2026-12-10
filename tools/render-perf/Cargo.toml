@@ -20,3 +20,8 @@ opt-level = 3
 debug = false
 lto = "thin"
 codegen-units = 1
+
+# The same patched wgpu-core the games link on Apple platforms: the engine reads its counters
+# (bloom_wgpu_counters) there, and the timings are the shipped code's.
+[patch.crates-io]
+wgpu-core = { path = "../../native/third_party/wgpu-core-patched" }
