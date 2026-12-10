@@ -247,6 +247,19 @@ that). Every node of the graph uses it; no node's declared steps drive a barrier
 - A depth texture is given the attachment usage whether asked or not: shaders read it in the read-only depth
   layout, which Vulkan allows only then. wgpu does the same.
 
+### Memory against wgpu on the overdraw workload (looked at 11 December, on MoltenVK)
+
+Peak footprint of `visibility-layered-overdraw`, both on the high-end tier: wgpu 2,082 MB, native 1,014 MB. In a
+steady state: 1,044 MB and 846 MB. **The gigabyte is a start-up transient of wgpu on MoltenVK, not something the
+native backend leaves out.** Both make the same 154 images and about 19,300 views and the same copies into
+buffers (8,759 and 8,729 `vkCmdCopyBuffer` in the first 15 frames). wgpu makes a buffer of its own for every
+queue write (12,744 `vkCreateBuffer` against 4,722), and at the peak the process holds 6,898 graphics regions of
+160 KB (1.05 GB) against 1,108; they are freed within two seconds. The native backend takes pieces of 4 MiB
+staging blocks instead. On a real driver a staging buffer is a piece of a memory block, so expect the difference
+in peak to be far smaller there: do not quote the halving as a property of the backend. The 198 MB of the steady
+state were not taken apart; wgpu's allocator holds 4 large blocks where this one holds 13 smaller ones, which
+would fit, and is a guess.
+
 ### The allocator (`memory.rs`), no dependency
 
 - 64 MiB blocks per memory type, first fit, freed ranges merge with their neighbours; 16 MiB and more gets memory
