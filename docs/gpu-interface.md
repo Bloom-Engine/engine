@@ -1,7 +1,7 @@
-# The `gpu` interface (proposal, for review)
+# The `gpu` interface
 
-What the renderer programs against once the wgpu aliases in `native/shared/src/gpu` are replaced. Nothing here is
-implemented. Base: `gpu-layer` at 6c358f68. The audit's per-site lists are in `gpu-interface-audit.md`.
+What the renderer programs against once the wgpu aliases in `native/shared/src/gpu` are replaced. So far only the buffer
+types and the device wrappers exist. The audit below describes `gpu-layer` at 6c358f68; what changed since is under "Done". The audit's per-site lists are in `gpu-interface-audit.md`.
 
 Rules: the backend is a compile-time choice; the wgpu backend must do per frame what the renderer does today and no
 more; a native backend never has to find out something the render graph already knows.
@@ -61,6 +61,12 @@ the only usage types (today `transient.rs` converts them to wgpu's).
 **Lifetime.** wgpu keeps a resource alive until the GPU is done. A native backend needs the same without reference counts
 per use: dropping a handle puts it on the device's list for the current frame, freed when that frame's fence passes.
 
+**Handles are `Clone`.** 32 places outside tests clone a GPU handle by name, and three structs that hold handles are cloned whole. The
+renderer relies on it: retained nodes with the same mesh share its buffers and distance field (`scene.rs`, `SharedSceneGpuResources`), batches share
+material groups, planar probes hand their views to materials, the world streamer passes textures between threads. So a handle is a
+reference-counted pointer. The count changes at clone and drop only, never when a handle is bound, recorded or submitted; the last drop puts the
+object on the frame's list. Per frame that is a few clones today (a kept bind group handed out, a target view in texture mode).
+
 | | Metal | Vulkan | D3D12 | WebGPU | wgpu backend |
 |---|---|---|---|---|---|
 | Buffer, texture | `MTLBuffer`, `MTLTexture` from a heap | `VkBuffer`/`VkImage` in our own allocator | placed resource in a heap | same names | same call |
@@ -84,6 +90,17 @@ impl Encoder { fn update_buffer(&mut self, b: &Buffer, at: u64, data: &[u8]); } 
 - wgpu applies `write_buffer` at submit, so the last write of a frame wins for all its draws. Mapped memory behaves the
   same only while nothing is submitted before the frame's last write. Debug builds must reject a second write to a
   range already used by a submitted command buffer.
+- That check covers the submits in the middle of a frame until they are gone. What each one reads:
+
+| Submit | `FrameBuffer`s it reads | Written again in the same frame |
+|---|---|---|
+| `morph_pass.rs:937` | `params_buffer`; the instances' morph weights (`weights_buffer`) | not found in the code; the check must prove it |
+| `mod.rs` aerial perspective | `aerial_perspective_uniform_buffer` | not found in the code; the check must prove it |
+| `geometry_arena.rs:227` | none, it copies GPU buffers | - |
+| **split screen**, one submit per view | **every per-view one**: camera, lights, shadow cascades, node and per-draw uniforms | **yes, by design**, for the next view |
+
+- Split screen therefore needs a copy per view, not only per frame: the arena counts *submissions* (`FRAMES` x views), and a `FrameBuffer`
+  moves to its next copy when a view begins. The same holds for a render to texture followed by the window's frame.
 
 Metal: shared `MTLBuffer`. Vulkan: host-visible, coherent, device-local where the device has it. D3D12: upload heap, constant buffers on
 256 bytes. WebGPU: no mapped path, stays on `writeBuffer`.
@@ -109,6 +126,19 @@ one bind group. Dynamic offsets stay for pooled per-draw data (4 layouts use the
 - wgpu on Metal sets every buffer, texture and sampler of a group one by one on each `set_bind_group`. Argument buffers
   are most of what a Metal backend can win per draw, and residency (`useResource`) must then be declared: per plan, not per draw.
 - D3D12 root signatures and Metal slots depend on the layout of *all* groups, so `PipelineLayout` stays an explicit object.
+
+**Metal argument buffers: tier 1 is the floor.** From Apple's feature set tables (23 October 2026): tier 2 starts at family Apple6 (A13). The A12Z iPad
+and the Apple TV 4K (2nd generation, A12) are Apple5, so tier 1. Its limits there, per stage: 96 buffers, 96 textures, 16 samplers (tier 2 on Apple6: no
+limit, 1M, 128). And from Apple's argument buffer guide: in tier 1 the layout is private and must be written by an `MTLArgumentEncoder`;
+**writable textures are not allowed**; no pointers to other argument buffers; the GPU cannot change the contents.
+
+- A bind group is a fixed-layout argument buffer filled at creation. On tier 1 through the encoder, on tier 2 (iOS/tvOS 16, macOS 13) by
+  writing `gpuAddress`/`gpuResourceID`. Same shader source, two ways to fill.
+- Layouts with a storage texture (28 such entries in the code, all for compute) are bound directly on tier 1. They are few per
+  frame and are not in the draw loops.
+- `global_material_indirection_layout` and `pt_tex_layout` use arrays of textures. They already need a higher capability tier and can require tier 2.
+- 16 samplers per stage counts all groups together, and `constexpr` samplers too. Not yet checked against every pipeline.
+- Dynamic offsets: an argument buffer cannot hold them. The per-draw slot is a plain `setBuffer` offset beside the argument buffers.
 
 ## 4. Target sets and passes
 
@@ -137,6 +167,8 @@ and borrow nothing from the renderer. To record in parallel, each GPU pass gets 
 order. Serial recording keeps one `Encoder` per frame, as now. Natively: a command buffer per encoder on Metal, a
 `VkCommandPool` per thread and frame on Vulkan, a command allocator per thread and frame on D3D12. wgpu: one `CommandEncoder` each.
 
+Recording in parallel is out of scope until Metal runs serially. The contexts stay `Send`, nothing more is built for it.
+
 Two places submit on their own in the middle of a frame: `morph_pass.rs:937` and `mod.rs:11865` (aerial
 perspective); `geometry_arena.rs:227` does when the arena grows. They must become nodes or GPU passes of the frame's encoder; an early submit breaks the arena rule in 2.
 
@@ -147,6 +179,35 @@ Shaders enter as `ShaderId` of a cooked module: WGSL for wgpu and WebGPU; metall
 console's own format otherwise. `LazyPipeline` (compile on worker threads, wait only for the one needed) stays above the interface.
 Vulkan needs a compatible `VkRenderPass` from the `TargetLayout` unless it uses dynamic rendering. D3D12 and Metal need
 only formats. Pipeline caches are the backend's, keyed by Bloom's descriptor hash.
+
+## 5a. Shaders
+
+Today: 103 bind group layouts; WGSL from Rust constants and `.wgsl` files, with `#include` and text substitution resolved at run time (`shader_library`);
+one pipeline-overridable constant (`BLOOM_DETAILED_SURFACE`, 3 modules); no immediates. Games also compile their own WGSL materials.
+
+| Question | Plan, to be tested by the prototype |
+|---|---|
+| WGSL to MSL | naga's MSL writer, the translation wgpu already uses, run at cook time. Same maths as today, so images can be compared |
+| Argument buffers | naga writes direct bindings only, as far as I know. Either a small pass over its output or our own struct wrapper per group. This is the main risk |
+| Includes, substitutions | resolved by the same Rust code at cook time; each variant is one module, named by the hash of its final text |
+| Overridable constants | resolved by naga at cook time, one module per value. Two values exist, so this stays small |
+| Cache | `metallib` per module and platform (macOS, iOS, tvOS, visionOS have separate ones), keyed by text hash and compiler version |
+| Shipping | one archive beside the assets, loaded by `ShaderId`; a pipeline archive (`MTLBinaryArchive`) can follow |
+| Game materials | cooked with the game; hot reload in development translates at run time with the same code |
+
+## 5b. Bringing Metal up
+
+Two ways. **Hybrid**: one build where wgpu owns device, textures and frame, and single passes are drawn natively into its textures
+through `as_hal`. **Separate**: a full second backend, exercised only by tests of single passes until the whole frame runs.
+
+| | Hybrid | Separate |
+|---|---|---|
+| First comparison with a real frame | after one pass | after all passes |
+| Finding a wrong pass | swap one pass, compare goldens | compare whole frames |
+| Cost | wgpu does not see native use: its tracking and the command buffer's order have to be kept right by hand; interop code that is thrown away | test scaffolding per pass |
+
+I lean to the hybrid as a tool that never ships. The recommendation waits for the prototype: whether wgpu 29 lets a native encoder
+run inside its command buffer has to be shown, not assumed.
 
 ## 6. What the graph hands over
 
@@ -205,17 +266,30 @@ Two points where "compiles to what we have today" needs care:
   swapped in; they move with the target sets in C.
 - `TargetSet` on wgpu clones the views it holds (a reference count, when the set is built). Per pass it borrows them.
 
-## Open questions for the owner
+## Decisions
 
-1. Vulkan baseline: require dynamic rendering, or support `VkRenderPass`/`VkFramebuffer` for older phones? Proposed: support
-   both, chosen at device creation; I have not checked whether the Pixel 4a's driver offers dynamic rendering.
-2. Frames in flight: 2 everywhere (today's `desired_maximum_frame_latency`), or per platform?
-3. May the graph gain steps and subresources (section 6) as part of C, before the Metal backend? Proposed: yes; Metal with tracked
-   resources could ship without it, Vulkan cannot.
-4. May the per-draw uniforms move to one pooled write now, on wgpu? It changes commands but not images, and is the plan's item 8.
-5. Metal floor: argument buffers tier 2 only? That decides which Apple GPUs the native backend covers.
-6. Direct3D 12: Windows first, or with Xbox from the start? It decides the shader model and the heap limits to design for.
-7. Is there console SDK access for the phase 4 sign-off? Section 7 cannot be confirmed without it.
+From the review of the first version:
+
+1. Vulkan baseline (dynamic rendering or `VkRenderPass`): later; the interface stays neutral.
+2. Frames in flight: 2 everywhere, one constant per backend.
+3. Steps and subresources in the graph (section 6): not needed for Metal, which starts with tracked resources. A track of its own, on wgpu, required before Vulkan.
+4. Pooled per-draw write: done.
+5. Metal floor: tier 1 argument buffers work; tier 2 only where the capability tier already asks for newer hardware (section 3).
+6. Direct3D 12 scope: later.
+7. Console SDK access: with the owner. **Section 7 stays unconfirmed until then.**
+
+## Done since the first version
+
+Measured with `tools/gpu-audit` and, for instructions on the render thread, `tools/render-perf/instructions.py` (M1 Max, 1280x720).
+
+| | Before | After |
+|---|---|---|
+| 600 material draws a frame, instructions | 25.4 M | 9.1 M |
+| `write_buffer` calls a frame, about 600 material draws on average | 624 | 25 |
+| Bind groups made per frame | up to 4, plus one per ray-traced skinned mesh | 0 in the steady frames measured |
+| Views made per frame | 1, 2 in the 2D path | 1, the surface image's (stays until a native backend) |
+
+The other two workloads (static scene, retained nodes) are unchanged within their noise of about 2% and 0.4%.
 
 ## How the audit was made, and its limits
 
