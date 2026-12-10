@@ -44,7 +44,7 @@ struct Readback {
 struct Resources {
     bounds_capacity: usize,
     bounds: gpu::Buffer,
-    params: gpu::Buffer,
+    params: gpu::FrameBuffer<ReceiverParams>,
     coverage: gpu::Buffer,
     bind_group: gpu::BindGroup,
     readbacks: [Readback; 2],
@@ -269,7 +269,7 @@ impl GpuReceiverDemand {
             0,
             bytemuck::cast_slice(&self.bounds_scratch),
         );
-        queue.write_buffer(&resources.params, 0, bytemuck::bytes_of(&params));
+        resources.params.write(queue, &params);
         encoder.clear_buffer(&resources.coverage, 0, None);
         {
             let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
@@ -377,12 +377,7 @@ impl GpuReceiverDemand {
             return;
         }
 
-        let params = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("vsm_gpu_receiver_params"),
-            size: std::mem::size_of::<ReceiverParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let params = device.create_frame_buffer::<ReceiverParams>("vsm_gpu_receiver_params");
         let coverage = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("vsm_gpu_receiver_coverage"),
             size: COVERAGE_BYTES,
@@ -464,7 +459,7 @@ fn create_bind_group(
     device: &gpu::Device,
     layout: &gpu::BindGroupLayout,
     bounds: &gpu::Buffer,
-    params: &gpu::Buffer,
+    params: &gpu::FrameBuffer<ReceiverParams>,
     coverage: &gpu::Buffer,
 ) -> gpu::BindGroup {
     device.create_bind_group(&gpu::BindGroupDescriptor {

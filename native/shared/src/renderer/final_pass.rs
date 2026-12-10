@@ -65,13 +65,14 @@ impl Renderer {
                 self.color_grade.size as f32,
                 self.lighting_uniforms.probe_step[3],
             ],
-            night: [self.night_vision[0], self.night_vision[1], self.night_vision[2], 0.0],
+            night: [
+                self.night_vision[0],
+                self.night_vision[1],
+                self.night_vision[2],
+                0.0,
+            ],
         };
-        self.queue.write_buffer(
-            &self.composite_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&params),
-        );
+        self.composite_uniform_buffer.write(&self.queue, &params);
 
         if self.composite_bind_group_cache[composite_cache_index].is_none() {
             self.frame_resource_stats.created_bind_group(
@@ -229,8 +230,7 @@ impl Renderer {
                 self.post_passes[index].bind_group_cache[input_slot] = Some(bind_group);
             }
             let post_pass = &self.post_passes[index];
-            self.queue
-                .write_buffer(&post_pass.frame_buffer, 0, bytemuck::bytes_of(&post_frame));
+            post_pass.frame_buffer.write(&self.queue, &post_frame);
             let timestamp_writes = profiler.pass_timestamp_writes("post_pass");
             let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_post_pass"),

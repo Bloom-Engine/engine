@@ -68,7 +68,10 @@ impl GpuVirtualVisibilityShading {
                 binding(2, pool.cluster_table_buffer()),
                 binding(3, selector.selected_buffer()),
                 binding(4, selector.instance_buffer()),
-                binding(5, raster.frame_buffer()),
+                gpu::BindGroupEntry {
+                    binding: 5,
+                    resource: raster.frame_buffer().as_entire_binding(),
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {

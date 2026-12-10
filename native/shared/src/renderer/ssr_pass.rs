@@ -210,8 +210,7 @@ impl Renderer {
                     self.weather_params[0],
                 ],
             };
-            self.queue
-                .write_buffer(&self.ssr_uniform_buffer, 0, bytemuck::bytes_of(&sp));
+            self.ssr_uniform_buffer.write(&self.queue, &sp);
 
             if self.iridescence_ssr_active {
                 if self.ssr_layered_bg_cache.is_none() {
@@ -318,11 +317,7 @@ impl Renderer {
                 inv_vp: super::mat4_transpose(self.current_inv_vp_matrix),
                 prev_vp: self.prev_vp_matrix,
             };
-            self.queue.write_buffer(
-                &self.ssr_temporal_uniform_buffer,
-                0,
-                bytemuck::bytes_of(&tp),
-            );
+            self.ssr_temporal_uniform_buffer.write(&self.queue, &tp);
 
             if self.ssr_temporal_bind_group_cache[prev_idx].is_none() {
                 self.frame_resource_stats.created_bind_group(

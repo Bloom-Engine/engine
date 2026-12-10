@@ -13,6 +13,8 @@ jolt = []
 # the dep tree entirely.
 hot-reload = ["dep:notify"]
 web = ["dep:web-time"]
+# Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
+frame-buffer-check = []
 # EN-014 — 3D model loading (glTF + DDS) and the ModelManager. Pure-2D
 # games disable this via Perry's `[native-library."<pkg>"]` feature
 # forwarding to drop gltf/gltf_json/image_dds from the binary entirely.

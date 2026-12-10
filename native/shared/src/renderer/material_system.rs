@@ -307,7 +307,7 @@ pub struct MaterialSystem {
     pub probe_visible: Vec<bool>,
 
     // Per-frame UBO + bind group (rewritten at the start of every frame).
-    pub per_frame_buffer: gpu::Buffer,
+    pub per_frame_buffer: gpu::FrameBuffer<PerFrameUniforms>,
     pub per_frame_bg: gpu::BindGroup,
 
     // Per-view UBO — one for now (single camera). Phase 2 may add more
@@ -455,12 +455,7 @@ impl MaterialSystem {
         let layouts = MaterialAbiLayouts::create(device);
 
         // Per-frame UBO.
-        let per_frame_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("material_per_frame"),
-            size: std::mem::size_of::<PerFrameUniforms>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let per_frame_buffer = device.create_frame_buffer::<PerFrameUniforms>("material_per_frame");
         // EN-063 — on wasm32 the per_frame group also carries the seven
         // folded SceneInputs bindings, whose stub resources are only
         // created further down; the wasm32 bind group is built there.
@@ -1015,7 +1010,7 @@ impl MaterialSystem {
         per_frame: &PerFrameUniforms,
         per_view: &PerViewUniforms,
     ) {
-        queue.write_buffer(&self.per_frame_buffer, 0, bytemuck::bytes_of(per_frame));
+        self.per_frame_buffer.write(queue, per_frame);
         queue.write_buffer(&self.per_view_buffer, 0, bytemuck::bytes_of(per_view));
         self.indirection.flush(device, queue);
     }

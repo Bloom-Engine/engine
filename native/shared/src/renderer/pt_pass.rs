@@ -415,8 +415,7 @@ impl Renderer {
             shadow_vps: self.shadow_map.light_vps,
             lights,
         };
-        self.queue
-            .write_buffer(&self.pt_uniform_buffer, 0, bytemuck::bytes_of(&params));
+        self.pt_uniform_buffer.write(&self.queue, &params);
 
         // ---- bind groups (lazy; nulled on resize / TLAS or instance
         // buffer recreation). Two ping-pong variants: bg[i] reads accum

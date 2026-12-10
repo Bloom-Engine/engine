@@ -745,8 +745,7 @@ impl Renderer {
                     0.0,
                 ],
             };
-            self.queue
-                .write_buffer(&self.wsrc_bake_uniform, 0, bytemuck::bytes_of(&params));
+            self.wsrc_bake_uniform.write(&self.queue, &params);
 
             let label = if use_hw {
                 "wsrc_bake_hw_pass"
@@ -846,8 +845,7 @@ impl Renderer {
                 aabb_max: [bmax[0], bmax[1], bmax[2], 0.0],
                 counts: [tri_count, MESH_SDF_RES, 0, 0],
             };
-            self.queue
-                .write_buffer(&self.sdf_bake_uniform, 0, bytemuck::bytes_of(&params));
+            self.sdf_bake_uniform.write(&self.queue, &params);
             let bg = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("sdf_bake_bg"),
                 layout: &self.sdf_bake_layout,

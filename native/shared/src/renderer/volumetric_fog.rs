@@ -318,7 +318,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 ";
 
 struct Gpu {
-    params: gpu::Buffer,
+    params: gpu::FrameBuffer<FogParams>,
     scatter: LazyComputePipeline,
     integrate: LazyComputePipeline,
     apply: LazyRenderPipeline,
@@ -456,12 +456,7 @@ impl Gpu {
             min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let params = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("vfog_params"),
-            size: std::mem::size_of::<FogParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let params = device.create_frame_buffer::<FogParams>("vfog_params");
         let module = |label: &str, body: &str| {
             device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -885,8 +880,7 @@ impl Renderer {
         fog.history_valid = true;
 
         let gpu = fog.gpu.as_mut().expect("created above");
-        self.queue
-            .write_buffer(&gpu.params, 0, bytemuck::bytes_of(&params));
+        gpu.params.write(&self.queue, &params);
         if gpu.apply_bg.is_none() {
             gpu.apply_bg = Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("vfog_apply_bg"),

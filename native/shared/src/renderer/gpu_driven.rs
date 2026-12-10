@@ -113,7 +113,7 @@ pub struct GpuDrivenRenderer {
     draw_buffer: gpu::Buffer,
     indirect_buffer: gpu::Buffer,
     compatibility_indirect_buffer: Option<gpu::Buffer>,
-    cull_params: gpu::Buffer,
+    cull_params: gpu::FrameBuffer<CullParams>,
     counter_buffer: gpu::Buffer,
     cull_layout: gpu::BindGroupLayout,
     cull_bind_group: gpu::BindGroup,
@@ -180,12 +180,7 @@ impl GpuDrivenRenderer {
                 "gpu_driven_compatibility_indirect_commands",
             )
         });
-        let cull_params = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("gpu_driven_cull_params"),
-            size: std::mem::size_of::<CullParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let cull_params = device.create_frame_buffer::<CullParams>("gpu_driven_cull_params");
         let counter_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("gpu_driven_counters"),
             size: 16,
@@ -552,7 +547,7 @@ impl GpuDrivenRenderer {
             planes,
             meta: [self.draw_scratch.len() as u32, 0, 0, 0],
         };
-        queue.write_buffer(&self.cull_params, 0, bytemuck::bytes_of(&params));
+        self.cull_params.write(queue, &params);
         // x is the ordered command count consumed by the count API; y/z are
         // visible/culled telemetry atomics written by compute.
         queue.write_buffer(
@@ -1185,7 +1180,7 @@ fn create_cull_bind_group(
     draws: &gpu::Buffer,
     indirect: &gpu::Buffer,
     compatibility_indirect: Option<&gpu::Buffer>,
-    params: &gpu::Buffer,
+    params: &gpu::FrameBuffer<CullParams>,
     counters: &gpu::Buffer,
 ) -> gpu::BindGroup {
     let mut entries = vec![
@@ -1719,11 +1714,8 @@ mod tests {
             contents: bytemuck::cast_slice(&draws),
             usage: gpu::BufferUsages::STORAGE,
         });
-        let params_buffer = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-            label: Some("routed_cull_oracle_params"),
-            contents: bytemuck::bytes_of(&params),
-            usage: gpu::BufferUsages::UNIFORM,
-        });
+        let params_buffer = device.create_frame_buffer::<CullParams>("routed_cull_oracle_params");
+        params_buffer.write(&queue, &params);
         let counters = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("routed_cull_oracle_counters"),
             contents: bytemuck::cast_slice(&[draws.len() as u32, 0, 0, 0]),

@@ -77,26 +77,35 @@ object on the frame's list. Per frame that is a few clones today (a kept bind gr
 ## 2. The frame arena
 
 ```rust
-impl Frame { fn write<T: Pod>(&self, b: &FrameBuffer<T>, v: &T); fn alloc(&self, bytes, align) -> ArenaSlice; }
-pub struct FrameBuffer<T>(..);   // one copy per frame in flight; written every frame it is used
-impl Encoder { fn update_buffer(&mut self, b: &Buffer, at: u64, data: &[u8]); }  // rare changes to a long-lived buffer
+impl Device { fn create_frame_buffer<T: Pod>(&self, label: &str) -> FrameBuffer<T>; }      // exists, a uniform buffer
+impl FrameBuffer<T> { fn write(&self, queue: &Queue, value: &T); }                          // exists, always the whole value
+pub fn frame_ended(device: &Device, queue: &Queue);                                        // exists, after the frame's last submit
+impl Frame { fn alloc(&self, bytes, align) -> ArenaSlice; }
+impl Encoder { fn update_buffer(&mut self, b: &Buffer, at: u64, data: &[u8]); }             // rare changes to a long-lived buffer
 ```
 
-- `FrameBuffer` is for the 42 sites. Native: `FRAMES` copies in mapped memory, the write is a memcpy. wgpu: `FRAMES` is
-  1 and the write is today's `write_buffer`.
+- `FrameBuffer` is one `T`, written in every frame that reads it. Native: `FRAMES` copies in mapped memory, the write is a memcpy,
+  `frame_ended` moves to the next copy. wgpu: one copy, and the write is today's `write_buffer`. 34 uniform buffers use it.
+- Not converted, because they break that rule or are not one whole value: `per_view_buffer` (its tail is written again), the lighting buffer (dirty
+  ranges), the local light shadow parameters (written on change), the prefilter uniforms (several submits), and the pools of draw, joint, shadow and
+  vertex data, which are for `alloc`.
+- **The check.** `cargo test --features frame-buffer-check` overwrites every `FrameBuffer` after each frame and reports a second write within one. It
+  finds only what a test draws and a picture shows: leaving out every 7th write of the SSAO blur parameters changed one golden frame. So each
+  buffer was also checked by reading that its write comes before the pass that reads it, in the same frame. The golden tests do not write five of
+  them: the GPU culling parameters, the fog parameters, the virtual shadow receiver's, the virtual geometry frame and the mesh SDF bake's.
 - `update_buffer` is for buffers written only on change (13 sites ran now and then). In a `FrameBuffer` the other
   copies would keep the old value; this is the mistake to expect when moving sites over.
 - `alloc` is for per-draw data: one slice for all draws, one write. It also replaces the per-draw `write_buffer`
   on wgpu and is worth doing before any native backend.
 - wgpu applies `write_buffer` at submit, so the last write of a frame wins for all its draws. Mapped memory behaves the
-  same only while nothing is submitted before the frame's last write. Debug builds must reject a second write to a
-  range already used by a submitted command buffer.
-- That check covers the submits in the middle of a frame until they are gone. What each one reads:
+  same only while nothing is submitted before the frame's last write. The check above reports a `FrameBuffer` written twice in a frame
+  (split screen's views count as a frame each); it reported none in the golden tests.
+- The submits in the middle of a frame, until they are gone, and what each one reads:
 
 | Submit | `FrameBuffer`s it reads | Written again in the same frame |
 |---|---|---|
-| `morph_pass.rs:937` | `params_buffer`; the instances' morph weights (`weights_buffer`) | not found in the code; the check must prove it |
-| `mod.rs` aerial perspective | `aerial_perspective_uniform_buffer` | not found in the code; the check must prove it |
+| `morph_pass.rs:937` | `params_buffer`; the instances' morph weights (`weights_buffer`), not converted yet | not found in the code |
+| `mod.rs` aerial perspective | `aerial_perspective_uniform_buffer` | no: none in the code, none reported by the check |
 | `geometry_arena.rs:227` | none, it copies GPU buffers | - |
 | **split screen**, one submit per view | **every per-view one**: camera, lights, shadow cascades, node and per-draw uniforms | yes, for the next view, until the change below |
 
@@ -332,6 +341,7 @@ when the Mac is busy), 0.5% for retained nodes, 1.5% for 600 material draws.
 | One per-draw bind group with a dynamic offset | 600 draws: `end_frame` +1.0%, about 150 per draw; others within noise |
 | Encoder and pass wrappers | within 0.11% |
 | Borrowed render targets | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws +0.4%: within noise |
+| `FrameBuffer` for 34 uniform buffers | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws -0.1%: within noise |
 
 ## How the audit was made, and its limits
 

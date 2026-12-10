@@ -618,11 +618,7 @@ impl Renderer {
                 0.0,
             ],
         };
-        self.queue.write_buffer(
-            &self.scene_compose_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&cp),
-        );
+        self.scene_compose_uniform_buffer.write(&self.queue, &cp);
         {
             let cache_index = ssr_composite_source.bind_group_cache_index(self.probe_history_idx);
             if self.scene_compose_bind_group_cache[cache_index].is_none() {
@@ -834,8 +830,7 @@ impl Renderer {
                 inv_vp: mat4_transpose(self.current_inv_vp_matrix),
                 prev_vp: self.prev_vp_matrix,
             };
-            self.queue
-                .write_buffer(&self.taa_uniform_buffer, 0, bytemuck::bytes_of(&tp));
+            self.taa_uniform_buffer.write(&self.queue, &tp);
 
             if self.temporal_reactive_active {
                 self.ensure_taa_reactive_resources();
@@ -1088,8 +1083,7 @@ impl Renderer {
                 ],
                 proj: [proj[2][2], proj[3][2], 0.0, 0.0],
             };
-            self.queue
-                .write_buffer(&self.dof_uniform_buffer, 0, bytemuck::bytes_of(&dp));
+            self.dof_uniform_buffer.write(&self.queue, &dp);
 
             let cache_index = pre_dof_source as usize;
             if self.dof_bind_group_cache[cache_index].is_none() {
@@ -1164,11 +1158,7 @@ impl Renderer {
                     0.0,
                 ],
             };
-            self.queue.write_buffer(
-                &self.motion_blur_uniform_buffer,
-                0,
-                bytemuck::bytes_of(&mbp),
-            );
+            self.motion_blur_uniform_buffer.write(&self.queue, &mbp);
 
             let cache_index = pre_mblur_source as usize;
             if self.motion_blur_bind_group_cache[cache_index].is_none() {
@@ -1244,8 +1234,7 @@ impl Renderer {
             let sp = SssParams {
                 params: [self.sss_strength, self.sss_width, 500.0, 0.0],
             };
-            self.queue
-                .write_buffer(&self.sss_uniform_buffer, 0, bytemuck::bytes_of(&sp));
+            self.sss_uniform_buffer.write(&self.queue, &sp);
 
             let cache_index = pre_sss_source as usize;
             if self.sss_bind_group_cache[cache_index].is_none() {
@@ -1322,8 +1311,7 @@ impl Renderer {
             let cp = RcasParams {
                 params: [self.cas_strength, 0.0, 0.0, 0.0],
             };
-            self.queue
-                .write_buffer(&self.cas_uniform_buffer, 0, bytemuck::bytes_of(&cp));
+            self.cas_uniform_buffer.write(&self.queue, &cp);
             let cache_index = cas_input_source as usize;
             if self.cas_bind_group_cache[cache_index].is_none() {
                 self.frame_resource_stats.created_bind_group(
@@ -1466,8 +1454,7 @@ impl Renderer {
         let up = UpscaleParams {
             params: [self.upscale_mode as f32, 0.0, 0.0, 0.0],
         };
-        self.queue
-            .write_buffer(&self.upscale_uniform_buffer, 0, bytemuck::bytes_of(&up));
+        self.upscale_uniform_buffer.write(&self.queue, &up);
         let slot = match source {
             PostFxSource::Taa0 => 1,
             PostFxSource::Taa1 => 2,
@@ -1604,8 +1591,7 @@ impl Renderer {
                     10.0,
                 ],
             };
-            self.queue
-                .write_buffer(&self.exposure_uniform_buffer, 0, bytemuck::bytes_of(&ep));
+            self.exposure_uniform_buffer.write(&self.queue, &ep);
 
             if self.exposure_bind_group_cache[cache_index].is_none() {
                 self.frame_resource_stats

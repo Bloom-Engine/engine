@@ -130,11 +130,7 @@ impl Renderer {
                     0.0,
                 ],
             };
-            self.queue.write_buffer(
-                &self.probe_place_uniform,
-                0,
-                bytemuck::bytes_of(&place_params),
-            );
+            self.probe_place_uniform.write(&self.queue, &place_params);
             if self.probe_place_bg_cache.is_none() {
                 self.probe_place_bg_cache =
                     Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
@@ -296,11 +292,7 @@ impl Renderer {
                     self.tlas_instance_data_count as f32,
                 ],
             };
-            self.queue.write_buffer(
-                &self.probe_trace_uniform,
-                0,
-                bytemuck::bytes_of(&trace_params),
-            );
+            self.probe_trace_uniform.write(&self.queue, &trace_params);
             // V3 — trace BG now binds the prev-frame history view at
             // binding 11. `prev_idx` ping-pongs every frame so we
             // cache both slots independently.
@@ -723,11 +715,8 @@ impl Renderer {
                     u32::from(cache_writes_allowed),
                 ],
             };
-            self.queue.write_buffer(
-                &self.probe_temporal_uniform,
-                0,
-                bytemuck::bytes_of(&temporal_params),
-            );
+            self.probe_temporal_uniform
+                .write(&self.queue, &temporal_params);
             // Bind group indexed by write_idx: each direction of the
             // ping-pong (read prev, write write) gets its own cached BG.
             if self.probe_temporal_bg_cache[write_idx].is_none() {
@@ -850,11 +839,8 @@ impl Renderer {
                     0.0,
                 ],
             };
-            self.queue.write_buffer(
-                &self.probe_resolve_uniform,
-                0,
-                bytemuck::bytes_of(&resolve_params),
-            );
+            self.probe_resolve_uniform
+                .write(&self.queue, &resolve_params);
             #[cfg(not(target_arch = "wasm32"))]
             if self.pending_quality_capture_dir.is_some() {
                 self.record_ssgi_temporal_diagnostics(encoder, write_idx, gw, gh, half_w, half_h);

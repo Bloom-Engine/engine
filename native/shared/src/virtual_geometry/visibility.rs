@@ -58,7 +58,7 @@ pub struct GpuVirtualVisibilityRaster {
     selector_id: u64,
     draw_capacity: u32,
     count_supported: bool,
-    frame_buffer: gpu::Buffer,
+    frame_buffer: gpu::FrameBuffer<GpuVirtualVisibilityFrame>,
     bind_group: gpu::BindGroup,
     pipeline: gpu::RenderPipeline,
 }
@@ -93,19 +93,18 @@ impl GpuVirtualVisibilityRaster {
             });
         }
 
-        let frame_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("virtual_geometry_visibility_frame"),
-            size: std::mem::size_of::<GpuVirtualVisibilityFrame>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let frame_buffer = device
+            .create_frame_buffer::<GpuVirtualVisibilityFrame>("virtual_geometry_visibility_frame");
         let layout = create_layout(device, binned_fallback);
         let mut entries = vec![
             binding(0, pool.physical_buffer()),
             binding(1, pool.cluster_table_buffer()),
             binding(2, selector.selected_buffer()),
             binding(3, selector.instance_buffer()),
-            binding(4, &frame_buffer),
+            gpu::BindGroupEntry {
+                binding: 4,
+                resource: frame_buffer.as_entire_binding(),
+            },
         ];
         if binned_fallback {
             let (indices, _) = emitter
@@ -193,7 +192,7 @@ impl GpuVirtualVisibilityRaster {
     ) -> Result<(), VirtualGeometryVisibilityError> {
         let validated =
             GpuVirtualVisibilityFrame::new(frame.view_projection, frame.previous_view_projection)?;
-        queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&validated));
+        self.frame_buffer.write(queue, &validated);
         Ok(())
     }
 
@@ -252,7 +251,7 @@ impl GpuVirtualVisibilityRaster {
         self.selector_id
     }
 
-    pub(super) fn frame_buffer(&self) -> &gpu::Buffer {
+    pub(super) fn frame_buffer(&self) -> &gpu::FrameBuffer<GpuVirtualVisibilityFrame> {
         &self.frame_buffer
     }
 }

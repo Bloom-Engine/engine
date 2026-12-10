@@ -653,7 +653,7 @@ pub struct Renderer {
     pub composed_rt_view: gpu::TextureView,
     pub scene_compose_pipeline: LazyRenderPipeline,
     pub scene_compose_layout: gpu::BindGroupLayout,
-    pub scene_compose_uniform_buffer: gpu::Buffer,
+    pub scene_compose_uniform_buffer: gpu::FrameBuffer<SceneComposeParams>,
     scene_compose_bind_group_cache:
         [Option<gpu::BindGroup>; postfx_chain::SsrCompositeSource::COUNT * 2],
     /// Composite-tonemap pipeline + bind group layout. Single full-
@@ -715,7 +715,7 @@ pub struct Renderer {
     exposure_history_written: bool,
     pub exposure_pipeline: LazyRenderPipeline,
     pub exposure_layout: gpu::BindGroupLayout,
-    pub exposure_uniform_buffer: gpu::Buffer,
+    pub exposure_uniform_buffer: gpu::FrameBuffer<ExposureParams>,
     exposure_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::CompositeSource::COUNT * 2],
     /// Bloom mip-chain texture. Single texture with BLOOM_MIP_COUNT
     /// mips starting at surface/2 size — each mip is half the
@@ -744,7 +744,7 @@ pub struct Renderer {
     bloom_threshold_written: f32,
     /// Composite-shader uniform — bloom intensity etc. Written each
     /// frame from the renderer's `bloom_intensity` field.
-    pub composite_uniform_buffer: gpu::Buffer,
+    pub composite_uniform_buffer: gpu::FrameBuffer<CompositeParams>,
     pub bloom_intensity: f32,
     /// Global wind field exposed to shaders via `frame.wind`. Layout:
     /// x = direction X, y = direction Z, z = amplitude (m), w =
@@ -758,7 +758,7 @@ pub struct Renderer {
     pub ssao_rt_view: gpu::TextureView,
     pub ssao_pipeline: LazyComputePipeline,
     pub ssao_layout: gpu::BindGroupLayout,
-    pub ssao_uniform_buffer: gpu::Buffer,
+    pub ssao_uniform_buffer: gpu::FrameBuffer<SsaoParams>,
     pub ssao_depth_sampler: gpu::Sampler,
     /// Linear-depth Hi-Z pyramid (positive |view_z|). `HIZ_MIP_COUNT`
     /// separate textures so Metal multi-mip state tracking doesn't
@@ -771,10 +771,10 @@ pub struct Renderer {
     pub hiz_sampler: gpu::Sampler,
     pub hiz_linearize_pipeline: LazyComputePipeline,
     pub hiz_linearize_layout: gpu::BindGroupLayout,
-    pub hiz_linearize_uniform_buffer: gpu::Buffer,
+    pub hiz_linearize_uniform_buffer: gpu::FrameBuffer<HizLinearizeParams>,
     pub hiz_downsample_pipeline: LazyComputePipeline,
     pub hiz_downsample_layout: gpu::BindGroupLayout,
-    pub hiz_downsample_uniform_buffers: Vec<gpu::Buffer>,
+    pub hiz_downsample_uniform_buffers: Vec<gpu::FrameBuffer<HizDownsampleParams>>,
     hiz_linearize_bg_cache: Option<gpu::BindGroup>,
     /// Hi-Z occlusion culling (coarse max-depth grid + async readback);
     /// scene.prepare tests node AABBs against last frame's grid.
@@ -787,7 +787,7 @@ pub struct Renderer {
     pub ssao_blur_rt_view: gpu::TextureView,
     pub ssao_blur_pipeline: LazyRenderPipeline,
     pub ssao_blur_layout: gpu::BindGroupLayout,
-    pub ssao_blur_uniform_buffer: gpu::Buffer,
+    pub ssao_blur_uniform_buffer: gpu::FrameBuffer<SsaoBlurParams>,
     /// Strength multiplier for SSAO (0 = off, 1 = full). Default 1.0.
     pub ssao_strength: f32,
     /// Sample radius in WORLD-SPACE METERS (default 2.0; the shader
@@ -845,7 +845,7 @@ pub struct Renderer {
     pub taa_pipeline: LazyRenderPipeline,
     taa_pipeline_fast: LazyRenderPipeline,
     pub taa_layout: gpu::BindGroupLayout,
-    pub taa_uniform_buffer: gpu::Buffer,
+    pub taa_uniform_buffer: gpu::FrameBuffer<TaaParams>,
     taa_bind_group_cache: [Option<gpu::BindGroup>; 2],
     #[cfg(not(target_arch = "wasm32"))]
     temporal_diagnostics: Option<temporal_diagnostics::TaaDiagnosticResources>,
@@ -963,7 +963,7 @@ pub struct Renderer {
     pub ssr_rt_view: gpu::TextureView,
     pub ssr_pipeline: LazyRenderPipeline,
     pub ssr_layout: gpu::BindGroupLayout,
-    pub ssr_uniform_buffer: gpu::Buffer,
+    pub ssr_uniform_buffer: gpu::FrameBuffer<SsrParams>,
     /// SSR strength (0 = off, 1 = full). The conservative 0.5 default avoids
     /// making diffuse surfaces look wet and applies on top of prefiltered IBL.
     pub ssr_strength: f32,
@@ -986,7 +986,7 @@ pub struct Renderer {
     pub ssr_history_valid: bool,
     pub ssr_temporal_pipeline: LazyRenderPipeline,
     pub ssr_temporal_layout: gpu::BindGroupLayout,
-    pub ssr_temporal_uniform_buffer: gpu::Buffer,
+    pub ssr_temporal_uniform_buffer: gpu::FrameBuffer<SsrTemporalParams>,
     ssr_temporal_bind_group_cache: [Option<gpu::BindGroup>; 2],
     #[cfg(not(target_arch = "wasm32"))]
     ssr_temporal_diagnostics: Option<ssr_temporal_diagnostics::SsrTemporalDiagnosticResources>,
@@ -1086,12 +1086,12 @@ pub struct Renderer {
 
     pub probe_place_pipeline: LazyComputePipeline,
     pub probe_place_layout: gpu::BindGroupLayout,
-    pub probe_place_uniform: gpu::Buffer,
+    pub probe_place_uniform: gpu::FrameBuffer<ProbePlaceParams>,
     probe_place_bg_cache: Option<gpu::BindGroup>,
 
     pub probe_trace_pipeline: LazyComputePipeline,
     pub probe_trace_layout: gpu::BindGroupLayout,
-    pub probe_trace_uniform: gpu::Buffer,
+    pub probe_trace_uniform: gpu::FrameBuffer<ProbeTraceParams>,
     probe_trace_bg_cache: [Option<gpu::BindGroup>; 2],
 
     /// Ticket 007b — HW-path trace pipeline and its distinct layout
@@ -1115,7 +1115,7 @@ pub struct Renderer {
     pt_layered: layered_pbr_pt::PtLayeredRuntimeState,
     /// Accumulation ping-pong bind groups, invalidated with their resources.
     pt_bg: [Option<gpu::BindGroup>; 2],
-    pt_uniform_buffer: gpu::Buffer,
+    pt_uniform_buffer: gpu::FrameBuffer<PtParamsCpu>,
     /// Vec4 storage-buffer accumulation ping-pong, recreated at trace extent.
     pt_accum_buffers: [Option<gpu::Buffer>; 2],
     /// SVGF (mu1, mu2, history length, raw depth) ping-pong.
@@ -1241,7 +1241,7 @@ pub struct Renderer {
     /// RT-capable coherent relight; absent on adapters without ray queries.
     card_light_hw_pipeline: Option<LazyComputePipeline>,
     card_light_hw_layout: Option<gpu::BindGroupLayout>,
-    pub card_light_uniform: gpu::Buffer,
+    pub card_light_uniform: gpu::FrameBuffer<CardLightParams>,
     card_light_bg_cache: Option<gpu::BindGroup>,
     card_light_hw_bg_cache: Option<gpu::BindGroup>,
     /// True only after the radiance atlas and cardless instance visibility
@@ -1263,7 +1263,7 @@ pub struct Renderer {
     // --- Ticket 014: per-mesh UDF bake ---
     pub sdf_bake_pipeline: LazyComputePipeline,
     pub sdf_bake_layout: gpu::BindGroupLayout,
-    pub sdf_bake_uniform: gpu::Buffer,
+    pub sdf_bake_uniform: gpu::FrameBuffer<SdfBakeParams>,
     /// Ticket 022 — staging buffers awaiting readback so freshly-baked
     /// per-mesh SDFs can be written to the disk cache. Populated by
     /// `bake_pending_sdfs` (one entry per dispatch); drained by
@@ -1309,7 +1309,7 @@ pub struct Renderer {
     pub wsrc_atlas_sampler: gpu::Sampler,
     pub wsrc_bake_pipeline: LazyComputePipeline,
     pub wsrc_bake_layout: gpu::BindGroupLayout,
-    pub wsrc_bake_uniform: gpu::Buffer,
+    pub wsrc_bake_uniform: gpu::FrameBuffer<WsrcBakeParams>,
     wsrc_bake_bg_cache: Option<gpu::BindGroup>,
     /// V14 — HW-ray-traced WSRC bake. Built only when
     /// `hw_rt_enabled`. Same `WsrcBakeParams` uniform as the SW
@@ -1340,12 +1340,12 @@ pub struct Renderer {
     pub probe_temporal_pipeline: LazyComputePipeline,
     pub probe_spatial_pipeline: LazyComputePipeline,
     pub probe_temporal_layout: gpu::BindGroupLayout,
-    pub probe_temporal_uniform: gpu::Buffer,
+    pub probe_temporal_uniform: gpu::FrameBuffer<ProbeTemporalParams>,
     probe_temporal_bg_cache: [Option<gpu::BindGroup>; 2],
 
     pub probe_resolve_pipeline: LazyComputePipeline,
     pub probe_resolve_layout: gpu::BindGroupLayout,
-    pub probe_resolve_uniform: gpu::Buffer,
+    pub probe_resolve_uniform: gpu::FrameBuffer<ProbeResolveParams>,
     probe_resolve_bg_cache: [Option<gpu::BindGroup>; 2],
 
     /// Depth of field render target (full-res HDR). DoF pass reads
@@ -1355,7 +1355,7 @@ pub struct Renderer {
     pub dof_rt_view: gpu::TextureView,
     pub dof_pipeline: LazyRenderPipeline,
     pub dof_layout: gpu::BindGroupLayout,
-    pub dof_uniform_buffer: gpu::Buffer,
+    pub dof_uniform_buffer: gpu::FrameBuffer<DofParams>,
     dof_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
     /// DoF master switch. Default false — no perf cost when off.
     pub dof_enabled: bool,
@@ -1386,7 +1386,7 @@ pub struct Renderer {
     pub motion_blur_rt_view: gpu::TextureView,
     pub motion_blur_pipeline: LazyRenderPipeline,
     pub motion_blur_layout: gpu::BindGroupLayout,
-    pub motion_blur_uniform_buffer: gpu::Buffer,
+    pub motion_blur_uniform_buffer: gpu::FrameBuffer<MotionBlurParams>,
     motion_blur_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
     /// Motion blur master switch. Default false — no perf cost when off.
     pub motion_blur_enabled: bool,
@@ -1405,7 +1405,7 @@ pub struct Renderer {
     pub sss_rt_view: gpu::TextureView,
     pub sss_pipeline: LazyRenderPipeline,
     pub sss_layout: gpu::BindGroupLayout,
-    pub sss_uniform_buffer: gpu::Buffer,
+    pub sss_uniform_buffer: gpu::FrameBuffer<SssParams>,
     sss_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
     /// SSS master switch. Default false — zero perf cost when off.
     pub sss_enabled: bool,
@@ -1424,7 +1424,7 @@ pub struct Renderer {
     pub upscale_rt_view: gpu::TextureView,
     pub upscale_pipeline: LazyRenderPipeline,
     pub upscale_layout: gpu::BindGroupLayout,
-    pub upscale_uniform_buffer: gpu::Buffer,
+    pub upscale_uniform_buffer: gpu::FrameBuffer<UpscaleParams>,
     upscale_bind_group_cache: [Option<gpu::BindGroup>; 3],
     /// 0 = bilinear (cheap), 1 = Catmull-Rom 5-tap (sharper edges).
     /// Default 1.
@@ -1439,7 +1439,7 @@ pub struct Renderer {
     pub cas_rt_view: gpu::TextureView,
     pub cas_pipeline: LazyRenderPipeline,
     pub cas_layout: gpu::BindGroupLayout,
-    pub cas_uniform_buffer: gpu::Buffer,
+    pub cas_uniform_buffer: gpu::FrameBuffer<RcasParams>,
     cas_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
     /// 0 = off (default), 0.3 subtle, 0.6 punchy, 1.0 max.
     pub cas_strength: f32,
@@ -1631,7 +1631,7 @@ pub struct Renderer {
     // (instead of a flat clear color). Populated via `load_env_from_hdr`.
     sky_texture: Option<gpu::Texture>,
     sky_bind_group: Option<gpu::BindGroup>,
-    sky_uniform_buffer: gpu::Buffer,
+    sky_uniform_buffer: gpu::FrameBuffer<SkyUniforms>,
     sky_pipeline: LazyRenderPipeline,
     sky_bind_group_layout: gpu::BindGroupLayout,
     sky_sampler: gpu::Sampler,
@@ -1653,11 +1653,11 @@ pub struct Renderer {
     _sky_view_lut_view: gpu::TextureView,
     sky_view_compute_pipeline: LazyComputePipeline,
     _sky_view_compute_bgl: gpu::BindGroupLayout,
-    sky_view_uniform_buffer: gpu::Buffer,
+    sky_view_uniform_buffer: gpu::FrameBuffer<SkyViewParams>,
     sky_view_compute_bind_group: gpu::BindGroup,
     procedural_sky_pipeline: LazyRenderPipeline,
     _procedural_sky_bgl: gpu::BindGroupLayout,
-    procedural_sun_uniform_buffer: gpu::Buffer,
+    procedural_sun_uniform_buffer: gpu::FrameBuffer<SunUniforms>,
     procedural_sky_bind_group: gpu::BindGroup,
 
     // EN-005 Phase 3 — IBL re-bake from procedural sky. The equirect
@@ -1691,7 +1691,7 @@ pub struct Renderer {
     // 3D-tex sample per fragment.
     aerial_perspective_pipeline: LazyComputePipeline,
     _aerial_perspective_bgl: gpu::BindGroupLayout,
-    aerial_perspective_uniform_buffer: gpu::Buffer,
+    aerial_perspective_uniform_buffer: gpu::FrameBuffer<AerialParams>,
     aerial_perspective_bind_group: gpu::BindGroup,
     _aerial_perspective_texture: gpu::Texture,
     pub aerial_perspective_view: gpu::TextureView,
@@ -2853,12 +2853,7 @@ impl Renderer {
             label: Some("sky_shader"),
             source: gpu::ShaderSource::Wgsl(SKY_SHADER_WGSL.into()),
         });
-        let sky_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("sky_uniform_buffer"),
-            size: std::mem::size_of::<SkyUniforms>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let sky_uniform_buffer = device.create_frame_buffer::<SkyUniforms>("sky_uniform_buffer");
         let sky_sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("sky_sampler"),
             address_mode_u: gpu::AddressMode::Repeat,
@@ -3093,12 +3088,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let sky_view_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("sky_view_uniform_buffer"),
-            size: std::mem::size_of::<SkyViewParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let sky_view_uniform_buffer =
+            device.create_frame_buffer::<SkyViewParams>("sky_view_uniform_buffer");
         let sky_view_compute_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("sky_view_compute_bg"),
             layout: &sky_view_compute_bgl,
@@ -3131,12 +3122,8 @@ impl Renderer {
             label: Some("procedural_sky_shader"),
             source: gpu::ShaderSource::Wgsl(PROCEDURAL_SKY_SHADER_WGSL.into()),
         });
-        let procedural_sun_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("procedural_sun_uniform_buffer"),
-            size: std::mem::size_of::<SunUniforms>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let procedural_sun_uniform_buffer =
+            device.create_frame_buffer::<SunUniforms>("procedural_sun_uniform_buffer");
         let procedural_sky_bgl =
             device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                 label: Some("procedural_sky_bgl"),
@@ -3758,12 +3745,8 @@ impl Renderer {
             label: Some("aerial_perspective_shader"),
             source: gpu::ShaderSource::Wgsl(AERIAL_PERSPECTIVE_SHADER_WGSL.into()),
         });
-        let aerial_perspective_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("aerial_perspective_uniform_buffer"),
-            size: std::mem::size_of::<AerialParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let aerial_perspective_uniform_buffer =
+            device.create_frame_buffer::<AerialParams>("aerial_perspective_uniform_buffer");
         let aerial_perspective_bgl =
             device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                 label: Some("aerial_perspective_bgl"),
@@ -4341,12 +4324,8 @@ impl Renderer {
             ..Default::default()
         });
 
-        let composite_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("composite_uniform_buffer"),
-            size: std::mem::size_of::<CompositeParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let composite_uniform_buffer =
+            device.create_frame_buffer::<CompositeParams>("composite_uniform_buffer");
 
         // --- Bloom mip-chain pipelines ---
         let bloom_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -4511,12 +4490,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let hiz_linearize_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("hiz_linearize_uniform_buffer"),
-            size: std::mem::size_of::<HizLinearizeParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let hiz_linearize_uniform_buffer =
+            device.create_frame_buffer::<HizLinearizeParams>("hiz_linearize_uniform_buffer");
         let hiz_downsample_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("hiz_downsample_shader"),
             source: gpu::ShaderSource::Wgsl(HIZ_DOWNSAMPLE_SHADER_WGSL.into()),
@@ -4574,14 +4549,9 @@ impl Renderer {
                 cache: None,
             },
         );
-        let hiz_downsample_uniform_buffers: Vec<gpu::Buffer> = (0..HIZ_MIP_COUNT - 1)
+        let hiz_downsample_uniform_buffers: Vec<_> = (0..HIZ_MIP_COUNT - 1)
             .map(|_| {
-                device.create_buffer(&gpu::BufferDescriptor {
-                    label: Some("hiz_downsample_uniform_buffer"),
-                    size: std::mem::size_of::<HizDownsampleParams>() as u64,
-                    usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
+                device.create_frame_buffer::<HizDownsampleParams>("hiz_downsample_uniform_buffer")
             })
             .collect();
         let hiz_sampler = device.create_sampler(&gpu::SamplerDescriptor {
@@ -4740,12 +4710,7 @@ impl Renderer {
                 cache: None,
             },
         );
-        let ssao_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("ssao_uniform_buffer"),
-            size: std::mem::size_of::<SsaoParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let ssao_uniform_buffer = device.create_frame_buffer::<SsaoParams>("ssao_uniform_buffer");
         // Non-filtering sampler for the depth texture (Depth32Float
         // with non-comparison sampler is a NonFiltering combination).
         let ssao_depth_sampler = device.create_sampler(&gpu::SamplerDescriptor {
@@ -4852,12 +4817,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let ssao_blur_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("ssao_blur_uniform_buffer"),
-            size: std::mem::size_of::<SsaoBlurParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let ssao_blur_uniform_buffer =
+            device.create_frame_buffer::<SsaoBlurParams>("ssao_blur_uniform_buffer");
         let (ssao_blur_rt_texture, ssao_blur_rt_view) =
             create_ssao_blur_rt(&device, surface_config.width, surface_config.height);
 
@@ -4920,12 +4881,7 @@ impl Renderer {
         };
         let taa_pipeline = create_taa_pipeline("taa_pipeline", "fs_main");
         let taa_pipeline_fast = create_taa_pipeline("taa_pipeline_fast", "fs_main_fast");
-        let taa_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("taa_uniform_buffer"),
-            size: std::mem::size_of::<TaaParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let taa_uniform_buffer = device.create_frame_buffer::<TaaParams>("taa_uniform_buffer");
 
         // --- Upscale pipeline (render-res composed_rt → full-surface
         // upscale_rt). Engages when render_scale < 1.0 && !taa_enabled.
@@ -5006,12 +4962,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let upscale_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("upscale_uniform_buffer"),
-            size: std::mem::size_of::<UpscaleParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let upscale_uniform_buffer =
+            device.create_frame_buffer::<UpscaleParams>("upscale_uniform_buffer");
         let (upscale_rt_texture, upscale_rt_view) =
             create_dof_rt(&device, surface_config.width, surface_config.height);
 
@@ -5095,12 +5047,7 @@ impl Renderer {
                 cache: None,
             },
         );
-        let cas_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("cas_uniform_buffer"),
-            size: std::mem::size_of::<RcasParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let cas_uniform_buffer = device.create_frame_buffer::<RcasParams>("cas_uniform_buffer");
         let (cas_rt_texture, cas_rt_view) =
             create_dof_rt(&device, surface_config.width, surface_config.height);
 
@@ -5246,12 +5193,7 @@ impl Renderer {
                 cache: None,
             },
         );
-        let ssr_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("ssr_uniform_buffer"),
-            size: std::mem::size_of::<SsrParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let ssr_uniform_buffer = device.create_frame_buffer::<SsrParams>("ssr_uniform_buffer");
 
         // --- SSR temporal denoiser pipeline ---
         let ssr_temporal_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -5379,12 +5321,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let ssr_temporal_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("ssr_temporal_uniform_buffer"),
-            size: std::mem::size_of::<SsrTemporalParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let ssr_temporal_uniform_buffer =
+            device.create_frame_buffer::<SsrTemporalParams>("ssr_temporal_uniform_buffer");
 
         // --- Ticket 007a: Lumen screen-probe SSGI pipelines ---
         // One shader module per pass; each is prepended with
@@ -5463,12 +5401,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let probe_place_uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("probe_place_uniform"),
-            size: std::mem::size_of::<ProbePlaceParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let probe_place_uniform =
+            device.create_frame_buffer::<ProbePlaceParams>("probe_place_uniform");
 
         // --- Probe trace (SW Hi-Z) ---
         let probe_trace_layout =
@@ -5611,12 +5545,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let probe_trace_uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("probe_trace_uniform"),
-            size: std::mem::size_of::<ProbeTraceParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let probe_trace_uniform =
+            device.create_frame_buffer::<ProbeTraceParams>("probe_trace_uniform");
 
         // --- Probe trace HW (ticket 007b, ray-query variant) ---
         // Built only when the device was created with EXPERIMENTAL_RAY_QUERY.
@@ -6266,12 +6196,7 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         });
-        let pt_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("pt_uniform"),
-            size: std::mem::size_of::<PtParamsCpu>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let pt_uniform_buffer = device.create_frame_buffer::<PtParamsCpu>("pt_uniform");
         // Debug view selector for the kernel (see shaders/pt.rs header).
         // Env read happens once at device init, which is fine: it is a
         // developer-only diagnostic, not a runtime setting.
@@ -6520,12 +6445,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let probe_temporal_uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("probe_temporal_uniform"),
-            size: std::mem::size_of::<ProbeTemporalParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let probe_temporal_uniform =
+            device.create_frame_buffer::<ProbeTemporalParams>("probe_temporal_uniform");
         // --- Probe resolve (compute → half-res ssgi_rt) ---
         let probe_resolve_layout =
             device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
@@ -6632,12 +6553,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let probe_resolve_uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("probe_resolve_uniform"),
-            size: std::mem::size_of::<ProbeResolveParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let probe_resolve_uniform =
+            device.create_frame_buffer::<ProbeResolveParams>("probe_resolve_uniform");
 
         // --- Ticket 013 V3: mesh-card atlases + capture + lighting ---
         let (mesh_card_atlas, mesh_card_atlas_view) = create_mesh_card_atlas(&device);
@@ -6979,12 +6896,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let card_light_uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("card_light_uniform"),
-            size: std::mem::size_of::<CardLightParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let card_light_uniform =
+            device.create_frame_buffer::<CardLightParams>("card_light_uniform");
         let (card_light_hw_pipeline, card_light_hw_layout) = if hw_rt_enabled {
             let hw_source = format!(
                 "enable wgpu_ray_query;\n{}{}",
@@ -7161,12 +7074,7 @@ impl Renderer {
                 cache: None,
             },
         );
-        let sdf_bake_uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("sdf_bake_uniform"),
-            size: std::mem::size_of::<SdfBakeParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let sdf_bake_uniform = device.create_frame_buffer::<SdfBakeParams>("sdf_bake_uniform");
 
         // Fullscreen-lag fix — binned + sliced clipmap bake pipeline.
         // Same first four bindings as sdf_bake_layout, plus the two
@@ -7331,12 +7239,7 @@ impl Renderer {
                 cache: None,
             },
         );
-        let wsrc_bake_uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("wsrc_bake_uniform"),
-            size: std::mem::size_of::<WsrcBakeParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let wsrc_bake_uniform = device.create_frame_buffer::<WsrcBakeParams>("wsrc_bake_uniform");
 
         // V14 — HW-ray-traced WSRC bake pipeline. Built only on
         // RT-capable adapters. Same uniform as the SW bake (writes
@@ -7666,12 +7569,8 @@ impl Renderer {
             },
             LazyRenderPipeline::new,
         );
-        let scene_compose_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("scene_compose_uniform_buffer"),
-            size: std::mem::size_of::<SceneComposeParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let scene_compose_uniform_buffer =
+            device.create_frame_buffer::<SceneComposeParams>("scene_compose_uniform_buffer");
 
         // --- DoF (depth of field) pipeline ---
         let dof_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -7771,12 +7670,7 @@ impl Renderer {
                 cache: None,
             },
         );
-        let dof_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("dof_uniform_buffer"),
-            size: std::mem::size_of::<DofParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let dof_uniform_buffer = device.create_frame_buffer::<DofParams>("dof_uniform_buffer");
 
         // --- Motion blur pipeline ---
         let motion_blur_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -7878,12 +7772,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let motion_blur_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("motion_blur_uniform_buffer"),
-            size: std::mem::size_of::<MotionBlurParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let motion_blur_uniform_buffer =
+            device.create_frame_buffer::<MotionBlurParams>("motion_blur_uniform_buffer");
 
         // --- SSS (screen-space subsurface scattering) pipeline ---
         let sss_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -7983,12 +7873,7 @@ impl Renderer {
                 cache: None,
             },
         );
-        let sss_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("sss_uniform_buffer"),
-            size: std::mem::size_of::<SssParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let sss_uniform_buffer = device.create_frame_buffer::<SssParams>("sss_uniform_buffer");
 
         // --- Auto-exposure pipeline ---
         let exposure_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -8085,12 +7970,8 @@ impl Renderer {
                 cache: None,
             },
         );
-        let exposure_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("exposure_uniform_buffer"),
-            size: std::mem::size_of::<ExposureParams>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let exposure_uniform_buffer =
+            device.create_frame_buffer::<ExposureParams>("exposure_uniform_buffer");
 
         // Phase 1c — material system: the new shader-ABI draw path.
         // Runs alongside pipeline_3d / scene_pipeline without disturbing
@@ -9943,8 +9824,7 @@ impl Renderer {
                 0.0,
             ],
         };
-        self.queue
-            .write_buffer(&self.card_light_uniform, 0, bytemuck::bytes_of(&params));
+        self.card_light_uniform.write(&self.queue, &params);
 
         if use_hw && self.card_light_hw_bg_cache.is_none() {
             self.card_light_hw_bg_cache = Some(
@@ -11456,8 +11336,7 @@ impl Renderer {
             cloud: self.cloud_params,
             wind: self.lighting_uniforms.wind,
         };
-        self.queue
-            .write_buffer(&self.sky_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        self.sky_uniform_buffer.write(&self.queue, &uniforms);
         pass.set_pipeline(&self.sky_pipeline);
         pass.set_bind_group(0, bg, &[]);
         pass.draw(0..3, 0..1);
@@ -11535,11 +11414,7 @@ impl Renderer {
                 0.0,
             ],
         };
-        self.queue.write_buffer(
-            &self.sky_view_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&params),
-        );
+        self.sky_view_uniform_buffer.write(&self.queue, &params);
 
         let mut encoder = self
             .device
@@ -11817,11 +11692,7 @@ impl Renderer {
                 0.0,
             ],
         };
-        self.queue.write_buffer(
-            &self.aerial_perspective_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&params),
-        );
+        self.aerial_perspective_uniform_buffer.write(&self.queue, &params);
 
         let mut encoder = self
             .device
@@ -11946,8 +11817,7 @@ impl Renderer {
             cloud: self.cloud_params,
             wind: self.lighting_uniforms.wind,
         };
-        self.queue
-            .write_buffer(&self.sky_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        self.sky_uniform_buffer.write(&self.queue, &uniforms);
 
         // Sun disk parameters. Real solar disk is ~0.27° (4.7 mrad);
         // we exaggerate slightly for visibility at default exposure.
@@ -11960,11 +11830,7 @@ impl Renderer {
             ],
             params: [0.012, 0.6, 0.0, 0.0], // ~0.7° disk, moderate limb darkening
         };
-        self.queue.write_buffer(
-            &self.procedural_sun_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&sun),
-        );
+        self.procedural_sun_uniform_buffer.write(&self.queue, &sun);
 
         pass.set_pipeline(&self.procedural_sky_pipeline);
         pass.set_bind_group(0, &self.procedural_sky_bind_group, &[]);
@@ -13129,6 +12995,7 @@ impl Renderer {
 
         self.flush_lighting_uniforms();
         self.submit_frame_commands(encoder.finish());
+        gpu::frame_ended(&self.device, &self.queue);
         if let Some(out) = surface_output {
             self.present_frame(out);
         }
@@ -13587,6 +13454,8 @@ impl Renderer {
         {
             self.queue.submit(std::iter::once(encoder.finish()));
         }
+
+        gpu::frame_ended(&self.device, &self.queue);
 
         // Map the occlusion-grid readback recorded this frame (no-op if
         // none was recorded).

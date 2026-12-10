@@ -60,7 +60,7 @@ pub struct ImpulseField {
     pipeline: LazyComputePipeline,
     a_to_b: gpu::BindGroup,
     b_to_a: gpu::BindGroup,
-    info_buf: gpu::Buffer,
+    info_buf: gpu::FrameBuffer<InfoUniforms>,
     /// Backing textures for view_a/view_b — kept alive so the views
     /// don't dangle. Sampling and binding go through the views; these
     /// fields are write-only handles.
@@ -142,12 +142,7 @@ impl ImpulseField {
             },
         );
 
-        let info_buf = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("impulse_field_info"),
-            size: std::mem::size_of::<InfoUniforms>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let info_buf = device.create_frame_buffer::<InfoUniforms>("impulse_field_info");
 
         let make_tex = |label: &str| {
             let tex = device.create_texture(&gpu::TextureDescriptor {
@@ -267,7 +262,7 @@ impl ImpulseField {
         for (i, s) in self.splats.iter().enumerate() {
             info.splats[i] = *s;
         }
-        queue.write_buffer(&self.info_buf, 0, bytemuck::bytes_of(&info));
+        self.info_buf.write(queue, &info);
         self.splats.clear();
 
         {

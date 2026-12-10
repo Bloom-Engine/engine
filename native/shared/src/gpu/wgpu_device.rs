@@ -25,7 +25,21 @@ macro_rules! wraps {
 
 wraps!(Instance);
 wraps!(Adapter);
-wraps!(Device);
+
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "frame-buffer-check"), repr(transparent))]
+pub struct Device(
+    ::wgpu::Device,
+    #[cfg(feature = "frame-buffer-check")] pub(super) std::sync::Arc<super::frame_buffer::Check>,
+);
+
+impl Deref for Device {
+    type Target = ::wgpu::Device;
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 impl Instance {
     pub fn new(desc: ::wgpu::InstanceDescriptor) -> Self {
@@ -55,7 +69,16 @@ impl Adapter {
         desc: &::wgpu::DeviceDescriptor<'_>,
     ) -> impl Future<Output = Result<(Device, ::wgpu::Queue), ::wgpu::RequestDeviceError>> {
         let device = self.0.request_device(desc);
-        async move { device.await.map(|(device, queue)| (Device(device), queue)) }
+        async move {
+            device.await.map(|(device, queue)| {
+                let device = Device(
+                    device,
+                    #[cfg(feature = "frame-buffer-check")]
+                    Default::default(),
+                );
+                (device, queue)
+            })
+        }
     }
 }
 

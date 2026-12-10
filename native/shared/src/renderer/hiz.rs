@@ -63,11 +63,8 @@ impl Renderer {
             params: [1.0 / half_w as f32, 1.0 / half_h as f32, p22, p32],
             size: [half_w, half_h, 0, 0],
         };
-        self.queue.write_buffer(
-            &self.hiz_linearize_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&lin_params),
-        );
+        self.hiz_linearize_uniform_buffer
+            .write(&self.queue, &lin_params);
         if self.hiz_linearize_bg_cache.is_none() {
             self.hiz_linearize_bg_cache =
                 Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
@@ -113,11 +110,7 @@ impl Renderer {
             let ds_params = HizDownsampleParams {
                 size: [dst_w, dst_h, 0, 0],
             };
-            self.queue.write_buffer(
-                &self.hiz_downsample_uniform_buffers[i],
-                0,
-                bytemuck::bytes_of(&ds_params),
-            );
+            self.hiz_downsample_uniform_buffers[i].write(&self.queue, &ds_params);
             if self.hiz_downsample_bg_cache[i].is_none() {
                 self.hiz_downsample_bg_cache[i] =
                     Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
@@ -183,8 +176,7 @@ impl Renderer {
             let bp = SsaoBlurParams {
                 params: [1.0 / ao_w, 1.0 / ao_h, 0.05, 0.0],
             };
-            self.queue
-                .write_buffer(&self.ssao_blur_uniform_buffer, 0, bytemuck::bytes_of(&bp));
+            self.ssao_blur_uniform_buffer.write(&self.queue, &bp);
 
             if self.ssao_blur_bg_cache.is_none() {
                 self.ssao_blur_bg_cache =
@@ -309,8 +301,7 @@ impl Renderer {
             size: [half_w, half_h, frame_phase, force_refresh],
             temporal: [alpha, halton5, self.lighting_uniforms.probe_step[3], 0.0],
         };
-        self.queue
-            .write_buffer(&self.ssao_uniform_buffer, 0, bytemuck::bytes_of(&sp));
+        self.ssao_uniform_buffer.write(&self.queue, &sp);
 
         if self.ssao_bg_cache[write_idx].is_none() {
             self.ssao_bg_cache[write_idx] =

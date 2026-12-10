@@ -16,7 +16,7 @@ use crate::gpu;
 pub(crate) fn build_per_frame_bg_wasm(
     device: &gpu::Device,
     layout: &gpu::BindGroupLayout,
-    per_frame_buffer: &gpu::Buffer,
+    per_frame_buffer: &gpu::FrameBuffer<super::material_system::PerFrameUniforms>,
     scene_color_view: &gpu::TextureView,
     scene_color_samp: &gpu::Sampler,
     scene_depth_view: &gpu::TextureView,

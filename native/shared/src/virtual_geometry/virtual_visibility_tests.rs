@@ -173,7 +173,10 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
             gpu_buffer_binding(2, pool.cluster_table_buffer()),
             gpu_buffer_binding(3, selector.selected_buffer()),
             gpu_buffer_binding(4, selector.instance_buffer()),
-            gpu_buffer_binding(5, raster.frame_buffer()),
+            gpu::BindGroupEntry {
+                binding: 5,
+                resource: raster.frame_buffer().as_entire_binding(),
+            },
             gpu_buffer_binding(6, &probe_output),
         ],
     });

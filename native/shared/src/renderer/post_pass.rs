@@ -27,7 +27,7 @@ pub struct PostPassPipeline {
     pub bind_group_cache: [Option<gpu::BindGroup>; 2],
     /// `post_frame` (binding 4): this pass's copy of the frame clock,
     /// written before the pass is drawn.
-    pub frame_buffer: gpu::Buffer,
+    pub frame_buffer: gpu::FrameBuffer<PostFrameUniforms>,
 }
 
 /// The `post_frame` uniform every post-pass shader can read (binding 4).
@@ -236,12 +236,7 @@ pub fn compile_post_pass(
         cache: None,
     });
 
-    let frame_buffer = device.create_buffer(&gpu::BufferDescriptor {
-        label: Some("post_pass_frame"),
-        size: std::mem::size_of::<PostFrameUniforms>() as u64,
-        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let frame_buffer = device.create_frame_buffer::<PostFrameUniforms>("post_pass_frame");
 
     Ok(PostPassPipeline {
         pipeline,
