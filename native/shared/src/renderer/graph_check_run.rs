@@ -1,11 +1,16 @@
 //! Feature `graph-check`, tests only: runs `graph::check` on every frame.
+//! Feature `vulkan-hybrid`, tests only: runs `graph::check_native` on every frame instead, for
+//! the passes the Vulkan backend recorded.
 //!
 //! `BLOOM_GRAPH_CHECK_REPORT=<file>`: write the differences and the steps that
 //! were entered to the file and go on; without it a difference is a panic.
 
 use super::graph::{self, ResourceId};
 use super::Renderer;
+#[cfg(feature = "graph-check")]
 use crate::gpu::graph_check::texture_id;
+#[cfg(feature = "vulkan-hybrid")]
+use crate::gpu::native_check::texture_id;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -46,11 +51,22 @@ impl Renderer {
 
     /// After the frame's commands are finished: compare, then report or panic.
     pub(super) fn graph_check_frame(&mut self) {
+        #[cfg(feature = "graph-check")]
         let events = crate::gpu::graph_check::take();
+        #[cfg(feature = "vulkan-hybrid")]
+        let passes = crate::gpu::native_check::take();
         let Some(plan) = self.last_frame_plan.clone() else {
             return;
         };
+        #[cfg(feature = "graph-check")]
         let report = graph::check::compare(&plan, &self.graph_check_bound(&plan), &events);
+        #[cfg(feature = "vulkan-hybrid")]
+        let report = {
+            if passes.is_empty() {
+                return;
+            }
+            graph::check_native::compare(&plan, &self.graph_check_bound(&plan), &passes)
+        };
         let mut entered = ENTERED.lock().unwrap();
         let mut declared = DECLARED.lock().unwrap();
         let mut all = DIFFERENCES.lock().unwrap();

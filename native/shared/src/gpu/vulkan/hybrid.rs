@@ -342,6 +342,9 @@ pub struct Native {
     shared: Arc<Shared>,
     commands: vk::CommandBuffer,
     uses: Vec<ImageUse>,
+    /// For the check against the graph's declarations: the pass's label and the step it is in.
+    label: String,
+    step: Option<String>,
     /// Told apart from every other native pass.
     serial: u64,
 }
@@ -387,8 +390,11 @@ impl Native {
             shared,
             commands,
             mut uses,
+            label,
+            step,
             ..
         } = self;
+        declared::record(label, step, &uses);
         let device = &shared.device;
         let states = wgpu_core::bloom_dump::last_states();
         // One barrier per image, mip and run of layers that wgpu holds in one state.
@@ -502,6 +508,92 @@ impl Native {
             shared.spent.lock().unwrap().extend(all);
         }
         halves::submitted(&shared);
+    }
+}
+
+/// What the native passes of a frame did to images, for the check against what the graph's steps
+/// declare (`renderer/graph/check_native.rs`). The hybrid takes its barriers from what a pass
+/// binds; a backend that owns the frame takes them from the declarations, so the two must agree.
+pub mod declared {
+    use super::ImageUse;
+    use ash::vk::Handle;
+    use std::cell::RefCell;
+    use std::ops::Range;
+
+    pub const STEP: &str = "bloom-step:";
+    pub const LEAVE: &str = "bloom-leave:";
+
+    /// Part of an image and the layout a native pass needed it in.
+    #[derive(Debug, Clone)]
+    pub struct Used {
+        /// The `VkImage`, as `texture_id` gives it.
+        pub image: usize,
+        pub mips: Range<u32>,
+        pub layers: Range<u32>,
+        pub layout: ash::vk::ImageLayout,
+    }
+
+    /// One native pass.
+    #[derive(Debug, Clone)]
+    pub struct Recorded {
+        pub label: String,
+        /// The step marked last before the pass began (or inside it), if any.
+        pub step: Option<String>,
+        pub uses: Vec<Used>,
+    }
+
+    thread_local! {
+        static CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
+        static PASSES: RefCell<Vec<Recorded>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// `BLOOM_BARRIER_CHECK=0` switches the recording off (for measurements).
+    fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("BLOOM_BARRIER_CHECK").as_deref() != Ok("0"))
+    }
+
+    /// The name in a step mark.
+    pub(super) fn step_of(text: &str) -> Option<&str> {
+        text.strip_prefix(STEP)
+    }
+
+    pub(super) fn mark(text: &str) {
+        if let Some(step) = step_of(text) {
+            CURRENT.with(|current| *current.borrow_mut() = Some(step.to_owned()));
+        } else if text.starts_with(LEAVE) {
+            CURRENT.with(|current| *current.borrow_mut() = None);
+        }
+    }
+
+    /// A step is one pass: the pass that begins takes the mark with it.
+    pub(super) fn take_step() -> Option<String> {
+        CURRENT.with(|current| current.borrow_mut().take())
+    }
+
+    pub(super) fn record(label: String, step: Option<String>, uses: &[ImageUse]) {
+        if !on() {
+            return;
+        }
+        let uses = uses.iter().map(|used| Used {
+            image: used.image.as_raw() as usize,
+            mips: used.mips.clone(),
+            layers: used.layers.clone(),
+            layout: used.layout,
+        });
+        let pass = Recorded { label, step, uses: uses.collect() };
+        PASSES.with(|passes| passes.borrow_mut().push(pass));
+    }
+
+    /// The native passes submitted on this thread since the last call.
+    pub fn take() -> Vec<Recorded> {
+        PASSES.with(|passes| std::mem::take(&mut *passes.borrow_mut()))
+    }
+
+    /// What `Used::image` is for this texture; 0 on a device that is not Vulkan's.
+    pub fn texture_id(texture: &crate::gpu::Texture) -> usize {
+        let hal = unsafe { texture.as_hal::<::wgpu::hal::api::Vulkan>() };
+        hal.map_or(0, |texture| unsafe { texture.raw_handle() }.as_raw() as usize)
     }
 }
 
@@ -655,6 +747,12 @@ impl CommandEncoder {
         CommandBuffer(std::mem::take(&mut self.done))
     }
 
+    /// Where a graph step begins or ends (`graph_step!`, `graph_leave!`): the next native pass
+    /// is checked against that step's declaration (`declared`).
+    pub fn mark(&mut self, text: &str) {
+        declared::mark(text);
+    }
+
     /// The next pass of wgpu's gets an encoder of its own.
     fn begin_apart(&mut self) {
         self.close();
@@ -663,7 +761,7 @@ impl CommandEncoder {
     }
 
     /// A command buffer of this backend's for one pass, after everything recorded so far.
-    fn begin_native(&mut self) -> &mut Native {
+    fn begin_native(&mut self, label: &str) -> &mut Native {
         self.close();
         let shared = Shared::of(self.device.wgpu()).expect("asked in `way`");
         let commands = unsafe {
@@ -688,6 +786,8 @@ impl CommandEncoder {
             shared,
             commands,
             uses: Vec::new(),
+            label: label.to_owned(),
+            step: declared::take_step(),
             serial: NATIVE_PASSES.fetch_add(1, Ordering::Relaxed),
         }));
         match self.done.last_mut() {
@@ -755,7 +855,8 @@ impl CommandEncoder {
             commands,
             uses,
             serial,
-        } = self.begin_native();
+            ..
+        } = self.begin_native(label);
         let target = |viewed: &Viewed, clear, store| record::Target {
             view: viewed.view,
             format: super::convert::format(viewed.format),
@@ -838,12 +939,15 @@ impl CommandEncoder {
                     commands,
                     uses,
                     serial,
-                } = self.begin_native();
+                    step,
+                    ..
+                } = self.begin_native(label);
                 recording(&mut counted);
                 let pass = record::ComputePass::begin(&shared.device, *commands);
                 ComputeKind::Native(NativeCompute {
                     pass,
                     uses,
+                    step,
                     serial: *serial,
                 })
             }
@@ -1066,6 +1170,8 @@ enum ComputeKind<'encoder> {
 struct NativeCompute<'encoder> {
     pass: record::ComputePass<'encoder>,
     uses: &'encoder mut Vec<ImageUse>,
+    /// The step a mark inside the pass names (`graph_step!` on a pass).
+    step: &'encoder mut Option<String>,
     serial: u64,
 }
 
@@ -1076,6 +1182,14 @@ impl std::fmt::Debug for NativeCompute<'_> {
 }
 
 impl<'encoder> ComputePass<'encoder> {
+    /// A step marked inside the pass (`graph_step!` on a pass): a native pass is checked
+    /// against it. Of several steps in one pass the last one stays.
+    pub fn mark(&mut self, text: &str) {
+        if let (ComputeKind::Native(native), Some(step)) = (&mut self.kind, declared::step_of(text)) {
+            *native.step = Some(step.to_owned());
+        }
+    }
+
     fn count(&mut self) {
         if let Some(counted) = &mut self.counted {
             counted.draws += 1;

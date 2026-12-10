@@ -58,6 +58,11 @@ pub use super::wgpu_commands::{CommandBuffer, CommandEncoder, ComputePass, Rende
 pub mod graph_check {
     pub use super::super::wgpu_graph_check::*;
 }
+/// Tests only: what the Vulkan hybrid's native passes needed, for `renderer/graph/check_native.rs`.
+#[cfg(feature = "vulkan-hybrid")]
+pub mod native_check {
+    pub use super::super::vulkan::hybrid::declared::*;
+}
 
 pub mod util {
     pub use super::super::types::BufferInitDescriptor;

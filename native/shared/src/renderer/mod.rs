@@ -168,7 +168,7 @@ pub mod shader_library;
 // Android (see the `fold_scene_inputs` cfg in build.rs). Pure wgpu, no wasm
 // APIs, so it compiles on Android too despite the historical `_wasm` name.
 pub mod graph;
-#[cfg(feature = "graph-check")]
+#[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
 pub mod graph_check_run;
 pub mod hot_reload;
 pub mod impulse_field;
@@ -13480,7 +13480,7 @@ impl Renderer {
         }
 
         gpu::frame_ended(&self.device, &self.queue);
-        #[cfg(feature = "graph-check")]
+        #[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
         self.graph_check_frame();
 
         // Map the occlusion-grid readback recorded this frame (no-op if

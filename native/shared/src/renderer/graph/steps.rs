@@ -414,7 +414,7 @@ pub(crate) fn plan_steps(
 #[macro_export]
 macro_rules! graph_step {
     ($recorder:expr, $name:expr) => {
-        #[cfg(feature = "graph-check")]
+        #[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
         $recorder.mark(&format!("bloom-step:{}", $name));
     };
 }
@@ -423,7 +423,7 @@ macro_rules! graph_step {
 #[macro_export]
 macro_rules! graph_leave {
     ($recorder:expr, $name:expr) => {
-        #[cfg(feature = "graph-check")]
+        #[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
         $recorder.mark(&format!("bloom-leave:{}", $name));
     };
 }

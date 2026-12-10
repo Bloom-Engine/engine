@@ -178,3 +178,17 @@ are opened to select a native backend (decided 10 December):
 - (a) **recommended**: each platform crate drops the engine in its quit path;
 - (b) an FFI the game calls at shutdown;
 - (c) an `atexit` hook in the shared crate that stops and joins.
+
+## The check of native passes against the steps' declarations (10 December)
+
+`renderer/graph/check_native.rs`, on in every `vulkan-hybrid` frame (`BLOOM_BARRIER_CHECK=0` switches the recording
+off for measurements; `BLOOM_GRAPH_CHECK_REPORT=<file>` writes the differences instead of panicking).
+
+- A native pass must be in a step. A pass of a node that has no steps yet cannot go native without declaring them.
+- "A step is one pass": the pass that begins takes the mark. Hi-Z in its one-pass form marks five steps inside one
+  compute pass; of those the last would stay. To be settled when Hi-Z goes native.
+- Layouts only. Buffers and shader stages are not compared.
+- Passes that wgpu records inside a step are not this check's: `graph-check` asks that of wgpu's tracking, and the
+  two features exclude each other, so no single run checks both kinds of pass.
+- No pass outside the seven bloom steps runs natively yet: the composite and the depth prepass stop earlier, on
+  textures wgpu never wrote (`exposure_a`, `morph_prev_displacement`). That is the next node's first problem.
