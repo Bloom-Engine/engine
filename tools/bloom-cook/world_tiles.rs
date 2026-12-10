@@ -118,7 +118,11 @@ fn parse_options(flags: &[String]) -> Result<Options, String> {
             other => return Err(format!("unknown world-tiles option {other}")),
         }
     }
-    if !(options.tile > 0.0) || !(options.horizon_tile > 0.0) {
+    if options.tile.is_nan()
+        || options.tile <= 0.0
+        || options.horizon_tile.is_nan()
+        || options.horizon_tile <= 0.0
+    {
         return Err("tile sizes must be positive".to_string());
     }
     if !(options.far_foliage > 0.0 && options.far_foliage <= 1.0) {
@@ -283,11 +287,14 @@ impl Part {
     }
 }
 
+/// The bytes of an accessor with its component type, type name, normalized flag, count and stride.
+type AccessorBytes<'a> = (&'a [u8], u64, String, bool, usize, usize);
+
 fn accessor_bytes<'a>(
     root: &Value,
     bin: &'a [u8],
     accessor: usize,
-) -> Result<(&'a [u8], u64, String, bool, usize, usize), String> {
+) -> Result<AccessorBytes<'a>, String> {
     let accessor = root
         .get("accessors")
         .and_then(|a| a.get(accessor))
@@ -531,7 +538,7 @@ fn components(part: &Part) -> (Vec<u32>, usize) {
         }
         x
     }
-    for triangle in part.indices.chunks_exact(3) {
+    for triangle in part.indices.as_chunks::<3>().0.iter() {
         let a = find(&mut parent, weld[triangle[0] as usize]);
         for &corner in &triangle[1..] {
             let b = find(&mut parent, weld[corner as usize]);
@@ -543,7 +550,9 @@ fn components(part: &Part) -> (Vec<u32>, usize) {
     let mut ids: HashMap<u32, u32> = HashMap::new();
     let of_triangle: Vec<u32> = part
         .indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|triangle| {
             let root = find(&mut parent, weld[triangle[0] as usize]);
             let next = ids.len() as u32;
@@ -619,7 +628,7 @@ fn thin_foliage(part: &Part, keep_fraction: f32) -> Part {
 }
 
 fn drop_small_pieces(part: &Part, min_size: f32) -> Part {
-    if !(min_size > 0.0) {
+    if min_size.is_nan() || min_size <= 0.0 {
         return part.clone();
     }
     let (of_triangle, count) = components(part);
@@ -637,7 +646,7 @@ fn drop_small_pieces(part: &Part, min_size: f32) -> Part {
 /// Simplify to a positional error of `error` metres; open borders stay where
 /// they are when `lock_border` (terrain tiles must meet their neighbours).
 fn simplify(part: &Part, error: f32, lock_border: bool) -> Part {
-    if part.triangles() < 8 || !(error > 0.0) {
+    if part.triangles() < 8 || error.is_nan() || error <= 0.0 {
         return part.clone();
     }
     let position_bytes: Vec<u8> = part
@@ -653,9 +662,7 @@ fn simplify(part: &Part, error: f32, lock_border: bool) -> Part {
     let mut weights: Vec<f32> = Vec::new();
     let mut sources: Vec<(&Attribute, usize)> = Vec::new();
     for attribute in &part.attributes {
-        let weight = if attribute.name == "NORMAL" {
-            0.2
-        } else if attribute.name.starts_with("TEXCOORD") {
+        let weight = if attribute.name == "NORMAL" || attribute.name.starts_with("TEXCOORD") {
             0.2
         } else if attribute.name.starts_with("COLOR") {
             0.5
@@ -713,9 +720,11 @@ fn simplify(part: &Part, error: f32, lock_border: bool) -> Part {
     whole.subset(|_| true)
 }
 
+type EdgeMap = HashMap<([i64; 3], [i64; 3]), (u32, u32, u32)>;
+
 /// A strip hanging `depth` metres down from every open border edge.
 fn add_skirt(part: &mut Part, depth: f32) {
-    if !(depth > 0.0) || part.indices.is_empty() {
+    if depth.is_nan() || depth <= 0.0 || part.indices.is_empty() {
         return;
     }
     let key = |p: &[f32; 3]| {
@@ -725,8 +734,8 @@ fn add_skirt(part: &mut Part, depth: f32) {
             (p[2] as f64 * 1000.0).round() as i64,
         ]
     };
-    let mut edges: HashMap<([i64; 3], [i64; 3]), (u32, u32, u32)> = HashMap::new();
-    for triangle in part.indices.chunks_exact(3) {
+    let mut edges: EdgeMap = HashMap::new();
+    for triangle in part.indices.as_chunks::<3>().0.iter() {
         for corner in 0..3 {
             let (a, b) = (triangle[corner], triangle[(corner + 1) % 3]);
             let (ka, kb) = (
@@ -1079,13 +1088,12 @@ pub(crate) struct CutTile {
     pub far: Option<(Vec<u8>, usize)>,
 }
 
+/// The cut tiles and the pool of images they name.
+pub(crate) type CutWorld = (Vec<CutTile>, BTreeMap<String, Vec<u8>>);
+
 /// Cut `data` (a GLB) into tiles and the pool of images they name
 /// (file name in `tex/` -> bytes). Pure: the caller writes the files.
-pub(crate) fn cut_world(
-    data: &[u8],
-    prefix: &str,
-    flags: &[String],
-) -> Result<(Vec<CutTile>, BTreeMap<String, Vec<u8>>), String> {
+pub(crate) fn cut_world(data: &[u8], prefix: &str, flags: &[String]) -> Result<CutWorld, String> {
     let mut pool = BTreeMap::new();
     let options = parse_options(flags)?;
     let (root, bin) = split_glb(data)?;
@@ -1094,7 +1102,9 @@ pub(crate) fn cut_world(
     for part in &parts {
         let cell_of_triangle: Vec<Cell> = part
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|triangle| {
                 let p = |i: usize| part.positions[triangle[i] as usize];
                 let (a, b, c) = (p(0), p(1), p(2));
