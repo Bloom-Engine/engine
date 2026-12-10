@@ -1820,15 +1820,18 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
     backend_options.dx12.shader_compiler = gpu::Dx12Compiler::DynamicDxc {
         dxc_path: String::from("dxcompiler.dll"),
     };
+    // WGPU_BACKEND is honoured: a run that names a backend must not hold frames of another one.
+    let named = gpu::Backends::from_env();
+    let backends = named.unwrap_or(gpu::Backends::all());
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-        backends: gpu::Backends::all(),
+        backends,
         backend_options,
         ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let rt_mask = gpu::Features::EXPERIMENTAL_RAY_QUERY;
     // The default adapter pick may be an FXC-capped DX12 view of a GPU
     // whose Vulkan view traces fine — enumerate and prefer ray query.
-    let mut adapters = pollster::block_on(instance.enumerate_adapters(gpu::Backends::all()));
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
     for adapter in &adapters {
         let info = adapter.get_info();
         eprintln!(
@@ -1857,6 +1860,13 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
             })
     };
     let Some(adapter) = adapter else {
+        // With a backend named, "not applicable" would pass in silence in a run that claims that
+        // backend: it is a failure there, and the message says why.
+        if named.is_some() {
+            return Err(String::from(
+                "WGPU_BACKEND is set, and that backend has no adapter with ray queries: this test cannot run on it",
+            ));
+        }
         return Ok(None);
     };
     let info = adapter.get_info();

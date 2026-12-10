@@ -105,3 +105,36 @@ when a device is dropped.
   after a loss would be.
 - Not confirmed by a fix. The likely one: when a device is dropped, take its entries out of the pool and destroy
   them.
+
+## An Android build can exit 0 and not load (found 10 December; the phone test was not valid)
+
+The game's `tools/build-android.sh` sets `PERRY_RUNTIME_DIR` to a build folder of the Perry 0.5.1665 worktree
+(`…/perry-0.5.1665/target/aarch64-linux-android/release`). When that folder does not exist, Perry does not fail: it
+unpacks its bundled runtime ("decompressing bundled libperry_runtime.a" in the build log), links, and exits 0. That
+runtime leaves `js_ext_http_native_dispatch` and about 48 other symbols undefined, and the app dies in its first
+second at `System.loadLibrary` with `UnsatisfiedLinkError: cannot locate symbol "js_ext_http_native_dispatch"`.
+The released runtime (`release-0.5.1665/cross`) is the same. The folder was there at 11:45 on 10 December and gone
+by the evening.
+
+- Before installing an Android build: the folder exists, the log has no "decompressing bundled", and
+  `llvm-nm -D libbethlehem.so | grep js_ext_http_native_dispatch` prints nothing.
+- The test this stopped: does the signed morph coordinate (5fb17fc6) end the crash in the Adreno shader compiler on
+  the Pixel 4a? Two builds of bethlehem-perf 2235e4c9, one with only that line, 8 launches each in turns: all 16
+  died at library load, the engine never started. **The question is open.** Recipe and the 16 logcats:
+  `~/projects/bloom/engine-vulkan-phone/target/phone/` (`RECIPE.txt`, `crash/`).
+
+## Seen on 10 December while testing the staging pool fix (written down, not chased)
+
+- **A crash while the process exits, after the test has passed.** The engine's pipeline warm-up thread can still be
+  compiling a shader when the test binary's `main` returns; the C++ statics of MoltenVK (or of the validation layer)
+  are gone by then. Backtrace: `MVK_spirv_cross::CompilerMSL::compile` below `MVKShaderModule::getMTLFunction`, or
+  the layer's "dispatch handle was not found … exit()". In
+  `quality_presets::composite_sharpen_preserves_detail_without_inking_silhouettes` on wgpu-Vulkan: 21 of 40 launches
+  without the pool fix, 16 of 40 with it; the exit status is non-zero in about a third of those. Not in the
+  frames, which are written before. A game that exits while pipelines are warming is exposed to the same.
+- **`render_targets::dropping_a_renderer_releases_its_textures` fails on Metal**: "wgpu counters are off". The test
+  needs wgpu's `counters` feature, which this build does not turn on; it fails before it drops anything.
+- **Ray-query tests and `WGPU_BACKEND`.** `create_rt_device_context` took any backend, so in a run with
+  `WGPU_BACKEND=vulkan` on a Mac 14 tests ran on Metal and their frames were Metal's. It honours the variable now;
+  where the named backend has no ray queries, the 14 fail and say so ("that backend has no adapter with ray
+  queries"). Without the variable nothing changes. `draw_controls` and `render_targets` honour it too.
