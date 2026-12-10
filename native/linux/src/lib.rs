@@ -709,6 +709,11 @@ pub extern "C" fn bloom_init_window(
         unsafe {
             let _ = ENGINE.set(EngineState::new(renderer));
         }
+        // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
+        #[cfg(feature = "vulkan-backend")]
+        unsafe {
+            engine().renderer.stop_prewarm_at_exit();
+        }
 
         if fullscreen != 0.0 {
             x11_impl::set_fullscreen(true);

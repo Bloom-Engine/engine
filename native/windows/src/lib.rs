@@ -935,6 +935,11 @@ unsafe fn init_engine_for_hwnd(
     let mut renderer = Renderer::new(device, queue, surface, surface_config, logical_w, logical_h);
     renderer.set_device_negotiation_report(negotiation_report);
     let _ = ENGINE.set(EngineState::new(renderer));
+    // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
+    #[cfg(feature = "vulkan-backend")]
+    unsafe {
+        engine().renderer.stop_prewarm_at_exit();
+    }
 }
 
 /// Attach the engine to a host-owned `HWND` instead of creating its own
@@ -982,6 +987,11 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
             Ok(es) => {
                 unsafe {
                     let _ = ENGINE.set(es);
+                }
+                // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
+                #[cfg(feature = "vulkan-backend")]
+                unsafe {
+                    engine().renderer.stop_prewarm_at_exit();
                 }
                 1.0
             }

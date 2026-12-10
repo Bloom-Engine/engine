@@ -405,6 +405,72 @@ impl Drop for Prewarming {
     }
 }
 
+/// How long a process that ends waits for its prewarm threads.
+#[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+impl Prewarming {
+    /// Tells the threads to start nothing more and waits for what they are compiling, but not
+    /// longer than `limit`: a compile stuck in a driver must not keep a game from ending. The
+    /// number of threads still compiling then. Those are let go: they run on until the process
+    /// ends and are cut off wherever they are, as every prewarm thread was before this.
+    fn stop_within(&mut self, limit: std::time::Duration) -> usize {
+        let until = std::time::Instant::now() + limit;
+        for (stop, _) in &self.batches {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let threads = self.batches.drain(..).flat_map(|(_, threads)| threads);
+        let mut running: Vec<_> = threads.collect();
+        loop {
+            let (done, still): (Vec<_>, Vec<_>) =
+                running.into_iter().partition(|thread| thread.is_finished());
+            for thread in done {
+                let _ = thread.join();
+            }
+            running = still;
+            if running.is_empty() || std::time::Instant::now() >= until {
+                return running.len();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+#[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+impl super::Renderer {
+    /// Has the process, when it ends, stop this renderer's prewarm threads and wait for them
+    /// (`Prewarming::stop_within`, three seconds). A game ends without dropping its engine, and
+    /// a thread could then still be inside the driver's shader compiler when the driver's own
+    /// state goes (`docs/vulkan-backend-known-issues.md`). Nothing else is done at the end:
+    /// no GPU object is dropped.
+    ///
+    /// # Safety
+    /// The renderer must stay where it is until the process ends: call it on the engine's
+    /// renderer once the engine is in its static.
+    pub unsafe fn stop_prewarm_at_exit(&mut self) {
+        use std::sync::atomic::{AtomicPtr, Ordering};
+        static OWNER: AtomicPtr<Prewarming> = AtomicPtr::new(std::ptr::null_mut());
+        extern "C" {
+            fn atexit(hook: extern "C" fn()) -> i32;
+        }
+        extern "C" fn hook() {
+            let owner = OWNER.load(Ordering::Acquire);
+            if owner.is_null() {
+                return;
+            }
+            // The game's loop is over; nothing else names the renderer now.
+            let left = unsafe { &mut *owner }.stop_within(EXIT_LIMIT);
+            if left > 0 {
+                eprintln!("bloom: {left} pipeline threads were still compiling at exit");
+            }
+        }
+        if OWNER.swap(&mut self.prewarming, Ordering::AcqRel).is_null() {
+            unsafe { atexit(hook) };
+        }
+    }
+}
+
 /// Compile these pipelines in parallel on background threads (a few at a
 /// time: the GPU driver compiles in its own processes). Returns at once.
 /// The threads belong to `owner` and end with it (`Prewarming`).
@@ -713,6 +779,32 @@ mod tests {
             built,
             "a thread was still building after the drop"
         );
+    }
+
+    /// At exit: threads that end are waited for, one that does not is let go after the limit.
+    #[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+    #[test]
+    fn stopping_within_a_limit_lets_a_stuck_thread_go() {
+        use std::time::{Duration, Instant};
+        let stuck = |millis: u64| {
+            let init = Box::new(move || {
+                std::thread::sleep(Duration::from_millis(millis));
+                1
+            });
+            Lazy::<u32>::from_init(format!("sleeps {millis}"), init)
+        };
+        let quick: Vec<Lazy<u32>> = (0..4).map(|_| stuck(20)).collect();
+        let mut owner = Prewarming::default();
+        prewarm(&mut owner, quick.iter().map(|p| p.warm_handle()).collect());
+        assert_eq!(owner.stop_within(Duration::from_secs(2)), 0);
+
+        let slow = [stuck(1500)];
+        let mut owner = Prewarming::default();
+        prewarm(&mut owner, slow.iter().map(|p| p.warm_handle()).collect());
+        std::thread::sleep(Duration::from_millis(50));
+        let began = Instant::now();
+        assert_eq!(owner.stop_within(Duration::from_millis(100)), 1);
+        assert!(began.elapsed() < Duration::from_millis(600), "{:?}", began.elapsed());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

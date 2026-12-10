@@ -179,6 +179,18 @@ are opened to select a native backend (decided 10 December):
 - (b) an FFI the game calls at shutdown;
 - (c) an `atexit` hook in the shared crate that stops and joins.
 
+**Done, 11 December, as a precaution** (decided by the manager; the fault was only ever seen on MoltenVK, in a
+test, and no real driver has shown it or not). (a) has no place as written: a platform crate has no quit path.
+Quitting is a flag, the game's loop ends, the game returns from `main`, and it may still call the engine after
+its loop. So: with the feature `vulkan-backend`, `native/linux`, `native/windows` and `native/android` call
+`Renderer::stop_prewarm_at_exit` once the engine is in its static, which registers an `atexit` hook. At the end
+of the process the hook tells the prewarm threads to start nothing more and waits for what they are compiling,
+at most three seconds. A thread still compiling then is let go: the process goes on ending and the thread is cut
+off wherever it is, which is what happened to every prewarm thread before the hook; a line on stderr says how
+many. Nothing else is done at exit: no GPU object is dropped. A build without the feature has none of this.
+Run: the unit test of the wait and its limit (`stopping_within_a_limit_lets_a_stuck_thread_go`). Not run: the
+hook itself at the end of a game, which needs a game built with the feature on Linux, Windows or Android.
+
 ## The check of native passes against the steps' declarations (10 December)
 
 `renderer/graph/check_native.rs`, on in every `vulkan-hybrid` frame (`BLOOM_BARRIER_CHECK=0` switches the recording
