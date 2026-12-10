@@ -9,6 +9,8 @@ because data that moves by a few bytes changes those. Anything else is a real di
 """
 import collections, re, subprocess, sys
 
+LIMIT = 200    # names printed per list
+
 
 def text(path):
     out = subprocess.run(["otool", "-l", path], capture_output=True, text=True, check=True).stdout
@@ -113,11 +115,12 @@ def main():
     print(f"functions: {same} byte-identical, {reloc} identical but for {insns} addresses, {len(bad)} different, "
           f"{len(only_a)} only before, {len(only_b)} only after")
     for title, rows in (("different", [f"{n}: {w}" for n, w in sorted(bad)]), ("only before", only_a), ("only after", only_b)):
-        for r in rows[:40]:
+        for r in rows[:LIMIT]:
             print(f"  {title}: {r[:220]}")
-        if len(rows) > 40:
-            print(f"  ... {len(rows) - 40} more")
+        if len(rows) > LIMIT:
+            print(f"  ... {len(rows) - LIMIT} more")
     sys.exit(1 if bad or only_a or only_b else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()
