@@ -1,6 +1,6 @@
 //! Render pipelines.
 
-use super::shader::{translate, ShaderSource, VERTEX};
+use super::shader::{translate, ShaderSource, Translated, VERTEX};
 use super::{convert, DepthState, Device, GroupLayout, PipelineState};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
@@ -74,8 +74,9 @@ impl RenderPipeline {
         let out = MTLRenderPipelineDescriptor::new();
         out.setLabel(Some(&NSString::from_str(&source.label)));
 
-        let (vertex, vertex_sizes) =
-            self.function(&source.vertex, naga::ShaderStage::Vertex, points)?;
+        let function = |stage, kind| function(&self.device, stage, kind, &source.layouts, points);
+        let (vertex, translated) = function(&source.vertex, naga::ShaderStage::Vertex)?;
+        let vertex_sizes = translated.sizes;
         out.setVertexFunction(Some(&vertex));
         if !source.buffers.is_empty() {
             let vertices = MTLVertexDescriptor::new();
@@ -111,8 +112,8 @@ impl RenderPipeline {
 
         let mut fragment_sizes = Vec::new();
         if let Some((stage, targets)) = &source.fragment {
-            let (fragment, sizes) = self.function(stage, naga::ShaderStage::Fragment, points)?;
-            fragment_sizes = sizes;
+            let (fragment, translated) = function(stage, naga::ShaderStage::Fragment)?;
+            fragment_sizes = translated.sizes;
             out.setFragmentFunction(Some(&fragment));
             for (index, target) in targets.iter().enumerate() {
                 let Some(target) = target else { continue };
@@ -173,36 +174,27 @@ impl RenderPipeline {
             fragment_sizes,
         })
     }
+}
 
-    #[allow(clippy::type_complexity)]
-    fn function(
-        &self,
-        stage: &Stage,
-        kind: naga::ShaderStage,
-        points: bool,
-    ) -> Result<(Retained<ProtocolObject<dyn MTLFunction>>, Vec<(u32, u32)>), String> {
-        let constants = stage.constants.iter().cloned().collect();
-        let translated = translate(
-            &stage.shader,
-            kind,
-            stage.entry.as_deref(),
-            &constants,
-            &self.source.layouts,
-            points,
-        )?;
-        let options = MTLCompileOptions::new();
-        options.setLanguageVersion(MTLLanguageVersion::Version3_0);
-        options.setPreserveInvariance(true);
-        let library = self
-            .device
-            .newLibraryWithSource_options_error(
-                &NSString::from_str(&translated.source),
-                Some(&options),
-            )
-            .map_err(|error| format!("{}\n{}", error.localizedDescription(), translated.source))?;
-        let function = library
-            .newFunctionWithName(&NSString::from_str(&translated.function))
-            .ok_or("the library lacks the function")?;
-        Ok((function, translated.sizes))
-    }
+/// The stage as Metal's function, and what the pass has to set for it.
+pub fn function(
+    device: &Device,
+    stage: &Stage,
+    kind: naga::ShaderStage,
+    layouts: &[Option<Arc<GroupLayout>>],
+    points: bool,
+) -> Result<(Retained<ProtocolObject<dyn MTLFunction>>, Translated), String> {
+    let constants = stage.constants.iter().cloned().collect();
+    let entry = stage.entry.as_deref();
+    let translated = translate(&stage.shader, kind, entry, &constants, layouts, points)?;
+    let options = MTLCompileOptions::new();
+    options.setLanguageVersion(MTLLanguageVersion::Version3_0);
+    options.setPreserveInvariance(true);
+    let library = device
+        .newLibraryWithSource_options_error(&NSString::from_str(&translated.source), Some(&options))
+        .map_err(|error| format!("{}\n{}", error.localizedDescription(), translated.source))?;
+    let function = library
+        .newFunctionWithName(&NSString::from_str(&translated.function))
+        .ok_or("the library lacks the function")?;
+    Ok((function, translated))
 }

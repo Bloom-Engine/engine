@@ -2,7 +2,9 @@
 //! descriptors and convert them here; everything else is wgpu's own method,
 //! reached through `Deref`. Creation is not a per-frame path.
 
-use super::{types, Buffer, BufferDescriptor, BufferInitDescriptor, BufferUsages};
+#[cfg(not(feature = "metal-hybrid"))]
+use super::BufferDescriptor;
+use super::{types, Buffer, BufferInitDescriptor, BufferUsages};
 use std::future::Future;
 use std::ops::Deref;
 
@@ -106,6 +108,7 @@ impl Device {
         &self.0
     }
 
+    #[cfg(not(feature = "metal-hybrid"))]
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         Buffer::new(self.0.create_buffer(&::wgpu::BufferDescriptor {
             label: desc.label,
@@ -152,7 +155,7 @@ impl DeviceExt for Device {
     }
 }
 
-fn buffer_usages(usage: types::BufferUsages) -> ::wgpu::BufferUsages {
+pub(super) fn buffer_usages(usage: types::BufferUsages) -> ::wgpu::BufferUsages {
     use ::wgpu::BufferUsages as W;
     let mut out = W::empty();
     for (flag, theirs) in [

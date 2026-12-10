@@ -8,24 +8,24 @@
 pub use ::wgpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureUpdateMode, AddressMode, AstcBlock, AstcChannel, Backend, BackendOptions,
-    Backends, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, Blas, BlasBuildEntry,
-    BlasGeometries, BlasGeometrySizeDescriptors, BlasTriangleGeometry,
-    BlasTriangleGeometrySizeDescriptor, BlendComponent, BlendFactor, BlendOperation, BlendState,
-    BufferAddress, BufferAsyncError, BufferBindingType, BufferSize, Color, ColorTargetState,
-    ColorWrites, CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode,
-    ComputePassDescriptor, ComputePassTimestampWrites, CreateBlasDescriptor, CreateTlasDescriptor,
-    CurrentSurfaceTexture, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType,
-    Dx12Compiler, Error, ErrorFilter, ExperimentalFeatures, Extent3d, Face, Features, FilterMode,
-    FrontFace, IndexFormat, InstanceDescriptor, InstanceFlags, Limits, MapMode, MipmapFilterMode,
-    MultisampleState, Origin3d, PipelineCompilationOptions, PollType, PolygonMode, PowerPreference,
-    PresentMode, PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType,
+    Backends, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlasGeometries,
+    BlasGeometrySizeDescriptors, BlasTriangleGeometry, BlasTriangleGeometrySizeDescriptor,
+    BlendComponent, BlendFactor, BlendOperation, BlendState, BufferAddress, BufferAsyncError,
+    BufferBindingType, BufferSize, Color, ColorTargetState, ColorWrites, CommandEncoderDescriptor,
+    CompareFunction, CompositeAlphaMode, ComputePassDescriptor, ComputePassTimestampWrites,
+    CreateBlasDescriptor, CreateTlasDescriptor, CurrentSurfaceTexture, DepthBiasState,
+    DepthStencilState, DeviceDescriptor, DeviceType, Dx12Compiler, Error, ErrorFilter,
+    ExperimentalFeatures, Extent3d, Face, Features, FilterMode, FrontFace, IndexFormat,
+    InstanceDescriptor, InstanceFlags, Limits, MapMode, MipmapFilterMode, MultisampleState,
+    Origin3d, PipelineCompilationOptions, PollType, PolygonMode, PowerPreference, PresentMode,
+    PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType,
     RenderPassTimestampWrites, RequestAdapterOptions, SamplerBindingType, SamplerDescriptor,
     ShaderModuleDescriptor, ShaderSource, ShaderStages, StencilState, StorageTextureAccess,
     SubmissionIndex, Surface, SurfaceConfiguration, SurfaceTarget, SurfaceTargetUnsafe,
     SurfaceTexture, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
     TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
-    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, Tlas, TlasInstance,
-    Trace, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, Trace,
+    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 // Constants, the vertex attribute macro and window handles.
@@ -45,6 +45,9 @@ pub use super::wgpu_objects::{
     PipelineLayout, PipelineLayoutDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
     ShaderModule, VertexState,
 };
+
+// What rays are traced through.
+pub use super::wgpu_rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
 
 // What commands are recorded with.
 #[cfg(feature = "metal-hybrid")]

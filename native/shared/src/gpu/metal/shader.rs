@@ -13,6 +13,9 @@ pub const GROUPS: usize = 5;
 pub const DYNAMIC: usize = GROUPS;
 /// Array `n` of group `g` is at `ARRAYS + 2 * g + n`: its textures, its samplers.
 pub const ARRAYS: usize = DYNAMIC + GROUPS;
+/// The scene of group `g`, for ray queries, is at `SCENE + g`. Compute only, so
+/// the vertex buffers may have the same slots.
+pub const SCENE: usize = ARRAYS + 2 * GROUPS;
 /// Vertex buffer `n` is at `VERTEX - n`.
 pub const VERTEX: usize = 28;
 /// The sizes of buffers, for `arrayLength` and bounds checks.
@@ -59,6 +62,9 @@ pub struct Translated {
     pub function: String,
     /// The bindings whose sizes the shader wants, in order.
     pub sizes: Vec<(u32, u32)>,
+    /// Of a compute shader: the workgroup, and the bytes of each workgroup variable.
+    pub threads: [u32; 3],
+    pub memory: Vec<u32>,
 }
 
 pub fn translate(
@@ -98,7 +104,11 @@ pub fn translate(
     let mut resources = msl::BindingMap::default();
     let mut members = Vec::new();
     let mut sizes = Vec::new();
+    let mut memory = Vec::new();
     for (handle, variable) in module.global_variables.iter() {
+        if variable.space == naga::AddressSpace::WorkGroup && !used[handle].is_empty() {
+            memory.push(module.types[variable.ty].inner.size(module.to_ctx()));
+        }
         let Some(binding) = variable.binding else {
             continue;
         };
@@ -157,6 +167,7 @@ pub fn translate(
                 assert!(before < 2, "gpu: two arrays per group");
                 target.buffer = Some((ARRAYS + 2 * binding.group as usize + before) as u8);
             }
+            Place::Scene => target.buffer = Some((SCENE + binding.group as usize) as u8),
             Place::Texture => {
                 let before = before(Place::Texture);
                 target.texture = Some((binding.group as usize * TEXTURES + before) as u8);
@@ -211,6 +222,8 @@ pub fn translate(
         source: gather(&source, &function, &members, layouts)?,
         function,
         sizes,
+        threads: module.entry_points[index].workgroup_size,
+        memory,
     })
 }
 

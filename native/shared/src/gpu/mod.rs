@@ -24,6 +24,7 @@ mod wgpu_backend;
 mod wgpu_commands;
 mod wgpu_device;
 mod wgpu_objects;
+mod wgpu_rays;
 pub use frame_buffer::{frame_ended, FrameBuffer};
 pub use targets::*;
 pub use types::*;

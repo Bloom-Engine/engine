@@ -10,7 +10,6 @@ use objc2_foundation::NSString;
 use objc2_metal::*;
 use std::ops::Range;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub struct Target<V> {
     pub texture: Texture,
@@ -101,10 +100,9 @@ impl RenderPass {
             }
             encoder
         });
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             encoder,
-            id: NEXT.fetch_add(1, Relaxed),
+            id: super::next_pass(),
             pipeline: None,
             groups: [None; GROUPS],
             index: None,

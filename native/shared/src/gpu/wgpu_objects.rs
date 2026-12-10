@@ -7,7 +7,7 @@ use super::{
     hybrid,
     metal::{self, Kept},
 };
-use super::{Device, Label};
+use super::{Device, Label, Tlas};
 use std::ops::{Bound, Deref, RangeBounds};
 
 /// With `metal-hybrid`, each has a Metal half beside wgpu's object.
@@ -29,7 +29,7 @@ objects! {
     BindGroup + Kept<metal::BindGroup>;
     PipelineLayout + hybrid::PipelineLayout;
     RenderPipeline + Kept<metal::RenderPipeline>;
-    ComputePipeline + Option<hybrid::PipelineLayout>;
+    ComputePipeline + hybrid::ComputePipeline;
     Sampler + metal::Sampler;
     /// Derefs for what is not drawing: sizes and reading back.
     Buffer + Kept<metal::Buffer>;
@@ -128,7 +128,7 @@ pub enum BindingResource<'a> {
     SamplerArray(&'a [&'a Sampler]),
     TextureView(&'a ::wgpu::TextureView),
     TextureViewArray(&'a [&'a ::wgpu::TextureView]),
-    AccelerationStructure(&'a ::wgpu::Tlas),
+    AccelerationStructure(&'a Tlas),
 }
 
 #[derive(Clone, Debug)]
@@ -251,7 +251,9 @@ impl Device {
                     }
                     BindingResource::TextureView(view) => W::TextureView(view),
                     BindingResource::TextureViewArray(views) => W::TextureViewArray(views),
-                    BindingResource::AccelerationStructure(tlas) => W::AccelerationStructure(tlas),
+                    BindingResource::AccelerationStructure(tlas) => {
+                        W::AccelerationStructure(&tlas.0)
+                    }
                 },
             })
             .collect();
@@ -330,7 +332,7 @@ impl Device {
                     cache: desc.cache,
                 }),
             #[cfg(feature = "metal-hybrid")]
-            desc.layout.map(|layout| layout.1.clone()),
+            hybrid::compute_pipeline(self.wgpu(), desc),
         )
     }
 }
@@ -340,7 +342,7 @@ impl ComputePipeline {
         BindGroupLayout(
             self.0.get_bind_group_layout(index),
             #[cfg(feature = "metal-hybrid")]
-            match &self.1 {
+            match &self.1.layouts {
                 Some(layouts) => layouts[index as usize]
                     .clone()
                     .expect("a group of the layout"),

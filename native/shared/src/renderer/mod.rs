@@ -10610,7 +10610,7 @@ impl Renderer {
                     t[0][0], t[1][0], t[2][0], t[3][0], t[0][1], t[1][1], t[2][1], t[3][1],
                     t[0][2], t[1][2], t[2][2], t[3][2],
                 ];
-                tlas[slot] = Some(gpu::TlasInstance::new(
+                let instance = gpu::TlasInstance::new(
                     blas,
                     transform_3x4,
                     slot as u32,
@@ -10623,7 +10623,8 @@ impl Renderer {
                     } else {
                         0xff
                     },
-                ));
+                );
+                tlas.set(slot, Some(instance));
             }
             // PT-6 — dynamic instances: IDENTITY transform (the joint
             // palette bakes world placement, so the compute pre-skin
@@ -10631,18 +10632,19 @@ impl Renderer {
             for i in 0..dyn_count {
                 let slot = node_count + i;
                 let blas = &self.pt_dyn_blas[i].blas;
-                tlas[slot] = Some(gpu::TlasInstance::new(
+                let instance = gpu::TlasInstance::new(
                     blas,
                     [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
                     slot as u32,
                     0xff,
-                ));
+                );
+                tlas.set(slot, Some(instance));
             }
             // Clear any slots beyond the current instance count left
             // over from a previous rebuild that had more instances.
             for slot in (instance_count as usize)..(self.tlas_max_instances as usize) {
-                if tlas[slot].is_some() {
-                    tlas[slot] = None;
+                if tlas.is_set(slot) {
+                    tlas.set(slot, None);
                 }
             }
         }
@@ -10736,7 +10738,7 @@ impl Renderer {
         }
 
         let tlas_ref = self.tlas.as_ref().unwrap();
-        encoder.build_acceleration_structures(build_entries.iter(), std::iter::once(tlas_ref));
+        encoder.build_acceleration_structures(build_entries, tlas_ref);
 
         if !batch_keys.is_empty() {
             scene.mark_blas_ready(&batch_keys);

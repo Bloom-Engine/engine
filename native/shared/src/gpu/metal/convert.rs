@@ -2,8 +2,8 @@
 
 use objc2_metal::*;
 use wgpu::{
-    BlendFactor, BlendOperation, ColorWrites, CompareFunction, Face, FrontFace, PrimitiveTopology,
-    TextureFormat, TextureViewDimension, VertexFormat,
+    AstcBlock, AstcChannel, BlendFactor, BlendOperation, ColorWrites, CompareFunction, Face,
+    FrontFace, PrimitiveTopology, TextureFormat, TextureViewDimension, VertexFormat,
 };
 
 pub fn format(format: TextureFormat) -> MTLPixelFormat {
@@ -29,7 +29,29 @@ pub fn format(format: TextureFormat) -> MTLPixelFormat {
         T::Rg11b10Ufloat => M::RG11B10Float,
         T::Depth16Unorm => M::Depth16Unorm,
         T::Depth32Float => M::Depth32Float,
-        other => panic!("gpu: no Metal render target format for {other:?}"),
+        T::Bc7RgbaUnorm => M::BC7_RGBAUnorm,
+        T::Bc7RgbaUnormSrgb => M::BC7_RGBAUnorm_sRGB,
+        T::Astc { block, channel } => astc(block, channel),
+        other => panic!("gpu: no Metal format for {other:?}"),
+    }
+}
+
+fn astc(block: AstcBlock, channel: AstcChannel) -> MTLPixelFormat {
+    use AstcBlock as B;
+    use MTLPixelFormat as M;
+    let (plain, srgb) = match block {
+        B::B4x4 => (M::ASTC_4x4_LDR, M::ASTC_4x4_sRGB),
+        B::B5x5 => (M::ASTC_5x5_LDR, M::ASTC_5x5_sRGB),
+        B::B6x6 => (M::ASTC_6x6_LDR, M::ASTC_6x6_sRGB),
+        B::B8x8 => (M::ASTC_8x8_LDR, M::ASTC_8x8_sRGB),
+        B::B10x10 => (M::ASTC_10x10_LDR, M::ASTC_10x10_sRGB),
+        B::B12x12 => (M::ASTC_12x12_LDR, M::ASTC_12x12_sRGB),
+        other => panic!("gpu: no Metal format for ASTC {other:?}"),
+    };
+    match channel {
+        AstcChannel::Unorm => plain,
+        AstcChannel::UnormSrgb => srgb,
+        AstcChannel::Hdr => panic!("gpu: no HDR ASTC yet"),
     }
 }
 

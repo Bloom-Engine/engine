@@ -542,6 +542,12 @@ impl crate::Queue for Queue {
         _surface_textures: &[&SurfaceTexture],
         (signal_fence, signal_value): (&mut Fence, crate::FenceValue),
     ) -> Result<(), crate::DeviceError> {
+        // Bloom patch: for the `metal-hybrid` test build.
+        if let Some(hook) = ON_SUBMIT.get() {
+            for commands in command_buffers {
+                hook(&commands.raw);
+            }
+        }
         autoreleasepool(|_| {
             let extra_command_buffer = {
                 let completed_value = Arc::clone(&signal_fence.completed_value);
@@ -580,6 +586,9 @@ impl crate::Queue for Queue {
 
             for cmd_buffer in command_buffers {
                 cmd_buffer.raw.commit();
+                if ONE_AT_A_TIME.load(atomic::Ordering::Relaxed) {
+                    cmd_buffer.raw.waitUntilCompleted();
+                }
                 // One command buffer per `end_encoding` call moves from the
                 // "created but not yet submitted" bucket into the submitted
                 // set, so update the counter.
@@ -637,6 +646,15 @@ unsafe impl Send for Buffer {}
 unsafe impl Sync for Buffer {}
 
 impl crate::DynBuffer for Buffer {}
+
+/// Bloom patch: called with every command buffer before it is committed. Only
+/// the `metal-hybrid` test build sets it.
+pub static ON_SUBMIT: std::sync::OnceLock<fn(&ProtocolObject<dyn MTLCommandBuffer>)> =
+    std::sync::OnceLock::new();
+
+/// Bloom patch: waits for each command buffer before the next is committed, so
+/// that their times on the GPU do not overlap.
+pub static ONE_AT_A_TIME: atomic::AtomicBool = atomic::AtomicBool::new(false);
 
 impl Buffer {
     // Bloom patch: for the `metal-hybrid` test build.
@@ -1159,6 +1177,11 @@ pub struct AccelerationStructure {
 }
 
 impl AccelerationStructure {
+    // Bloom patch: for the `metal-hybrid` test build.
+    pub fn raw_handle(&self) -> &Retained<ProtocolObject<dyn MTLAccelerationStructure>> {
+        &self.raw
+    }
+
     fn as_raw(&self) -> NonNull<ProtocolObject<dyn MTLAccelerationStructure>> {
         unsafe { NonNull::new_unchecked(Retained::as_ptr(&self.raw) as *mut _) }
     }

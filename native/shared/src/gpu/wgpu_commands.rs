@@ -9,9 +9,10 @@ use super::{
     BindGroup, Buffer, BufferSlice, ColorTarget, ComputePipeline, Device, LoadOp, RenderPipeline,
     RenderTargets, StoreOp,
 };
+use super::{BlasBuildEntry, Tlas};
 use ::wgpu::{
-    BlasBuildEntry, CommandEncoderDescriptor, ComputePassDescriptor, Extent3d, IndexFormat,
-    QuerySet, TexelCopyBufferInfo, TexelCopyTextureInfo, Tlas,
+    CommandEncoderDescriptor, ComputePassDescriptor, Extent3d, IndexFormat, QuerySet,
+    TexelCopyBufferInfo, TexelCopyTextureInfo,
 };
 use std::ops::Range;
 
@@ -141,12 +142,14 @@ impl CommandEncoder {
     }
 
     #[inline(always)]
+    /// The meshes first, then the scene.
     pub fn build_acceleration_structures<'a>(
         &mut self,
-        blas: impl IntoIterator<Item = &'a BlasBuildEntry<'a>>,
-        tlas: impl IntoIterator<Item = &'a Tlas>,
+        meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
+        scene: &Tlas,
     ) {
-        self.0.build_acceleration_structures(blas, tlas);
+        let meshes: Vec<_> = meshes.into_iter().map(BlasBuildEntry::wgpu).collect();
+        self.0.build_acceleration_structures(&meshes, [&scene.0]);
     }
 
     forward! {

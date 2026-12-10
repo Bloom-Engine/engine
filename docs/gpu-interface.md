@@ -59,6 +59,11 @@ pub enum Memory { Gpu, Upload, Readback, Transient }         // Transient: never
 Formats, usages and descriptors are Bloom's and are converted at creation. The graph's `TextureUsage`/`BufferUsage` become
 the only usage types (today `transient.rs` converts them to wgpu's).
 
+**Unwritten memory reads as zero.** A buffer or texture made through this layer reads as zero until something is written to it, on every backend.
+wgpu promises it and the engine relies on it (5b). Metal, Vulkan and the consoles do not give it for GPU memory, so a native backend clears when it creates:
+buffers and textures with a fill or copy, multisampled targets with a clear pass. The cost is at creation, never per frame. `Transient` targets have no memory to
+clear; their first pass must clear or discard.
+
 **Lifetime.** wgpu keeps a resource alive until the GPU is done. A native backend needs the same without reference counts
 per use: dropping a handle puts it on the device's list for the current frame, freed when that frame's fence passes.
 
@@ -281,20 +286,27 @@ lifetimes. Not more passes in the hybrid.
 | Habit of wgpu | What the hybrid does |
 |---|---|
 | It panics when one encoder records both ways | `CommandEncoder` closes the wgpu encoder before a native pass and opens another after it. The renderer still sees one |
-| It clears a texture it has not seen written, over what the native pass wrote | Before every native pass an empty wgpu pass loads and stores the targets, so wgpu counts them as written. Every time, because a discard makes wgpu forget |
-| It clears a texture nobody wrote when a pass first reads it, and does not see native reads | Textures that passes write are filled with zeros when they are created |
+| It clears what it has not seen written: over what a native pass wrote, or not at all when only a native pass reads it | `create_texture` and `create_buffer` make the resource with `metal` and clear it there. wgpu takes what it is handed as written. Its own passes store where the renderer asks for a discard, because a discard makes it forget |
 
-The third is more than a habit of the hybrid's: **the engine relies on it.** `scene_compose_pass` samples a texture that no pass has written. Without the
-zeros 85 of 89 test frames came out wrong (mean difference about 42 of 255). A native backend has to clear at creation, or the renderer has to stop reading such textures. Which ones they are is not
-listed yet.
+The second is more than a habit of the hybrid's: **the engine relies on it.** `scene_compose_pass` samples a texture that no pass has written. Without the
+zeros 85 of 89 test frames came out wrong. Hence the rule in section 1. Which textures are read before their first write is to be logged when the native
+device exists, and listed as a known issue. Found by reading, not confirmed by a run; each is read by a pass that always runs while its writer is off:
 
-**State, 10 December 2026.** `src/gpu/hybrid.rs` and `src/gpu/metal/`. All render passes can be recorded natively. Compute passes, copies and timestamps are still wgpu's.
+| Texture | Read by | Not written when |
+|---|---|---|
+| SSR result or history, `ssgi_rt_views`, `bloom_mip_views[0]`, `aerial_perspective_view` | `scene_compose_pass` | SSR, SSGI, bloom, the procedural sky are off |
+| `ssao_rt_view` | `ssao_blur_pass` | SSAO is off |
+| `exposure_views[src]` | the composite | auto exposure is off |
+| the read side of the TAA, SSR, SSAO, probe and fog histories | their own passes | first frame |
+
+**State, 10 December 2026.** `src/gpu/hybrid.rs` and `src/gpu/metal/`. All render and compute passes can be recorded natively, ray queries included. Copies and timestamps are still wgpu's, and stay so until the native frame.
 
 ```
 cargo test --release --features metal-hybrid --test golden_render      # in native/shared, with
 BLOOM_NATIVE_PASSES='bloom_depth_prepass,shadow_pass_*'                # labels to record natively, or '*'
 BLOOM_SPLIT_PASSES=...                                                 # recorded by wgpu, with the hybrid's costs around them
-BLOOM_PASS_STATS=file                                                  # passes and draws per label
+BLOOM_PASS_STATS=file                                                  # passes, draws and GPU time per label
+BLOOM_PASS_ALONE=1                                                     # one command buffer at a time, for the GPU times
 ```
 
 Pictures: the golden tests' 1,769 frames against the base build, bit for bit, no tolerance. "Unstable" are the frames that also differ between runs of one wgpu build.
@@ -305,9 +317,26 @@ Pictures: the golden tests' 1,769 frames against the base build, bit for bit, no
 | `shadow_pass_dynamic`, `shadow_pass_static` | 3,951 | 7,797 | equal | 0 |
 | `bloom_hdr_pass` (the scene) | 5,600 | 14,075 | equal | 0 |
 | every render pass, 40 labels | all | all | equal | 0 |
+| every render and compute pass, the compute-heavy ones below | all | all | equal, but for `occlusion_reduce_pass` | 0 |
 
 Metal's API validation reports nothing in the run with every pass native. The golden tests do not cover the GPU-driven path, whose materials use arrays of textures. For that the visibility buffer and virtual geometry tests give the same results
 both ways, and the last frames of render-perf's three workloads are identical.
+
+`occlusion_reduce_pass` is left out of a frame while its last readback is under way, so its count depends on timing, with wgpu as well.
+
+| Compute pass | Passes in the golden run | What it covers |
+|---|---|---|
+| `froxel_assign_pass` | 3,967 | buffers written by one pass, read by the next |
+| `probe_place`, `_trace`, `_temporal`, `_spatial`, `_resolve` | about 1,800 each | storage textures, histories |
+| `hiz_chain_pass` | 1,620 | 5 dispatches, each reading what the one before wrote |
+| `ssao_pass` | 1,522 | storage textures |
+| `pt_pass`, `pt_atrous2`, `probe_trace_hw_pass`, `wsrc_bake_hw_pass` | 1,371, 239, 530, 135 | ray queries, arrays of textures |
+| `virtual_geometry_*`, `gpu_driven_frustum_cull`, `vsm_gpu_receiver_mark` | in other tests | indirect dispatch, buffers for indirect draws |
+
+- Not natively recorded: five passes of tests that let wgpu make the layout from the shader. The engine does not do that.
+- Never run by any test here: `vfog_scatter`, `vfog_integrate`, `sdf_bake` (dead code).
+- **On the A12Z class**, 71 of the 94 compute pipelines of section 5c build. The 23 others are the passes that trace rays (`pt_pass`, `probe_trace_hw_pass`, `wsrc_bake_hw_pass` and the card light's
+  ray variant) and those that index arrays of textures (the path tracer). They fail with direct bindings too, and the capability tiers do not start them there.
 
 Instructions per frame of the render thread (`tools/render-perf/instructions.py`, 1280x720, M1 Max). "wgpu" is the split build, so both columns carry the hybrid's costs and the
 difference is the recording alone:
@@ -329,9 +358,30 @@ difference is the recording alone:
 - The native passes bind vertex buffers for Metal's own vertex fetch. wgpu lets the shader fetch, with bounds checks. The effect on the GPU was not measured.
 - Argument buffers are encoded when a native pass first uses the group. In these workloads that is before the measured frames.
 
-**The goldens' one false alarm.** `gltf_blend_is_fractional_and_not_cutout_or_opaque`, frame 003, differs in some runs (7 of 100), in builds without any native pass too. The caches of the scene's
-triangles (`clipmap_prep`, `sdf_tri_cache`) are one per process and compared by scene version only, so two engines in one process can bake from each other's triangles. The tests added on this
-branch moved two tests together that do. With a cache per thread it was 0 of 80. A game has one engine and is not affected. Not fixed here.
+With compute passes native as well, and without the empty pass the hybrid used to record before each native one:
+
+| Workload | Every pass, wgpu | Every pass, Metal | Change |
+|---|---|---|---|
+| Static scene | 3.54 M | 2.68 M | -24% |
+| 600 material draws | 9.50 M | 4.32 M | -55% |
+| 4,608 draws in two passes, GPU-driven | 35.57 M | 30.33 M | -15% |
+
+**GPU time**, 4,608 draws in each of two passes, not GPU-driven, one command buffer at a time, 10th percentile of 230 frames, best of 6 alternating runs (other work on the Mac at the same time):
+
+| Pass | wgpu | Metal | Change |
+|---|---|---|---|
+| `bloom_hdr_pass` (the scene) | 501 us | 469 us | -6% |
+| `bloom_depth_prepass` | 355 us | 361 us | +2% |
+| `taa_pass` | 335 us | 339 us | +1% |
+| `hiz_chain_pass` | 20 us | 28 us | +40% |
+| Sum of the frame's passes | 1,893 us | 1,913 us | +1% |
+
+Most small passes take 1 to 3 us longer with Metal. **Not explained yet.** One suspect is the measurement: wgpu commits a small command buffer of its own before each pass, so the GPU is awake when the pass starts.
+Others are the argument buffers and, in the Hi-Z chain, the resources named between dispatches. To be measured again when the whole frame is native and nothing of the hybrid is left in it.
+
+**The goldens' one false alarm, fixed.** `gltf_blend_is_fractional_and_not_cutout_or_opaque`, frame 003, differed in some runs, in builds without any native pass too. Two caches of the scene's triangles were one per
+process and compared by scene version only, so two engines in one process baked from each other's triangles. They belong to the renderer now (`sdf_clipmap_soup`): 0 of 100 runs differ, against 11 of 100 for the
+build before, run in turns with it. A game has one engine and was not affected.
 
 ## 5c. The Metal prototype
 
@@ -373,8 +423,18 @@ That is about 4,000 instructions per draw against 1,400. The engine's draws bind
 
 ```rust
 let gpu_plan = device.prepare_plan(&compiled, &allocation);      // on a new plan or a resize
-gpu_plan.enter(&mut enc, step, side);                            // before each GPU pass; side = ping-pong index
+gpu_plan.enter(&mut enc, step, side);                            // before a step
+gpu_plan.leave(&mut enc, step, side);                            // after it, if the step is optional or repeated
+pass.enter(&gpu_plan, step, side);                               // in a ComputePass, between dispatches
 ```
+
+- `side` is a bit mask, one bit per pair of textures that swap each frame, because one step can touch two pairs that swap on their own.
+- A step can be smaller than a GPU pass: `hiz_chain_pass`, `pt_atrous2` and the virtual geometry selection dispatch over what the dispatch before wrote. Vulkan and D3D12
+  need a barrier there. A render pass needs none inside, so it has no `enter`.
+- A step that repeats a number of times only the frame knows (shadow pages, cube faces, cascades) is entered once for the whole resource and left once. `leave` puts the
+  resource back in its resting state. If the loop is empty or the step does not run, neither is called and the next reader's barrier is still right. There is no layer
+  argument until a pass is found that reads one layer while another is drawn, or the whole-array transition is measured to cost something.
+- Steps marked optional or repeated always have both calls; the check below fails when one is missing.
 
 `prepare_plan` turns `CompiledGraph::transitions` into ready barrier batches with the real handles in them. `enter` issues one
 batch. In the wgpu backend the prepared plan is a zero-sized type and `enter` is an empty inline function. Metal mostly needs nothing
@@ -426,14 +486,19 @@ Load and store ops are converted inside `begin_render`. That this costs nothing 
 
 From the review of the first version:
 
-1. Vulkan baseline (dynamic rendering or `VkRenderPass`): later; the interface stays neutral.
+1. Vulkan baseline: `VkRenderPass` with the backend's own framebuffer cache, on every Vulkan device (1.1 phones, MoltenVK, desktops). Dynamic rendering comes later as a
+   fast path behind the same `begin_render`.
 2. Frames in flight: 2 everywhere, one constant per backend.
-3. Steps and subresources in the graph (section 6): not needed for Metal, which starts with tracked resources. A track of its own, on wgpu, required before Vulkan.
+3. Steps and subresources in the graph (section 6): not needed for Metal, which starts with tracked resources. A track of its own, on wgpu, required before Vulkan. Started 10 December 2026 with
+   the Vulkan backend, on the branch `vulkan-backend`.
 4. Pooled per-draw write: done.
 5. Metal floor: tier 1 argument buffers work; tier 2 only where the capability tier already asks for newer hardware (section 3).
 6. Direct3D 12 scope: later.
 7. Targets are borrowed per pass; what Vulkan has to keep, its backend keeps (section 4).
 8. Console SDK access: with the owner. **Section 7 stays unconfirmed until then.**
+9. Memory reads as zero until written, on every backend (section 1).
+10. A native backend lives in its own folder, `src/gpu/metal/` and `src/gpu/vulkan/`, with its own list of the names in `wgpu_backend.rs`. `mod.rs` re-exports one list by
+    `cfg`, so the choice stays at compile time.
 
 ## Done since the first version
 

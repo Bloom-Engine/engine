@@ -1,6 +1,6 @@
 //! Bind groups as argument buffers.
 
-use super::{convert, Buffer, Device, Sampler, Texture};
+use super::{convert, Buffer, Device, Sampler, Scene, Texture};
 use objc2::{rc::Retained, runtime::ProtocolObject, AnyThread};
 use objc2_foundation::NSArray;
 use objc2_metal::*;
@@ -35,7 +35,9 @@ pub enum Place {
     /// A buffer slot for its array of handles. Needs argument buffers tier 2, as
     /// the capability tiers that use arrays do.
     Array,
-    /// Not used by the render passes that are native so far.
+    /// Its own buffer slot: the scene for ray queries, in compute passes.
+    Scene,
+    /// Nothing in the engine has it.
     Missing,
 }
 
@@ -52,8 +54,9 @@ pub fn place(entry: &BindGroupLayoutEntry) -> Place {
         BindingType::Buffer { .. } | BindingType::Sampler(_) | BindingType::Texture { .. } => {
             Place::Member
         }
+        BindingType::AccelerationStructure { .. } => Place::Scene,
         BindingType::StorageTexture { .. } => Place::Texture,
-        BindingType::AccelerationStructure { .. } | BindingType::ExternalTexture => Place::Missing,
+        BindingType::ExternalTexture => Place::Missing,
     }
 }
 
@@ -142,8 +145,7 @@ pub enum Resource {
     Sampler(Sampler),
     TextureArray(Vec<Texture>),
     SamplerArray(Vec<Sampler>),
-    /// Something no native pass can use yet.
-    Missing,
+    Scene(Arc<Scene>),
 }
 
 #[derive(Debug)]
@@ -163,9 +165,13 @@ pub struct Encoded {
     pub dynamic: Option<(Buffer, usize)>,
     pub textures: Vec<Texture>,
     pub arrays: Vec<Buffer>,
+    pub scene: Option<Arc<Scene>>,
     pub vertex: bool,
     pub fragment: bool,
+    pub compute: bool,
     resident: Vec<Resident>,
+    /// The same for a compute pass; `stages` means nothing there.
+    resident_compute: Vec<Resident>,
 }
 
 /// Resources of one use, as the call that names them wants them.
@@ -232,9 +238,12 @@ impl BindGroup {
             dynamic: None,
             textures: Vec::new(),
             arrays: Vec::new(),
+            scene: None,
             vertex: self.layout.visible(ShaderStages::VERTEX),
             fragment: self.layout.visible(ShaderStages::FRAGMENT),
+            compute: self.layout.visible(ShaderStages::COMPUTE),
             resident: Vec::new(),
+            resident_compute: Vec::new(),
         };
         for entry in &self.layout.entries {
             let Some((_, resource)) = self.entries.iter().find(|(at, _)| *at == entry.binding)
@@ -262,6 +271,7 @@ impl BindGroup {
                     out.dynamic = Some((buffer.clone(), *offset as usize));
                 }
                 (Place::Texture, Resource::Texture(texture)) => out.textures.push(texture.clone()),
+                (Place::Scene, Resource::Scene(scene)) => out.scene = Some(scene.clone()),
                 (Place::Array, Resource::TextureArray(textures)) => {
                     let ids = textures.iter().map(|texture| texture.gpuResourceID());
                     out.arrays.push(self.handles(ids.collect()));
@@ -293,14 +303,42 @@ impl BindGroup {
         .into()
     }
 
+    /// Two passes recorded at once may each hear yes more than once, never not at all.
+    #[inline(always)]
+    fn first_in(&self, pass: u64) -> bool {
+        let first = self.pass.load(Relaxed) != pass;
+        if first {
+            self.pass.store(pass, Relaxed);
+        }
+        first
+    }
+
+    #[inline(always)]
+    pub fn reside_compute(
+        &self,
+        pass: u64,
+        encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    ) {
+        if !self.first_in(pass) {
+            return;
+        }
+        for resident in &self.encoded().resident_compute {
+            unsafe {
+                encoder.useResources_count_usage(
+                    NonNull::new_unchecked(resident.list.as_ptr().cast_mut()),
+                    resident.list.len(),
+                    resident.usage,
+                )
+            };
+        }
+    }
+
     /// Names the group's resources to the pass, once per pass.
     #[inline(always)]
     pub fn reside(&self, pass: u64, encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>) {
-        // Two passes recorded at once may each tell theirs more than once, never not at all.
-        if self.pass.load(Relaxed) == pass {
+        if !self.first_in(pass) {
             return;
         }
-        self.pass.store(pass, Relaxed);
         for resident in &self.encoded().resident {
             unsafe {
                 encoder.useResources_count_usage_stages(
@@ -331,21 +369,36 @@ impl Encoded {
         if entry.visibility.contains(ShaderStages::FRAGMENT) {
             stages |= MTLRenderStages::Fragment;
         }
-        if stages.is_empty() {
-            return;
-        }
         let resource = NonNull::from(resource);
-        match self
-            .resident
-            .iter_mut()
-            .find(|resident| resident.usage == usage && resident.stages == stages)
-        {
-            Some(resident) => resident.list.push(resource),
-            None => self.resident.push(Resident {
+        if entry.visibility.contains(ShaderStages::COMPUTE) {
+            add(
+                &mut self.resident_compute,
                 usage,
-                stages,
-                list: vec![resource],
-            }),
+                MTLRenderStages::empty(),
+                resource,
+            );
         }
+        if !stages.is_empty() {
+            add(&mut self.resident, usage, stages, resource);
+        }
+    }
+}
+
+fn add(
+    to: &mut Vec<Resident>,
+    usage: MTLResourceUsage,
+    stages: MTLRenderStages,
+    resource: NonNull<ProtocolObject<dyn MTLResource>>,
+) {
+    match to
+        .iter_mut()
+        .find(|resident| resident.usage == usage && resident.stages == stages)
+    {
+        Some(resident) => resident.list.push(resource),
+        None => to.push(Resident {
+            usage,
+            stages,
+            list: vec![resource],
+        }),
     }
 }

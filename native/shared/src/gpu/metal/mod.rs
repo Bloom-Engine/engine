@@ -8,22 +8,29 @@
 //! 1 (A12). No slot depends on the pipeline, so a binding is recorded when it
 //! is set and stays when the pipeline changes.
 
+mod compute;
 mod convert;
 mod group;
 mod keep;
 mod pass;
 mod pipeline;
+mod resource;
+mod scene;
 mod shader;
 
+pub use compute::{ComputePass, ComputePipeline};
 pub use group::{BindGroup, GroupLayout, Resource};
 pub use keep::{frame_ended, frame_uses, Kept};
 pub use pass::{RenderPass, Target};
 pub use pipeline::{RenderPipeline, RenderPipelineSource, Stage};
+pub use resource::{create_buffer, create_texture, texture_type};
+pub use scene::Scene;
 pub use shader::ShaderSource;
 
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::*;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 macro_rules! objects {
     ($($name:ident: $protocol:ident;)*) => {$(
@@ -42,6 +49,13 @@ macro_rules! objects {
             }
         }
 
+        impl $name {
+            #[allow(dead_code)]
+            pub fn retained(&self) -> Retained<ProtocolObject<dyn $protocol>> {
+                self.0.clone()
+            }
+        }
+
         impl From<Retained<ProtocolObject<dyn $protocol>>> for $name {
             fn from(object: Retained<ProtocolObject<dyn $protocol>>) -> Self {
                 Self(object)
@@ -57,6 +71,9 @@ objects! {
     Sampler: MTLSamplerState;
     CommandBuffer: MTLCommandBuffer;
     PipelineState: MTLRenderPipelineState;
+    ComputeState: MTLComputePipelineState;
+    Queue: MTLCommandQueue;
+    AccelerationStructure: MTLAccelerationStructure;
     DepthState: MTLDepthStencilState;
 }
 
@@ -100,50 +117,9 @@ pub fn create_sampler(device: &Device, desc: &wgpu::SamplerDescriptor<'_>) -> Sa
     )
 }
 
-/// Zeros in every mip and slice. wgpu promises them for what nobody has
-/// written yet, and does it when a pass it knows of first reads the texture.
-pub fn fill_with_zeros(texture: &Texture, texel_bytes: usize) {
-    objc2::rc::autoreleasepool(|_| {
-        let device = texture.device();
-        let (width, height) = (texture.width(), texture.height());
-        let row = (width * texel_bytes).next_multiple_of(256);
-        let zeros = device
-            .newBufferWithLength_options(row * height, MTLResourceOptions::StorageModeShared)
-            .expect("gpu: memory for zeros");
-        let queue = device.newCommandQueue().expect("gpu: a queue");
-        let commands = queue.commandBuffer().expect("gpu: a command buffer");
-        let blit = commands.blitCommandEncoder().expect("gpu: a blit encoder");
-        let cube = matches!(
-            texture.textureType(),
-            MTLTextureType::TypeCube | MTLTextureType::TypeCubeArray
-        );
-        let slices = texture.arrayLength() * if cube { 6 } else { 1 };
-        for level in 0..texture.mipmapLevelCount() {
-            let size = MTLSize {
-                width: (width >> level).max(1),
-                height: (height >> level).max(1),
-                depth: 1,
-            };
-            for slice in 0..slices {
-                for z in 0..(texture.depth() >> level).max(1) {
-                    unsafe {
-                        blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                            &zeros,
-                            0,
-                            row,
-                            row * size.height,
-                            size,
-                            texture,
-                            slice,
-                            level,
-                            MTLOrigin { x: 0, y: 0, z },
-                        )
-                    };
-                }
-            }
-        }
-        blit.endEncoding();
-        commands.commit();
-        commands.waitUntilCompleted();
-    });
+/// A number of its own for every pass, by which a bind group knows whether the
+/// pass has heard of its resources.
+fn next_pass() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Relaxed)
 }
