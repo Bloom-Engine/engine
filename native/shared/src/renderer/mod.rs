@@ -92,12 +92,13 @@ pub(crate) mod local_light_shadows;
 pub mod low_tier;
 mod material_api;
 pub mod material_indirection;
-mod material_instancing;
+pub(crate) mod material_instancing;
 mod mobile_shading;
 mod model_draw;
 mod model_material;
 mod occlusion;
 mod opaque_material_pass;
+mod perf_ab;
 mod planar_pass;
 mod postfx_chain;
 mod pt_dynamic_skin;
@@ -128,7 +129,7 @@ mod ssr_temporal_diagnostics;
 mod temporal_diagnostics;
 mod temporal_history;
 mod temporal_reactive;
-mod texture_store;
+pub(crate) mod texture_store;
 pub(crate) mod texture_streaming;
 mod tonemap_lut;
 pub use color_grade::write_neutral as write_color_grade_neutral;
@@ -586,6 +587,11 @@ pub struct Renderer {
     joint_bind_group: wgpu::BindGroup,
     /// Palette pages past the first 1024 joints (`joint_pages.rs`).
     joint_extra_pages: Vec<joint_pages::JointPage>,
+    /// How many joints of the first page the last upload wrote; the buffer
+    /// holds zeros past them.
+    joint_page_uploaded: usize,
+    /// The upload's staging vector, kept between frames.
+    joint_upload_scratch: Vec<[[f32; 4]; 4]>,
     morph: morph_pass::MorphPass,
 
     // False until the material system's per-view bind group has been
@@ -667,6 +673,10 @@ pub struct Renderer {
     /// Post-tonemap output saturation. 1.0 is neutral and preserves the
     /// established renderer output byte-for-byte.
     pub color_saturation: f32,
+    /// Night vision in the composite (`set_night_vision`): cd/m2 per unit of
+    /// scene radiance (0 = off, the default), the blue shift's strength, and
+    /// the share of colour the darkest things keep (0 = none, as the eye).
+    pub night_vision: [f32; 3],
     /// Auto-exposure on/off. Default off so validation against
     /// the path-traced reference (fixed exposure) stays meaningful.
     pub auto_exposure: bool,
@@ -1048,6 +1058,10 @@ pub struct Renderer {
     /// rounded up to 1024 instances; resized only when exceeded.
     pub tlas: Option<wgpu::Tlas>,
     pub tlas_max_instances: u32,
+    /// Triangles of new BLAS admitted to the ray scene per frame; 0 (the
+    /// default) admits one BLAS a frame whatever its size. Set by the world
+    /// streamer while a streamed world is open.
+    pub blas_build_triangle_budget: u32,
     /// Capacity the CURRENT tlas object was created with. The dynamic
     /// (skinned) instance count grows mid-run when waves spawn, so the
     /// TLAS must be recreated when the total exceeds what it was built
@@ -1438,6 +1452,9 @@ pub struct Renderer {
     draw_calls_3d: Vec<DrawCall3D>,
     /// Immediate draws cast shadows (`setDrawShadowCasting`); on each frame.
     pub(crate) immediate_cast_shadows: bool,
+    /// The cross-fade amount of the immediate model draws that follow
+    /// (`setDrawDissolve`, the scene shader's `dissolved`); 0 each frame.
+    pub(crate) immediate_dissolve: f32,
     /// Immediate draws cast into local lights' shadow cubes
     /// (`setDrawLocalShadowCasting`); on each frame.
     pub(crate) immediate_local_cast: bool,
@@ -1867,6 +1884,9 @@ pub struct Renderer {
     pub post_passes: Vec<post_pass::PostPassPipeline>,
     /// `post_frame.frame_index` of the post stack's next frame.
     post_frame_index: u32,
+    /// Set by the final composite when it drew the frame's 2D overlay in the
+    /// pass that writes the output; the overlay node then records nothing.
+    overlay_2d_drawn: bool,
     /// LDR intermediate "slot A" the composite pass redirects into
     /// when at least one post-pass is installed. Allocated lazily on
     /// first `add_post_pass` call and resized in `resize`. Format
@@ -8188,6 +8208,9 @@ impl Renderer {
             joint_layout,
             joint_bind_group,
             joint_extra_pages: Vec::new(),
+            // The buffers start with other contents: the first upload is whole.
+            joint_page_uploaded: joint_pages::JOINTS_PER_PAGE,
+            joint_upload_scratch: Vec::new(),
             morph,
             material_per_view_bg_live: false,
             texture_bind_group_layout,
@@ -8230,6 +8253,7 @@ impl Renderer {
             // primary-colour materials (red awnings, green storefronts).
             tonemap_kind: 1,
             color_saturation: 1.0,
+            night_vision: [0.0, 0.0, 0.0],
             auto_exposure: false,
             manual_exposure: 1.0,
             auto_exposure_key: 0.18,
@@ -8421,6 +8445,7 @@ impl Renderer {
             hw_rt_enabled,
             tlas: None,
             tlas_max_instances: 1024,
+            blas_build_triangle_budget: 0,
             tlas_created_cap: 0,
             tlas_built_version: 0,
             tlas_instance_data_buffer: None,
@@ -8610,6 +8635,7 @@ impl Renderer {
             indices_3d: Vec::with_capacity(32768),
             draw_calls_3d: Vec::new(),
             immediate_cast_shadows: true,
+            immediate_dissolve: 0.0,
             immediate_local_cast: true,
             immediate_motion: Default::default(),
             current_texture_3d: 0,
@@ -8831,6 +8857,7 @@ impl Renderer {
             material_hot_reload,
             post_passes: Vec::new(),
             post_frame_index: 0,
+            overlay_2d_drawn: false,
             composite_ldr_rt_a: None,
             composite_ldr_rt_a_view: None,
             composite_ldr_rt_b: None,
@@ -10499,10 +10526,32 @@ impl Renderer {
         // progressively without ever turning import into a multi-second GPU
         // submission or a many-gigabyte transient spike.
         const BLAS_BUILD_MAX_PER_FRAME: usize = 1;
-        let build_count = scene
-            .pending_blas_builds
-            .len()
-            .min(BLAS_BUILD_MAX_PER_FRAME);
+        // A streamed world (`world_stream`) is the opposite case: a tile is
+        // hundreds of small primitives, and one a frame would leave the ray
+        // scene minutes behind the raster one, rebuilding the TLAS every
+        // frame meanwhile. There the batch is bounded by triangles instead
+        // (`blas_build_triangle_budget`, 0 elsewhere: one a frame as before).
+        let build_count = if self.blas_build_triangle_budget == 0 {
+            scene
+                .pending_blas_builds
+                .len()
+                .min(BLAS_BUILD_MAX_PER_FRAME)
+        } else {
+            let mut triangles = 0u32;
+            let mut count = 0usize;
+            for handle in &scene.pending_blas_builds {
+                let cost = scene
+                    .nodes
+                    .get(*handle)
+                    .map_or(0, |node| node.gpu_index_count / 3);
+                if count > 0 && triangles + cost > self.blas_build_triangle_budget {
+                    break;
+                }
+                triangles += cost;
+                count += 1;
+            }
+            count
+        };
         let pending_handles: Vec<f64> = scene.pending_blas_builds.drain(..build_count).collect();
         // Nodes can be destroyed or have their geometry replaced between
         // prepare() queuing a build and this frame consuming it. Keep the
@@ -10530,6 +10579,7 @@ impl Renderer {
         for (h, n) in scene.nodes.iter() {
             if n.visible
                 && n.render_layer == 0
+                && !n.no_ray_scene
                 && if self.hw_rt_enabled {
                     n.blas.is_some()
                         && (n.blas_ready
@@ -12658,7 +12708,9 @@ impl Renderer {
         self.indices_3d.clear();
         self.draw_calls_3d.clear();
         self.immediate_cast_shadows = true;
+        self.immediate_dissolve = 0.0;
         self.immediate_local_cast = true;
+        self.material_system.draw_local_cast = true;
         self.immediate_motion.begin_frame();
         #[cfg(feature = "models3d")]
         if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
@@ -13126,13 +13178,14 @@ impl Renderer {
     pub(crate) fn dbg_skip(&self, tag: &str) -> bool {
         static SKIP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         let list = SKIP.get_or_init(|| std::env::var("BLOOM_SKIP").unwrap_or_default());
-        !list.is_empty() && list.split(',').any(|t| t.trim() == tag)
+        (!list.is_empty() && list.split(',').any(|t| t.trim() == tag)) || perf_ab::skip_window(tag)
     }
     pub fn end_frame_with_scene(
         &mut self,
         scene: &mut crate::scene::SceneGraph,
         profiler: &mut crate::profiler::Profiler,
     ) {
+        perf_ab::begin_frame();
         self.select_surface_passes();
         self.prewarm_pipelines(true);
         self.texture_streaming_observe_scene(scene);
@@ -13425,15 +13478,24 @@ impl Renderer {
                 let (hw, hh) = formats::ao_extent(c.surf.0, c.surf.1);
                 let p = &c.r.current_proj_matrix;
                 let (p00, p11, p20, p21) = (p[0][0], p[1][1], p[2][0], p[2][1]);
+                if c.r.dbg_skip("gtao") {
+                    return;
+                }
                 c.r.record_gtao(c.encoder, c.profiler, hw, hh, p00, p11, p20, p21);
             });
             bind_pass!("ssao_blur", |c: &mut FrameCtx2| {
                 c.r.record_ssao_blur(c.encoder, c.surf.0, c.surf.1);
             });
             bind_optional_pass!("ssr_march", |c: &mut FrameCtx2| {
+                if c.r.dbg_skip("ssr_march") {
+                    return;
+                }
                 c.r.record_ssr_march(c.encoder, c.profiler);
             });
             bind_optional_pass!("ssr_temporal", |c: &mut FrameCtx2| {
+                if c.r.dbg_skip("ssr_temporal") {
+                    return;
+                }
                 c.r.record_ssr_temporal(c.encoder, c.profiler);
             });
             bind_optional_pass!("ssgi", |c: &mut FrameCtx2| {
@@ -13525,6 +13587,7 @@ impl Renderer {
         self.flush_lighting_uniforms();
         profiler.resolve(&mut encoder);
         self.finish_frame_resource_stats();
+        crate::app_services::device_info::frame_counters_mark();
 
         // Capture copies were encoded by the terminal graph node. Mapping must
         // happen after submission; synchronous GPU readback remains unavailable
@@ -13537,13 +13600,14 @@ impl Renderer {
             profiler.begin("queue_submit");
             // (opt-in, setGpuFrameSampling: one frame in N drains the GPU first and times its own submission)
             let sample = crate::app_services::device_info::gpu_sample_this_frame();
-            if sample {
+            if sample && crate::app_services::device_info::gpu_sample_drains() {
                 let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
             }
             let sample_start = std::time::Instant::now();
             let gpu_clock = formats::gpu_frame_clock();
             self.submit_frame_commands(encoder.finish());
             profiler.end("queue_submit");
+            perf_ab::frame_submitted();
             if sample {
                 let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
                 crate::app_services::device_info::record_gpu_frame_ms(sample_start.elapsed().as_secs_f64() * 1000.0);

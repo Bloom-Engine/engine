@@ -59,6 +59,10 @@ pub(crate) struct ShadowDrawEntry {
     pub(crate) local_cast: bool,
 }
 
+/// Cosine of the angle a light may turn before staggered shadow cascades are
+/// redrawn from its new direction (0.15 degrees).
+const STAGGER_LIGHT_HOLD_COS: f64 = 0.999_996_573;
+
 impl Renderer {
     /// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2
     /// skinned) whose vertex buffer holds `layout`. Skinned casters are
@@ -98,11 +102,29 @@ impl Renderer {
             let mut caster_ids_now: std::collections::HashSet<u64> =
                 std::collections::HashSet::with_capacity(prev_caster_ids.len() + 64);
             // Compute cascade VPs from the primary directional light and camera.
-            let light_dir = [
+            let mut light_dir = [
                 self.lighting_uniforms.light_dir[0],
                 self.lighting_uniforms.light_dir[1],
                 self.lighting_uniforms.light_dir[2],
             ];
+            // With staggered cascades (`set_shadow_cascade_stagger`) the maps
+            // keep the direction they were last drawn from until the light
+            // has turned `STAGGER_LIGHT_HOLD_COS` (0.15 degrees) away from it.
+            // A light that turns a little every frame (a sun or moon through
+            // a day) otherwise changes every frame: no cascade could be held,
+            // and the static casters' cached depth was never reused. Shading
+            // keeps the true direction; a shadow is at most that angle off
+            // (2.6 mm per metre of its length).
+            if self.shadow_map.stagger && !self.shadow_map.always_fresh {
+                if let Some(held) = self.shadow_map.rendered_light_dir {
+                    let (h, l) = (held.map(f64::from), light_dir.map(f64::from));
+                    let dot = h[0] * l[0] + h[1] * l[1] + h[2] * l[2];
+                    let len2 = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]) * (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+                    if len2 > 0.0 && dot > 0.0 && dot * dot > STAGGER_LIGHT_HOLD_COS * STAGGER_LIGHT_HOLD_COS * len2 {
+                        light_dir = held;
+                    }
+                }
+            }
             // Auto-fit: compute world-space AABB across every visible,
             // cast-shadow node so the ortho volume always covers the
             // scene regardless of what's loaded. No per-scene magic
@@ -158,7 +180,15 @@ impl Renderer {
                         if far_on && cascade == far_cascade {
                             continue;
                         }
-                        if (stagger_frame + cascade as u32) % 2 == 1 {
+                        // (period 2: alternate frames, as before; a longer period
+                        // gives each far cascade one frame in `period` of its own)
+                        let period = self.shadow_map.stagger_period.max(2);
+                        let skip = if period == 2 {
+                            (stagger_frame + cascade as u32) % 2 == 1
+                        } else {
+                            stagger_frame % period != cascade as u32 % period
+                        };
+                        if skip {
                             self.shadow_map.light_vps[cascade] = rendered[cascade];
                             stagger_skip[cascade] = true;
                         }
@@ -664,7 +694,7 @@ impl Renderer {
                             gpu_index_start: draw.first_index,
                             gpu_base_vertex: draw.base_vertex,
                             key: caster_id(2, cmd.mesh_handle, cmd.mesh_idx as u64, &cmd.model),
-                            local_cast: true,
+                            local_cast: cmd.local_cast,
                         });
                     }
                 }
@@ -1103,25 +1133,30 @@ impl Renderer {
                 }
 
                 // Refresh the live texture from the static cache, then draw
-                // dynamic casters on top.
-                encoder.copy_texture_to_texture(
-                    self.shadow_map.static_depth_textures[cascade].as_image_copy(),
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.shadow_map.depth_texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: 0,
-                            y: 0,
-                            z: cascade as u32,
+                // dynamic casters on top. With dynamic casters the refresh is
+                // the first draw of their pass (`create_static_restore`): the
+                // copy and the pass's load of it are both spared.
+                let restore_in_pass = dyn_now && super::perf_ab::enabled("shadow_restore");
+                if !restore_in_pass {
+                    encoder.copy_texture_to_texture(
+                        self.shadow_map.static_depth_textures[cascade].as_image_copy(),
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &self.shadow_map.depth_texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: 0,
+                                y: 0,
+                                z: cascade as u32,
+                            },
+                            aspect: wgpu::TextureAspect::All,
                         },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: crate::shadows::cascade_map_size(),
-                        height: crate::shadows::cascade_map_size(),
-                        depth_or_array_layers: 1,
-                    },
-                );
+                        wgpu::Extent3d {
+                            width: crate::shadows::cascade_map_size(),
+                            height: crate::shadows::cascade_map_size(),
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
                 if dyn_now {
                     let dyn_base = cascade_base + stride * max_static;
                     // EN-042 — the dynamic budget can overflow, and the overflow IS
@@ -1185,8 +1220,13 @@ impl Renderer {
                                     wgpu::RenderPassDepthStencilAttachment {
                                         view: &self.shadow_map.depth_views[cascade],
                                         depth_ops: Some(wgpu::Operations {
-                                            // Refreshed static depth is the base.
-                                            load: wgpu::LoadOp::Load,
+                                            // The restore draw below writes
+                                            // every texel: nothing to load.
+                                            load: if restore_in_pass {
+                                                wgpu::LoadOp::Clear(1.0)
+                                            } else {
+                                                wgpu::LoadOp::Load
+                                            },
                                             store: wgpu::StoreOp::Store,
                                         }),
                                         stencil_ops: None,
@@ -1196,6 +1236,16 @@ impl Renderer {
                                 occlusion_query_set: None,
                                 multiview_mask: None,
                             });
+                        // The static depth is the base the casters draw on.
+                        if restore_in_pass {
+                            shadow_pass.set_pipeline(&self.shadow_map.restore_pipeline);
+                            shadow_pass.set_bind_group(
+                                0,
+                                &self.shadow_map.restore_bind_groups[cascade],
+                                &[],
+                            );
+                            shadow_pass.draw(0..3, 0..1);
+                        }
                         let mut cur_kind: Option<(u8, VertexLayout)> = None;
                         for (slot, &ei) in dyn_entries.iter().enumerate() {
                             let entry = &shadow_nodes[ei];

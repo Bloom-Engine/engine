@@ -336,6 +336,10 @@ pub struct ShadowMap {
     /// longer forces the whole forest to re-render three times.
     pub static_depth_textures: [wgpu::Texture; NUM_CASCADES],
     pub static_depth_views: [wgpu::TextureView; NUM_CASCADES],
+    /// Writes a cascade's static depth into the live layer as the first draw
+    /// of its dynamic pass (see `create_static_restore`).
+    pub restore_pipeline: wgpu::RenderPipeline,
+    pub restore_bind_groups: [wgpu::BindGroup; NUM_CASCADES],
     pub sampler: wgpu::Sampler,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
@@ -371,6 +375,13 @@ pub struct ShadowMap {
     /// Redraw the cascades beyond the first on alternate frames (default
     /// off). See `Renderer::set_shadow_cascade_stagger`.
     pub stagger: bool,
+    /// With `stagger`: a cascade beyond the first is redrawn once in this many
+    /// frames, each on a frame of its own (2: alternate frames, the default).
+    pub stagger_period: u32,
+    /// Tangent of the key light's angular diameter (the sun and the moon:
+    /// 0.53 degrees, 0.00925), 0 = off. With it the cascade filter widens with
+    /// the distance from a shadow's caster. See `Renderer::set_sun_angular_diameter`.
+    pub sun_penumbra: f32,
     /// Frame counter for `stagger`.
     pub stagger_frame: u32,
     /// How far from the camera the cascades reach, in metres (default 80).
@@ -469,6 +480,95 @@ struct AcceptedFit {
 /// texel-proportional, so the softening stays coherent (no acne).
 const REFIT_SLACK: f32 = 1.15;
 
+/// The static-cache restore: one full-map triangle whose fragment stage writes
+/// the cached static depth of its texel, unchanged, as the fragment's depth.
+///
+/// A cascade with moving casters used to be refreshed by a texture copy from
+/// the static cache followed by a pass that loaded the copy back. Drawing the
+/// cache into a cleared pass gives the live layer the same texel values (a
+/// 32-bit float read and written as is, no bias, test Always) in one pass: a
+/// tile-based GPU does neither the copy nor the load.
+const STATIC_RESTORE_SHADER: &str = "
+@group(0) @binding(0) var static_depth: texture_depth_2d;
+
+@vertex
+fn vs_restore(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_restore(@builtin(position) position: vec4<f32>) -> @builtin(frag_depth) f32 {
+    return textureLoad(static_depth, vec2<i32>(position.xy), 0);
+}
+";
+
+fn create_static_restore(
+    device: &wgpu::Device,
+    static_depth_views: &[wgpu::TextureView; NUM_CASCADES],
+) -> (wgpu::RenderPipeline, [wgpu::BindGroup; NUM_CASCADES]) {
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("shadow_static_restore_layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("shadow_static_restore_shader"),
+        source: wgpu::ShaderSource::Wgsl(STATIC_RESTORE_SHADER.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("shadow_static_restore_pipeline_layout"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow_static_restore_pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_restore"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_restore"),
+            targets: &[],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let bind_groups = std::array::from_fn(|i| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow_static_restore_bg"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&static_depth_views[i]),
+            }],
+        })
+    });
+    (pipeline, bind_groups)
+}
+
 impl ShadowMap {
     pub fn new(
         device: &wgpu::Device,
@@ -529,13 +629,18 @@ impl ShadowMap {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Depth32Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    // Read by the restore draw at the head of the dynamic pass.
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
         });
         let static_depth_views: [wgpu::TextureView; NUM_CASCADES] = std::array::from_fn(|i| {
             static_depth_textures[i].create_view(&wgpu::TextureViewDescriptor::default())
         });
+        let (restore_pipeline, restore_bind_groups) =
+            create_static_restore(device, &static_depth_views);
 
         // Comparison sampler for PCF
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -845,6 +950,8 @@ impl ShadowMap {
             depth_array_view,
             static_depth_textures,
             static_depth_views,
+            restore_pipeline,
+            restore_bind_groups,
             sampler,
             bind_group_layout,
             bind_group,
@@ -862,6 +969,8 @@ impl ShadowMap {
             always_fresh: false,
             distance: 80.0,
             stagger: false,
+            stagger_period: 2,
+            sun_penumbra: 0.0,
             stagger_frame: 0,
             filter_4tap: cfg!(target_os = "android"),
             rendered_light_vps: None,

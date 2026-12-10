@@ -1610,6 +1610,8 @@ impl Global {
         encoder_id: id::CommandEncoderId,
         desc: &RenderPassDescriptor<'_>,
     ) -> (RenderPass, Option<CommandEncoderError>) {
+        // Bloom patch: frame statistics (see `bloom_wgpu_counters`).
+        crate::command::bloom_count_pass(false);
         use EncoderStateError as SErr;
 
         fn fill_arc_desc(
@@ -2281,6 +2283,22 @@ pub(super) fn encode_render_pass(
     let encoder = &mut parent_state.raw_encoder;
     let tracker = &mut parent_state.tracker;
 
+    // Bloom patch: no command buffer for an empty pre-pass (see
+    // `CommandEncoder::pre_pass_is_empty`). The tracker takes the pass's
+    // usages as `insert_barriers_from_scope` would have applied them.
+    if CommandEncoder::pre_pass_is_empty(
+        device,
+        pending_discard_init_fixups.len(),
+        Some(&pending_query_resets),
+        device.indirect_validation.is_some() && !indirect_draw_validation_batcher.is_empty(),
+    ) {
+        tracker.buffers.set_from_usage_scope(&scope.buffers);
+        tracker.textures.set_from_usage_scope(&scope.textures);
+        tracker.buffers.clear_pending_transitions();
+        tracker.textures.clear_pending_transitions();
+        return Ok(());
+    }
+
     {
         let transit = encoder
             .open_pass(hal_label(
@@ -2652,6 +2670,8 @@ fn draw(
         .limits
         .validate_instance_limit(first_instance, instance_count)?;
 
+    // Bloom patch: frame statistics (see `bloom_wgpu_counters`).
+    crate::command::bloom_count_draw(vertex_count, instance_count);
     unsafe {
         if instance_count > 0 && vertex_count > 0 {
             state.pass.base.raw_encoder.draw(
@@ -2692,6 +2712,8 @@ fn draw_indexed(
         .limits
         .validate_instance_limit(first_instance, instance_count)?;
 
+    // Bloom patch: frame statistics (see `bloom_wgpu_counters`).
+    crate::command::bloom_count_draw(index_count, instance_count);
     unsafe {
         if instance_count > 0 && index_count > 0 {
             state.pass.base.raw_encoder.draw_indexed(
@@ -2769,6 +2791,8 @@ fn multi_draw_indirect(
         "RenderPass::draw_indirect (family:{family:?}) {} {offset} {count:?}",
         indirect_buffer.error_ident()
     );
+    // Bloom patch: frame statistics (see `bloom_wgpu_counters`).
+    crate::command::bloom_count_indirect();
 
     state.is_ready(family)?;
     state.flush_bindings()?;

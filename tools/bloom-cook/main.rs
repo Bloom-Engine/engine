@@ -16,7 +16,7 @@
 //!   bloom-cook texture-dir <in-dir> <out-dir> [--linear]
 //!   bloom-cook texture-store <logical-id> <in> <store> [profile] [texture flags]
 //!   bloom-cook texture-benchmark <in> [texture flags] [--iterations N]
-//!   bloom-cook glb-compress <in.glb> <out.glb> [--astc WxH] [--normal-astc WxH|keep] [--quality Q]
+//!   bloom-cook glb-compress <in.glb> <out.glb> [--astc WxH] [--normal-astc WxH|keep] [--mask-astc WxH] [--quality Q]
 //!   bloom-cook geometry <in.(glb|gltf)> <out.bgeo> [geometry limits]
 //!   bloom-cook geometry-inspect <in.bgeo>
 //!   bloom-cook geometry-store <logical-id> <in.(glb|gltf)> <store> [profile] [limits]
@@ -49,6 +49,7 @@ mod scene_cook;
 mod scene_store;
 mod texture_cook;
 mod texture_store;
+mod world_tiles;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -113,6 +114,43 @@ fn main() -> ExitCode {
                 Path::new(&args[1]),
                 Path::new(&args[2]),
                 &args[3..],
+            ) {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("bloom-cook: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("world-tiles") if args.len() >= 4 => {
+            match world_tiles::world_tiles_command(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                &args[3],
+                &args[4..],
+            ) {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("bloom-cook: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("texture-pool-cap") if args.len() == 4 => {
+            let Ok(max_dim) = args[3].parse::<u32>() else {
+                eprintln!("bloom-cook: texture-pool-cap needs a size in texels");
+                return ExitCode::FAILURE;
+            };
+            match world_tiles::texture_pool_cap_command(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                max_dim,
             ) {
                 Ok(report) => {
                     println!("{report}");
@@ -270,6 +308,12 @@ fn main() -> ExitCode {
                  [--max-vertices N] [--max-triangles N] [--page-bytes N] \
                  [--hierarchy-levels N] [--vertex-format float32|quantized32]"
             );
+            eprintln!(
+                "       bloom-cook world-tiles <in.glb> <out-dir> <prefix> [--tile M] \
+                 [--origin X Z] [--region X0 Z0 X1 Z1] [--horizon-tile M] [--far-error M] \
+                 [--far-min-size M] [--far-foliage F] [--skirt M] [--no-shadow a,b]"
+            );
+            eprintln!("       bloom-cook texture-pool-cap <in-tex-dir> <out-tex-dir> <max-texels>");
             eprintln!("       bloom-cook geometry-inspect <in.bgeo>");
             eprintln!(
                 "       bloom-cook geometry-store <logical-id> <in.glb|gltf> <store-dir> \

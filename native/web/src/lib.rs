@@ -2352,4 +2352,5 @@ pub use physics_ffi::*;
 // Renderer settings + LOD surface live in render_settings.rs (2000-line
 // file policy); same shared engine methods the native macro wraps.
 mod render_settings;
+mod world_stream;
 pub use render_settings::*;

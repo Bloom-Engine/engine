@@ -376,6 +376,32 @@ impl Renderer {
         );
     }
 
+    /// [`Self::submit_material_draw`] for one of a cross-fading pair: the
+    /// draw carries `dissolve` (see `draw_dissolved` in material_abi.wgsl),
+    /// which a material that calls it discards by. 0 is a solid draw.
+    pub fn submit_material_draw_dissolve(
+        &mut self,
+        material: material_system::MaterialHandle,
+        mesh_handle: u64,
+        mesh_idx: usize,
+        dissolve: f32,
+    ) {
+        let mvp = self.current_vp_matrix;
+        self.material_system.submit_draw(
+            &self.device,
+            &self.queue,
+            &self.joint_buffer,
+            material,
+            mesh_handle,
+            mesh_idx,
+            mvp,
+            IDENTITY_MAT4,
+            mvp,
+            [1.0; 4],
+            [0, 0, dissolve.to_bits(), 0],
+        );
+    }
+
     /// EN-001 — submit an instanced material draw.
     pub fn submit_material_draw_instanced(
         &mut self,
@@ -384,6 +410,27 @@ impl Renderer {
         mesh_idx: usize,
         instance_buffer: u32,
         instance_count: u32,
+    ) {
+        self.submit_material_draw_instanced_kept(
+            material,
+            mesh_handle,
+            mesh_idx,
+            instance_buffer,
+            instance_count,
+            1.0,
+        );
+    }
+
+    /// [`Self::submit_material_draw_instanced`] drawing only the leading
+    /// `keep` share of every tile of the buffer (see `InstanceDrawInfo::keep`).
+    pub fn submit_material_draw_instanced_kept(
+        &mut self,
+        material: material_system::MaterialHandle,
+        mesh_handle: u64,
+        mesh_idx: usize,
+        instance_buffer: u32,
+        instance_count: u32,
+        keep: f32,
     ) {
         let model = IDENTITY_MAT4;
         let mvp = self.current_vp_matrix;
@@ -401,7 +448,29 @@ impl Renderer {
             mvp,
             [1.0, 1.0, 1.0, 1.0],
             [0, 0, 0, 0],
+            keep,
         );
+    }
+
+    /// Upload instances a worker packed (`material_instancing::pack_instances`).
+    pub fn create_instance_buffer_packed(
+        &mut self,
+        packed: super::material_instancing::PackedInstances,
+    ) -> u32 {
+        self.material_system
+            .create_instance_buffer_packed(&self.device, &self.queue, packed)
+    }
+
+    /// The thinning of instance buffer `handle` (None: not thinned, or gone).
+    pub fn instance_buffer_lod(
+        &self,
+        handle: u32,
+    ) -> Option<super::material_instancing::InstanceLod> {
+        self.material_system
+            .instance_buffers
+            .get((handle as usize).wrapping_sub(1))
+            .and_then(|slot| slot.as_ref())
+            .and_then(|buffer| buffer.lod)
     }
 
     /// Create a planar reflection probe and return its 1-based handle.

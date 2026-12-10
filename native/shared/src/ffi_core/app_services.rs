@@ -136,7 +136,7 @@ macro_rules! __bloom_ffi_app_services {
         #[no_mangle]
         pub extern "C" fn bloom_set_gpu_frame_sampling(n: f64) {
             $crate::ffi::guard("bloom_set_gpu_frame_sampling", move || {
-                $crate::app_services::device_info::set_gpu_frame_sampling(n.max(0.0) as u32)
+                $crate::app_services::device_info::set_gpu_frame_sampling(n as i32)
             })
         }
 
@@ -149,6 +149,14 @@ macro_rules! __bloom_ffi_app_services {
                 } else {
                     $crate::app_services::device_info::gpu_frame_samples() as f64
                 }
+            })
+        }
+
+        // bloom_set_surface_scale — the drawable's linear share of the display's pixels (iOS, iPadOS; 1 the default).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_surface_scale(scale: f64) {
+            $crate::ffi::guard("bloom_set_surface_scale", move || {
+                $crate::display::set_surface_scale(scale);
             })
         }
 

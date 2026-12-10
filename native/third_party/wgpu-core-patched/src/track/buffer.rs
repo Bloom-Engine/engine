@@ -341,6 +341,12 @@ impl BufferTracker {
         self.metadata.owned_resources()
     }
 
+    /// Bloom patch: forget the pending transitions (a backend whose hal ignores
+    /// barriers; see `pre_pass_is_empty` in `command/mod.rs`).
+    pub(crate) fn clear_pending_transitions(&mut self) {
+        self.temp.clear();
+    }
+
     /// Drains all currently pending transitions.
     pub fn drain_transitions<'a, 'b: 'a>(
         &'b mut self,

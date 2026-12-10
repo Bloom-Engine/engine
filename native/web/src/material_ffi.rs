@@ -746,6 +746,31 @@ pub fn bloom_anim_set_ik_pole(handle: f64, slot: f64, px: f64, py: f64, pz: f64,
 }
 
 #[wasm_bindgen]
+pub fn bloom_anim_set_blend_sync(handle: f64, slot: f64, of: f64, phase: f64, cycles: f64) {
+    engine().models.anim_set_blend_sync(handle, slot as usize, of as i32, phase as f32, cycles as f32);
+}
+
+#[wasm_bindgen]
+pub fn bloom_anim_set_clip_rate(handle: f64, slot: f64, clip: f64, rate: f64) {
+    engine().models.anim_set_clip_rate(handle, slot as usize, clip as i32, rate as f32);
+}
+
+#[wasm_bindgen]
+pub fn bloom_anim_set_foot_place(handle: f64, dt: f64, scale: f64, px: f64, py: f64, pz: f64, rot_y: f64) {
+    engine().models.anim_set_foot_place(handle, dt as f32, scale as f32, [px as f32, py as f32, pz as f32], rot_y as f32);
+}
+
+#[wasm_bindgen]
+pub fn bloom_anim_set_foot_lock(handle: f64, slot: f64, end_joint: f64, planted: f64, max_dist: f64, blend: f64, lift: f64) {
+    engine().models.anim_set_foot_lock(handle, slot as usize, end_joint as i32, planted != 0.0, max_dist as f32, blend as f32, lift as f32);
+}
+
+#[wasm_bindgen]
+pub fn bloom_anim_joint_info(handle: f64, joint: f64, which: f64) -> f64 {
+    engine().models.anim_joint_info(handle, joint as i32, which as u32) as f64
+}
+
+#[wasm_bindgen]
 pub fn bloom_anim_time(handle: f64, which: f64) -> f64 {
     engine().models.anim_time(handle, which as u32) as f64
 }

@@ -472,6 +472,12 @@ impl TextureTracker {
     pub fn used_resources(&self) -> impl Iterator<Item = &Arc<Texture>> + '_ {
         self.metadata.owned_resources()
     }
+    /// Bloom patch: forget the pending transitions (a backend whose hal ignores
+    /// barriers; see `pre_pass_is_empty` in `command/mod.rs`).
+    pub(crate) fn clear_pending_transitions(&mut self) {
+        self.temp.clear();
+    }
+
     /// Drain all currently pending transitions.
     pub fn drain_transitions<'a>(
         &'a mut self,

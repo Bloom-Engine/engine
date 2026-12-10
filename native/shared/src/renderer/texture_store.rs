@@ -291,122 +291,25 @@ impl Renderer {
         srgb_rgb: bool,
         alpha_coverage_reference: Option<f32>,
     ) -> u32 {
-        // On Android/Vulkan, multi-level mipmap upload was observed to
-        // fail silently (black textures) when this path was written.
-        // Single mip costs aliasing + texture bandwidth on exactly the
-        // tier of GPU that needs mips most, so this exclusion is worth
-        // re-testing on-device against current wgpu (the failure may
-        // have been the pre-#61 buffer-limit configuration or an older
-        // wgpu bug). Until verified on hardware, keep the safe path.
-        #[cfg(target_os = "android")]
-        let mip_count = 1u32;
-        #[cfg(not(target_os = "android"))]
-        let mip_count = {
-            let max_dim = if width > height { width } else { height };
-            (max_dim as f32).log2().floor() as u32 + 1
-        };
+        let chain = build_rgba_mip_chain(
+            width,
+            height,
+            data,
+            is_normal_map,
+            srgb_rgb,
+            alpha_coverage_reference,
+        );
+        self.register_texture_mip_chain(&chain)
+    }
 
-        let (mut mip_data, mut mip_offsets) = if is_normal_map {
-            let mut mip_data = Vec::with_capacity(data.len() * 2);
-            // Level 0: normalize input RGB and clear alpha to 0 (no
-            // variance at the finest level — each texel is assumed unit).
-            mip_data.reserve(data.len());
-            for i in 0..(width as usize * height as usize) {
-                let r = data[i * 4];
-                let g = data[i * 4 + 1];
-                let b = data[i * 4 + 2];
-                mip_data.push(r);
-                mip_data.push(g);
-                mip_data.push(b);
-                mip_data.push(0);
-            }
-            (mip_data, vec![0usize])
-        } else {
-            super::alpha_coverage::build_color_mip_chain(
-                width,
-                height,
-                data,
-                mip_count,
-                alpha_coverage_reference,
-                srgb_rgb,
-            )
-        };
-
-        // Normal-map mips keep their established vector/variance filter.
-        let mut mw = width;
-        let mut mh = height;
-        for _ in 1..if is_normal_map { mip_count } else { 1 } {
-            let prev_offset = *mip_offsets.last().unwrap();
-            let pw = mw as usize; // previous width
-            let ph = mh as usize; // previous height
-            mw = if mw > 1 { mw / 2 } else { 1 };
-            mh = if mh > 1 { mh / 2 } else { 1 };
-            mip_offsets.push(mip_data.len());
-            for y in 0..mh as usize {
-                for x in 0..mw as usize {
-                    let sx = x * 2;
-                    let sy = y * 2;
-                    let sx1 = (sx + 1).min(pw - 1);
-                    let sy1 = (sy + 1).min(ph - 1);
-                    // Decode 4 children to signed [-1, 1] vectors
-                    let dec = |r: u8, g: u8, b: u8| -> [f32; 3] {
-                        [
-                            r as f32 * (2.0 / 255.0) - 1.0,
-                            g as f32 * (2.0 / 255.0) - 1.0,
-                            b as f32 * (2.0 / 255.0) - 1.0,
-                        ]
-                    };
-                    let idx = |sx: usize, sy: usize| -> usize { prev_offset + (sy * pw + sx) * 4 };
-                    let n00 = dec(
-                        mip_data[idx(sx, sy)],
-                        mip_data[idx(sx, sy) + 1],
-                        mip_data[idx(sx, sy) + 2],
-                    );
-                    let n10 = dec(
-                        mip_data[idx(sx1, sy)],
-                        mip_data[idx(sx1, sy) + 1],
-                        mip_data[idx(sx1, sy) + 2],
-                    );
-                    let n01 = dec(
-                        mip_data[idx(sx, sy1)],
-                        mip_data[idx(sx, sy1) + 1],
-                        mip_data[idx(sx, sy1) + 2],
-                    );
-                    let n11 = dec(
-                        mip_data[idx(sx1, sy1)],
-                        mip_data[idx(sx1, sy1) + 1],
-                        mip_data[idx(sx1, sy1) + 2],
-                    );
-                    // Previous-mip baked variances
-                    let v00 = mip_data[idx(sx, sy) + 3] as f32 / 255.0;
-                    let v10 = mip_data[idx(sx1, sy) + 3] as f32 / 255.0;
-                    let v01 = mip_data[idx(sx, sy1) + 3] as f32 / 255.0;
-                    let v11 = mip_data[idx(sx1, sy1) + 3] as f32 / 255.0;
-                    // Average the vectors
-                    let avg_x = (n00[0] + n10[0] + n01[0] + n11[0]) * 0.25;
-                    let avg_y = (n00[1] + n10[1] + n01[1] + n11[1]) * 0.25;
-                    let avg_z = (n00[2] + n10[2] + n01[2] + n11[2]) * 0.25;
-                    let len_sq = avg_x * avg_x + avg_y * avg_y + avg_z * avg_z;
-                    let len = len_sq.sqrt().max(1e-6);
-                    // Normalize direction (what the shader reads as
-                    // the shading normal). Re-encode to [0, 255].
-                    let encode =
-                        |v: f32| -> u8 { ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8 };
-                    mip_data.push(encode(avg_x / len));
-                    mip_data.push(encode(avg_y / len));
-                    mip_data.push(encode(avg_z / len));
-                    // Variance at this mip = disagreement among the
-                    // 4 children (1 - |avg|²) PLUS the weighted mean
-                    // of the children's own variances. Both live in
-                    // [0, 1]; combined variance clamped.
-                    let v_children_avg = (v00 + v10 + v01 + v11) * 0.25;
-                    let v_local = (1.0 - len_sq).max(0.0);
-                    let v_out = (v_local + v_children_avg).min(1.0);
-                    mip_data.push((v_out * 255.0).round().clamp(0.0, 255.0) as u8);
-                }
-            }
-        }
-
+    /// Create the texture of a mip chain built by [`build_rgba_mip_chain`]
+    /// (which may have run on another thread: the world streamer builds a
+    /// tile's chains on its workers so the frame only uploads).
+    pub fn register_texture_mip_chain(&mut self, chain: &RgbaMipChain) -> u32 {
+        let (width, height, mip_count) = (chain.width, chain.height, chain.mip_count);
+        let (mip_data, mip_offsets) = (&chain.data, &chain.offsets);
+        let (is_normal_map, srgb_rgb) = (chain.is_normal_map, chain.srgb_rgb);
+        let alpha_coverage_reference = chain.alpha_coverage_reference;
         let texture = if mip_count == 1 {
             // Simple path: single mip level, use create_texture_with_data
             self.device.create_texture_with_data(
@@ -845,51 +748,98 @@ impl Renderer {
         &self,
         image: &crate::compressed_texture::CompressedImage,
     ) -> Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)> {
+        let texture = self.create_compressed_texture_empty(image)?;
+        for mip in 0..image.levels.len() {
+            self.write_compressed_rows(&texture, image, mip, 0, u32::MAX);
+        }
+        let (view, bind_group) = self.finish_compressed_texture(&texture);
+        Some((texture, view, bind_group))
+    }
+
+    /// The texture `image` goes into, with nothing written to it yet
+    /// (`write_compressed_rows`, then `finish_compressed_texture`).
+    pub(crate) fn create_compressed_texture_empty(
+        &self,
+        image: &crate::compressed_texture::CompressedImage,
+    ) -> Option<wgpu::Texture> {
         if !self.supports_compressed_image(image) {
             return None;
         }
         let format = image.format.texture_format()?;
-        let (block_width, block_height) = image.format.block_size();
-        let (width, height) = (image.width, image.height);
-        let mip_count = image.levels.len() as u32;
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        Some(self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("compressed_texture"),
             size: wgpu::Extent3d {
-                width,
-                height,
+                width: image.width,
+                height: image.height,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: mip_count,
+            mip_level_count: image.levels.len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-        });
-        for (mip, data) in image.levels.iter().enumerate() {
-            let blocks_w = (width >> mip).max(1).div_ceil(block_width);
-            let blocks_h = (height >> mip).max(1).div_ceil(block_height);
-            // Compressed copies are expressed in whole physical blocks.
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: mip as u32,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(blocks_w * 16),
-                    rows_per_image: Some(blocks_h),
-                },
-                wgpu::Extent3d {
-                    width: blocks_w * block_width,
-                    height: blocks_h * block_height,
-                    depth_or_array_layers: 1,
-                },
-            );
+        }))
+    }
+
+    /// Write `rows` rows of blocks of level `mip` of `image`, from block row
+    /// `first_row`, into `texture` (clamped to the level). Returns the bytes
+    /// written.
+    pub(crate) fn write_compressed_rows(
+        &self,
+        texture: &wgpu::Texture,
+        image: &crate::compressed_texture::CompressedImage,
+        mip: usize,
+        first_row: u32,
+        rows: u32,
+    ) -> usize {
+        let Some(data) = image.levels.get(mip) else {
+            return 0;
+        };
+        let (block_width, block_height) = image.format.block_size();
+        let blocks_w = (image.width >> mip).max(1).div_ceil(block_width);
+        let blocks_h = (image.height >> mip).max(1).div_ceil(block_height);
+        if first_row >= blocks_h {
+            return 0;
         }
+        let rows = rows.min(blocks_h - first_row);
+        let row_bytes = blocks_w as usize * 16;
+        let from = first_row as usize * row_bytes;
+        let Some(bytes) = data.get(from..from + rows as usize * row_bytes) else {
+            return 0;
+        };
+        // Compressed copies are expressed in whole physical blocks.
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: mip as u32,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: first_row * block_height,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(blocks_w * 16),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width: blocks_w * block_width,
+                height: rows * block_height,
+                depth_or_array_layers: 1,
+            },
+        );
+        bytes.len()
+    }
+
+    /// The view and bind group of a compressed texture.
+    pub(crate) fn finish_compressed_texture(
+        &self,
+        texture: &wgpu::Texture,
+    ) -> (wgpu::TextureView, wgpu::BindGroup) {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("compressed_texture_bg"),
@@ -905,7 +855,7 @@ impl Renderer {
                 },
             ],
         });
-        Some((texture, view, bind_group))
+        (view, bind_group)
     }
 
     /// Register a cooked DDS texture (output of bloom-cook).
@@ -1047,6 +997,161 @@ struct CookedDdsLayout {
     srgb: bool,
     texture_label: &'static str,
     bind_group_label: &'static str,
+}
+
+/// An RGBA8 texture with its mip levels, ready to upload.
+pub struct RgbaMipChain {
+    pub width: u32,
+    pub height: u32,
+    pub mip_count: u32,
+    /// Every level, largest first.
+    pub data: Vec<u8>,
+    /// Where each level starts in `data`.
+    pub offsets: Vec<usize>,
+    pub is_normal_map: bool,
+    pub srgb_rgb: bool,
+    pub alpha_coverage_reference: Option<f32>,
+}
+
+/// Build the mip chain `register_texture_kind_with_color_space` uploads:
+/// colour by the four-texel average (alpha as surviving coverage for a MASK
+/// texture), normal maps by vector average with the variance in alpha. Pure:
+/// no renderer, so it can run off the frame.
+pub fn build_rgba_mip_chain(
+    width: u32,
+    height: u32,
+    data: &[u8],
+    is_normal_map: bool,
+    srgb_rgb: bool,
+    alpha_coverage_reference: Option<f32>,
+) -> RgbaMipChain {
+    // On Android/Vulkan, multi-level mipmap upload was observed to
+    // fail silently (black textures) when this path was written.
+    // Single mip costs aliasing + texture bandwidth on exactly the
+    // tier of GPU that needs mips most, so this exclusion is worth
+    // re-testing on-device against current wgpu (the failure may
+    // have been the pre-#61 buffer-limit configuration or an older
+    // wgpu bug). Until verified on hardware, keep the safe path.
+    #[cfg(target_os = "android")]
+    let mip_count = 1u32;
+    #[cfg(not(target_os = "android"))]
+    let mip_count = {
+        let max_dim = if width > height { width } else { height };
+        (max_dim as f32).log2().floor() as u32 + 1
+    };
+
+    let (mut mip_data, mut mip_offsets) = if is_normal_map {
+        let mut mip_data = Vec::with_capacity(data.len() * 2);
+        // Level 0: normalize input RGB and clear alpha to 0 (no
+        // variance at the finest level — each texel is assumed unit).
+        mip_data.reserve(data.len());
+        for i in 0..(width as usize * height as usize) {
+            let r = data[i * 4];
+            let g = data[i * 4 + 1];
+            let b = data[i * 4 + 2];
+            mip_data.push(r);
+            mip_data.push(g);
+            mip_data.push(b);
+            mip_data.push(0);
+        }
+        (mip_data, vec![0usize])
+    } else {
+        super::alpha_coverage::build_color_mip_chain(
+            width,
+            height,
+            data,
+            mip_count,
+            alpha_coverage_reference,
+            srgb_rgb,
+        )
+    };
+
+    // Normal-map mips keep their established vector/variance filter.
+    let mut mw = width;
+    let mut mh = height;
+    for _ in 1..if is_normal_map { mip_count } else { 1 } {
+        let prev_offset = *mip_offsets.last().unwrap();
+        let pw = mw as usize; // previous width
+        let ph = mh as usize; // previous height
+        mw = if mw > 1 { mw / 2 } else { 1 };
+        mh = if mh > 1 { mh / 2 } else { 1 };
+        mip_offsets.push(mip_data.len());
+        for y in 0..mh as usize {
+            for x in 0..mw as usize {
+                let sx = x * 2;
+                let sy = y * 2;
+                let sx1 = (sx + 1).min(pw - 1);
+                let sy1 = (sy + 1).min(ph - 1);
+                // Decode 4 children to signed [-1, 1] vectors
+                let dec = |r: u8, g: u8, b: u8| -> [f32; 3] {
+                    [
+                        r as f32 * (2.0 / 255.0) - 1.0,
+                        g as f32 * (2.0 / 255.0) - 1.0,
+                        b as f32 * (2.0 / 255.0) - 1.0,
+                    ]
+                };
+                let idx = |sx: usize, sy: usize| -> usize { prev_offset + (sy * pw + sx) * 4 };
+                let n00 = dec(
+                    mip_data[idx(sx, sy)],
+                    mip_data[idx(sx, sy) + 1],
+                    mip_data[idx(sx, sy) + 2],
+                );
+                let n10 = dec(
+                    mip_data[idx(sx1, sy)],
+                    mip_data[idx(sx1, sy) + 1],
+                    mip_data[idx(sx1, sy) + 2],
+                );
+                let n01 = dec(
+                    mip_data[idx(sx, sy1)],
+                    mip_data[idx(sx, sy1) + 1],
+                    mip_data[idx(sx, sy1) + 2],
+                );
+                let n11 = dec(
+                    mip_data[idx(sx1, sy1)],
+                    mip_data[idx(sx1, sy1) + 1],
+                    mip_data[idx(sx1, sy1) + 2],
+                );
+                // Previous-mip baked variances
+                let v00 = mip_data[idx(sx, sy) + 3] as f32 / 255.0;
+                let v10 = mip_data[idx(sx1, sy) + 3] as f32 / 255.0;
+                let v01 = mip_data[idx(sx, sy1) + 3] as f32 / 255.0;
+                let v11 = mip_data[idx(sx1, sy1) + 3] as f32 / 255.0;
+                // Average the vectors
+                let avg_x = (n00[0] + n10[0] + n01[0] + n11[0]) * 0.25;
+                let avg_y = (n00[1] + n10[1] + n01[1] + n11[1]) * 0.25;
+                let avg_z = (n00[2] + n10[2] + n01[2] + n11[2]) * 0.25;
+                let len_sq = avg_x * avg_x + avg_y * avg_y + avg_z * avg_z;
+                let len = len_sq.sqrt().max(1e-6);
+                // Normalize direction (what the shader reads as
+                // the shading normal). Re-encode to [0, 255].
+                let encode =
+                    |v: f32| -> u8 { ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8 };
+                mip_data.push(encode(avg_x / len));
+                mip_data.push(encode(avg_y / len));
+                mip_data.push(encode(avg_z / len));
+                // Variance at this mip = disagreement among the
+                // 4 children (1 - |avg|²) PLUS the weighted mean
+                // of the children's own variances. Both live in
+                // [0, 1]; combined variance clamped.
+                let v_children_avg = (v00 + v10 + v01 + v11) * 0.25;
+                let v_local = (1.0 - len_sq).max(0.0);
+                let v_out = (v_local + v_children_avg).min(1.0);
+                mip_data.push((v_out * 255.0).round().clamp(0.0, 255.0) as u8);
+            }
+        }
+    }
+
+    let _ = &mut mip_offsets;
+    RgbaMipChain {
+        width,
+        height,
+        mip_count,
+        data: mip_data,
+        offsets: mip_offsets,
+        is_normal_map,
+        srgb_rgb,
+        alpha_coverage_reference,
+    }
 }
 
 #[cfg(feature = "image-extras")]

@@ -163,6 +163,9 @@ pub struct MaterialDrawCommand {
     /// per-draw UBO slot). The shadow pass needs it to re-render these
     /// draws into the sun cascades without reading buffers back.
     pub model: [[f32; 4]; 4],
+    /// Whether the draw casts into the local lights' shadow cubes
+    /// (`Renderer::set_immediate_local_cast` when it was submitted).
+    pub local_cast: bool,
 }
 
 /// Reference to an instance buffer for an instanced draw command.
@@ -174,6 +177,11 @@ pub struct MaterialDrawCommand {
 pub struct InstanceDrawInfo {
     pub buffer_handle: u32,
     pub count: u32,
+    /// The share of every tile of a tiled buffer that is drawn, its
+    /// leading instances (1: all of them). A quality tier's thinning of a
+    /// scatter that was uploaded once: with a distance-thinned buffer the
+    /// leading instances are spread evenly over the tile.
+    pub keep: f32,
 }
 
 /// EN-001 — owned wgpu::Buffer + element count for an instance buffer.
@@ -347,6 +355,8 @@ pub struct MaterialSystem {
     // schedule them into the right pass. Phase 4a keeps them in
     // parallel lists; Phase 4b dispatches the translucent lists in
     // their own sub-pass.
+    /// What the draws submitted from now on carry as `local_cast`.
+    pub draw_local_cast: bool,
     pub commands: Vec<MaterialDrawCommand>, // Bucket::Opaque + Bucket::Cutout
     pub translucent_commands: Vec<MaterialDrawCommand>, // Transparent + Refractive + Additive
     next_draw_slot: usize,
@@ -866,6 +876,7 @@ impl MaterialSystem {
             _scene_stub_view: scene_stub_view,
             _scene_stub_depth: scene_stub_depth,
             _scene_stub_depth_view: scene_stub_depth_view,
+            draw_local_cast: true,
             commands: Vec::new(),
             translucent_commands: Vec::new(),
             next_draw_slot: 0,
@@ -1877,6 +1888,7 @@ impl MaterialSystem {
             view_depth: mvp[3][3],
             instance: None,
             model,
+            local_cast: self.draw_local_cast,
         };
         if bucket.is_translucent() {
             self.translucent_commands.push(cmd);
@@ -1912,6 +1924,7 @@ impl MaterialSystem {
         _legacy_prev_mvp: [[f32; 4]; 4],
         tint: [f32; 4],
         skin_info: [u32; 4],
+        keep: f32,
     ) {
         let idx = material as usize;
         if material == 0 || idx > self.pipelines.len() {
@@ -1963,8 +1976,14 @@ impl MaterialSystem {
             instance: Some(InstanceDrawInfo {
                 buffer_handle: instance_buffer,
                 count: instance_count,
+                keep: if keep.is_finite() {
+                    keep.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                },
             }),
             model,
+            local_cast: self.draw_local_cast,
         };
         if bucket.is_translucent() {
             self.translucent_commands.push(cmd);

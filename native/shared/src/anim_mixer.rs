@@ -291,4 +291,49 @@ mod tests {
         let dx = m.anim_root_delta(h)[0];
         assert!((dx - 0.1).abs() < 1e-4, "root delta {dx} includes the jump");
     }
+
+    #[test]
+    fn clip_rate_drives_a_clip_wherever_it_is_on_the_base_track() {
+        let (mut m, h) = rig();
+        m.anim_play(h, 0, 0.0, 1.0, true);
+        m.anim_set_clip_rate(h, 0, 0, 0.5);
+        m.advance_and_update(h, 1.0);
+        assert!((m.anim_time(h, 0) - 0.5).abs() < 1e-5);
+        // the gait stops (rate 0) while another clip fades in at its own speed
+        m.anim_set_clip_rate(h, 0, 0, 0.0);
+        m.anim_play(h, 1, 0.5, 1.0, true);
+        m.advance_and_update(h, 0.25);
+        let mx = &m.get_animation(h).unwrap().mixer;
+        assert!((mx.prev_time - 0.5).abs() < 1e-5, "prev {}", mx.prev_time);
+        assert!((mx.cur_time - 0.25).abs() < 1e-5);
+        // freed: the clip's own speed again
+        m.anim_set_clip_rate(h, 0, -1, 0.0);
+        m.anim_play(h, 0, 0.0, 2.0, true);
+        m.advance_and_update(h, 0.25);
+        assert!((m.anim_time(h, 0) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_bound_partner_goes_with_its_clip_through_a_fade() {
+        // clip 0 slides the child, clip 1 the root (which carries the child):
+        // bound to clip 0 at weight 0.5, the child is at the mean of the two
+        let (mut m, h) = rig();
+        m.anim_play(h, 0, 0.0, 1.0, true);
+        m.anim_set_blend(h, 0, 1, 0.5);
+        m.anim_set_blend_sync(h, 0, 0, 0.25, 1.0);
+        m.advance_and_update(h, 1.0);
+        // clip 0 at phase 0.5 has the child at x 1.0; clip 1 moves only the root, whose
+        // translation is stripped (no root motion), so its child is at 0: the mean is 0.5
+        let x = child_x(&m, h);
+        assert!((x - 0.5).abs() < 1e-4, "x {x}");
+        // unbound it is mixed at the base clip's phase, as before
+        m.anim_set_blend_sync(h, 0, -1, 0.0, 1.0);
+        m.advance_and_update(h, 0.0);
+        assert!((child_x(&m, h) - 0.5).abs() < 1e-4);
+        // bound to a clip that is not on the track: not mixed at all
+        m.anim_set_blend_sync(h, 0, 1, 0.0, 1.0);
+        m.anim_play(h, 0, 0.0, 1.0, true);
+        m.advance_and_update(h, 0.0);
+        assert!((child_x(&m, h) - 1.0).abs() < 1e-4);
+    }
 }

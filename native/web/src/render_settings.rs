@@ -170,6 +170,11 @@ pub fn bloom_set_draw_shadow_casting(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_draw_dissolve(d: f64) -> f64 {
+    engine().renderer.set_immediate_dissolve(d as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_draw_local_shadow_casting(on: f64) -> f64 {
     engine().renderer.set_immediate_local_cast(on != 0.0);
     1.0

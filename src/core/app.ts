@@ -7,6 +7,7 @@ declare function bloom_get_device_model(): string;
 declare function bloom_set_gpu_frame_sampling(n: number): void;
 declare function bloom_get_gpu_frame_ms(what: number): number;
 declare function bloom_set_frame_pacing(fps: number): void;
+declare function bloom_set_surface_scale(scale: number): void;
 declare function bloom_get_app_state_changes(): number;
 declare function bloom_get_background_seconds(): number;
 declare function bloom_kv_set(key: string, value: string): number;
@@ -88,6 +89,18 @@ export function getDeviceMemoryGb(): number { return bloom_get_device_metric(2);
 /** Active processor cores; -1 where unknown. */
 export function getDeviceCores(): number { return bloom_get_device_metric(3); }
 
+/** The process's memory footprint in MiB (what the system's memory limit counts); -1 where unknown. */
+export function getMemoryFootprintMb(): number { return bloom_get_device_metric(4); }
+
+/** Memory still available to the process before the system's limit, in MiB (iOS, tvOS); -1 elsewhere. */
+export function getMemoryAvailableMb(): number { return bloom_get_device_metric(5); }
+
+/**
+ * The last frame's work, for a diagnostics readout: 0 draw calls, 1 triangles (direct draws), 2 render passes,
+ * 3 compute passes (Apple platforms; -1 elsewhere), 4 the CPU time of its animUpdate calls in ms, 5 how many.
+ */
+export function getFrameCounter(what: number): number { return bloom_get_device_metric(10 + what); }
+
 /** The hardware model: "iPad14,5", "iPhone16,1", "AppleTV14,1" (hw.machine), "MacBookPro18,2" (hw.model); "" unknown. */
 export function getDeviceModel(): string { return bloom_get_device_model(); }
 
@@ -97,6 +110,13 @@ export function getDeviceModel(): string { return bloom_get_device_model(); }
  * is serialised: with vsync and any headroom it still makes its deadline. Read the result with `getGpuFrameMs`.
  */
 export function setGpuFrameSampling(n: number): void { bloom_set_gpu_frame_sampling(n); }
+
+/**
+ * As setGpuFrameSampling, but the sampled frame does not wait for the frames before it, only for its own work: one
+ * stall instead of two on a GPU that is behind (on an A12Z about 100 ms became one frame). With headroom the time is
+ * the same; behind, it includes the queue, so take the smaller of it and the frame's wall time.
+ */
+export function setGpuFrameSamplingLight(n: number): void { bloom_set_gpu_frame_sampling(-n); }
 
 /** The last sampled GPU frame time in ms (0 before the first sample). */
 export function getGpuFrameMs(): number { return bloom_get_gpu_frame_ms(0); }
@@ -109,3 +129,11 @@ export function getGpuFrameSamples(): number { return bloom_get_gpu_frame_ms(1);
  * (ProMotion) display then shows a 60 fps game on every second refresh, evenly, instead of spending twice the GPU.
  */
 export function setFramePacing(fps: number): void { bloom_set_frame_pacing(fps); }
+
+/**
+ * The drawable's linear share of the display's pixels (0.4..1; 1 the default, the display's own). On a dense display
+ * (an iPad's 5.6 million pixels) a smaller drawable, scaled to the screen by the system, makes every pass at the
+ * surface's size cost that much less: the temporal upscale, the composite, the 2D overlay. getScreenWidth/Height, the
+ * safe area, touches and getDisplayScale follow from the next frame. iOS and iPadOS; ignored elsewhere.
+ */
+export function setSurfaceScale(scale: number): void { bloom_set_surface_scale(scale); }

@@ -41,7 +41,7 @@ use super::shadow_pass::ShadowDrawEntry;
 use super::*;
 
 /// Lights that can hold a shadow cube at once.
-pub const MAX_LIGHTS: usize = 4;
+pub const MAX_LIGHTS: usize = 8;
 const FACES: usize = 6;
 const MAX_REQUESTS: usize = 256;
 /// Per-frame draw slots in the uniform buffer (256 bytes each).
@@ -271,6 +271,11 @@ pub(crate) fn scene_shader(source: &str) -> String {
 struct SlotParams {
     face_vps: [[[f32; 4]; 4]; FACES],
     params: [f32; 4],
+    /// x = radius of the light's source in metres (0 = a point), y = the far
+    /// plane of the faces (the cube's range), z = their near plane.
+    source: [f32; 4],
+    /// xyz = where the cube was drawn from.
+    origin: [f32; 4],
 }
 
 #[repr(C)]
@@ -288,6 +293,10 @@ pub(crate) struct Request {
     pub light_index: u16,
     pub position: [f32; 3],
     pub range: f32,
+    /// Radius of the flame or lamp in metres (0 = a point).
+    pub source: f32,
+    /// A light that moves: it keeps its cube from place to place.
+    pub moving: bool,
 }
 
 /// Field-of-view scale of a face's projection: a little wider than 90 degrees.
@@ -388,9 +397,48 @@ fn select(
         .collect()
 }
 
+fn same_place(a: [f32; 3], b: [f32; 3]) -> bool {
+    (0..3).all(|axis| (a[axis] - b[axis]).abs() < 0.01)
+}
+
+/// The share of its source's radius a moving light may go from where its cube
+/// was drawn before the cube is drawn again.
+const MOVING_HOLD: f32 = 0.2;
+
+/// How far a moving light may go in a frame and still be the same light.
+const MOVING_REACH: f32 = 1.5;
+
 fn same_light(slot: &Slot, request: &Request) -> bool {
-    slot.range == request.range
-        && (0..3).all(|axis| (slot.position[axis] - request.position[axis]).abs() < 0.01)
+    if slot.moving && request.moving {
+        let d: f32 = (0..3)
+            .map(|axis| (slot.position[axis] - request.position[axis]).powi(2))
+            .sum();
+        return d < MOVING_REACH * MOVING_REACH;
+    }
+    slot.range == request.range && same_place(slot.position, request.position)
+}
+
+/// The requests as lights: several point lights submitted at one place are
+/// one light for the shadow maps (a flame drawn as a few lights of different
+/// reach, so that their sum falls off as a real one does), with the longest
+/// reach and the widest source among them. Each keeps its own index; the
+/// sampling parameters give them all the one cube.
+fn merge_co_located(requests: &[Request]) -> Vec<Request> {
+    let mut merged: Vec<Request> = Vec::with_capacity(requests.len());
+    for request in requests {
+        match merged
+            .iter_mut()
+            .find(|light| same_place(light.position, request.position))
+        {
+            Some(light) => {
+                light.range = light.range.max(request.range);
+                light.source = light.source.max(request.source);
+                light.moving |= request.moving;
+            }
+            None => merged.push(*request),
+        }
+    }
+    merged
 }
 
 /// What to do with a face's cached drawing of the static casters this frame.
@@ -441,6 +489,8 @@ struct Slot {
     in_view: bool,
     light_index: u16,
     strength: f32,
+    source: f32,
+    moving: bool,
 }
 
 struct Maps {
@@ -551,6 +601,9 @@ pub(crate) struct FrameStats {
 
 pub(crate) struct LocalLightShadows {
     pub(super) portrait: bool,
+    /// For the lights submitted from now on (`Renderer::light_config`).
+    pub(super) source_radius: f32,
+    pub(super) moving: bool,
     gpu: Option<Gpu>,
     budget: usize,
     requests: Vec<Request>,
@@ -606,6 +659,8 @@ impl LocalLightShadows {
         Self {
             gpu,
             portrait: false,
+            source_radius: 0.0,
+            moving: false,
             budget: 0,
             requests: Vec::new(),
             slots: std::array::from_fn(|_| None),
@@ -683,6 +738,8 @@ impl LocalLightShadows {
             light_index: light_index as u16,
             position,
             range,
+            source: self.source_radius,
+            moving: self.moving,
         });
     }
 
@@ -707,6 +764,35 @@ impl LocalLightShadows {
                     slot.last_selected_frame = frame;
                     slot.in_view = *in_view;
                     slot.light_index = request.light_index;
+                    slot.source = request.source;
+                    // A source with a size hides a small move of itself in
+                    // its own penumbra: the cube is drawn again only once
+                    // the light is a fifth of its radius from where the cube
+                    // was drawn (a camp fire's wandering flame: a few times
+                    // a second instead of every frame; a point source, or
+                    // one carried at a walk, every frame it moves, as before).
+                    let hold = (MOVING_HOLD * request.source).max(0.002);
+                    if slot.moving
+                        && (slot.range != request.range
+                            || (0..3).any(|axis| {
+                                (slot.position[axis] - request.position[axis]).abs() > hold
+                            }))
+                    {
+                        // The light has moved: its cube is drawn again from
+                        // where it is now (all of it, this frame: see
+                        // `draw_faces`), at the strength it had.
+                        let vps = face_vps(request.position, request.range, resolution);
+                        slot.position = request.position;
+                        slot.range = request.range;
+                        slot.face_vps = vps;
+                        slot.face_planes = std::array::from_fn(|face| {
+                            crate::scene::extract_frustum_planes(&vps[face])
+                        });
+                        slot.static_ready = [false; FACES];
+                        for drawn in slot.drawn.iter_mut() {
+                            drawn.clear();
+                        }
+                    }
                 }
                 None => pending.push((*request, *in_view)),
             }
@@ -723,7 +809,11 @@ impl LocalLightShadows {
                         .take(self.budget)
                         .enumerate()
                         .filter_map(|(index, slot)| slot.as_ref().map(|slot| (index, slot)))
-                        .filter(|(_, slot)| slot.last_selected_frame != frame)
+                        // (one that lost its place this frame or a few
+                        // ago is still fading out: its cube is in use)
+                        .filter(|(_, slot)| {
+                            slot.last_selected_frame != frame && slot.strength <= 0.0
+                        })
                         .min_by_key(|(_, slot)| slot.last_selected_frame)
                         .map(|(index, _)| index)
                 });
@@ -743,6 +833,8 @@ impl LocalLightShadows {
                 in_view,
                 light_index: request.light_index,
                 strength: 0.0,
+                source: request.source,
+                moving: request.moving,
             });
         }
     }
@@ -765,7 +857,7 @@ impl LocalLightShadows {
         let selected = if self.budget > 0 {
             let slots = &self.slots;
             select(
-                &self.requests,
+                &merge_co_located(&self.requests),
                 inputs.camera_pos,
                 &inputs.camera_planes,
                 self.budget,
@@ -779,6 +871,16 @@ impl LocalLightShadows {
             self.assign_slots(&selected, resolution);
             self.draw_faces(encoder, profiler, inputs);
             profiler.end("local_light_shadows");
+        }
+        // A light that lost its place (others came nearer) lets its shadow
+        // go as it came, over FADE_FRAMES, from the cube as it was last
+        // drawn: a shadow that is there one frame and gone the next is a pop
+        // in the light on the ground.
+        let frame = self.frame;
+        for slot in self.slots.iter_mut().flatten() {
+            if slot.last_selected_frame != frame {
+                slot.strength = (slot.strength - 1.0 / FADE_FRAMES).max(0.0);
+            }
         }
         self.upload_params(inputs.queue, resolution);
         if self.log {
@@ -1037,7 +1139,7 @@ impl LocalLightShadows {
                     frame >= next_rebuild_frame,
                 ) {
                     StaticWork::Build
-                        if build_budget > 0
+                        if (build_budget > 0 || slot.moving)
                             && draw(
                                 encoder,
                                 profiler,
@@ -1048,7 +1150,7 @@ impl LocalLightShadows {
                                 &mut self.stats,
                             ) =>
                     {
-                        build_budget -= 1;
+                        build_budget = build_budget.saturating_sub(1);
                         if slot.static_ready[face] {
                             next_rebuild_frame = frame + REBUILD_INTERVAL;
                         }
@@ -1175,11 +1277,36 @@ impl LocalLightShadows {
             params.words[1] = self.portrait as u32;
             for (slot_index, slot) in self.slots.iter().enumerate() {
                 let Some(slot) = slot else { continue };
-                if slot.last_selected_frame != self.frame || !slot.in_view || slot.strength <= 0.0 {
+                if slot.strength <= 0.0 {
                     continue;
                 }
+                let held = if slot.moving { MOVING_HOLD * slot.source + 0.012 } else { 0.01 };
+                if slot.last_selected_frame != self.frame {
+                    // Fading out: only while the light itself is still
+                    // submitted where the cube was drawn (the indices are
+                    // this frame's).
+                    if !self.requests.iter().any(|request| {
+                        (0..3).all(|axis| {
+                            (request.position[axis] - slot.position[axis]).abs() < held
+                        })
+                    }) {
+                        continue;
+                    }
+                } else if !slot.in_view {
+                    continue;
+                } else {
+                    params.light_slot[slot.light_index as usize][0] = slot_index as u32 + 1;
+                }
                 params.words[0] += 1;
-                params.light_slot[slot.light_index as usize][0] = slot_index as u32 + 1;
+                // The other lights submitted at this place (`merge_co_located`).
+                // (a moving light's cube may be held a little behind it)
+                for request in &self.requests {
+                    if (0..3).all(|axis| (request.position[axis] - slot.position[axis]).abs() < held)
+                        && request.range <= slot.range
+                    {
+                        params.light_slot[request.light_index as usize][0] = slot_index as u32 + 1;
+                    }
+                }
                 params.slots[slot_index] = SlotParams {
                     face_vps: slot.face_vps,
                     params: [
@@ -1188,6 +1315,8 @@ impl LocalLightShadows {
                         (slot_index * FACES) as f32,
                         1.0 / resolution as f32,
                     ],
+                    source: [slot.source, slot.range, NEAR.min(slot.range * 0.5), 0.0],
+                    origin: [slot.position[0], slot.position[1], slot.position[2], 0.0],
                 };
             }
         }
@@ -1203,7 +1332,7 @@ impl LocalLightShadows {
 }
 
 impl Renderer {
-    /// Turn shadows from local lights on (`max_lights` 1 to 4) or off (0), with
+    /// Turn shadows from local lights on (`max_lights` 1 to 8) or off (0), with
     /// `resolution` texels per cube face (0 = 512; 128 to 1024). False when
     /// this build or device does not carry the feature: nothing changes then.
     pub fn set_local_light_shadows(&mut self, max_lights: u32, resolution: u32) -> bool {
@@ -1277,11 +1406,28 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn lights_at_one_place_share_a_cube_with_the_longest_reach() {
+        let mut a = request(0, 3.0);
+        a.source = 0.05;
+        let mut b = request(1, 3.0);
+        b.range = 20.0;
+        let c = request(2, 7.0);
+        let merged = merge_co_located(&[a, b, c]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].light_index, 0);
+        assert_eq!(merged[0].range, 20.0);
+        assert_eq!(merged[0].source, 0.05);
+        assert_eq!(merged[1].light_index, 2);
+    }
+
     fn request(index: u16, x: f32) -> Request {
         Request {
             light_index: index,
             position: [x, 2.0, 0.0],
             range: 12.0,
+            source: 0.0,
+            moving: false,
         }
     }
 
@@ -1440,10 +1586,10 @@ mod tests {
 
     #[test]
     fn the_parameter_block_matches_the_wgsl_layout() {
-        // words 16 + light_slot 256 * 16 + 4 slots of (6 * 64 + 16).
-        assert_eq!(PARAMS_BYTES, 16 + 4096 + 4 * 400);
+        // words 16 + light_slot 256 * 16 + 8 slots of (6 * 64 + 16 + 16 + 16).
+        assert_eq!(PARAMS_BYTES, 16 + 4096 + 8 * 432);
         assert!(MATERIAL_HELPER.contains("array<vec4<u32>, 256>"));
-        assert!(MATERIAL_HELPER.contains("array<LocalLightShadowSlot, 4>"));
+        assert!(MATERIAL_HELPER.contains("array<LocalLightShadowSlot, 8>"));
         assert!(MATERIAL_HELPER.contains("@group(1) @binding(13)"));
         assert!(MATERIAL_HELPER.contains("@group(1) @binding(14)"));
     }

@@ -19,7 +19,8 @@ export {
   AppState, getAppState, getAppStateChanges, getBackgroundSeconds, getDeviceGravity,
   kvSet, kvGet, kvRemove, kvSync, kvSetCloud, kvCloudAvailable, kvCloudChanges,
   getThermalState, getLowPowerMode, getDeviceMemoryGb, getDeviceCores, getDeviceModel,
-  setGpuFrameSampling, getGpuFrameMs, getGpuFrameSamples, setFramePacing,
+  getMemoryFootprintMb, getMemoryAvailableMb, getFrameCounter,
+  setGpuFrameSampling, setGpuFrameSamplingLight, getGpuFrameMs, getGpuFrameSamples, setFramePacing, setSurfaceScale,
 } from './app';
 export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,
@@ -51,6 +52,7 @@ declare function bloom_set_sharpen_strength(strength: number): number;
 declare function bloom_set_ssgi_probe_spacing(pixels: number): number;
 declare function bloom_set_shadow_distance(metres: number): number;
 declare function bloom_set_shadow_cascade_stagger(on: number): number;
+declare function bloom_light_config(key: number, value: number): number;
 declare function bloom_set_far_shadow(cx: number, cz: number, halfX: number, halfZ: number, yMin: number, yMax: number, refreshFrames: number): number;
 declare function bloom_far_shadow_stat(which: number): number;
 declare function bloom_set_max_texture_size(px: number): number;
@@ -920,6 +922,65 @@ export function setShadowCascadeStagger(on: boolean): boolean {
 }
 
 /**
+ * As setShadowCascadeStagger, with the period: each sun-shadow cascade beyond the nearest is redrawn once in
+ * `period` frames (2..8; 2 is setShadowCascadeStagger(true)), each on a frame of its own, so a frame draws the
+ * nearest cascade and at most one other. 0 turns the stagger off. For a GPU whose shadow pass is bound by the
+ * casters' triangles: at 4 a frame draws 1.5 cascades on average instead of 3. While the stagger is on, the maps also
+ * keep the light direction they were drawn from until the light has turned 0.15 degrees: a sun or moon that moves a
+ * little every frame no longer redraws every caster every frame (the static casters' cached depth is reused).
+ */
+export function setShadowCascadeStaggerPeriod(period: number): boolean {
+  return bloom_set_shadow_cascade_stagger(period >= 2 ? Math.min(8, Math.floor(period)) : 0) !== 0;
+}
+
+/**
+ * The angular diameter of the sun (or whatever the directional light is) in degrees: 0.53 for the sun and the moon.
+ * 0 (the default) keeps the fixed shadow filter. With it the sun shadow's filter finds the caster over each receiver and
+ * widens with the distance between them, as a real penumbra does: sharp where a foot meets the ground, soft under a
+ * tree's crown, softer still for a far ridge. While cascades are held on an earlier light direction
+ * (setShadowCascadeStaggerPeriod) the lookup is also moved by the caster's distance times the light's turn since, so a
+ * shadow moves continuously with a moving sun instead of in steps. It costs 8 depth reads and 16 comparisons a lit pixel
+ * instead of 16 (or 4 in a material shader); the 4-tap filter (setShadowFilter4Tap) is left as it is.
+ */
+export function setSunAngularDiameter(degrees: number): boolean {
+  return bloom_light_config(1, degrees) !== 0;
+}
+
+/**
+ * The radius in metres of the flame or lamp behind the shadowed point lights submitted after this call
+ * (addPointLightWithShadow), until it is called again: 0.18 for a camp fire, 0.05 a torch, 0.012 an oil lamp's flame.
+ * Their shadows then have the penumbra of a source that size: sharp at the caster's foot, wider with the distance
+ * behind it. 0 (the default) is a point: the fixed filter, as before.
+ */
+export function setLocalLightSourceRadius(metres: number): boolean {
+  return bloom_light_config(2, metres) !== 0;
+}
+
+/**
+ * Whether the shadowed point lights submitted after this call move (a carried torch, a flame whose light dances):
+ * a moving light keeps its shadow cube as it goes and the cube is redrawn from its new place each frame it has moved,
+ * with no fade. false (the default): a light is one that stands still, and one submitted somewhere else is another
+ * light, whose cube is drawn over three frames and faded in.
+ */
+export function setLocalLightMoving(on: boolean): boolean {
+  return bloom_light_config(3, on ? 1 : 0) !== 0;
+}
+
+/**
+ * Night vision, opt-in: before the tone curve the picture is taken, pixel by pixel, toward what a dark-adapted eye sees
+ * at that pixel's luminance. Under about 5 cd/m2 the rods take over (the CIE mesopic weight): colour goes (none under
+ * 0.003 cd/m2), what is left is a slightly blue grey, and blues and greens gain on reds. A fire's pool, a lamp-lit wall
+ * and the moon's disc are bright enough to keep their colour against it. `nitsPerUnit`: how many cd/m2 one unit of the
+ * scene's radiance stands for (a game that lights its scene with lux times k passes 1 / k); 0 = off, the default.
+ * `blueShift` 0..1: the rods' grey from neutral to Jensen's full blue. `colourKept` 0..1: the share of its colour the
+ * darkest thing keeps (0: none, as the eye; a screen is looked at by cones, and a picture with none reads as black and
+ * white, so a game that wants a colour picture by moonlight passes a half or more).
+ */
+export function setNightVision(nitsPerUnit: number, blueShift: number = 0.35, colourKept: number = 0.0): boolean {
+  return bloom_light_config(4, nitsPerUnit) !== 0 && bloom_light_config(5, blueShift) !== 0 && bloom_light_config(6, colourKept) !== 0;
+}
+
+/**
  * Static far sun shadows: sun shadows to the horizon over a large static world
  * (a city seen from a hill or from the air) at almost no cost per frame. With
  * it on, the third shadow cascade stops following the camera and becomes one
@@ -1313,6 +1374,15 @@ export function setSssEnabled(on: boolean): boolean {
 /** Enable/disable the frame profiler. When off, it has zero per-frame cost. */
 export function setProfilerEnabled(on: boolean): void {
   bloom_set_profiler_enabled(on ? 1 : 0);
+}
+
+/**
+ * The profiler on with per-pass GPU time attributed in order of completion: on a tile-based GPU (every Apple GPU)
+ * the passes of a frame submitted at once overlap, and the default even split between overlapping passes says little.
+ * Here a pass gets the time from the previous pass's end to its own. `setProfilerEnabled(false)` turns it off.
+ */
+export function setProfilerByCompletion(): void {
+  bloom_set_profiler_enabled(2);
 }
 
 /** Average total CPU frame time (sum of all phases) over the rolling window, in microseconds. */

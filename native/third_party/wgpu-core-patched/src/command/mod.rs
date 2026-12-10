@@ -942,6 +942,34 @@ impl CommandEncoder {
         Self::drain_barriers(raw, base, snatch_guard);
     }
 
+    /// Bloom patch: whether a pass's "Pre Pass" command buffer may be left
+    /// out because nothing would be recorded into it.
+    ///
+    /// wgpu-core records every render and compute pass into a raw command
+    /// buffer of its own and inserts a second one before it for the barriers
+    /// the pass turned out to need, the clears of discarded surfaces and the
+    /// query resets. The Metal hal ignores barriers, so with no clear and no
+    /// reset pending that second command buffer is empty: one `MTLCommandBuffer`
+    /// created, committed and released per pass for nothing (about 30 a frame
+    /// in a Bloom game). Callers still apply the pass's usages to the tracker.
+    ///
+    /// `BLOOM_WGPU_PRE_PASS=1` (read once) keeps the upstream behaviour.
+    pub(crate) fn pre_pass_is_empty(
+        device: &Device,
+        discarded_surfaces: usize,
+        query_resets: Option<&query::QueryResetMap>,
+        indirect_draws_pending: bool,
+    ) -> bool {
+        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        device.backend() == wgt::Backend::Metal
+            && discarded_surfaces == 0
+            && query_resets.is_none_or(|resets| resets.is_empty())
+            && !indirect_draws_pending
+            && !*KEEP.get_or_init(|| {
+                std::env::var("BLOOM_WGPU_PRE_PASS").is_ok_and(|value| value == "1")
+            })
+    }
+
     pub(crate) fn insert_barriers_from_scope(
         raw: &mut dyn hal::DynCommandEncoder,
         base: &mut Tracker,
@@ -2072,5 +2100,49 @@ impl WebGpuError for PassStateError {
     fn webgpu_error_type(&self) -> ErrorType {
         let Self { scope: _, inner } = self;
         inner.webgpu_error_type()
+    }
+}
+
+// Bloom patch: frame statistics for an on-device diagnostics readout. Four
+// running totals since launch: draw calls, triangles (a third of the vertices
+// or indices of each direct draw times its instances; indirect draws count as
+// calls only), render passes and compute passes. Relaxed atomics: one add per
+// draw or pass. Read through `bloom_wgpu_counters`.
+static BLOOM_DRAWS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static BLOOM_TRIANGLES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static BLOOM_RENDER_PASSES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static BLOOM_COMPUTE_PASSES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+pub(crate) fn bloom_count_draw(count: u32, instances: u32) {
+    use core::sync::atomic::Ordering::Relaxed;
+    BLOOM_DRAWS.fetch_add(1, Relaxed);
+    BLOOM_TRIANGLES.fetch_add((count as u64 / 3) * instances as u64, Relaxed);
+}
+#[inline]
+pub(crate) fn bloom_count_indirect() {
+    BLOOM_DRAWS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+#[inline]
+pub(crate) fn bloom_count_pass(compute: bool) {
+    let counter = if compute { &BLOOM_COMPUTE_PASSES } else { &BLOOM_RENDER_PASSES };
+    counter.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The running totals: `[draws, triangles, render passes, compute passes]`.
+///
+/// # Safety
+/// `out` points at four writable `u64`s.
+#[no_mangle]
+pub unsafe extern "C" fn bloom_wgpu_counters(out: *mut u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    if out.is_null() {
+        return;
+    }
+    unsafe {
+        *out = BLOOM_DRAWS.load(Relaxed);
+        *out.add(1) = BLOOM_TRIANGLES.load(Relaxed);
+        *out.add(2) = BLOOM_RENDER_PASSES.load(Relaxed);
+        *out.add(3) = BLOOM_COMPUTE_PASSES.load(Relaxed);
     }
 }

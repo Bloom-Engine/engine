@@ -34,6 +34,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         }
         if (!survives) { discard; }
     }
+    if (dissolved(in.dissolve, in.clip_position.xy)) { discard; }
     //PREPASS_STRIP_END
     if (alpha_cutoff > 0.0 && dot(n, lighting.camera_pos.xyz - in.world_pos) < 0.0) {
         n = -n;

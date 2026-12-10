@@ -14,6 +14,8 @@ impl Renderer {
         exposure_dst_idx: usize,
     ) {
         profiler.begin("post_fx");
+        let overlay_joins = self.overlay_2d_joins_output_pass();
+        self.overlay_2d_drawn = overlay_joins;
         let composite_source = self.composite_source();
         let composite_cache_index = composite_source.bind_group_cache_index(exposure_dst_idx);
         // The first four TAA frames are deliberately current-frame seeds
@@ -62,6 +64,7 @@ impl Renderer {
                 self.color_grade.size as f32,
                 self.lighting_uniforms.probe_step[3],
             ],
+            night: [self.night_vision[0], self.night_vision[1], self.night_vision[2], 0.0],
         };
         self.queue.write_buffer(
             &self.composite_uniform_buffer,
@@ -167,6 +170,9 @@ impl Renderer {
                 &[],
             );
             pass.draw(0..3, 0..1);
+            if self.post_passes.is_empty() && overlay_joins {
+                self.draw_overlay_2d(&mut pass);
+            }
         }
 
         let pass_count = self.post_passes.len();
@@ -263,6 +269,9 @@ impl Renderer {
                 &[],
             );
             pass.draw(0..3, 0..1);
+            if is_last && overlay_joins {
+                self.draw_overlay_2d(&mut pass);
+            }
         }
         profiler.end("post_fx");
     }
@@ -274,7 +283,7 @@ impl Renderer {
         output_view: &wgpu::TextureView,
     ) {
         profiler.begin("overlay_2d");
-        if self.vertices_2d.is_empty() {
+        if self.vertices_2d.is_empty() || self.overlay_2d_drawn {
             profiler.end("overlay_2d");
             return;
         }
@@ -295,26 +304,41 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline_2d);
-            pass.set_vertex_buffer(0, self.persistent_vb_2d.slice(..));
-            pass.set_index_buffer(self.persistent_ib_2d.slice(..), wgpu::IndexFormat::Uint32);
-
-            let index_count = self.indices_2d.len() as u32;
-            for (index, call) in self.draw_calls_2d.iter().enumerate() {
-                let next_start = self
-                    .draw_calls_2d
-                    .get(index + 1)
-                    .map_or(index_count, |next| next.index_start);
-                if next_start == call.index_start {
-                    continue;
-                }
-                pass.set_bind_group(0, &self.uniform_bind_groups[call.uniform_idx as usize], &[]);
-                if let Some(texture) = self.texture_bind_groups.get(call.texture_idx as usize) {
-                    pass.set_bind_group(1, texture, &[]);
-                }
-                pass.draw_indexed(call.index_start..next_start, 0, 0..1);
-            }
+            self.draw_overlay_2d(&mut pass);
         }
         profiler.end("overlay_2d");
+    }
+
+    /// The frame's 2D draws, into a pass that targets the output.
+    fn draw_overlay_2d(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline_2d);
+        pass.set_vertex_buffer(0, self.persistent_vb_2d.slice(..));
+        pass.set_index_buffer(self.persistent_ib_2d.slice(..), wgpu::IndexFormat::Uint32);
+
+        let index_count = self.indices_2d.len() as u32;
+        for (index, call) in self.draw_calls_2d.iter().enumerate() {
+            let next_start = self
+                .draw_calls_2d
+                .get(index + 1)
+                .map_or(index_count, |next| next.index_start);
+            if next_start == call.index_start {
+                continue;
+            }
+            pass.set_bind_group(0, &self.uniform_bind_groups[call.uniform_idx as usize], &[]);
+            if let Some(texture) = self.texture_bind_groups.get(call.texture_idx as usize) {
+                pass.set_bind_group(1, texture, &[]);
+            }
+            pass.draw_indexed(call.index_start..next_start, 0, 0..1);
+        }
+    }
+
+    /// Whether the 2D overlay is drawn at the end of the pass that writes the
+    /// output (the composite, or the last game post-pass) instead of in a pass
+    /// of its own. The draws, their order and their target are the same; a
+    /// tile-based GPU is spared storing the whole output and loading it back.
+    /// Split screen keeps the separate pass: its composite is confined to one
+    /// view's rectangle and the overlay spans the window.
+    fn overlay_2d_joins_output_pass(&self) -> bool {
+        !self.split.active && !self.vertices_2d.is_empty() && super::perf_ab::enabled("overlay")
     }
 }

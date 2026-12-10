@@ -1564,6 +1564,9 @@ struct CompositeParams {
     /// x = output saturation (1 = neutral); y = colour-grade strength
     /// (0 = off); z = the grade table's edge in texels; w reserved.
     color: vec4<f32>,
+    /// Night vision (`Renderer::set_night_vision`): x = cd/m2 per unit of
+    /// scene radiance (0 = off), y = the blue shift's strength (0..1).
+    night: vec4<f32>,
 };
 
 @group(0) @binding(0) var hdr_tex: texture_2d<f32>;
@@ -1614,6 +1617,45 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 // per pixel (centre, sharpen average, chromatic aberration R and B). On mobile
 // GPUs that dominated the pass: the live state of two AgX evaluations cost a
 // Pixel 4a 21 ms of a 25 ms composite at 1080x2340.
+// Night vision: what a dark-adapted eye makes of a dim scene, by each
+// pixel's own luminance. `c` is exposed scene radiance, `exposure` what it
+// was multiplied by; u.night.x turns the unexposed value into cd/m2.
+//   - Below about 5 cd/m2 the rods take over from the cones (the mesopic
+//     range, down to 0.005 cd/m2 where the rods are alone). Brightness is
+//     blended from the photopic luminance Y to the scotopic V' with the
+//     CIE 191:2010 (MES2) weight m = 0.767 + 0.3334 log10(L), clamped.
+//     V' from the tristimulus values is Larson's fit,
+//     V' = Y (1.33 (1 + (Y + Z) / X) - 1.68), scaled so that white keeps
+//     its brightness: blues and greens gain, reds lose (Purkinje's shift).
+//   - Rods see no colour: chroma goes with the cones' share, from all of it
+//     at 0.3 cd/m2 to none at 0.003 (the threshold of colour), or to
+//     u.night.z of it where a game keeps some (a picture is looked at by
+//     cones: with none it reads as black and white, not as night).
+//   - What the rods give is seen as a slightly blue grey (Jensen et al.,
+//     Night rendering, 2000: toward x = y = 0.25), by u.night.y.
+// A flame's pool, a lit window and the moon's disc are bright enough to
+// stay with the cones, so they keep their colour against the grey land.
+fn night_vision(c: vec3<f32>, exposure: f32) -> vec3<f32> {
+    if (u.night.x <= 0.0) { return c; }
+    let y = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
+    if (y <= 0.0) { return c; }
+    let nits = y * u.night.x / max(exposure, 1e-9);
+    let ll = log2(max(nits, 1e-7)) * 0.30103;
+    let m = clamp(0.767 + 0.3334 * ll, 0.0, 1.0);
+    if (m >= 1.0) { return c; }
+    let x = max(dot(c, vec3<f32>(0.4124, 0.3576, 0.1805)), 1e-9);
+    let z = max(dot(c, vec3<f32>(0.0193, 0.1192, 0.9505)), 0.0);
+    let scot = clamp(y * (1.33 * (1.0 + (y + z) / x) - 1.68) / 2.573, 0.0, 4.0 * y);
+    let bright = mix(scot, y, m);
+    let cones = smoothstep(-2.5, -0.5, ll);
+    let chroma = max(cones, u.night.z);
+    // (the rods' blue lies over what they see, the kept colour included: a
+    // pale warm stone by moonlight is a cooler pale stone, not a grey one)
+    var rod_tint = mix(vec3<f32>(1.0), vec3<f32>(0.706, 0.990, 1.966), u.night.y);
+    rod_tint = rod_tint / dot(rod_tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return mix(vec3<f32>(bright), c * (bright / y), chroma) * mix(rod_tint, vec3<f32>(1.0), cones);
+}
+
 fn tonemap_select(hdr: vec3<f32>) -> vec3<f32> {
     if (u.params.x < 0.5) {
         return aces_tone(hdr);
@@ -1689,7 +1731,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     } else {
         exposure = textureSample(exposure_tex, exposure_samp, vec2<f32>(0.5, 0.5)).r;
     }
-    let hdr = hdr_ao * exposure;
+    let hdr = night_vision(hdr_ao * exposure, exposure);
 
     // Branch between ACES and AgX via the uniform. Costs one
     // compare per fragment; the dead branch gets DCE'd per-draw
@@ -1744,8 +1786,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let ao_b_pair = textureSample(ssao_tex, ssao_samp, uv_b).rg;
         let ao_r = diffuse_visibility(ao_r_pair, s_r.a, uv_r);
         let ao_b = diffuse_visibility(ao_b_pair, s_b.a, uv_b);
-        let ldr_r_full = tonemap_select(clean_r * ao_r * exposure);
-        let ldr_b_full = tonemap_select(clean_b * ao_b * exposure);
+        let ldr_r_full = tonemap_select(night_vision(clean_r * ao_r * exposure, exposure));
+        let ldr_b_full = tonemap_select(night_vision(clean_b * ao_b * exposure, exposure));
         ldr = vec3<f32>(ldr_r_full.r, ldr.g, ldr_b_full.b);
     }
 
@@ -1774,7 +1816,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let h_u = textureSample(hdr_tex, hdr_samp, sample_uv - oy).rgb;
         let sharpen_hdr_scale = ao_weighted * exposure;
         let h_avg = (h_r + h_l + h_d + h_u) * 0.25 * sharpen_hdr_scale;
-        let avg = tonemap_select(h_avg);
+        let avg = tonemap_select(night_vision(h_avg, exposure));
         // Recover contrast lost by the temporal resolve without drawing the
         // dark/bright overshoot pair that makes ordinary unsharp masks look
         // inked. The candidate may move a transition toward either endpoint,
@@ -1783,10 +1825,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let raw_detail = clamp(ldr - avg, vec3<f32>(-0.12), vec3<f32>(0.12));
         let luma_axis = vec3<f32>(0.2126, 0.7152, 0.0722);
         let h_center_luma = max(dot(hdr, luma_axis), 0.0);
-        let h_r_luma = max(dot(h_r * sharpen_hdr_scale, luma_axis), 0.0);
-        let h_l_luma = max(dot(h_l * sharpen_hdr_scale, luma_axis), 0.0);
-        let h_d_luma = max(dot(h_d * sharpen_hdr_scale, luma_axis), 0.0);
-        let h_u_luma = max(dot(h_u * sharpen_hdr_scale, luma_axis), 0.0);
+        let h_r_luma = max(dot(night_vision(h_r * sharpen_hdr_scale, exposure), luma_axis), 0.0);
+        let h_l_luma = max(dot(night_vision(h_l * sharpen_hdr_scale, exposure), luma_axis), 0.0);
+        let h_d_luma = max(dot(night_vision(h_d * sharpen_hdr_scale, exposure), luma_axis), 0.0);
+        let h_u_luma = max(dot(night_vision(h_u * sharpen_hdr_scale, exposure), luma_axis), 0.0);
         let h_min_luma = min(h_center_luma,
             min(min(h_r_luma, h_l_luma), min(h_d_luma, h_u_luma)));
         let h_max_luma = max(h_center_luma,

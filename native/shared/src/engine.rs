@@ -44,6 +44,10 @@ pub struct EngineState {
     /// their own beyond the buffer handles they were given at creation.
     pub particles: crate::particles::ParticleManager,
     pub decals: crate::decals::DecalManager,
+    /// The world streamer (tiles round a focus, their collision, the
+    /// entities of the world and its save). Empty and idle until a game
+    /// opens a streamed world.
+    pub world_stream: crate::world_stream::WorldStream,
     /// EN-025 — ragdoll slots. Bodies live in the Jolt world; this owns the
     /// bone->body mapping that turns them back into a skinned pose.
     #[cfg(all(feature = "models3d", feature = "jolt"))]
@@ -53,6 +57,8 @@ pub struct EngineState {
     pub target_fps: f64,
     /// Opt-in (`setFramePacing`): under vsync too, hold each frame to at least 1/pace_fps (a 120 Hz display at 60).
     pub pace_fps: f64,
+    /// When the paced frame before this one was due to end (`pace_fps`).
+    pub pace_due: Option<Instant>,
     pub delta_time: f64,
     last_frame_time: Instant,
     frame_count: u64,
@@ -97,7 +103,14 @@ impl EngineState {
         let quality_fixed_timestep =
             parse_quality_fixed_timestep(quality_fixed_timestep_value.as_deref());
         let mut profiler = Profiler::new();
-        profiler.init_gpu(&renderer.device, &renderer.queue);
+        // BLOOM_HITCH_CPU=1 (with BLOOM_HITCH_MS): the hitch line at the pace a
+        // player gets. CPU phases only, no GPU timestamps, so no blocking
+        // read-back serialises the frame.
+        if std::env::var("BLOOM_HITCH_CPU").is_ok_and(|v| v.trim() == "1") {
+            profiler.set_enabled(true);
+        } else {
+            profiler.init_gpu(&renderer.device, &renderer.queue);
+        }
         // Ticket 007b: tell the scene graph whether the device was
         // created with HW ray-query so geometry upload pays the BLAS /
         // BLAS_INPUT cost only when it can be used.
@@ -119,10 +132,12 @@ impl EngineState {
             drs: DrsController::new(),
             particles: crate::particles::ParticleManager::new(),
             decals: crate::decals::DecalManager::new(),
+            world_stream: crate::world_stream::WorldStream::default(),
             #[cfg(all(feature = "models3d", feature = "jolt"))]
             ragdolls: crate::ragdoll::RagdollManager::new(),
             target_fps: 60.0,
             pace_fps: 0.0,
+            pace_due: None,
             delta_time: 0.0,
             last_frame_time: now,
             frame_count: 0,
@@ -283,15 +298,24 @@ impl EngineState {
                 std::thread::sleep(std::time::Duration::from_secs_f64(sleep_time));
             }
         }
-        // Opt-in pacing under vsync: end the frame a little before 1/pace_fps so that it presents on the vsync at
-        // that interval (every second one at 120 Hz for 60), never on the one before it.
+        // Opt-in pacing under vsync: frames end 1/pace_fps apart on a clock of their own (every second vsync at
+        // 120 Hz for 60, every fourth for 30). The interval is counted from when the frame before was due, not from
+        // `last_frame_time`: that is taken in begin_frame, so whatever a game does between two frames (its update,
+        // 5 ms on an A12Z) came on top of the pace, and a 30 fps pace gave 36.7 ms frames that fell on the third and
+        // fourth vsync in turn. A frame that ends late is not made up for: the next interval starts where it ended.
         #[cfg(not(target_arch = "wasm32"))]
         if self.pace_fps > 0.0 && self.renderer.vsync_active() {
-            let target_frame_time = 1.0 / self.pace_fps - 0.002;
-            let elapsed = self.last_frame_time.elapsed().as_secs_f64();
-            if elapsed < target_frame_time {
-                std::thread::sleep(std::time::Duration::from_secs_f64(target_frame_time - elapsed));
+            let period = std::time::Duration::from_secs_f64(1.0 / self.pace_fps);
+            let now = Instant::now();
+            let due = self.pace_due.map_or(now, |d| d + period);
+            if now < due {
+                std::thread::sleep(due - now);
+                self.pace_due = Some(due);
+            } else {
+                self.pace_due = Some(now);
             }
+        } else {
+            self.pace_due = None;
         }
     }
 

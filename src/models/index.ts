@@ -43,6 +43,7 @@ declare function bloom_draw_plane(x: number, y: number, z: number, w: number, d:
 declare function bloom_draw_grid(slices: number, spacing: number): void;
 declare function bloom_set_draw_shadow_casting(on: number): number;
 declare function bloom_set_draw_local_shadow_casting(on: number): number;
+declare function bloom_set_draw_dissolve(d: number): number;
 declare function bloom_draw_ray(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, r: number, g: number, b: number, a: number): void;
 declare function bloom_gen_mesh_cube(w: number, h: number, d: number): number;
 declare function bloom_gen_mesh_heightmap(imageHandle: number, sizeX: number, sizeY: number, sizeZ: number): number;
@@ -417,6 +418,26 @@ export function setDrawShadowCasting(on: boolean): boolean {
  */
 export function setDrawLocalShadowCasting(on: boolean): boolean {
   return bloom_set_draw_local_shadow_casting(on ? 1 : 0) !== 0;
+}
+
+/**
+ * The cross-fade amount of the static model draws that follow (`drawModel`,
+ * `drawModelRotated`, `drawModelTransform`): 0 solid (the default; reset at
+ * the start of every frame), d in (0, 1] a level of detail coming in, d in
+ * [-1, 0) one going out. Draw the incoming level with `d` (falling from 1 to
+ * 0) and the outgoing with `d - 1`: the two cover every pixel exactly once
+ * with a screen-door that moves each frame, which the temporal filter
+ * resolves into a blend (the same dissolve a streamed tile's levels use).
+ * Skinned draws ignore it; shadows are cast whole.
+ *
+ *   setDrawDissolve(t);        drawModelRotated(near, p, s, yaw, tint);
+ *   setDrawDissolve(t - 1.0);  drawModelRotated(far, p, s, yaw, tint);
+ *   setDrawDissolve(0.0);
+ *
+ * Returns false when the renderer did not apply it.
+ */
+export function setDrawDissolve(d: number): boolean {
+  return bloom_set_draw_dissolve(d) !== 0;
 }
 
 export interface DrawCubeOpts {
@@ -1059,6 +1080,11 @@ declare function bloom_anim_set_blend(handle: number, slot: number, clip: number
 declare function bloom_anim_set_joint_rotation(handle: number, slot: number, joint: number, ax: number, ay: number, az: number, angle: number): void;
 declare function bloom_anim_set_ik(handle: number, slot: number, endJoint: number, tx: number, ty: number, tz: number, weight: number, keepRot: number): void;
 declare function bloom_anim_set_ik_pole(handle: number, slot: number, px: number, py: number, pz: number, on: number): void;
+declare function bloom_anim_set_blend_sync(handle: number, slot: number, of: number, phase: number, cycles: number): void;
+declare function bloom_anim_set_clip_rate(handle: number, slot: number, clip: number, rate: number): void;
+declare function bloom_anim_set_foot_place(handle: number, dt: number, scale: number, px: number, py: number, pz: number, rotY: number): void;
+declare function bloom_anim_set_foot_lock(handle: number, slot: number, endJoint: number, planted: number, maxDist: number, blend: number, lift: number): void;
+declare function bloom_anim_joint_info(handle: number, joint: number, which: number): number;
 declare function bloom_anim_time(handle: number, which: number): number;
 declare function bloom_anim_seek(handle: number, which: number, t: number): void;
 declare function bloom_anim_restart(handle: number, fade: number): void;
@@ -1141,7 +1167,8 @@ export function animSetJointRotation(handle: number, slot: number, joint: number
 }
 
 /// Two-bone IK. `endJoint` is the hand or foot; its parent and grandparent
-/// bend so it lands on the model-space target. `slot` is 0..1. `weight`
+/// bend so it lands on the model-space target. `slot` is 0..3 (two hands and
+/// two feet, say; they are solved in slot order). `weight`
 /// blends from the animated position to the target. With `keepEndRotation`
 /// the end joint keeps the model-space rotation the clip gave it instead of
 /// turning with the arm. `endJoint = -1` or `weight = 0` switches it off.
@@ -1155,6 +1182,62 @@ export function animSetIK(handle: number, slot: number, endJoint: number, tx: nu
 export function animSetIKPole(handle: number, slot: number, px: number, py: number, pz: number, on: boolean = true): void {
   bloom_anim_set_ik_pole(handle, slot, px, py, pz, on ? 1 : 0);
 }
+
+// ---- gait: a walk and its run as one clip, the clock by the ground, feet that stay put ----
+// All opt-in and per instance: an instance that calls none of these is posed
+// exactly as before.
+
+/// Bind blend partner `slot` (see `animSetBlend`) to the base clip `ofClip`:
+/// it is mixed into that clip's pose only, wherever that clip is on the base
+/// track (current, or fading out after an `animPlay` of something else), and
+/// at that track's own phase times `cycles` plus `phaseOffset` (0..1). A walk
+/// with its run bound to it is one gait: it crossfades to an idle as a whole,
+/// and the two stay in step whatever their lengths. `cycles` is the partner's
+/// cycles for one of the base clip's (a walk clip of four strides mixed with
+/// a run clip of two: 2). `ofClip = -1` unbinds the slot (it is then mixed
+/// over the whole base track again, as `animSetBlend` describes).
+export function animSetBlendSync(handle: number, slot: number, ofClip: number, phaseOffset: number = 0.0, cycles: number = 1.0): void {
+  bloom_anim_set_blend_sync(handle, slot, ofClip, phaseOffset, cycles);
+}
+
+/// Run `clip`'s clock at `rate` (seconds of clip per second of the dt handed
+/// to `animUpdate`) wherever it is on the base track, in place of the speed
+/// given to `animPlay`. Set it each frame from the distance the character
+/// really moved and the clip's stride, and the gait's clock stops with the
+/// character while the idle fades in over it at its own speed. `slot` is
+/// 0..1; `clip = -1` frees it.
+export function animSetClipRate(handle: number, slot: number, clip: number, rate: number): void {
+  bloom_anim_set_clip_rate(handle, slot, clip, rate);
+}
+
+/// Where the model stands this frame, for the foot locks: the scale,
+/// position and turn the next `animUpdate` is handed, and the frame's real
+/// dt. Call before every `animUpdate` of an instance with foot locks; an
+/// update without it lets every foot go.
+export function animSetFootPlace(handle: number, dt: number, scale: number, px: number, py: number, pz: number, rotY: number): void {
+  bloom_anim_set_foot_place(handle, dt, scale, px, py, pz, rotY);
+}
+
+/// Foot lock `slot` (0..3): while `planted`, the joint `endJoint` (an ankle,
+/// a fetlock; its parent and grandparent bend) is held at the WORLD point
+/// (x, z) it had when the plant began, whatever the model does over it; its
+/// height stays the clip's, and it is turned back by as much as the model
+/// has turned since. A foot whose clip position is more than `maxDist`
+/// world metres from the held point gives way and steps to the clip's place
+/// over `blend` seconds, lifted `lift` metres at the middle; a foot no
+/// longer `planted` eases back to the clip over `blend` without the lift.
+/// The game says when a foot is planted (from the clip's phase: see
+/// `animPhase`). `endJoint = -1` frees the slot.
+export function animSetFootLock(handle: number, slot: number, endJoint: number, planted: boolean, maxDist: number = 0.2, blend: number = 0.15, lift: number = 0.0): void {
+  bloom_anim_set_foot_lock(handle, slot, endJoint, planted ? 1 : 0, maxDist, blend, lift);
+}
+
+/// Number of joints in the instance's skeleton.
+export function animJointCount(handle: number): number { return bloom_anim_joint_info(handle, 0, 0); }
+/// Parent of a joint (-1 for a root). Load-time: it searches.
+export function animJointParent(handle: number, joint: number): number { return bloom_anim_joint_info(handle, joint, 1); }
+/// Whether foot lock `slot` holds its foot now (after the last `animUpdate`).
+export function animFootLocked(handle: number, slot: number): boolean { return bloom_anim_joint_info(handle, slot, 2) > 0.5; }
 
 /// Seconds into the base clip (the mixer owns the clock; this reads it).
 export function animTime(handle: number): number { return bloom_anim_time(handle, 0); }
@@ -1611,6 +1694,29 @@ export function clearRagdollJoints(rag: number): void {
 /// trunk in the scene stood perfectly rigid.
 export function setModelFoliageWind(model: Model, amount: number): boolean {
   return bloom_set_model_foliage_wind(model.handle, amount) !== 0;
+}
+
+/// Mark a model as foliage moved by the wind as a FIELD rather than by the three
+/// sines of `setModelFoliageWind` (see `common/foliage_wind.wgsl`).
+///
+/// With this, `setWind`'s amplitude is the weather's strength, 0 (still) to 1 (a
+/// storm): gusts travel downwind across the world so neighbouring trees answer at
+/// different times, trunks and boughs stay rigid until the wind is strong, branches
+/// wander slowly, leaves tremble in patches, and nothing repeats. `amount` is the
+/// plant's own give (1 a tree, less for a stiff one).
+export function setModelFoliageWindField(model: Model, amount: number): boolean {
+  return bloom_set_model_foliage_wind(model.handle, amount > 0 ? 2.0 + amount : 0.0) !== 0;
+}
+
+/// Mark a model as CLOTH moved by the same wind field (see `cloth_wind_world` in
+/// `common/foliage_wind.wgsl`). The model's local origin plane (y = 0) is where
+/// the cloth is held; what lies below it moves by its depth. `stretched` false: it
+/// hangs (a curtain, a cloth on a line) and swings downwind; true: it is laced to a
+/// frame (an awning) and its belly rises and falls. `give` (0 .. 9.9, 1 ordinary)
+/// scales it; 0 turns it off.
+export function setModelClothWind(model: Model, stretched: boolean, give: number): boolean {
+  const g = Math.max(0.0, Math.min(9.9, give));
+  return bloom_set_model_foliage_wind(model.handle, g > 0 ? (stretched ? 20.0 : 10.0) + g : 0.0) !== 0;
 }
 
 /// Let foliage sway in the SHADOW pass too, so a bending tree and its shadow bend

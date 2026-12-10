@@ -17,13 +17,31 @@ impl Renderer {
         self.immediate_cast_shadows = on;
     }
 
+    /// The cross-fade amount of the immediate MODEL draws that follow (static
+    /// models: `drawModel`, `drawModelRotated`, `drawModelTransform`): 0 solid
+    /// (the default, and every frame's start), d in (0, 1] a level coming in,
+    /// d in [-1, 0) a level going out; a pair drawn with d and d - 1 covers
+    /// every pixel exactly once (the scene shader's `dissolved`, the same
+    /// screen-door a streamed tile's levels change with). Quantised to 1/32 as
+    /// a scene node's is. Shadows are cast whole.
+    pub fn set_immediate_dissolve(&mut self, dissolve: f32) {
+        self.immediate_dissolve = if dissolve.is_finite() {
+            (dissolve.clamp(-1.0, 1.0) * 32.0).round() / 32.0
+        } else {
+            0.0
+        };
+    }
+
     /// Whether the immediate 3D draws that follow cast into the local
     /// lights' shadow cubes (`add_point_light_with_shadow`). Off keeps a draw
     /// in the sun's shadows but out of the lamps': a driver inside a car, the
     /// small parts of a car whose body already shades them. A change starts a
-    /// new draw segment; reset to on every frame.
+    /// new draw segment; reset to on every frame. Draws through a compiled
+    /// material carry it too (a terrain drawn tile by tile, whose tiles at
+    /// two levels of detail must not shadow one another from a lamp).
     pub fn set_immediate_local_cast(&mut self, on: bool) {
         self.immediate_local_cast = on;
+        self.material_system.draw_local_cast = on;
     }
 
     fn add_line_3d(&mut self, start: [f32; 3], end: [f32; 3], color: [f32; 4], thickness: f32) {

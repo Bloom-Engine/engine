@@ -20,6 +20,18 @@ impl Renderer {
         p32: f32,
         build_downsamples: bool,
     ) {
+        // The chain's steps share one compute pass (each pass is a command
+        // buffer of its own in wgpu), unless the profiler times them apart.
+        let mut chain_pass =
+            (!profiler.is_enabled() && super::perf_ab::enabled("hiz_merge")).then(|| {
+                encoder
+                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("hiz_chain_pass"),
+                        timestamp_writes: None,
+                    })
+                    .forget_lifetime()
+            });
+
         // --- Hi-Z build: linearize depth into mip 0 -----------------
         let lin_params = HizLinearizeParams {
             params: [1.0 / half_w as f32, 1.0 / half_h as f32, p22, p32],
@@ -57,11 +69,20 @@ impl Renderer {
         }
         {
             let bg = self.hiz_linearize_bg_cache.as_ref().unwrap();
-            let ts = profiler.compute_pass_timestamp_writes("hiz_linearize_pass");
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("hiz_linearize_pass"),
-                timestamp_writes: ts,
-            });
+            let mut own_pass;
+            let pass = match chain_pass.as_mut() {
+                Some(pass) => pass,
+                None => {
+                    let ts = profiler.compute_pass_timestamp_writes("hiz_linearize_pass");
+                    own_pass = encoder
+                        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("hiz_linearize_pass"),
+                            timestamp_writes: ts,
+                        })
+                        .forget_lifetime();
+                    &mut own_pass
+                }
+            };
             pass.set_pipeline(&self.hiz_linearize_pipeline);
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups((half_w + 7) / 8, (half_h + 7) / 8, 1);
@@ -114,11 +135,20 @@ impl Renderer {
                 2 => "hiz_downsample_pass_3",
                 _ => "hiz_downsample_pass_4",
             };
-            let ts = profiler.compute_pass_timestamp_writes(ts_label);
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(ts_label),
-                timestamp_writes: ts,
-            });
+            let mut own_pass;
+            let pass = match chain_pass.as_mut() {
+                Some(pass) => pass,
+                None => {
+                    let ts = profiler.compute_pass_timestamp_writes(ts_label);
+                    own_pass = encoder
+                        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some(ts_label),
+                            timestamp_writes: ts,
+                        })
+                        .forget_lifetime();
+                    &mut own_pass
+                }
+            };
             pass.set_pipeline(&self.hiz_downsample_pipeline);
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups((dst_w + 7) / 8, (dst_h + 7) / 8, 1);

@@ -137,7 +137,14 @@ impl material_system::MaterialSystem {
         pass.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
         let instance_range = self.bind_instance_buffer(pass, &command.instance);
         if instance_range.end > instance_range.start {
-            pass.draw_indexed(mesh.index_range(), mesh.base_vertex, instance_range);
+            match self.kept_instance_ranges(command.instance.as_ref()) {
+                Some(ranges) => {
+                    for range in ranges {
+                        pass.draw_indexed(mesh.index_range(), mesh.base_vertex, range);
+                    }
+                }
+                None => pass.draw_indexed(mesh.index_range(), mesh.base_vertex, instance_range),
+            }
         }
         true
     }

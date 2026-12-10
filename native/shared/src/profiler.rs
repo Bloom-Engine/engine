@@ -146,6 +146,46 @@ fn fair_shares(spans: &[(u64, u64)]) -> Vec<f64> {
     out
 }
 
+/// GPU time per pass on a tile-based GPU that was handed the whole frame at
+/// once: its fragment work runs one pass after another in submission order
+/// while the vertex work of later passes runs ahead, so every interval starts
+/// early and [`fair_shares`] spreads the frame evenly over the passes. Here a
+/// pass gets the time from the previous pass's end (in order of completion) to
+/// its own end, which is its fragment work plus whatever it waited for. The
+/// parts add up to the busy time. One value per input interval, in ticks.
+fn completion_shares(spans: &[(u64, u64)]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..spans.len()).filter(|&i| spans[i].1 > spans[i].0).collect();
+    order.sort_unstable_by_key(|&i| spans[i].1);
+    let mut out = vec![0.0; spans.len()];
+    let mut done: Option<u64> = None;
+    for (rank, &i) in order.iter().enumerate() {
+        let (begin, end) = spans[i];
+        // the GPU was idle from `done` until the earliest pass still unfinished began
+        let earliest = order[rank..].iter().map(|&j| spans[j].0).min().unwrap_or(begin);
+        let from = done.map_or(earliest, |d| d.max(earliest));
+        out[i] = end.saturating_sub(from) as f64;
+        done = Some(end);
+    }
+    out
+}
+
+/// `BLOOM_PROFILE_GPU=completion`, or `set_completion_shares(true)`: attribute
+/// GPU time by [`completion_shares`] instead of [`fair_shares`].
+static COMPLETION_SHARES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn set_completion_shares(on: bool) {
+    // (off: back to what the environment says)
+    COMPLETION_SHARES.store(if on { 2 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+}
+fn use_completion_shares() -> bool {
+    match COMPLETION_SHARES.load(std::sync::atomic::Ordering::Relaxed) {
+        2 => true,
+        _ => {
+            static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ENV.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").is_ok_and(|v| v == "completion"))
+        }
+    }
+}
+
 struct RollingStats {
     cpu: [f64; ROLLING_FRAMES],
     gpu: [f64; ROLLING_FRAMES],
@@ -444,6 +484,61 @@ impl Profiler {
             return;
         }
 
+        // BLOOM_HITCH_MS=<ms>: a frame that took that long from the last one's
+        // end prints its CPU phases and what the scene prepare was made of
+        // (what a hitch was made of; the rest of the time was spent waiting).
+        static HITCH_MS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        static LAST_END: std::sync::Mutex<Option<std::time::Instant>> =
+            std::sync::Mutex::new(None);
+        let hitch_ms = *HITCH_MS.get_or_init(|| {
+            std::env::var("BLOOM_HITCH_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .unwrap_or(0.0)
+        });
+        if hitch_ms > 0.0 {
+            use std::sync::atomic::Ordering::Relaxed;
+            let detail = crate::scene::PREPARE_DETAIL
+                .each_ref()
+                .map(|v| v.swap(0, Relaxed));
+            let uploads = crate::renderer::texture_streaming::UPLOAD_DETAIL
+                .each_ref()
+                .map(|v| v.swap(0, Relaxed));
+            let now = std::time::Instant::now();
+            let wall_ms = LAST_END
+                .lock()
+                .ok()
+                .and_then(|mut last| last.replace(now))
+                .map_or(0.0, |last| (now - last).as_secs_f64() * 1000.0);
+            if wall_ms >= hitch_ms {
+                let mut line =
+                    format!("bloom: hitch frame {}: {wall_ms:.1} ms:", self.frame_count);
+                for sample in &self.frame {
+                    if sample.cpu_us >= 300.0 {
+                        line.push_str(&format!(
+                            " {} {:.1}",
+                            sample.label,
+                            sample.cpu_us / 1000.0
+                        ));
+                    }
+                }
+                line.push_str(&format!(
+                    "; prepare: {} meshes {} bytes {:.1} ms, nodes {:.1} ms, materials {:.1} ms",
+                    detail[0],
+                    detail[1],
+                    detail[2] as f64 / 1000.0,
+                    detail[3] as f64 / 1000.0,
+                    detail[4] as f64 / 1000.0
+                ));
+                line.push_str(&format!(
+                    "; texture levels: {} bytes {:.1} ms",
+                    uploads[0],
+                    uploads[1] as f64 / 1000.0
+                ));
+                crate::ffi::log_error(&line);
+            }
+        }
+
         if self.gpu_enabled && self.next_query > 0 {
             if let Some(readback) = &self.readback_buffer {
                 let byte_count = (self.next_query as u64) * 8;
@@ -479,7 +574,8 @@ impl Profiler {
                 // Each label reports its SHARE of the GPU's busy time (see
                 // `fair_shares`), so the rows add up to the frame total.
                 let mut by_label: HashMap<&'static str, f64> = HashMap::new();
-                for (label, share) in labels.iter().zip(fair_shares(&all)) {
+                let shares = if use_completion_shares() { completion_shares(&all) } else { fair_shares(&all) };
+                for (label, share) in labels.iter().zip(shares) {
                     *by_label.entry(*label).or_default() += ticks_to_us(share);
                 }
                 if !all.is_empty() {

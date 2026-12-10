@@ -43,6 +43,8 @@
 }
 #[no_mangle] pub extern "C" fn bloom_set_frame_pacing(_p0: f64) {
 }
+#[no_mangle] pub extern "C" fn bloom_set_surface_scale(_p0: f64) {
+}
 #[no_mangle] pub extern "C" fn bloom_get_app_state_changes() -> f64 {
     0.0
 }
@@ -319,6 +321,17 @@
 #[no_mangle] pub extern "C" fn bloom_anim_set_ik(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64, _p7: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_anim_set_ik_pole(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_anim_set_blend_sync(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_anim_set_clip_rate(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_anim_set_foot_place(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_anim_set_foot_lock(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_anim_joint_info(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
 }
 #[no_mangle] pub extern "C" fn bloom_anim_time(_p0: f64, _p1: f64) -> f64 {
     0.0
@@ -1351,3 +1364,115 @@
 }
 #[no_mangle] pub extern "C" fn bloom_scene_set_local_shadow(_p0: f64, _p1: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_draw_local_shadow_casting(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_draw_dissolve(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_ws_open(_p0: f64, _p1: f64, _p2: f64, _p3: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_close() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_config(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_add_tile(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_tile_part(_p0: f64, _p1: f64, _p2: f64, _p3: i64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_tile_collision(_p0: f64, _p1: i64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_coarse_ground(_p0: i64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_update(_p0: f64, _p1: f64, _p2: f64, _p3: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_draw_class(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_draw_class_fade(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_tile_instances(_p0: f64, _p1: f64, _p2: f64, _p3: i64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_class_lod(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_draw_instances(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_stat(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_tile_shown(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_ground(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_ground_fine(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_blocked(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_slide(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_slide_x() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_slide_z() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_entity_create(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_entity_remove(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_entity_set(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_entity_get(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_entity_slot(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_entity_set_slot(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_entity_course(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_entity_next(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_poll_event() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_event_entity() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_time() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_set_time(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_set_fact(_p0: i64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_fact(_p0: i64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_save(_p0: i64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_ws_load(_p0: i64) -> f64 {
+    0.0
+}

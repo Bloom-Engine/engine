@@ -986,6 +986,7 @@ mod translucent_sort_tests {
                 [0.0, 0.0, 1.0, 0.0],
                 [0.0, 0.0, 0.0, 1.0],
             ],
+            local_cast: true,
         }
     }
 

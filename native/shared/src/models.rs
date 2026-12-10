@@ -564,9 +564,11 @@ pub use texture_cap::{capped_texture_size, max_model_texture_size, set_max_model
 #[path = "models_gltf.rs"]
 mod gltf_load;
 #[cfg(feature = "models3d")]
+pub(crate) use gltf_load::decode_image_rgba;
+#[cfg(feature = "models3d")]
 pub use gltf_load::{
     load_gltf_animation, load_gltf_animation_file, load_gltf_staged,
-    load_gltf_staged_from_source_path, require_source_geometry_hash,
+    load_gltf_staged_from_source_path, load_gltf_staged_referenced, require_source_geometry_hash,
 };
 
 pub struct ModelAnimation {
@@ -1451,7 +1453,12 @@ impl ModelManager {
                 .map(|a| a.duration)
                 .unwrap_or(0.0);
             let t_before = ma.mixer.cur_time;
-            let t_raw = ma.mixer.cur_time + dt * ma.mixer.cur_speed;
+            let cur_rate = ma
+                .mixer
+                .rig
+                .rate_of(ma.mixer.cur_clip)
+                .unwrap_or(ma.mixer.cur_speed);
+            let t_raw = ma.mixer.cur_time + dt * cur_rate;
             let mut wrapped = false;
             ma.mixer.cur_time = if cur_dur <= 0.0 {
                 0.0
@@ -1473,7 +1480,12 @@ impl ModelManager {
                     .get(ma.mixer.prev_clip)
                     .map(|a| a.duration)
                     .unwrap_or(0.0);
-                let pt = ma.mixer.prev_time + dt * ma.mixer.prev_speed;
+                let prev_rate = ma
+                    .mixer
+                    .rig
+                    .rate_of(ma.mixer.prev_clip)
+                    .unwrap_or(ma.mixer.prev_speed);
+                let pt = ma.mixer.prev_time + dt * prev_rate;
                 ma.mixer.prev_time = if prev_dur <= 0.0 {
                     0.0
                 } else if ma.mixer.prev_loop {
@@ -1510,18 +1522,49 @@ impl ModelManager {
                 ma.mixer.cur_time,
                 strip_root,
             );
+            // Partners bound to one base clip (`BlendSlot::of`): mixed into
+            // that clip's own pose, at its own phase, before the crossfade.
+            let bound = ma.mixer.rig.blends.iter().any(|b| b.clip >= 0 && b.of >= 0);
+            let mix_bound = |pose: &mut LocalPose, base: usize, time: f32| {
+                let dur = ma.animations.get(base).map(|a| a.duration).unwrap_or(0.0);
+                let phase = if dur > 0.0 { time / dur } else { 0.0 };
+                let mut total = 1.0f32;
+                for b in ma.mixer.rig.blends.iter() {
+                    if b.clip >= 0 && b.of >= 0 && b.of as usize == base {
+                        total -= b.weight.max(0.0);
+                    }
+                }
+                let mut total = total.max(0.0);
+                for b in ma.mixer.rig.blends.iter() {
+                    if b.clip < 0 || b.weight <= 0.0 || b.of < 0 || b.of as usize != base {
+                        continue;
+                    }
+                    if let Some(clip) = ma.animations.get(b.clip as usize) {
+                        let ph = (phase * b.cycles + b.phase).rem_euclid(1.0);
+                        let p = sample_local_pose(skel, clip, ph * clip.duration, strip_root);
+                        total += b.weight;
+                        blend_pose(pose, &p, b.weight / total, None);
+                    }
+                }
+            };
+            if bound {
+                mix_bound(&mut pose, ma.mixer.cur_clip, ma.mixer.cur_time);
+            }
 
             if ma.mixer.fade_dur > 0.0 {
                 let w = (ma.mixer.fade_t / ma.mixer.fade_dur).clamp(0.0, 1.0);
                 // Smoothstep the fade — a linear pose blend still reads as a
                 // slope discontinuity at both ends of the transition.
                 let w = w * w * (3.0 - 2.0 * w);
-                let prev = sample_local_pose(
+                let mut prev = sample_local_pose(
                     skel,
                     &ma.animations[ma.mixer.prev_clip],
                     ma.mixer.prev_time,
                     strip_root,
                 );
+                if bound {
+                    mix_bound(&mut prev, ma.mixer.prev_clip, ma.mixer.prev_time);
+                }
                 blend_pose(&mut pose, &prev, 1.0 - w, None);
             }
 
@@ -1536,15 +1579,20 @@ impl ModelManager {
                 };
                 let mut total = 1.0f32;
                 for b in ma.mixer.rig.blends.iter() {
-                    total -= b.weight.max(0.0) * ((b.clip >= 0) as i32 as f32);
+                    total -= b.weight.max(0.0) * ((b.clip >= 0 && b.of < 0) as i32 as f32);
                 }
                 let mut total = total.max(0.0);
                 for b in ma.mixer.rig.blends.iter() {
-                    if b.clip < 0 || b.weight <= 0.0 {
+                    if b.clip < 0 || b.weight <= 0.0 || b.of >= 0 {
                         continue;
                     }
                     if let Some(clip) = ma.animations.get(b.clip as usize) {
-                        let p = sample_local_pose(skel, clip, phase * clip.duration, strip_root);
+                        let ph = if b.phase != 0.0 || b.cycles != 1.0 {
+                            (phase * b.cycles + b.phase).rem_euclid(1.0)
+                        } else {
+                            phase
+                        };
+                        let p = sample_local_pose(skel, clip, ph * clip.duration, strip_root);
                         total += b.weight;
                         blend_pose(&mut pose, &p, b.weight / total, None);
                     }
@@ -1595,11 +1643,25 @@ impl ModelManager {
             }
 
             // --- EN-064 joint rotations + two-bone IK, over everything else
-            if ma.mixer.rig.has_post() {
+            let feet = ma.mixer.rig.has_feet();
+            if ma.mixer.rig.has_post() || feet {
                 let children: Vec<&[usize]> =
                     skel.joints.iter().map(|j| j.children.as_slice()).collect();
                 let topo = crate::anim_rig::topology(&children, &skel.root_joints);
-                crate::anim_rig::apply_post(&ma.mixer.rig, &topo, &pose.0, &mut pose.1, &pose.2);
+                if ma.mixer.rig.has_post() {
+                    crate::anim_rig::apply_post(&ma.mixer.rig, &topo, &pose.0, &mut pose.1, &pose.2);
+                }
+                // the foot locks, last: they hold against everything above
+                if feet {
+                    crate::anim_rig::apply_feet(
+                        &mut ma.mixer.rig,
+                        &topo,
+                        &mut pose.0,
+                        &mut pose.1,
+                        &pose.2,
+                        dt != 0.0,
+                    );
+                }
             }
             crate::anim_morph::evaluate_mixer(&ma.animations, &mut ma.mixer);
             ma.apply_pose(&pose);

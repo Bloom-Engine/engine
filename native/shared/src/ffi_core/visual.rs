@@ -445,7 +445,17 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_shadow_cascade_stagger(on: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_shadow_cascade_stagger", move || {
+                // (a value of 2 or more is also the period: each far cascade redrawn once in that many frames)
+                engine().renderer.set_shadow_cascade_stagger_period(if on >= 2.0 { on as u32 } else { 2 });
                 engine().renderer.set_shadow_cascade_stagger(on != 0.0);
+            })
+        }
+
+        // bloom_light_config  [renderer/quality_preset.rs light_config]
+        #[no_mangle]
+        pub extern "C" fn bloom_light_config(key: f64, value: f64) -> f64 {
+            $crate::ffi::guard("bloom_light_config", move || {
+                f64::from(engine().renderer.light_config(key as u32, value as f32))
             })
         }
 
@@ -454,6 +464,15 @@ macro_rules! __bloom_ffi_visual {
         pub extern "C" fn bloom_set_draw_shadow_casting(on: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_draw_shadow_casting", move || {
                 engine().renderer.set_immediate_cast_shadows(on != 0.0);
+            })
+        }
+
+        // bloom_set_draw_dissolve: the cross-fade amount of the immediate model
+        // draws that follow (0 solid; reset every frame)
+        #[no_mangle]
+        pub extern "C" fn bloom_set_draw_dissolve(d: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_draw_dissolve", move || {
+                engine().renderer.set_immediate_dissolve(d as f32);
             })
         }
 
@@ -1069,6 +1088,10 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_profiler_enabled(on: f64) {
             $crate::ffi::guard("bloom_set_profiler_enabled", move || {
+                // 2: on, with GPU time attributed in order of completion (a tile-based GPU)
+                if on != 0.0 {
+                    $crate::profiler::set_completion_shares(on == 2.0);
+                }
                 engine().profiler.set_enabled(on != 0.0);
             })
         }

@@ -328,6 +328,56 @@ pub struct SceneNode {
     /// Active LOD this frame: -1 = base geometry, otherwise an index
     /// into `lods`. Driven by prepare(); render() binds accordingly.
     active_lod: i32,
+    /// Hidden, but prepared as if it were visible: its vertex and index
+    /// buffers, uniform slot and material bind groups are made, so that the
+    /// frame it is shown costs nothing. Set by the world streamer for the
+    /// nodes of a tile that is coming in; nothing draws a warm node.
+    pub(crate) warm: bool,
+    /// Out of the ray scene: no GI cards, no BLAS, no TLAS instance. Set by
+    /// the world streamer for a tile's far stand-in, which lies beyond what
+    /// traced light reaches and would otherwise cost card texels and ray
+    /// scene entries for every tile of the world.
+    pub(crate) no_ray_scene: bool,
+    /// A static node drawn in a batch (`SceneGraph::set_static_batch`): it
+    /// shares its material bind group with every batched node of the same
+    /// material and its uniform slot with every batched node of the same
+    /// transform and tint, and the camera passes draw the batched nodes
+    /// sorted by material, so that a run of them costs one bind and then a
+    /// vertex buffer and a draw each. Set by the world streamer for the
+    /// nodes of its tiles (hundreds of pieces of a few dozen materials).
+    pub(crate) batched: bool,
+    /// The uniform slot is a shared one (`SceneGraph::batch_uniforms`).
+    uniform_shared: bool,
+    batch_uniform_key: Option<BatchUniformKey>,
+    /// Where the node's material comes in the batch order.
+    batch_order: u32,
+    /// A cross-fade with another level of detail of the same thing
+    /// (`SceneGraph::set_dissolve`, the shader's `dissolved`): 0 solid.
+    pub(crate) dissolve: f32,
+}
+
+/// What the frame's scene prepare was made of, for the profiler's hitch line
+/// (`BLOOM_HITCH_MS`): meshes given GPU buffers, their bytes, the
+/// microseconds that took, and the microseconds of the node pass and of the
+/// material pass. Zeroed when read.
+pub static PREPARE_DETAIL: [std::sync::atomic::AtomicU64; 5] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// What batched nodes share a uniform slot by: world transform, tint and
+/// dissolve.
+type BatchUniformKey = ([u32; 16], [u32; 5]);
+
+/// The material bind groups batched nodes of one material share.
+struct BatchMaterial {
+    bind_group: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
+    shadow_cutout: Option<wgpu::BindGroup>,
+    order: u32,
 }
 
 /// One reduced-detail variant for a SceneNode.
@@ -456,6 +506,13 @@ impl SceneNode {
             geo_dirty: true,
             lods: Vec::new(),
             active_lod: -1,
+            warm: false,
+            no_ray_scene: false,
+            batched: false,
+            uniform_shared: false,
+            batch_uniform_key: None,
+            batch_order: 0,
+            dissolve: 0.0,
         }
     }
 
@@ -632,6 +689,21 @@ pub struct SceneGraph {
     /// separate from `has_refractive_nodes`, which gates camera composition.
     has_transmission_gi_nodes: bool,
     imported_refraction_enabled: bool,
+    /// Uniform slots given back by destroyed nodes and by nodes that moved
+    /// to a shared slot.
+    free_slots: Vec<u32>,
+    /// Batched nodes (`SceneNode::batched`): the shared uniform slots by
+    /// transform and tint, their bind groups by slot, the frame each slot
+    /// was last written, the shared materials, and the draw order.
+    batch_uniforms: HashMap<BatchUniformKey, u32>,
+    batch_uniform_bgs: HashMap<u32, wgpu::BindGroup>,
+    slot_written: Vec<u64>,
+    prepare_serial: u64,
+    batch_materials: HashMap<SceneMaterialKey, BatchMaterial>,
+    batch_material_serial: u32,
+    batch_order: Vec<f64>,
+    batch_order_dirty: bool,
+    batch_count: u32,
 }
 
 impl SceneGraph {
@@ -664,6 +736,52 @@ impl SceneGraph {
             has_refractive_nodes: false,
             has_transmission_gi_nodes: false,
             imported_refraction_enabled: false,
+            free_slots: Vec::new(),
+            batch_uniforms: HashMap::new(),
+            batch_uniform_bgs: HashMap::new(),
+            slot_written: Vec::new(),
+            prepare_serial: 0,
+            batch_materials: HashMap::new(),
+            batch_material_serial: 0,
+            batch_order: Vec::new(),
+            batch_order_dirty: false,
+            batch_count: 0,
+        }
+    }
+
+    /// Cross-fade a node with another level of detail of the same thing,
+    /// by a dither the temporal filter resolves. 0 draws it whole. `d` in
+    /// (0, 1]: coming in, the share not drawn yet. `d` in [-1, 0): going
+    /// out, minus the share already handed over. A pair at `d` and `d - 1`
+    /// draws complementary pixels. Camera passes only: shadows, reflections
+    /// and traced light see the node whole.
+    pub fn set_dissolve(&mut self, handle: f64, dissolve: f32) {
+        if let Some(node) = self.nodes.get_mut(handle) {
+            // in steps (the noise hides them): batched nodes share a
+            // uniform slot per value
+            node.dissolve = if dissolve.is_finite() {
+                (dissolve.clamp(-1.0, 1.0) * 32.0).round() / 32.0
+            } else {
+                0.0
+            };
+        }
+    }
+
+    /// Draw a static node in the batch (see `SceneNode::batched`). For
+    /// nodes that do not move and that are many of few materials.
+    pub fn set_static_batch(&mut self, handle: f64, batched: bool) {
+        if let Some(node) = self.nodes.get_mut(handle) {
+            if node.batched != batched {
+                node.batched = batched;
+                node.mat_dirty = true;
+                node.batch_uniform_key = None;
+                if batched {
+                    self.batch_count += 1;
+                } else {
+                    self.batch_count = self.batch_count.saturating_sub(1);
+                }
+                self.batch_order_dirty = true;
+            }
         }
     }
 
@@ -687,6 +805,64 @@ impl SceneGraph {
                 node.blas_ready = true;
             }
         }
+    }
+
+    /// The geometry key of `mesh`, as the scene would hash it the first frame
+    /// a node shows it. A loader takes it off the frame (megabytes of
+    /// vertices, byte by byte) and hands it over with `note_geometry_key`.
+    pub(crate) fn geometry_key_of(vertices: &[Vertex3D], indices: &[u32]) -> SceneGeometryKey {
+        scene_geometry_key(vertices, indices)
+    }
+
+    /// `key` is the geometry key of `mesh` (`geometry_key_of`): the scene
+    /// does not hash the mesh again.
+    pub(crate) fn note_geometry_key(&mut self, mesh: &Arc<MeshData>, key: SceneGeometryKey) {
+        self.shared_mesh_cache.note_key(mesh, key);
+    }
+
+    /// Prepare a hidden node as if it were visible (see `SceneNode::warm`).
+    pub fn set_warm(&mut self, handle: f64, warm: bool) {
+        if let Some(node) = self.nodes.get_mut(handle) {
+            node.warm = warm;
+        }
+    }
+
+    /// Whether everything the node draws with is on the GPU: true for a node
+    /// with no geometry, and for one that `prepare` and `prepare_materials`
+    /// have been through since its geometry and material last changed.
+    pub fn node_gpu_ready(&self, handle: f64) -> bool {
+        self.nodes.get(handle).is_none_or(|node| {
+            node.indices().is_empty()
+                || (node.gpu_vb.is_some()
+                    && node.gpu_ib.is_some()
+                    && !node.geo_dirty
+                    && !node.mat_dirty)
+        })
+    }
+
+    /// Bytes of vertex and index data the node uploads when first prepared.
+    pub fn node_upload_bytes(&self, handle: f64) -> usize {
+        self.nodes.get(handle).map_or(0, |node| {
+            node.vertex_count() * 96 + node.indices().len() * 4
+        })
+    }
+
+    /// A node that starts hidden. Unlike `create_node` followed by
+    /// `set_visible(false)`, the scene's shadow and TLAS versions do not
+    /// move: nothing that is drawn has changed, so the cached shadow depth
+    /// stays. The world streamer builds a tile's nodes this way.
+    /// Keep a node out of the ray scene (see `SceneNode::no_ray_scene`).
+    /// Call before the node is first prepared.
+    pub fn set_no_ray_scene(&mut self, handle: f64, out: bool) {
+        if let Some(node) = self.nodes.get_mut(handle) {
+            node.no_ray_scene = out;
+        }
+    }
+
+    pub fn create_node_hidden(&mut self) -> f64 {
+        let mut node = SceneNode::new();
+        node.visible = false;
+        self.nodes.alloc(node)
     }
 
     pub fn create_node(&mut self) -> f64 {
@@ -719,6 +895,13 @@ impl SceneGraph {
                 .collect();
             resource_key = node.gpu_resource_key;
             material_key = node.gpu_material_key;
+            if let (Some(slot), false) = (node.uniform_slot, node.uniform_shared) {
+                self.free_slots.push(slot);
+            }
+            if node.batched {
+                self.batch_count = self.batch_count.saturating_sub(1);
+                self.batch_order_dirty = true;
+            }
         }
         for key in geometry_key.into_iter().chain(lod_geometry_keys) {
             release_scene_geometry(
@@ -1715,14 +1898,25 @@ impl SceneGraph {
                 }
                 node.gpu_geometry = None;
             }
-            if !node.visible || node.indices().is_empty() {
+            if !(node.visible || node.warm) || node.indices().is_empty() {
                 continue;
             }
-            if !node.gi_only && node.material.alpha_mode == MaterialAlphaMode::Blend {
+            if !node.visible
+                && !node.geo_dirty
+                && node.gpu_vb.is_some()
+                && node.gpu_uniform_bg.is_some()
+                && node.lods.is_empty()
+            {
+                // warm and already prepared: nothing to do until it is
+                // shown or its geometry changes
+                continue;
+            }
+            if node.visible && !node.gi_only && node.material.alpha_mode == MaterialAlphaMode::Blend
+            {
                 self.has_transparent_nodes = true;
                 self.has_layered_transparent_nodes |= node.material.layered_pbr.is_active();
             }
-            if node.material.transmission.is_active() {
+            if node.visible && node.material.transmission.is_active() {
                 if node.material.has_gi_transmission() {
                     self.has_transmission_gi_nodes = true;
                 }
@@ -1733,7 +1927,10 @@ impl SceneGraph {
             // Frustum cull against world-space AABB. Transform the local
             // bounds into world space by applying the node's transform
             // to the 8 corners; use the min/max of the result.
-            if node.bounds_min[0] <= node.bounds_max[0] {
+            if !node.visible {
+                // warm (hidden, being prepared): nothing draws it, so
+                // there is nothing to cull; it is culled the frame it shows
+            } else if node.bounds_min[0] <= node.bounds_max[0] {
                 let world_transform = node.world_transform();
                 let t = &world_transform;
                 let mut wmin = [f32::MAX; 3];
@@ -1989,15 +2186,22 @@ impl SceneGraph {
                     wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE
                 };
                 if !reused_resources && resource_key.is_some() {
+                    let build_started = std::time::Instant::now();
                     let layout = node.vertex_layout();
                     node.gpu_vb_layout = layout;
-                    node.gpu_vb = Some(device.create_buffer_init(
-                        &wgpu::util::BufferInitDescriptor {
-                            label: Some("scene_shared_vb"),
-                            contents: &layout.encode(&node.vertices()),
-                            usage: vb_usage,
-                        },
-                    ));
+                    let (vertex_buffer, vertex_bytes) = {
+                        let vertices = node.vertices();
+                        let encoded = layout.encode(&vertices);
+                        (
+                            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("scene_shared_vb"),
+                                contents: &encoded,
+                                usage: vb_usage,
+                            }),
+                            encoded.len(),
+                        )
+                    };
+                    node.gpu_vb = Some(vertex_buffer);
                     node.gpu_ib = Some(device.create_buffer_init(
                         &wgpu::util::BufferInitDescriptor {
                             label: Some("scene_shared_ib"),
@@ -2005,6 +2209,12 @@ impl SceneGraph {
                             usage: ib_usage,
                         },
                     ));
+                    use std::sync::atomic::Ordering::Relaxed;
+                    PREPARE_DETAIL[0].fetch_add(1, Relaxed);
+                    PREPARE_DETAIL[1]
+                        .fetch_add((vertex_bytes + node.indices().len() * 4) as u64, Relaxed);
+                    PREPARE_DETAIL[2]
+                        .fetch_add(build_started.elapsed().as_micros() as u64, Relaxed);
                 }
                 node.gpu_index_count = node.indices().len() as u32;
                 node.gpu_vertex_count = node.vertex_count() as u32;
@@ -2038,7 +2248,7 @@ impl SceneGraph {
                     // signed AABB axis and schedule the capture pass.
                     // Runs on both HW and SW paths so the SDF trace's
                     // broad-phase hit can sample textured radiance.
-                    if node.render_layer == 0 && node.card_first_slot.is_none() {
+                    if node.render_layer == 0 && !node.no_ray_scene && node.card_first_slot.is_none() {
                         let first = match free_card_blocks.pop() {
                             Some(reused) => reused,
                             None => {
@@ -2055,7 +2265,7 @@ impl SceneGraph {
                         }
                     }
 
-                    if node.render_layer == 0 && hw_rt && !reused_resources {
+                    if node.render_layer == 0 && !node.no_ray_scene && hw_rt && !reused_resources {
                         // BLAS creation only on HW-RT adapters.
                         let size_desc = wgpu::BlasTriangleGeometrySizeDescriptor {
                             vertex_format: wgpu::VertexFormat::Float32x3,
@@ -2246,9 +2456,57 @@ impl SceneGraph {
                     }
                 }
             }
-            if node.uniform_slot.is_none() {
-                node.uniform_slot = Some(self.next_slot);
-                self.next_slot += 1;
+            if node.batched {
+                // a batched node takes the slot of its transform and tint
+                let world = node.world_transform();
+                let mut bits = [0u32; 16];
+                for (i, value) in world.iter().flatten().enumerate() {
+                    bits[i] = value.to_bits();
+                }
+                let opacity = if node.material.opacity.is_finite() {
+                    node.material.opacity
+                } else {
+                    1.0
+                };
+                let key: BatchUniformKey = (
+                    bits,
+                    [
+                        node.material.color[0].to_bits(),
+                        node.material.color[1].to_bits(),
+                        node.material.color[2].to_bits(),
+                        opacity.to_bits(),
+                        node.dissolve.to_bits(),
+                    ],
+                );
+                if node.batch_uniform_key != Some(key) || !node.uniform_shared {
+                    if let (Some(own), false) = (node.uniform_slot, node.uniform_shared) {
+                        self.free_slots.push(own);
+                    }
+                    let slot = match self.batch_uniforms.get(&key) {
+                        Some(&slot) => slot,
+                        None => {
+                            let slot = self.free_slots.pop().unwrap_or_else(|| {
+                                self.next_slot += 1;
+                                self.next_slot - 1
+                            });
+                            self.batch_uniforms.insert(key, slot);
+                            slot
+                        }
+                    };
+                    node.uniform_slot = Some(slot);
+                    node.uniform_shared = true;
+                    node.batch_uniform_key = Some(key);
+                    node.gpu_uniform_bg = None;
+                    self.batch_order_dirty = true;
+                }
+            } else if node.uniform_slot.is_none() || node.uniform_shared {
+                node.uniform_slot = Some(self.free_slots.pop().unwrap_or_else(|| {
+                    self.next_slot += 1;
+                    self.next_slot - 1
+                }));
+                node.uniform_shared = false;
+                node.batch_uniform_key = None;
+                node.gpu_uniform_bg = None;
             }
 
             // Ticket 013 V3 — re-queue dynamic meshes every frame so
@@ -2281,6 +2539,12 @@ impl SceneGraph {
             for (_handle, node) in self.nodes.iter_mut() {
                 node.gpu_uniform_bg = None;
             }
+            self.batch_uniform_bgs.clear();
+        }
+        self.prepare_serial += 1;
+        let serial = self.prepare_serial;
+        if self.slot_written.len() < self.uniform_pool_capacity as usize {
+            self.slot_written.resize(self.uniform_pool_capacity as usize, 0);
         }
 
         let Some(pool_buf) = self.uniform_pool.as_ref() else {
@@ -2295,12 +2559,41 @@ impl SceneGraph {
         // the memcpy into scratch.
         let mut max_byte_offset: usize = 0;
         for (_handle, node) in self.nodes.iter_mut() {
-            if !node.visible || node.indices().is_empty() {
+            if !(node.visible || node.warm) || node.indices().is_empty() {
                 continue;
+            }
+            if !node.visible && node.gpu_uniform_bg.is_some() {
+                continue; // warm: its uniforms are written the frame it shows
             }
             let Some(slot) = node.uniform_slot else {
                 continue;
             };
+            let off = (slot as usize) * stride;
+            if node.uniform_shared {
+                // one of many on this slot: written once a frame
+                max_byte_offset = max_byte_offset.max(off + stride);
+                if node.gpu_uniform_bg.is_none() {
+                    let shared = self.batch_uniform_bgs.entry(slot).or_insert_with(|| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("scene_batch_uniform_bg"),
+                            layout: uniform_layout,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: pool_buf,
+                                    offset: (slot as u64) * NODE_UNIFORM_STRIDE,
+                                    size: std::num::NonZeroU64::new(uniform_size as u64),
+                                }),
+                            }],
+                        })
+                    });
+                    node.gpu_uniform_bg = Some(shared.clone());
+                }
+                if self.slot_written[slot as usize] == serial {
+                    continue;
+                }
+                self.slot_written[slot as usize] = serial;
+            }
 
             let world_transform = node.world_transform();
             let previous_world_transform = node.previous_world_transform();
@@ -2326,11 +2619,10 @@ impl SceneGraph {
                 model: world_transform,
                 prev_mvp,
                 model_tint: tint,
-                misc: [0.0; 4],
+                misc: [node.dissolve, 0.0, 0.0, 0.0],
             };
             node.prev_transform = node.transform;
 
-            let off = (slot as usize) * stride;
             self.scratch[off..off + uniform_size].copy_from_slice(bytemuck::bytes_of(&uniforms));
             max_byte_offset = max_byte_offset.max(off + stride);
 
@@ -2370,11 +2662,18 @@ impl SceneGraph {
         // groups of the nodes that show them hold the old views.
         let replaced = renderer.take_replaced_textures();
         let layered_scene_available = renderer.scene_layered_pbr_available();
+        let batch_materials = &mut self.batch_materials;
+        let batch_material_serial = &mut self.batch_material_serial;
+        let batch_order_dirty = &mut self.batch_order_dirty;
+        if !replaced.is_empty() {
+            // their bind groups hold the old views
+            batch_materials.retain(|key, _| !key.textures.iter().any(|t| replaced.contains(t)));
+        }
         for (_handle, node) in self.nodes.iter_mut() {
             if !replaced.is_empty() && node.material.shows_any_texture(&replaced) {
                 node.mat_dirty = true;
             }
-            if !node.visible || node.indices().is_empty() {
+            if !(node.visible || node.warm) || node.indices().is_empty() {
                 continue;
             }
             let material_changed = node.mat_dirty;
@@ -2404,6 +2703,62 @@ impl SceneGraph {
                     && layered_scene_available
                     && node.gpu_layered_material_bg.is_none())
             {
+              if node.batched && !needs_refractive && !needs_layered {
+                // One bind group for every batched node of this material.
+                let key = scene_material_key(&node.material);
+                let shared = batch_materials.entry(key).or_insert_with(|| {
+                    let uniform = renderer.create_scene_material_uniform(
+                        node.material.metalness,
+                        node.material.roughness,
+                        node.material.emissive,
+                        node.material.metallic_roughness_texture_idx != 0,
+                        node.material.specular_glossiness_factor,
+                        node.material
+                            .alpha_mode
+                            .shader_alpha_value(node.material.alpha_cutoff),
+                        node.material.alpha_coverage_mips,
+                        node.material.texture_transforms,
+                        node.material.normal_scale,
+                        node.material.occlusion_strength,
+                    );
+                    let bind_group = renderer.create_scene_material_bg(
+                        node.material.texture_idx,
+                        node.material.normal_texture_idx,
+                        node.material.metallic_roughness_texture_idx,
+                        node.material.emissive_texture_idx,
+                        node.material.occlusion_texture_idx,
+                        &uniform,
+                    );
+                    let shadow_cutout = (node.material.alpha_cutoff > 0.0).then(|| {
+                        renderer.create_shadow_cutout_bg(
+                            node.material.texture_idx,
+                            node.material.alpha_cutoff,
+                            node.material.alpha_coverage_mips,
+                            node.material.texture_transforms
+                                [StandardMaterialTextureSlot::BaseColor.index()],
+                        )
+                    });
+                    *batch_material_serial += 1;
+                    BatchMaterial {
+                        bind_group,
+                        uniform,
+                        shadow_cutout,
+                        order: *batch_material_serial,
+                    }
+                });
+                node.gpu_material_bg = Some(shared.bind_group.clone());
+                node.gpu_material_uniform_buf = Some(shared.uniform.clone());
+                node.gpu_shadow_cutout_bg = shared.shadow_cutout.clone();
+                node.gpu_refractive_uniform_buf = None;
+                node.gpu_refractive_layered_uniform_buf = None;
+                node.gpu_refractive_material_bg = None;
+                node.gpu_layered_uniform_buf = None;
+                node.gpu_layered_material_bg = None;
+                if node.batch_order != shared.order {
+                    node.batch_order = shared.order;
+                    *batch_order_dirty = true;
+                }
+              } else {
                 // Allocate or reuse the per-material uniform buffer.
                 // (Could be updated in place when factors change, but
                 // the current path always rebuilds together with the
@@ -2521,6 +2876,7 @@ impl SceneGraph {
                 } else {
                     None
                 };
+              }
             }
             if !self.gpu_driven_scene_active || needs_refractive || needs_layered {
                 if let Some(old_key) = node.gpu_material_key.take() {
@@ -2557,6 +2913,67 @@ impl SceneGraph {
             node.mat_dirty = false;
         }
         renderer.retire_scene_gpu_materials(self.retired_gpu_materials.drain(..));
+        self.refresh_batch_order();
+    }
+
+    /// The batched nodes in the order the camera passes draw them: by vertex
+    /// format, then material, then uniform slot. Rebuilt when the set or a
+    /// node's material changed; every so often the shared materials nobody
+    /// uses any more are let go.
+    fn refresh_batch_order(&mut self) {
+        if self.batch_count == 0 && self.batch_materials.is_empty() {
+            if !self.batch_order.is_empty() {
+                self.batch_order.clear();
+            }
+            self.batch_order_dirty = false;
+            return;
+        }
+        if self.batch_order_dirty {
+            self.batch_order_dirty = false;
+            let mut keyed: Vec<(bool, u32, u32, f64)> = self
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.batched)
+                .map(|(handle, node)| {
+                    (
+                        node.gpu_vb_layout == VertexLayout::Static64,
+                        node.batch_order,
+                        node.uniform_slot.unwrap_or(0),
+                        handle,
+                    )
+                })
+                .collect();
+            keyed.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+            self.batch_order.clear();
+            self.batch_order.extend(keyed.iter().map(|entry| entry.3));
+        }
+        if self.prepare_serial % 512 == 0 && !self.batch_materials.is_empty() {
+            let used: HashSet<u32> = self
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.batched)
+                .map(|(_, node)| node.batch_order)
+                .collect();
+            self.batch_materials
+                .retain(|_, material| used.contains(&material.order));
+            // ... and the shared uniform slots (a cross-fade leaves one
+            // behind for every step it went through)
+            let held: HashSet<u32> = self
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.uniform_shared)
+                .filter_map(|(_, node)| node.uniform_slot)
+                .collect();
+            let (free_slots, bind_groups) = (&mut self.free_slots, &mut self.batch_uniform_bgs);
+            self.batch_uniforms.retain(|_, slot| {
+                let keep = held.contains(slot);
+                if !keep {
+                    free_slots.push(*slot);
+                    bind_groups.remove(slot);
+                }
+                keep
+            });
+        }
     }
 
     /// The opaque retained nodes of the world layer, shaded with
@@ -2627,7 +3044,19 @@ impl SceneGraph {
             VertexLayout,
         ),
     > + 'a {
-        self.nodes.iter().filter_map(move |(_handle, node)| {
+        // Batched nodes come after the others, in their own order (by
+        // material: see `SceneNode::batched`).
+        let unbatched = self
+            .nodes
+            .iter()
+            .map(|(_handle, node)| node)
+            .filter(|node| !node.batched);
+        let batched = self
+            .batch_order
+            .iter()
+            .filter_map(move |&handle| self.nodes.get(handle))
+            .filter(|node| node.batched);
+        unbatched.chain(batched).filter_map(move |node| {
             if !node.visible
                 || node.render_layer != render_layer
                 || node.gi_only

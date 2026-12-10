@@ -27,6 +27,8 @@ static mut UI_VIEW: Option<Retained<AnyObject>> = None;
 static mut TOUCH_MAP: [*const c_void; 10] = [std::ptr::null(); 10];
 static mut BUNDLE_PATH: Option<String> = None;
 static mut SCREEN_SCALE: f64 = 1.0;
+/// Surface pixels per point: `SCREEN_SCALE` times the game's `setSurfaceScale` (1 unless set).
+static mut PIXEL_SCALE: f64 = 1.0;
 /// UIInterfaceOrientationMask for the root view controller.
 /// Default: all (0x1E). Set to landscape (0x18) from bloom_init_window when width > height.
 static mut ORIENTATION_MASK: u64 = 0x1E; // UIInterfaceOrientationMaskAll
@@ -272,8 +274,8 @@ unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
         if let Some(eng) = ENGINE.get_mut() {
             let active = !matches!(phase, TouchPhase::Ended);
             // Scale touch from points to pixels to match getScreenWidth/Height
-            let sx = loc.x * SCREEN_SCALE;
-            let sy = loc.y * SCREEN_SCALE;
+            let sx = loc.x * PIXEL_SCALE;
+            let sy = loc.y * PIXEL_SCALE;
             eng.input.set_touch(index, sx, sy, active);
 
             if index == 0 {
@@ -496,6 +498,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
 
     // Store scale for touch coordinate conversion (points → pixels)
     SCREEN_SCALE = scale;
+    PIXEL_SCALE = scale;
 
     // Create UIWindow — attached to scene if available, otherwise plain
     let window_cls = AnyClass::get(c"UIWindow").unwrap();
@@ -1040,14 +1043,16 @@ pub extern "C" fn bloom_begin_drawing() {
                 }
             }
             let insets: UIEdgeInsets = msg_send![&*view_ptr, safeAreaInsets];
-            bloom_shared::display::set_display_scale(SCREEN_SCALE);
+            // (opt-in, setSurfaceScale: a drawable smaller than the display, scaled up by the system)
+            PIXEL_SCALE = SCREEN_SCALE * bloom_shared::display::surface_scale();
+            bloom_shared::display::set_display_scale(PIXEL_SCALE);
             bloom_shared::display::set_safe_area_insets(
-                insets.top * SCREEN_SCALE,
-                insets.right * SCREEN_SCALE,
-                insets.bottom * SCREEN_SCALE,
-                insets.left * SCREEN_SCALE,
+                insets.top * PIXEL_SCALE,
+                insets.right * PIXEL_SCALE,
+                insets.bottom * PIXEL_SCALE,
+                insets.left * PIXEL_SCALE,
             );
-            let scale = SCREEN_SCALE;
+            let scale = PIXEL_SCALE;
             let pw = (view_bounds.size.width * scale) as u32;
             let ph = (view_bounds.size.height * scale) as u32;
             let eng = engine();
