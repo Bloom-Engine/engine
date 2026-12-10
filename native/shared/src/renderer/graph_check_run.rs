@@ -33,6 +33,12 @@ impl Renderer {
         for (i, view) in self.hiz_views.iter().enumerate() {
             bind(&format!("hiz-mip-{i}"), view);
         }
+        if let Some([lit, history, integrated]) = self.graph_check_fog() {
+            bind("vfog-scatter-lit", lit);
+            bind("vfog-scatter-history", history);
+            bind("vfog-integrated", integrated);
+        }
+        bind("shadow-cascade-array", &self.shadow_map.depth_array_view);
         bind("ssr-resolved", self.graph_check_ssr_resolved());
         bind("ssgi-resolved", &self.ssgi_rt_views[self.probe_history_idx]);
         bound

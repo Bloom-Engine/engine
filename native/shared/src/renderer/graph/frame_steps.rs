@@ -132,5 +132,30 @@ pub(super) fn declare(graph: &mut GraphBuilder, key: FramePlanKey) {
             graph.step_reads(step, read, SAMPLED, Stages::FRAGMENT);
         }
         graph.step_writes(step, composed, COLOR, Stages::NONE);
+
+        // The lit fog (volumetric_fog.rs), recorded by the same node when it is switched on:
+        // steps that may not run, so each is left again. The two scatter volumes swap every
+        // frame; the renderer says which is which.
+        let volume = |graph: &mut GraphBuilder, name: &str| kept(graph, name.into(), half, 1);
+        let lit = volume(graph, "vfog-scatter-lit");
+        let history = volume(graph, "vfog-scatter-history");
+        let integrated = volume(graph, "vfog-integrated");
+        let cascades = kept(
+            graph,
+            "shadow-cascade-array".into(),
+            gpu::TextureFormat::R32Float,
+            4,
+        );
+        let step = graph.add_returning_step(pass, "vfog_scatter", StepKind::Compute);
+        graph.step_reads(step, cascades, SAMPLED, Stages::COMPUTE);
+        graph.step_reads(step, history, SAMPLED, Stages::COMPUTE);
+        graph.step_writes(step, lit, STORAGE_WRITE, Stages::COMPUTE);
+        let step = graph.add_returning_step(pass, "vfog_integrate", StepKind::Compute);
+        graph.step_reads(step, lit, SAMPLED, Stages::COMPUTE);
+        graph.step_writes(step, integrated, STORAGE_WRITE, Stages::COMPUTE);
+        let step = graph.add_returning_step(pass, "vfog_apply", StepKind::Render);
+        graph.step_reads(step, depth, SAMPLED, Stages::FRAGMENT);
+        graph.step_reads(step, integrated, SAMPLED, Stages::FRAGMENT);
+        graph.step_writes(step, composed, COLOR, Stages::NONE);
     }
 }

@@ -328,6 +328,9 @@ struct Gpu {
     /// `integrate_bgs[i]` reads volume `i`.
     integrate_bgs: [gpu::BindGroup; 2],
     integrated_view: gpu::TextureView,
+    /// For the graph check: the two volumes the bind groups hold.
+    #[cfg(feature = "graph-check")]
+    scatter_views: [gpu::TextureView; 2],
     sampler: gpu::Sampler,
     /// Holds the scene depth view: dropped on resize.
     apply_bg: Option<gpu::BindGroup>,
@@ -668,6 +671,8 @@ impl Gpu {
             scatter_bgs,
             integrate_bgs,
             integrated_view,
+            #[cfg(feature = "graph-check")]
+            scatter_views,
             sampler,
             apply_bg: None,
         }
@@ -905,6 +910,7 @@ impl Renderer {
                 ],
             }));
         }
+        crate::graph_step!(encoder, "vfog_scatter");
         {
             let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("vfog_scatter"),
@@ -914,6 +920,8 @@ impl Renderer {
             pass.set_bind_group(0, &gpu.scatter_bgs[write], &[]);
             pass.dispatch_workgroups(GRID_X.div_ceil(4), GRID_Y.div_ceil(4), GRID_Z.div_ceil(4));
         }
+        crate::graph_leave!(encoder, "vfog_scatter");
+        crate::graph_step!(encoder, "vfog_integrate");
         {
             let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("vfog_integrate"),
@@ -923,6 +931,8 @@ impl Renderer {
             pass.set_bind_group(0, &gpu.integrate_bgs[write], &[]);
             pass.dispatch_workgroups(GRID_X.div_ceil(8), GRID_Y.div_ceil(8), 1);
         }
+        crate::graph_leave!(encoder, "vfog_integrate");
+        crate::graph_step!(encoder, "vfog_apply");
         {
             let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("vfog_apply"),
@@ -938,7 +948,17 @@ impl Renderer {
             pass.set_bind_group(0, gpu.apply_bg.as_ref().expect("built above"), &[]);
             pass.draw(0..3, 0..1);
         }
+        crate::graph_leave!(encoder, "vfog_apply");
         profiler.end("volumetric_fog");
+    }
+
+    /// For the graph check: the volume written this frame, the one read as its history, and
+    /// the integrated one, once the fog has drawn.
+    #[cfg(feature = "graph-check")]
+    pub(super) fn graph_check_fog(&self) -> Option<[&gpu::TextureView; 3]> {
+        let gpu = self.volumetric_fog.gpu.as_ref()?;
+        let write = (self.volumetric_fog.frame & 1) as usize;
+        Some([&gpu.scatter_views[write], &gpu.scatter_views[1 - write], &gpu.integrated_view])
     }
 }
 
