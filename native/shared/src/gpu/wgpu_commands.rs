@@ -3,11 +3,13 @@
 //! what is listed here is all a native backend has to record.
 
 use super::targets::MAX_COLOR_TARGETS;
-use super::{ColorTarget, Device, LoadOp, RenderTargets, StoreOp};
+use super::{
+    BindGroup, Buffer, BufferSlice, ColorTarget, ComputePipeline, Device, LoadOp, RenderPipeline,
+    RenderTargets, StoreOp,
+};
 use ::wgpu::{
-    BindGroup, BlasBuildEntry, Buffer, CommandBuffer, CommandEncoderDescriptor,
-    ComputePassDescriptor, ComputePipeline, Extent3d, IndexFormat, QuerySet, RenderPipeline,
-    TexelCopyBufferInfo, TexelCopyTextureInfo, Tlas,
+    BlasBuildEntry, CommandBuffer, CommandEncoderDescriptor, ComputePassDescriptor, Extent3d,
+    IndexFormat, QuerySet, TexelCopyBufferInfo, TexelCopyTextureInfo, Tlas,
 };
 use std::ops::Range;
 
@@ -146,17 +148,32 @@ impl CommandEncoder {
 
 impl<'encoder> RenderPass<'encoder> {
     #[inline(always)]
-    pub fn set_bind_group<'a, G>(&mut self, index: u32, group: G, offsets: &[u32])
-    where
-        Option<&'a BindGroup>: From<G>,
-    {
+    pub fn set_bind_group<'a>(
+        &mut self,
+        index: u32,
+        group: impl Into<Option<&'a BindGroup>>,
+        offsets: &[u32],
+    ) {
+        let group = group.into().map(|group| &group.0);
         self.0.set_bind_group(index, group, offsets);
     }
 
+    #[inline(always)]
+    pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+        self.0.set_pipeline(&pipeline.0);
+    }
+
+    #[inline(always)]
+    pub fn set_vertex_buffer(&mut self, slot: u32, buffer: BufferSlice<'_>) {
+        self.0.set_vertex_buffer(slot, buffer.0);
+    }
+
+    #[inline(always)]
+    pub fn set_index_buffer(&mut self, buffer: BufferSlice<'_>, format: IndexFormat) {
+        self.0.set_index_buffer(buffer.0, format);
+    }
+
     forward! {
-        fn set_pipeline(pipeline: &RenderPipeline);
-        fn set_vertex_buffer(slot: u32, buffer: ::wgpu::BufferSlice<'_>);
-        fn set_index_buffer(buffer: ::wgpu::BufferSlice<'_>, format: IndexFormat);
         fn set_viewport(x: f32, y: f32, w: f32, h: f32, min_depth: f32, max_depth: f32);
         fn set_scissor_rect(x: u32, y: u32, w: u32, h: u32);
         fn draw(vertices: Range<u32>, instances: Range<u32>);
@@ -185,15 +202,22 @@ impl<'encoder> RenderPass<'encoder> {
 
 impl<'encoder> ComputePass<'encoder> {
     #[inline(always)]
-    pub fn set_bind_group<'a, G>(&mut self, index: u32, group: G, offsets: &[u32])
-    where
-        Option<&'a BindGroup>: From<G>,
-    {
+    pub fn set_bind_group<'a>(
+        &mut self,
+        index: u32,
+        group: impl Into<Option<&'a BindGroup>>,
+        offsets: &[u32],
+    ) {
+        let group = group.into().map(|group| &group.0);
         self.0.set_bind_group(index, group, offsets);
     }
 
+    #[inline(always)]
+    pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
+        self.0.set_pipeline(&pipeline.0);
+    }
+
     forward! {
-        fn set_pipeline(pipeline: &ComputePipeline);
         fn dispatch_workgroups(x: u32, y: u32, z: u32);
         fn dispatch_workgroups_indirect(arguments: &Buffer, at: u64);
     }

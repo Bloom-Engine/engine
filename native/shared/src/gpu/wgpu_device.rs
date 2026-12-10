@@ -2,7 +2,7 @@
 //! descriptors and convert them here; everything else is wgpu's own method,
 //! reached through `Deref`. Creation is not a per-frame path.
 
-use super::{types, BufferDescriptor, BufferInitDescriptor, BufferUsages};
+use super::{types, Buffer, BufferDescriptor, BufferInitDescriptor, BufferUsages};
 use std::future::Future;
 use std::ops::Deref;
 
@@ -88,19 +88,19 @@ impl Device {
         &self.0
     }
 
-    pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> ::wgpu::Buffer {
-        self.0.create_buffer(&::wgpu::BufferDescriptor {
+    pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
+        Buffer(self.0.create_buffer(&::wgpu::BufferDescriptor {
             label: desc.label,
             size: desc.size,
             usage: buffer_usages(desc.usage),
             mapped_at_creation: desc.mapped_at_creation,
-        })
+        }))
     }
 }
 
 /// `device.create_buffer_init` and `device.create_texture_with_data`.
 pub trait DeviceExt {
-    fn create_buffer_init(&self, desc: &BufferInitDescriptor<'_>) -> ::wgpu::Buffer;
+    fn create_buffer_init(&self, desc: &BufferInitDescriptor<'_>) -> Buffer;
 
     fn create_texture_with_data(
         &self,
@@ -112,15 +112,15 @@ pub trait DeviceExt {
 }
 
 impl DeviceExt for Device {
-    fn create_buffer_init(&self, desc: &BufferInitDescriptor<'_>) -> ::wgpu::Buffer {
-        ::wgpu::util::DeviceExt::create_buffer_init(
+    fn create_buffer_init(&self, desc: &BufferInitDescriptor<'_>) -> Buffer {
+        Buffer(::wgpu::util::DeviceExt::create_buffer_init(
             &self.0,
             &::wgpu::util::BufferInitDescriptor {
                 label: desc.label,
                 contents: desc.contents,
                 usage: buffer_usages(desc.usage),
             },
-        )
+        ))
     }
 
     fn create_texture_with_data(
