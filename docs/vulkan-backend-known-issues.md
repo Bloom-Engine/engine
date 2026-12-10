@@ -296,8 +296,10 @@ for 3 images in 40 frames of two passes.
 8. **A surface texture that is dropped and not presented** is never given back: the image stays taken. After as
    many such frames as the swapchain has images, taking one times out for good. The renderer presents every
    frame it takes today.
-9. **The wait for the fence has no time limit.** The image is taken with a limit of one second, the wait for
-   its fence with none. A compositor that names an image and never signals would hang the render thread.
+9. **The wait for the fence** has a limit of five seconds (the take itself: one). Past it the surface answers
+   `Lost` and has no swapchain until it is configured again, which the renderer does on the 1st and every 60th
+   such answer. The swapchain that hung is not freed, since its fence may still be in use. Not run: nothing on a
+   Mac makes a compositor hang.
 
 ### Check in the first run on a real driver
 

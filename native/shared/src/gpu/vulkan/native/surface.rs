@@ -306,6 +306,9 @@ const ALPHA: [(vk::CompositeAlphaFlagsKHR, CompositeAlphaMode); 4] = [
     (vk::CompositeAlphaFlagsKHR::INHERIT, CompositeAlphaMode::Inherit),
 ];
 
+/// How long the window system has to hand over an image it has named: five seconds.
+const FENCE_LIMIT: u64 = 5_000_000_000;
+
 const MODES: [(vk::PresentModeKHR, PresentMode); 4] = [
     (vk::PresentModeKHR::FIFO, PresentMode::Fifo),
     (vk::PresentModeKHR::FIFO_RELAXED, PresentMode::FifoRelaxed),
@@ -518,7 +521,8 @@ impl Surface<'_> {
 
     /// The image to draw the frame to. Waits until the window system gives one.
     pub fn get_current_texture(&self) -> CurrentSurfaceTexture {
-        let Some(chain) = lock(&self.chain).clone() else {
+        let mut current = lock(&self.chain);
+        let Some(chain) = current.clone() else {
             return CurrentSurfaceTexture::Outdated;
         };
         let device = &chain.shared.core.raw;
@@ -532,11 +536,20 @@ impl Surface<'_> {
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return CurrentSurfaceTexture::Outdated,
             Err(_) => return CurrentSurfaceTexture::Lost,
         };
-        unsafe {
-            let fences = [chain.taken];
-            let _ = device.wait_for_fences(&fences, true, u64::MAX);
-            let _ = device.reset_fences(&fences);
+        // The image is named; it is ours when the fence says so. A compositor that never says
+        // so, or a lost device, is an error and not a wait without end: the surface is `Lost`
+        // and has no swapchain until it is configured again. The fence may still be in use,
+        // so it and the swapchain's other objects are left alone (never freed: this is rare).
+        let fences = [chain.taken];
+        let ours = unsafe { device.wait_for_fences(&fences, true, FENCE_LIMIT) };
+        if ours.is_err() {
+            eprintln!("gpu surface: image {index} was not handed over in time ({ours:?})");
+            *current = None;
+            std::mem::forget(chain);
+            return CurrentSurfaceTexture::Lost;
         }
+        drop(current);
+        let _ = unsafe { device.reset_fences(&fences) };
         let texture = SurfaceTexture {
             texture: chain.images[index as usize].clone(),
             chain,
