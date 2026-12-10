@@ -1825,6 +1825,15 @@
           "returns": "void"
         },
         {
+          "name": "bloom_anim_set_foot_pivot",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_anim_joint_info",
           "params": [
             "f64",

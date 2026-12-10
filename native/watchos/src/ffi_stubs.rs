@@ -330,6 +330,8 @@
 }
 #[no_mangle] pub extern "C" fn bloom_anim_set_foot_lock(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) {
 }
+#[no_mangle] pub extern "C" fn bloom_anim_set_foot_pivot(_p0: f64, _p1: f64, _p2: f64) {
+}
 #[no_mangle] pub extern "C" fn bloom_anim_joint_info(_p0: f64, _p1: f64, _p2: f64) -> f64 {
     0.0
 }

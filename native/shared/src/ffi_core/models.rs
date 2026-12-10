@@ -1483,6 +1483,20 @@ macro_rules! __bloom_ffi_models {
             $crate::ffi::feature_off_warn_once("bloom_anim_set_foot_lock", "models3d");
         }
 
+        // bloom_anim_set_foot_pivot  [gated: models3d]  gait: a planted foot turned on its spot
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_foot_pivot(handle: f64, slot: f64, twist: f64) {
+            $crate::ffi::guard("bloom_anim_set_foot_pivot", move || {
+                engine().models.anim_set_foot_pivot(handle, slot as usize, twist as f32);
+        })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_anim_set_foot_pivot(_handle: f64, _slot: f64, _twist: f64) {
+            $crate::ffi::feature_off_warn_once("bloom_anim_set_foot_pivot", "models3d");
+        }
+
         // bloom_anim_joint_info  [gated: models3d]  gait: phase-bound blends, clip rates, foot locks
         #[cfg(feature = "models3d")]
         #[no_mangle]

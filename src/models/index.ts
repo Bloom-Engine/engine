@@ -1084,6 +1084,7 @@ declare function bloom_anim_set_blend_sync(handle: number, slot: number, of: num
 declare function bloom_anim_set_clip_rate(handle: number, slot: number, clip: number, rate: number): void;
 declare function bloom_anim_set_foot_place(handle: number, dt: number, scale: number, px: number, py: number, pz: number, rotY: number): void;
 declare function bloom_anim_set_foot_lock(handle: number, slot: number, endJoint: number, planted: number, maxDist: number, blend: number, lift: number): void;
+declare function bloom_anim_set_foot_pivot(handle: number, slot: number, twist: number): void;
 declare function bloom_anim_joint_info(handle: number, joint: number, which: number): number;
 declare function bloom_anim_time(handle: number, which: number): number;
 declare function bloom_anim_seek(handle: number, which: number, t: number): void;
@@ -1230,6 +1231,14 @@ export function animSetFootPlace(handle: number, dt: number, scale: number, px: 
 /// `animPhase`). `endJoint = -1` frees the slot.
 export function animSetFootLock(handle: number, slot: number, endJoint: number, planted: boolean, maxDist: number = 0.2, blend: number = 0.15, lift: number = 0.0): void {
   bloom_anim_set_foot_lock(handle, slot, endJoint, planted ? 1 : 0, maxDist, blend, lift);
+}
+
+/// Foot lock `slot` pivots: while planted, a turn of the body past it does
+/// not make it step; it turns on the spot where it stands, at most `twist`
+/// radians off the body's heading (a start, a turn on the spot). Its reach
+/// (`maxDist`) still lets it go. `twist = 0` (the default) turns it off.
+export function animSetFootPivot(handle: number, slot: number, twist: number): void {
+  bloom_anim_set_foot_pivot(handle, slot, twist);
 }
 
 /// Number of joints in the instance's skeleton.
