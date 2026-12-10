@@ -858,7 +858,9 @@ mod tests {
         let (out, _) = compress_glb(&sample_glb("MASK"), &flags).unwrap();
         let (root, bin, _) = split_glb(&out).unwrap();
         assert_eq!(root["images"][0]["mimeType"], "image/ktx2");
-        assert!(bloom_shared::compressed_texture::is_ktx2(image_bytes(&root, bin, 0)));
+        assert!(bloom_shared::compressed_texture::is_ktx2(image_bytes(
+            &root, bin, 0
+        )));
         let reference = root["images"][0]["extras"]["bloomCoverageReference"]
             .as_f64()
             .unwrap();

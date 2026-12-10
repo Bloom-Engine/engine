@@ -313,9 +313,7 @@ fn main() -> ExitCode {
                  [--origin X Z] [--region X0 Z0 X1 Z1] [--horizon-tile M] [--far-error M] \
                  [--far-min-size M] [--far-foliage F] [--skirt M] [--no-shadow a,b]"
             );
-            eprintln!(
-                "       bloom-cook texture-pool-cap <in-tex-dir> <out-tex-dir> <max-texels>"
-            );
+            eprintln!("       bloom-cook texture-pool-cap <in-tex-dir> <out-tex-dir> <max-texels>");
             eprintln!("       bloom-cook geometry-inspect <in.bgeo>");
             eprintln!(
                 "       bloom-cook geometry-store <logical-id> <in.glb|gltf> <store-dir> \
