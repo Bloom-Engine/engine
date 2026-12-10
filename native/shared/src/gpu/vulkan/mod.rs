@@ -3,7 +3,11 @@
 //! Nothing of the backend is here yet. `hybrid_probe` is the test that decided
 //! how it is brought up: one pass recorded with Vulkan inside a frame wgpu owns.
 
+pub mod convert;
 #[cfg(feature = "shader-cook")]
 pub mod cook;
 #[cfg(all(test, feature = "graph-check"))]
 mod hybrid_probe;
+pub mod pass;
+#[cfg(test)]
+mod testing;
