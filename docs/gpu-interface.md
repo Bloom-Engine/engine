@@ -321,6 +321,18 @@ Measured with `tools/gpu-audit` and, for instructions on the render thread, `too
 
 The other two workloads (static scene, retained nodes) are unchanged within their noise of about 2% and 0.4%.
 
+Step by step, each against the build before it. "Within noise" is at most the spread between rounds of one build: about 2% for the static scene (up to 7%
+when the Mac is busy), 0.5% for retained nodes, 1.5% for 600 material draws.
+
+| Step | Instructions per frame |
+|---|---|
+| `gpu` module, buffer types | within noise |
+| Pooled per-draw write | 600 draws: `draw` 15.8 M to 0.28 M, `end_frame` 9.6 M to 8.8 M; others within noise |
+| Kept bind groups | within noise |
+| One per-draw bind group with a dynamic offset | 600 draws: `end_frame` +1.0%, about 150 per draw; others within noise |
+| Encoder and pass wrappers | within 0.11% |
+| Borrowed render targets | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws +0.4%: within noise |
+
 ## How the audit was made, and its limits
 
 Temporary copy of the `wgpu` crate that records caller, frame and bytes of each call, under the golden and runtime tests on Metal
