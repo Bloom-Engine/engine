@@ -376,12 +376,55 @@ With compute passes native as well, and without the empty pass the hybrid used t
 | `hiz_chain_pass` | 20 us | 28 us | +40% |
 | Sum of the frame's passes | 1,893 us | 1,913 us | +1% |
 
-Most small passes take 1 to 3 us longer with Metal. **Not explained yet.** One suspect is the measurement: wgpu commits a small command buffer of its own before each pass, so the GPU is awake when the pass starts.
-Others are the argument buffers and, in the Hi-Z chain, the resources named between dispatches. To be measured again when the whole frame is native and nothing of the hybrid is left in it.
+Most small passes took 1 to 3 us longer with Metal. **Explained and gone in the native backend, see 5d.** One suspect then is the measurement: wgpu commits a small command buffer of its own before each pass, so the GPU is awake when the pass starts.
+Others are the argument buffers and, in the Hi-Z chain, the resources named between dispatches. It was the argument buffers.
 
 **The goldens' one false alarm, fixed.** `gltf_blend_is_fractional_and_not_cutout_or_opaque`, frame 003, differed in some runs, in builds without any native pass too. Two caches of the scene's triangles were one per
 process and compared by scene version only, so two engines in one process baked from each other's triangles. They belong to the renderer now (`sdf_clipmap_soup`): 0 of 100 runs differ, against 11 of 100 for the
 build before, run in turns with it. A game has one engine and was not affected.
+
+## 5d. The native Metal backend
+
+Feature `metal-native`, `src/gpu/metal/native/`. No wgpu device is made. The `wgpu` crate is still linked: it lends plain data (formats, limits, descriptors without
+objects) and naga. It cannot be combined with `metal-hybrid`, `graph-check` or `frame-buffer-check`.
+
+- **Lifetimes.** A dropped object goes on its device's list. A submission takes the list and frees it when its command buffers are done. Command buffers do not count references.
+  While an encoder is open the list waits. When the GPU is idle and no encoder is open, what was dropped is freed at once.
+- **A bind group can outlive the texture handle it was made from**, and the engine does that. "The handle was dropped" does not mean "unused".
+- **Writes** are copied to blocks of shared memory and recorded into one command buffer of their own, committed before the next submission's.
+- **Zeros.** New memory is zeroed in that command buffer, when something is submitted, not when it is made. What is gone by then costs nothing. Zeroing at creation kept the targets a
+  renderer makes and at once replaces: 230 MB more at startup.
+- **Small groups are direct.** A group with at most 3 buffers (4 if only compute sees it), 12 textures and as many samplers as its index has slots (7, 3, 2, 2, 2) sets each member itself;
+  the others are argument buffers. An argument buffer must be fetched before a shader starts, about 1 us for each dispatch or fullscreen pass. Direct groups cost the CPU -0.3 to +0.6%.
+- Buffers the shader only reads are declared immutable in the pipeline, and shaders use the newest language version the system has, as wgpu does.
+
+```
+cargo test --release --features metal-native --test golden_render     # in native/shared; BLOOM_FRAME_DUMP_DIR=<folder>, then tools/compare_frames.py
+tools/device_goldens.py                                               # the same on an iPad or iPhone
+tools/render-perf/gputrace/passes.py                                  # GPU time, per frame and pass, of unmodified builds in turns
+```
+
+**Pictures, M1 Max.** 1,778 golden frames: 1,767 bit-identical to wgpu's, 11 differ that also differ between runs of one wgpu build, none else. API validation is silent. All unit tests pass, and the
+other GPU tests have the same outcome, except that `dropping_a_renderer_releases_its_textures`, which cannot check anything on wgpu (its counters are off), passes.
+`local_light_shadows` does its work only when run alone: 4 of 4 frames identical.
+
+**Pictures, iPad Pro A12Z** (argument buffers tier 1). 1,631 frames on each backend: 1,599 bit-identical, 9 differ that also differ between two runs of wgpu there, 23 differ in one to three
+pixels by one step of 255. Two runs of wgpu do not show those 23, so they are the backend's. Cause not looked for. API validation is silent.
+
+**Cost, M1 Max, 1280x720.** Instructions of the render thread per frame (`end_frame`, median of 4 runs). GPU time: the time some pass ran, 5th percentile of 200 frames, mean of the best 3 of 8 runs, the two
+builds and a second run of wgpu in turns, other work on the Mac at the same time. Memory: peak footprint of the process, median of 3.
+
+| Workload | Instructions, wgpu | Metal | | GPU, wgpu | Metal | | wgpu again | Peak, wgpu | Metal |
+|---|---|---|---|---|---|---|---|---|---|
+| Static scene | 2.70 M | 1.43 M | -47% | 1,753 us | 1,655 us | -5.6% | +0.1% | 510 MB | 506 MB |
+| 600 material draws | 8.84 M | 3.09 M | -65% | 898 us | 910 us | +1.4% | +3.4% | 504 MB | 521 MB |
+| 4,608 draws in two passes, GPU-driven | 34.1 M | 30.1 M | -12% | 1,417 us | 1,261 us | -11.0% | +0.7% | 785 MB | 580 MB |
+
+- `hiz_chain_pass` was 28.8 us with argument buffers against wgpu's 20.6, and 21.7 with direct groups in the same build. Now it is within the noise.
+- `bloom_depth_prepass` of the third workload is 2 to 8% slower than wgpu's in every measurement, all of it in the fragment part. Not explained.
+- The GPU's clock follows the load of the machine: one binary against itself gave -38% before the tool kept the GPU busy between frames. Never compare runs made one after the other.
+
+**Not verified:** frame times in ms, the real game, presentation beyond the surface test's frames, iPhone, Apple TV, more than one frame in flight, the passes no test runs (`vfog_*`, `sdf_bake`).
 
 ## 5c. The Metal prototype
 
