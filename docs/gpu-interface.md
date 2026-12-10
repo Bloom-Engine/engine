@@ -229,11 +229,11 @@ one pipeline-overridable constant (`BLOOM_DETAILED_SURFACE`, 3 modules); no imme
 
 | Question | Plan, to be tested by the prototype |
 |---|---|
-| WGSL to MSL | naga's MSL writer, the translation wgpu already uses, run at cook time. Same maths as today, so images can be compared |
-| Argument buffers | naga writes direct bindings only, as far as I know. Either a small pass over its output or our own struct wrapper per group. This is the main risk |
+| WGSL to MSL | naga's MSL writer, the translation wgpu already uses, run at cook time. **Tested, see 5c** |
+| Argument buffers | naga writes direct bindings only. A pass over its output gathers each group's arguments into a struct. **Tested, see 5c** |
 | Includes, substitutions | resolved by the same Rust code at cook time; each variant is one module, named by the hash of its final text |
 | Overridable constants | resolved by naga at cook time, one module per value. Two values exist, so this stays small |
-| Cache | `metallib` per module and platform (macOS, iOS, tvOS, visionOS have separate ones), keyed by text hash and compiler version |
+| Cache | `metallib` per module and platform (macOS, iOS, tvOS, visionOS have separate ones), keyed by text hash and compiler version. Compiling offline needs Apple's Metal Toolchain (a separate Xcode download, not installed on the Mac used here) |
 | Shipping | one archive beside the assets, loaded by `ShaderId`; a pipeline archive (`MTLBinaryArchive`) can follow |
 | Game materials | cooked with the game; hot reload in development translates at run time with the same code |
 
@@ -248,8 +248,47 @@ through `as_hal`. **Separate**: a full second backend, exercised only by tests o
 | Finding a wrong pass | swap one pass, compare goldens | compare whole frames |
 | Cost | wgpu does not see native use: its tracking and the command buffer's order have to be kept right by hand; interop code that is thrown away | test scaffolding per pass |
 
-I lean to the hybrid as a tool that never ships. The recommendation waits for the prototype: whether wgpu 29 lets a native encoder
-run inside its command buffer has to be shown, not assumed.
+**Recommendation: hybrid, as a test-only build of the `gpu` module.** The renderer's passes are written against `gpu::`, so a native pass beside a wgpu
+one needs no second version of the pass if the module itself can be both. With a feature `metal-hybrid`:
+
+- wgpu creates textures and buffers; the Metal code takes their `MTLTexture` and `MTLBuffer`. Pipelines and bind groups are created twice.
+- `RenderPass` and `ComputePass` are either wgpu's or Metal's, chosen by the pass's label from a list in the environment. The calls are a closed list
+  already (`wgpu_commands.rs`), so this is one `match` per call, in this build only.
+- `CommandEncoder` starts a new wgpu encoder around each native pass; `finish` returns them all and they are submitted together, in order.
+- One pass at a time goes into the list, and the golden frames are compared after each.
+
+What it tests is the real Metal code: pipelines, argument buffers, encoders, residency. Scaffolding is the `match`, the split encoder and the borrowed textures.
+It does not test memory, synchronisation between passes, presentation or lifetimes: wgpu still does those. They come when the list holds every pass.
+
+## 5c. The Metal prototype
+
+`tools/metal-prototype`, on an M1 Max, macOS. It is not part of the engine.
+
+**Shaders** (`shaders <dir>`). Every WGSL module the unit and golden tests create: 149 different texts, 344 entry points (75 vertex, 175 fragment, 94 compute).
+All are translated and compiled by Metal, with direct bindings and with argument buffers. Counted per entry point, 450 groups become argument buffers and 85
+stay direct, because they hold a writable texture, an acceleration structure or an array of textures. 151 entry points need the buffer lengths naga asks for.
+- Not covered: 13 labelled modules these tests do not create, the mobile and web variants, and game materials beyond the tests' own.
+- Compiling is all that is shown here. Pictures were compared for one shader.
+- The struct must hold every binding of the group, used or not, or later members move. The prototype takes them from the module; the backend must take them from the
+  bind group layout. A binding with a dynamic offset has to stay outside the struct.
+
+**One pass** (`pass`). The engine's RCAS pass, native, between two wgpu passes, all in one submit: 0 of 1,048,576 channels differ from wgpu's, in the pass
+itself and in the wgpu pass that reads it. Metal's API and GPU validation report nothing.
+- wgpu panics when one encoder is used both ways, so a native pass gets its own encoder. The order inside one submit holds.
+- wgpu clears a texture it has not seen written, and it does not see native writes: with such a target the native result was lost. The hybrid has to let wgpu clear each target once.
+- wgpu does not keep alive what only the native pass uses. The hybrid has to, until the submit is done.
+
+**Cost** (`cost`). Instructions on the recording thread to record and submit, every draw changing a bind group of three; three runs within 2%:
+
+| Passes x draws | wgpu | Native | |
+|---|---|---|---|
+| 50 x 1 | 4.10 M | 2.43 M | 1.7x |
+| 1 x 100 | 527 K | 210 K | 2.5x |
+| 1 x 1,000 | 4.01 M | 1.40 M | 2.9x |
+
+That is about 4,000 instructions per draw against 1,400. The engine's draws bind more and were not measured.
+
+**Not tested:** A12 devices (tier 1). The M1 is tier 2, so nothing here shows that the structs work there.
 
 ## 6. What the graph hands over
 
