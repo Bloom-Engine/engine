@@ -109,3 +109,6 @@ wgpu = { version = "29", features = ["counters"] }
 # so this crate's own tests exercise the BLAS refit path.
 [patch.crates-io]
 wgpu-core = { path = "../third_party/wgpu-core-patched" }
+# Same patched wgpu-hal the Vulkan platform crates link (third_party/wgpu-hal-patched/BLOOM_PATCH.md);
+# tests/framebuffer_lifetimes.rs is about it.
+wgpu-hal = { path = "../third_party/wgpu-hal-patched" }

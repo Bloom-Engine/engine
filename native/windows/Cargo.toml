@@ -66,3 +66,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Threading",
     "Win32_UI_Input_XboxController",
 ] }
+
+# wgpu-hal 29 destroys and creates every Vulkan framebuffer every frame. The patched copy keeps them
+# (third_party/wgpu-hal-patched/BLOOM_PATCH.md).
+[patch.crates-io]
+wgpu-hal = { path = "../third_party/wgpu-hal-patched" }
