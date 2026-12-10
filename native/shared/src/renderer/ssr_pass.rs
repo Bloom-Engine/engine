@@ -3,6 +3,7 @@
 //! migration prep). Both entry points no-op when `ssr_enabled` is false.
 
 use super::{Renderer, SsrParams, SsrTemporalParams};
+use crate::gpu;
 
 fn ssr_temporal_alpha(history_valid: bool) -> f32 {
     if history_valid {
@@ -69,9 +70,9 @@ impl Renderer {
     fn create_ssr_bind_group(
         &self,
         label: &str,
-        layout: &wgpu::BindGroupLayout,
-        iridescence_metadata: Option<&wgpu::TextureView>,
-    ) -> wgpu::BindGroup {
+        layout: &gpu::BindGroupLayout,
+        iridescence_metadata: Option<&gpu::TextureView>,
+    ) -> gpu::BindGroup {
         // EN-021 — SSR misses must sample the same environment that owns the
         // scene's split-sum IBL. Procedural-sky mode previously kept binding
         // `sky_texture` (the last panorama loaded), so hit/miss ownership
@@ -84,66 +85,66 @@ impl Renderer {
             panorama_or_default_view = self
                 .sky_texture
                 .as_ref()
-                .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()))
+                .map(|texture| texture.create_view(&gpu::TextureViewDescriptor::default()))
                 .unwrap_or_else(|| {
                     self._scene_env_default_texture
-                        .create_view(&wgpu::TextureViewDescriptor::default())
+                        .create_view(&gpu::TextureViewDescriptor::default())
                 });
             &panorama_or_default_view
         };
         let mut entries = vec![
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 0,
                 resource: self.ssr_uniform_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                resource: gpu::BindingResource::TextureView(&self.depth_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(&self.ssao_depth_sampler),
+                resource: gpu::BindingResource::Sampler(&self.ssao_depth_sampler),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 3,
-                resource: wgpu::BindingResource::TextureView(&self.hdr_rt_view),
+                resource: gpu::BindingResource::TextureView(&self.hdr_rt_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 5,
-                resource: wgpu::BindingResource::TextureView(&self.material_rt_view),
+                resource: gpu::BindingResource::TextureView(&self.material_rt_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 6,
-                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 7,
-                resource: wgpu::BindingResource::TextureView(&self.albedo_rt_view),
+                resource: gpu::BindingResource::TextureView(&self.albedo_rt_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 8,
-                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 9,
-                resource: wgpu::BindingResource::TextureView(env_view),
+                resource: gpu::BindingResource::TextureView(env_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 10,
-                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
             },
         ];
         if let Some(metadata) = iridescence_metadata {
-            entries.push(wgpu::BindGroupEntry {
+            entries.push(gpu::BindGroupEntry {
                 binding: 11,
-                resource: wgpu::BindingResource::TextureView(metadata),
+                resource: gpu::BindingResource::TextureView(metadata),
             });
         }
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some(label),
             layout,
             entries: &entries,
@@ -154,7 +155,7 @@ impl Renderer {
     /// jittered starts; temporal accumulation makes it converge).
     pub(super) fn record_ssr_march(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
         // ============================================================
@@ -248,15 +249,15 @@ impl Renderer {
                 )
             };
             let ssr_ts = profiler.pass_timestamp_writes("ssr_pass");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("ssr_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &self.ssr_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -271,15 +272,15 @@ impl Renderer {
             // SSR disabled — clear the RT so TAA's read returns 0
             // (transparent black). One-time clear is cheaper than a
             // full clear+pipeline switch every frame.
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("ssr_clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &self.ssr_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -295,7 +296,7 @@ impl Renderer {
     /// history blend; compose reads ssr_history[cur].
     pub(super) fn record_ssr_temporal(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
         // ============================================================
@@ -340,58 +341,56 @@ impl Renderer {
                     super::frame_resource_stats::BindGroupCreationSite::SsrTemporal,
                 );
                 self.ssr_temporal_bind_group_cache[prev_idx] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("ssr_temporal_bg"),
                         layout: &self.ssr_temporal_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.ssr_temporal_uniform_buffer.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(&self.ssr_rt_view),
+                                resource: gpu::BindingResource::TextureView(&self.ssr_rt_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.ssr_history_views[prev_idx],
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 5,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.velocity_rt_view,
-                                ),
+                                resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 6,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 7,
-                                resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                                resource: gpu::BindingResource::TextureView(&self.depth_view),
                             },
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("ssr_temporal_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &self.ssr_history_views[cur_idx],
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,

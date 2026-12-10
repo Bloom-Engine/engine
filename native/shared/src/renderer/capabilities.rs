@@ -5,6 +5,8 @@
 //! remain feature-detected within the selected tier so an adapter never loses a
 //! supported fast path merely because it lacks an unrelated feature.
 
+use crate::gpu;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RendererCapabilityTier {
     Baseline = 1,
@@ -34,7 +36,7 @@ impl RendererCapabilityTier {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CapabilityTierDefinition {
     pub tier: RendererCapabilityTier,
-    pub required_features: wgpu::Features,
+    pub required_features: gpu::Features,
     pub min_binding_array_elements: u32,
     pub min_binding_array_samplers: u32,
     pub min_texture_array_layers: u32,
@@ -55,7 +57,7 @@ pub struct CapabilityTierDefinition {
 pub const CAPABILITY_TIER_DEFINITIONS: [CapabilityTierDefinition; 3] = [
     CapabilityTierDefinition {
         tier: RendererCapabilityTier::Baseline,
-        required_features: wgpu::Features::empty(),
+        required_features: gpu::Features::empty(),
         min_binding_array_elements: 0,
         min_binding_array_samplers: 0,
         min_texture_array_layers: 0,
@@ -72,7 +74,7 @@ pub const CAPABILITY_TIER_DEFINITIONS: [CapabilityTierDefinition; 3] = [
     },
     CapabilityTierDefinition {
         tier: RendererCapabilityTier::Modern,
-        required_features: wgpu::Features::empty(),
+        required_features: gpu::Features::empty(),
         min_binding_array_elements: 0,
         min_binding_array_samplers: 0,
         min_texture_array_layers: 16,
@@ -89,8 +91,8 @@ pub const CAPABILITY_TIER_DEFINITIONS: [CapabilityTierDefinition; 3] = [
     },
     CapabilityTierDefinition {
         tier: RendererCapabilityTier::HighEnd,
-        required_features: wgpu::Features::TEXTURE_BINDING_ARRAY
-            .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING),
+        required_features: gpu::Features::TEXTURE_BINDING_ARRAY
+            .union(gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING),
         min_binding_array_elements: 2,
         min_binding_array_samplers: 2,
         min_texture_array_layers: 0,
@@ -108,7 +110,7 @@ pub const CAPABILITY_TIER_DEFINITIONS: [CapabilityTierDefinition; 3] = [
 ];
 
 impl CapabilityTierDefinition {
-    fn supported_by(self, features: wgpu::Features, limits: &wgpu::Limits) -> bool {
+    fn supported_by(self, features: gpu::Features, limits: &gpu::Limits) -> bool {
         features.contains(self.required_features)
             && limits.max_binding_array_elements_per_shader_stage >= self.min_binding_array_elements
             && limits.max_binding_array_sampler_elements_per_shader_stage
@@ -139,7 +141,7 @@ pub struct RendererCapabilities {
 }
 
 impl RendererCapabilities {
-    pub fn detect(features: wgpu::Features, limits: &wgpu::Limits) -> Self {
+    pub fn detect(features: gpu::Features, limits: &gpu::Limits) -> Self {
         let raw_override = std::env::var("BLOOM_FORCE_RENDER_TIER").ok();
         let parsed_override = raw_override
             .as_deref()
@@ -155,14 +157,13 @@ impl RendererCapabilities {
     }
 
     pub fn detect_with_override(
-        features: wgpu::Features,
-        limits: &wgpu::Limits,
+        features: gpu::Features,
+        limits: &gpu::Limits,
         forced_tier: Option<RendererCapabilityTier>,
     ) -> Self {
-        let texture_binding_array = features.contains(wgpu::Features::TEXTURE_BINDING_ARRAY);
-        let non_uniform_indexing = features.contains(
-            wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
-        );
+        let texture_binding_array = features.contains(gpu::Features::TEXTURE_BINDING_ARRAY);
+        let non_uniform_indexing = features
+            .contains(gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
         let detected_tier = CAPABILITY_TIER_DEFINITIONS
             .iter()
             .rev()
@@ -192,8 +193,8 @@ impl RendererCapabilities {
             forced_tier: accepted_force,
             texture_binding_array,
             non_uniform_indexing,
-            indirect_first_instance: features.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE),
-            ray_query: features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            indirect_first_instance: features.contains(gpu::Features::INDIRECT_FIRST_INSTANCE),
+            ray_query: features.contains(gpu::Features::EXPERIMENTAL_RAY_QUERY),
             max_binding_array_elements: limits.max_binding_array_elements_per_shader_stage,
             max_binding_array_samplers: limits.max_binding_array_sampler_elements_per_shader_stage,
             max_texture_array_layers: limits.max_texture_array_layers,
@@ -287,8 +288,8 @@ pub fn forced_renderer_tier() -> Option<RendererCapabilityTier> {
         .and_then(|value| RendererCapabilityTier::from_override(&value))
 }
 
-pub fn hardware_ray_query_enabled(features: wgpu::Features) -> bool {
-    features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+pub fn hardware_ray_query_enabled(features: gpu::Features) -> bool {
+    features.contains(gpu::Features::EXPERIMENTAL_RAY_QUERY)
         && RendererCapabilities::forced_path_allowed(RendererCapabilityTier::HighEnd)
 }
 
@@ -343,21 +344,21 @@ mod tests {
 
     #[test]
     fn selection_depends_on_features_and_limits_not_platform_names() {
-        let mut baseline_limits = wgpu::Limits::downlevel_webgl2_defaults();
+        let mut baseline_limits = gpu::Limits::downlevel_webgl2_defaults();
         baseline_limits.max_texture_array_layers = 1;
         baseline_limits.max_sampled_textures_per_shader_stage = 4;
         let baseline = RendererCapabilities::detect_with_override(
-            wgpu::Features::empty(),
+            gpu::Features::empty(),
             &baseline_limits,
             None,
         );
         assert_eq!(baseline.detected_tier, RendererCapabilityTier::Baseline);
 
-        let mut modern_limits = wgpu::Limits::downlevel_defaults();
+        let mut modern_limits = gpu::Limits::downlevel_defaults();
         modern_limits.max_texture_array_layers = 16;
         modern_limits.max_sampled_textures_per_shader_stage = 8;
         let modern = RendererCapabilities::detect_with_override(
-            wgpu::Features::empty(),
+            gpu::Features::empty(),
             &modern_limits,
             None,
         );
@@ -366,8 +367,8 @@ mod tests {
         modern_limits.max_binding_array_elements_per_shader_stage = 2;
         modern_limits.max_binding_array_sampler_elements_per_shader_stage = 2;
         let high_end = RendererCapabilities::detect_with_override(
-            wgpu::Features::TEXTURE_BINDING_ARRAY
-                | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+            gpu::Features::TEXTURE_BINDING_ARRAY
+                | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
             &modern_limits,
             None,
         );
@@ -376,11 +377,11 @@ mod tests {
 
     #[test]
     fn lower_force_is_selected_and_unsupported_upward_force_is_rejected() {
-        let mut limits = wgpu::Limits::downlevel_defaults();
+        let mut limits = gpu::Limits::downlevel_defaults();
         limits.max_texture_array_layers = 16;
         limits.max_sampled_textures_per_shader_stage = 8;
         let forced_baseline = RendererCapabilities::detect_with_override(
-            wgpu::Features::empty(),
+            gpu::Features::empty(),
             &limits,
             Some(RendererCapabilityTier::Baseline),
         );
@@ -394,7 +395,7 @@ mod tests {
         );
 
         let rejected = RendererCapabilities::detect_with_override(
-            wgpu::Features::empty(),
+            gpu::Features::empty(),
             &limits,
             Some(RendererCapabilityTier::HighEnd),
         );
@@ -422,8 +423,8 @@ mod tests {
     #[test]
     fn capability_report_is_valid_json_with_requested_and_available_state() {
         let report = RendererCapabilities::detect_with_override(
-            wgpu::Features::INDIRECT_FIRST_INSTANCE,
-            &wgpu::Limits::downlevel_defaults(),
+            gpu::Features::INDIRECT_FIRST_INSTANCE,
+            &gpu::Limits::downlevel_defaults(),
             Some(RendererCapabilityTier::Baseline),
         );
         let json: serde_json::Value =

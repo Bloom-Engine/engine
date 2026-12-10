@@ -5,6 +5,7 @@
 //! can evolve without growing `renderer/mod.rs`.
 
 use super::*;
+use crate::gpu;
 
 impl Renderer {
     /// Read-only capability, limit, residency, and diagnostic report for the
@@ -89,7 +90,7 @@ impl Renderer {
             formats::HDR_FORMAT,
             formats::MATERIAL_FORMAT,
             formats::VELOCITY_FORMAT,
-            wgpu::TextureFormat::Rgba8Unorm,
+            gpu::TextureFormat::Rgba8Unorm,
             formats::DEPTH_FORMAT,
         )
     }
@@ -159,7 +160,7 @@ impl Renderer {
             formats::HDR_FORMAT,
             formats::MATERIAL_FORMAT,
             formats::VELOCITY_FORMAT,
-            wgpu::TextureFormat::Rgba8Unorm,
+            gpu::TextureFormat::Rgba8Unorm,
             formats::DEPTH_FORMAT,
         )
     }
@@ -318,7 +319,7 @@ impl Renderer {
                 formats::HDR_FORMAT,
                 formats::MATERIAL_FORMAT,
                 formats::VELOCITY_FORMAT,
-                wgpu::TextureFormat::Rgba8Unorm,
+                gpu::TextureFormat::Rgba8Unorm,
                 formats::DEPTH_FORMAT,
             ) {
                 Ok(new_handle) => {
@@ -491,10 +492,10 @@ impl Renderer {
             normal,
             resolution,
         );
-        let view_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let view_buffer = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("planar_probe_per_view"),
             size: std::mem::size_of::<material_system::PerViewUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
@@ -618,7 +619,7 @@ impl Renderer {
         }
     }
 
-    fn resolve_probe_view_for_material(&self, material: u32) -> wgpu::TextureView {
+    fn resolve_probe_view_for_material(&self, material: u32) -> gpu::TextureView {
         match self
             .material_system
             .material_reflection_probe_handle(material)

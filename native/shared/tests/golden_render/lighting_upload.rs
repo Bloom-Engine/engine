@@ -1,4 +1,5 @@
 use super::*;
+use bloom_shared::gpu;
 
 #[derive(Debug, Eq, PartialEq)]
 struct LiveGpuObjects {
@@ -21,7 +22,7 @@ struct LiveGpuObjects {
     memory_allocations: isize,
 }
 
-fn live_gpu_objects(device: &wgpu::Device) -> LiveGpuObjects {
+fn live_gpu_objects(device: &gpu::Device) -> LiveGpuObjects {
     let counters = device.get_internal_counters();
     let hal = counters.hal;
     LiveGpuObjects {
@@ -100,8 +101,8 @@ fn assert_gpu_objects_did_not_grow(before: &LiveGpuObjects, after: &LiveGpuObjec
     }
 }
 
-fn wait_for_gpu(device: &wgpu::Device) {
-    let _ = device.poll(wgpu::PollType::Wait {
+fn wait_for_gpu(device: &gpu::Device) {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });

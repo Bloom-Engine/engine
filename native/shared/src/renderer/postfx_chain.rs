@@ -3,8 +3,9 @@
 //! the rest of the tail (compose/upscale/TAA/DoF/blur/SSS) migrates here
 //! cluster by cluster.
 
+use crate::gpu;
 use super::*;
-use wgpu::util::DeviceExt;
+use crate::gpu::util::DeviceExt;
 
 const BLOOM_DOWNSAMPLE_PROFILE_LABELS: [&str; BLOOM_MIP_COUNT as usize] = [
     "bloom_downsample_0",
@@ -169,12 +170,12 @@ impl Renderer {
                     ],
                 };
                 let usage = if i == 0 {
-                    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST
+                    gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST
                 } else {
-                    wgpu::BufferUsages::UNIFORM
+                    gpu::BufferUsages::UNIFORM
                 };
                 self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    .create_buffer_init(&gpu::util::BufferInitDescriptor {
                         label: Some("bloom_downsample_params"),
                         contents: bytemuck::bytes_of(&params),
                         usage,
@@ -194,10 +195,10 @@ impl Renderer {
                     ],
                 };
                 self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    .create_buffer_init(&gpu::util::BufferInitDescriptor {
                         label: Some("bloom_upsample_params"),
                         contents: bytemuck::bytes_of(&params),
-                        usage: wgpu::BufferUsages::UNIFORM,
+                        usage: gpu::BufferUsages::UNIFORM,
                     })
             })
             .collect();
@@ -210,21 +211,21 @@ impl Renderer {
                 } else {
                     &self.bloom_mip_views[i - 1]
                 };
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("bloom_downsample_bg"),
                     layout: &self.bloom_layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
                             resource: self.bloom_downsample_param_buffers[i].as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(src_view),
+                            resource: gpu::BindingResource::TextureView(src_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                         },
                     ],
                 })
@@ -232,23 +233,23 @@ impl Renderer {
             .collect();
         self.bloom_upsample_bind_groups = (0..upsample_count)
             .map(|i| {
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("bloom_upsample_bg"),
                     layout: &self.bloom_layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
                             resource: self.bloom_upsample_param_buffers[i].as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 &self.bloom_mip_views[i + 1],
                             ),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                         },
                     ],
                 })
@@ -260,7 +261,7 @@ impl Renderer {
     /// nothing) when disabled — compose skips the bloom sample.
     pub(super) fn record_bloom_chain(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         surf_w: u32,
         surf_h: u32,
@@ -296,15 +297,15 @@ impl Renderer {
                 let threshold_pass = i == 0;
 
                 let bloom_ts = profiler.pass_timestamp_writes(BLOOM_DOWNSAMPLE_PROFILE_LABELS[i]);
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                     label: Some("bloom_downsample_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
                         view: &self.bloom_mip_views[i],
                         resolve_target: None,
                         depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
+                        ops: gpu::Operations {
+                            load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                            store: gpu::StoreOp::Store,
                         },
                     })],
                     depth_stencil_attachment: None,
@@ -333,17 +334,17 @@ impl Renderer {
             // i = N-2..0. Final mip 0 ends up with the full bloom result.
             for i in (0..(BLOOM_MIP_COUNT as usize - 1)).rev() {
                 let bloom_up_ts = profiler.pass_timestamp_writes(BLOOM_UPSAMPLE_PROFILE_LABELS[i]);
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                     label: Some("bloom_upsample_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
                         view: &self.bloom_mip_views[i],
                         resolve_target: None,
                         depth_slice: None,
-                        ops: wgpu::Operations {
+                        ops: gpu::Operations {
                             // Load — additive blend on top of what
                             // downsample wrote.
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
+                            load: gpu::LoadOp::Load,
+                            store: gpu::StoreOp::Store,
                         },
                     })],
                     depth_stencil_attachment: None,
@@ -531,7 +532,7 @@ impl Renderer {
     /// see the same atmospherics.
     pub(super) fn record_scene_compose(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
         // Composite input views (were locals in end_frame_with_scene).
@@ -640,74 +641,74 @@ impl Renderer {
                 self.frame_resource_stats
                     .created_bind_group(frame_resource_stats::BindGroupCreationSite::SceneCompose);
                 let ssr_composite_view = self.ssr_composite_view_for(ssr_composite_source);
-                let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                let bg = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("scene_compose_bg"),
                     layout: &self.scene_compose_layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
                             resource: self.scene_compose_uniform_buffer.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&self.hdr_rt_view),
+                            resource: gpu::BindingResource::TextureView(&self.hdr_rt_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::TextureView(ssr_composite_view),
+                            resource: gpu::BindingResource::TextureView(ssr_composite_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 4,
-                            resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 5,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 &self.ssgi_rt_views[self.probe_history_idx],
                             ),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 6,
-                            resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 7,
-                            resource: wgpu::BindingResource::TextureView(&self.bloom_mip_views[0]),
+                            resource: gpu::BindingResource::TextureView(&self.bloom_mip_views[0]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 8,
-                            resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 9,
-                            resource: wgpu::BindingResource::TextureView(&self.albedo_rt_view),
+                            resource: gpu::BindingResource::TextureView(&self.albedo_rt_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 10,
-                            resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 11,
-                            resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                            resource: gpu::BindingResource::TextureView(&self.depth_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 12,
-                            resource: wgpu::BindingResource::Sampler(&self.ssao_depth_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.ssao_depth_sampler),
                         },
                         // EN-005 V2 — always bound; shader gates use on `misc.y`.
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 13,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 &self.aerial_perspective_view,
                             ),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 14,
-                            resource: wgpu::BindingResource::Sampler(
+                            resource: gpu::BindingResource::Sampler(
                                 &self.aerial_perspective_sampler,
                             ),
                         },
@@ -721,15 +722,15 @@ impl Renderer {
             // the end-of-pass write is synchronized to a later barrier
             // and includes idle time. CPU-side timing via the enclosing
             // `post_fx` phase captures the cost adequately.
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("scene_compose_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &self.composed_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -763,7 +764,7 @@ impl Renderer {
         }
     }
 
-    fn ssr_composite_view_for(&self, source: SsrCompositeSource) -> &wgpu::TextureView {
+    fn ssr_composite_view_for(&self, source: SsrCompositeSource) -> &gpu::TextureView {
         match source {
             SsrCompositeSource::Fallback => &self.ssr_rt_view,
             SsrCompositeSource::History0 => &self.ssr_history_views[0],
@@ -780,7 +781,7 @@ impl Renderer {
     /// the final link for the composite pass.
     pub(super) fn record_postfx_tail(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
         // Upscale pass, TAA off: render-res composed_rt → full-surface
@@ -880,72 +881,72 @@ impl Renderer {
                         frame_resource_stats::BindGroupCreationSite::TaaReactive,
                     );
                     self.taa_reactive_bind_group_cache[taa_src_idx] = Some(
-                        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        self.device.create_bind_group(&gpu::BindGroupDescriptor {
                             label: Some("taa_reactive_bg"),
                             layout: self
                                 .taa_reactive_layout
                                 .as_ref()
                                 .expect("reactive TAA layout initialized"),
                             entries: &[
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 0,
                                     resource: self.taa_uniform_buffer.as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 1,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.composed_rt_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 2,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.composite_sampler,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 3,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.taa_views[taa_src_idx],
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 4,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.composite_sampler,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 5,
-                                    resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                                    resource: gpu::BindingResource::TextureView(&self.depth_view),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 6,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.ssao_depth_sampler,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 7,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.velocity_rt_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 8,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.composite_sampler,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 9,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.taa_depth_history_views[taa_src_idx],
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 10,
-                                    resource: wgpu::BindingResource::TextureView(reactive_view),
+                                    resource: gpu::BindingResource::TextureView(reactive_view),
                                 },
                             ],
                         }),
@@ -961,63 +962,63 @@ impl Renderer {
                     self.frame_resource_stats
                         .created_bind_group(frame_resource_stats::BindGroupCreationSite::Taa);
                     self.taa_bind_group_cache[taa_src_idx] =
-                        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                             label: Some("taa_bg"),
                             layout: &self.taa_layout,
                             entries: &[
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 0,
                                     resource: self.taa_uniform_buffer.as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 1,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.composed_rt_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 2,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.composite_sampler,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 3,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.taa_views[taa_src_idx],
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 4,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.composite_sampler,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 5,
-                                    resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                                    resource: gpu::BindingResource::TextureView(&self.depth_view),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 6,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.ssao_depth_sampler,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 7,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.velocity_rt_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 8,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.composite_sampler,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 9,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.taa_depth_history_views[taa_src_idx],
                                     ),
                                 },
@@ -1030,30 +1031,30 @@ impl Renderer {
                     .clone()
             };
             let taa_ts = profiler.pass_timestamp_writes("taa_pass");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("taa_pass"),
                 color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
+                    Some(gpu::RenderPassColorAttachment {
                         view: &self.taa_views[taa_dst_idx],
                         resolve_target: None,
                         depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
+                        ops: gpu::Operations {
+                            load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                            store: gpu::StoreOp::Store,
                         },
                     }),
-                    Some(wgpu::RenderPassColorAttachment {
+                    Some(gpu::RenderPassColorAttachment {
                         view: &self.taa_depth_history_views[taa_dst_idx],
                         resolve_target: None,
                         depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                        ops: gpu::Operations {
+                            load: gpu::LoadOp::Clear(gpu::Color {
                                 r: 10_000.0,
                                 g: 0.0,
                                 b: 0.0,
                                 a: 0.0,
                             }),
-                            store: wgpu::StoreOp::Store,
+                            store: gpu::StoreOp::Store,
                         },
                     }),
                 ],
@@ -1124,42 +1125,42 @@ impl Renderer {
                     .created_bind_group(frame_resource_stats::BindGroupCreationSite::DepthOfField);
                 let pre_dof_view = self.postfx_source_view_for(pre_dof_source);
                 self.dof_bind_group_cache[cache_index] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("dof_bg"),
                         layout: &self.dof_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.dof_uniform_buffer.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(pre_dof_view),
+                                resource: gpu::BindingResource::TextureView(pre_dof_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                                resource: gpu::BindingResource::TextureView(&self.depth_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::Sampler(&self.ssao_depth_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.ssao_depth_sampler),
                             },
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("dof_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &self.dof_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -1209,44 +1210,44 @@ impl Renderer {
                     .created_bind_group(frame_resource_stats::BindGroupCreationSite::MotionBlur);
                 let pre_mblur_view = self.postfx_source_view_for(pre_mblur_source);
                 self.motion_blur_bind_group_cache[cache_index] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("motion_blur_bg"),
                         layout: &self.motion_blur_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.motion_blur_uniform_buffer.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(pre_mblur_view),
+                                resource: gpu::BindingResource::TextureView(pre_mblur_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.velocity_rt_view,
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("motion_blur_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &self.motion_blur_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -1293,42 +1294,42 @@ impl Renderer {
                 );
                 let pre_sss_view = self.postfx_source_view_for(pre_sss_source);
                 self.sss_bind_group_cache[cache_index] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("sss_bg"),
                         layout: &self.sss_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.sss_uniform_buffer.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(pre_sss_view),
+                                resource: gpu::BindingResource::TextureView(pre_sss_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                                resource: gpu::BindingResource::TextureView(&self.depth_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::Sampler(&self.ssao_depth_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.ssao_depth_sampler),
                             },
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("sss_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &self.sss_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -1376,34 +1377,34 @@ impl Renderer {
                 );
                 let cas_input_view = self.postfx_source_view_for(cas_input_source);
                 self.cas_bind_group_cache[cache_index] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("cas_bg"),
                         layout: &self.cas_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.cas_uniform_buffer.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(cas_input_view),
+                                resource: gpu::BindingResource::TextureView(cas_input_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("cas_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &self.cas_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -1510,7 +1511,7 @@ impl Renderer {
     /// full-surface upscale_rt, with the `upscale_mode` filter.
     fn record_upscale(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         source: PostFxSource,
     ) {
@@ -1527,38 +1528,38 @@ impl Renderer {
         if self.upscale_bind_group_cache[slot].is_none() {
             self.frame_resource_stats
                 .created_bind_group(frame_resource_stats::BindGroupCreationSite::Upscale);
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("upscale_bg"),
                 layout: &self.upscale_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: self.upscale_uniform_buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: gpu::BindingResource::TextureView(
                             self.postfx_source_view_for(source),
                         ),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                        resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                     },
                 ],
             });
             self.upscale_bind_group_cache[slot] = Some(bind_group);
         }
         let upscale_ts = profiler.pass_timestamp_writes("upscale_pass");
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
             label: Some("upscale_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(gpu::RenderPassColorAttachment {
                 view: &self.upscale_rt_view,
                 resolve_target: None,
                 depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
+                ops: gpu::Operations {
+                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    store: gpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: None,
@@ -1577,7 +1578,7 @@ impl Renderer {
         pass.draw(0..3, 0..1);
     }
 
-    pub(super) fn composite_source_view_for(&self, source: CompositeSource) -> &wgpu::TextureView {
+    pub(super) fn composite_source_view_for(&self, source: CompositeSource) -> &gpu::TextureView {
         match source {
             CompositeSource::Composed => &self.composed_rt_view,
             CompositeSource::Upscale => &self.upscale_rt_view,
@@ -1590,7 +1591,7 @@ impl Renderer {
         }
     }
 
-    fn postfx_source_view_for(&self, source: PostFxSource) -> &wgpu::TextureView {
+    fn postfx_source_view_for(&self, source: PostFxSource) -> &gpu::TextureView {
         match source {
             PostFxSource::Hdr => &self.hdr_rt_view,
             PostFxSource::Composed => &self.composed_rt_view,
@@ -1639,7 +1640,7 @@ impl Renderer {
     /// composite binds the same dst view.
     pub(super) fn record_auto_exposure(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         exposure_src_idx: usize,
         exposure_dst_idx: usize,
@@ -1669,44 +1670,44 @@ impl Renderer {
                     .created_bind_group(frame_resource_stats::BindGroupCreationSite::AutoExposure);
                 let composite_src_view = self.composite_source_view_for(composite_source);
                 self.exposure_bind_group_cache[cache_index] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("exposure_bg"),
                         layout: &self.exposure_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.exposure_uniform_buffer.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(composite_src_view),
+                                resource: gpu::BindingResource::TextureView(composite_src_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.exposure_views[exposure_src_idx],
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("exposure_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &self.exposure_views[exposure_dst_idx],
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,

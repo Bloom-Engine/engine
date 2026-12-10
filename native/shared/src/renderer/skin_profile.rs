@@ -2,6 +2,7 @@
 //! the direct BRDF keeps light selection, attenuation, shadows and IBL in the
 //! scene shader. No additional pass, textures, or ordinary-shader instructions.
 use super::*;
+use crate::gpu;
 
 pub(super) fn candidate(
     mesh: &crate::models::MeshData,
@@ -34,15 +35,15 @@ impl SkinProfiles {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bind(
         &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         name: Option<&str>,
-        uniform: &wgpu::Buffer,
+        uniform: &gpu::Buffer,
         vertices: &[Vertex3D],
         indices: &[u32],
-        previous: Option<wgpu::Buffer>,
-    ) -> Option<wgpu::Buffer> {
-        use wgpu::util::DeviceExt;
+        previous: Option<gpu::Buffer>,
+    ) -> Option<gpu::Buffer> {
+        use crate::gpu::util::DeviceExt;
         let name = name?;
         let (_, width) = self
             .widths
@@ -56,10 +57,10 @@ impl SkinProfiles {
         );
         Some(previous.unwrap_or_else(|| {
             let weights = skin_boundary::weights(vertices, indices);
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("skin_boundary_weights"),
                 contents: bytemuck::cast_slice(&weights),
-                usage: wgpu::BufferUsages::VERTEX,
+                usage: gpu::BufferUsages::VERTEX,
             })
         }))
     }
@@ -118,7 +119,7 @@ impl Renderer {
         );
         let layout = self
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("skin_material_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -136,25 +137,25 @@ impl Renderer {
             };
             let shader = self
                 .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                .create_shader_module(gpu::ShaderModuleDescriptor {
                     label: Some("skin_material_shader"),
-                    source: wgpu::ShaderSource::Wgsl(code.into()),
+                    source: gpu::ShaderSource::Wgsl(code.into()),
                 });
             layered_pbr_scene::opaque_material_pipeline(
                 &self.device,
                 &layout,
                 &shader,
                 &shader,
-                Some(wgpu::VertexBufferLayout {
+                Some(gpu::VertexBufferLayout {
                     array_stride: 4,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![7 => Float32],
+                    step_mode: gpu::VertexStepMode::Vertex,
+                    attributes: &gpu::vertex_attr_array![7 => Float32],
                 }),
                 prepassed,
                 if prepassed {
                     None
                 } else {
-                    Some(wgpu::Face::Back)
+                    Some(gpu::Face::Back)
                 },
                 "skin_material",
             )

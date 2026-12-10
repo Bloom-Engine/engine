@@ -18,6 +18,7 @@
 //! `BLOOM_PIPELINE_LOG=1` prints each compile with its time and thread, so a
 //! compile on the render thread (a hitch) shows up.
 
+use crate::gpu;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -42,8 +43,8 @@ impl<P> Clone for Lazy<P> {
     }
 }
 
-pub type LazyRenderPipeline = Lazy<wgpu::RenderPipeline>;
-pub type LazyComputePipeline = Lazy<wgpu::ComputePipeline>;
+pub type LazyRenderPipeline = Lazy<gpu::RenderPipeline>;
+pub type LazyComputePipeline = Lazy<gpu::ComputePipeline>;
 
 impl<P> Lazy<P> {
     fn from_init(label: String, init: Init<P>) -> Self {
@@ -129,13 +130,13 @@ const COMPILE_ATTEMPTS: u32 = 4;
 /// to wgpu's default handler, which panics without saying which pipeline it was (tvOS 1.0 (13) of
 /// a game aborted at launch on App Review's Apple TV HD in a prewarm thread this way).
 #[cfg(not(target_arch = "wasm32"))]
-fn create_checked<P>(device: &wgpu::Device, label: Option<&str>, create: impl Fn() -> P) -> P {
+fn create_checked<P>(device: &gpu::Device, label: Option<&str>, create: impl Fn() -> P) -> P {
     let name = label.unwrap_or("(unlabeled)");
     for attempt in 1..=COMPILE_ATTEMPTS {
         // error scopes are per thread, so a prewarm thread only catches its own pipeline's errors
-        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let oom = device.push_error_scope(gpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(gpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(gpu::ErrorFilter::Validation);
         let pipeline = create();
         let rejected = resolved(validation.pop());
         let failed = resolved(internal.pop()).or(resolved(oom.pop()));
@@ -160,13 +161,13 @@ fn create_checked<P>(device: &wgpu::Device, label: Option<&str>, create: impl Fn
 
 /// The web: wgpu's error scopes resolve asynchronously there, so errors go to the device's handler.
 #[cfg(target_arch = "wasm32")]
-fn create_checked<P>(_device: &wgpu::Device, _label: Option<&str>, create: impl Fn() -> P) -> P {
+fn create_checked<P>(_device: &gpu::Device, _label: Option<&str>, create: impl Fn() -> P) -> P {
     create()
 }
 
 /// The result of an error scope's `pop()`: on native wgpu-core the future is ready at once.
 #[cfg(not(target_arch = "wasm32"))]
-fn resolved(future: impl std::future::Future<Output = Option<wgpu::Error>>) -> Option<wgpu::Error> {
+fn resolved(future: impl std::future::Future<Output = Option<gpu::Error>>) -> Option<gpu::Error> {
     let mut future = std::pin::pin!(future);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     match future.as_mut().poll(&mut cx) {
@@ -184,7 +185,7 @@ struct OwnedCompilation {
 }
 
 impl OwnedCompilation {
-    fn new(o: &wgpu::PipelineCompilationOptions<'_>) -> Self {
+    fn new(o: &gpu::PipelineCompilationOptions<'_>) -> Self {
         OwnedCompilation {
             constants: o
                 .constants
@@ -197,21 +198,21 @@ impl OwnedCompilation {
 }
 
 struct OwnedVertexBuffer {
-    array_stride: wgpu::BufferAddress,
-    step_mode: wgpu::VertexStepMode,
-    attributes: Vec<wgpu::VertexAttribute>,
+    array_stride: gpu::BufferAddress,
+    step_mode: gpu::VertexStepMode,
+    attributes: Vec<gpu::VertexAttribute>,
 }
 
 struct OwnedFragment {
-    module: wgpu::ShaderModule,
+    module: gpu::ShaderModule,
     entry_point: Option<String>,
     compilation: OwnedCompilation,
-    targets: Vec<Option<wgpu::ColorTargetState>>,
+    targets: Vec<Option<gpu::ColorTargetState>>,
 }
 
 impl LazyRenderPipeline {
     /// Records `desc` and compiles it on first use (see the module docs).
-    pub fn new(device: &wgpu::Device, desc: &wgpu::RenderPipelineDescriptor<'_>) -> Self {
+    pub fn new(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
         let device = device.clone();
         let label = desc.label.map(str::to_owned);
         let layout = desc.layout.cloned();
@@ -248,9 +249,9 @@ impl LazyRenderPipeline {
                     .iter()
                     .map(|(k, v)| (k.as_str(), *v))
                     .collect();
-                let vertex_buffers: Vec<wgpu::VertexBufferLayout<'_>> = buffers
+                let vertex_buffers: Vec<gpu::VertexBufferLayout<'_>> = buffers
                     .iter()
-                    .map(|b| wgpu::VertexBufferLayout {
+                    .map(|b| gpu::VertexBufferLayout {
                         array_stride: b.array_stride,
                         step_mode: b.step_mode,
                         attributes: &b.attributes,
@@ -267,13 +268,13 @@ impl LazyRenderPipeline {
                     })
                     .unwrap_or_default();
                 create_checked(&device, label.as_deref(), || {
-                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
                         label: label.as_deref(),
                         layout: layout.as_ref(),
-                        vertex: wgpu::VertexState {
+                        vertex: gpu::VertexState {
                             module: &vs_module,
                             entry_point: vs_entry.as_deref(),
-                            compilation_options: wgpu::PipelineCompilationOptions {
+                            compilation_options: gpu::PipelineCompilationOptions {
                                 constants: &vs_constants,
                                 zero_initialize_workgroup_memory: vs_compilation
                                     .zero_initialize_workgroup_memory,
@@ -283,10 +284,10 @@ impl LazyRenderPipeline {
                         primitive,
                         depth_stencil: depth_stencil.clone(),
                         multisample,
-                        fragment: fragment.as_ref().map(|f| wgpu::FragmentState {
+                        fragment: fragment.as_ref().map(|f| gpu::FragmentState {
                             module: &f.module,
                             entry_point: f.entry_point.as_deref(),
-                            compilation_options: wgpu::PipelineCompilationOptions {
+                            compilation_options: gpu::PipelineCompilationOptions {
                                 constants: &fs_constants,
                                 zero_initialize_workgroup_memory: f
                                     .compilation
@@ -305,7 +306,7 @@ impl LazyRenderPipeline {
 
 impl LazyComputePipeline {
     /// Records `desc` and compiles it on first use (see the module docs).
-    pub fn new(device: &wgpu::Device, desc: &wgpu::ComputePipelineDescriptor<'_>) -> Self {
+    pub fn new(device: &gpu::Device, desc: &gpu::ComputePipelineDescriptor<'_>) -> Self {
         let device = device.clone();
         let label = desc.label.map(str::to_owned);
         let layout = desc.layout.cloned();
@@ -323,12 +324,12 @@ impl LazyComputePipeline {
                     .map(|(k, v)| (k.as_str(), *v))
                     .collect();
                 create_checked(&device, label.as_deref(), || {
-                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                         label: label.as_deref(),
                         layout: layout.as_ref(),
                         module: &module,
                         entry_point: entry_point.as_deref(),
-                        compilation_options: wgpu::PipelineCompilationOptions {
+                        compilation_options: gpu::PipelineCompilationOptions {
                             constants: &constants,
                             zero_initialize_workgroup_memory: compilation
                                 .zero_initialize_workgroup_memory,
@@ -643,26 +644,26 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn try_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    fn try_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
                 .ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor::default())).ok()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn compute(device: &wgpu::Device, label: &str, entry: &str) -> LazyComputePipeline {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    fn compute(device: &gpu::Device, label: &str, entry: &str) -> LazyComputePipeline {
+        let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("lazy_pipeline_test"),
-            source: wgpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn main() {}".into()),
+            source: gpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn main() {}".into()),
         });
         LazyComputePipeline::new(
             device,
-            &wgpu::ComputePipelineDescriptor {
+            &gpu::ComputePipelineDescriptor {
                 label: Some(label),
                 layout: None,
                 module: &module,

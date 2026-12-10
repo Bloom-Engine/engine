@@ -5,35 +5,36 @@
 //! end_frame_with_scene (2000-line file policy + render-graph
 //! migration).
 
+use crate::gpu;
 use super::*;
 
 pub(super) fn create_scene_depth_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    shader: &gpu::ShaderModule,
     label: &'static str,
     visibility_target: bool,
-    cull_mode: Option<wgpu::Face>,
+    cull_mode: Option<gpu::Face>,
     cutout: bool,
 ) -> super::vertex_formats::MeshPipelines {
-    let targets = [visibility_target.then_some(wgpu::ColorTargetState {
+    let targets = [visibility_target.then_some(gpu::ColorTargetState {
         format: visibility_buffer::VISIBILITY_FORMAT,
         blend: None,
         // Cached-model depth draws do not own packed visibility IDs.
-        write_mask: wgpu::ColorWrites::empty(),
+        write_mask: gpu::ColorWrites::empty(),
     })];
     super::vertex_formats::MeshPipelines::lazy(
         device,
-        &wgpu::RenderPipelineDescriptor {
+        &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_main_scene"),
                 buffers: &[Vertex3D::desc()],
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: shader,
                 entry_point: Some(if cutout {
                     "fs_depth_prepass"
@@ -43,23 +44,23 @@ pub(super) fn create_scene_depth_pipeline(
                 targets: &targets,
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
+                front_face: gpu::FrontFace::Ccw,
                 cull_mode,
-                polygon_mode: wgpu::PolygonMode::Fill,
+                polygon_mode: gpu::PolygonMode::Fill,
                 unclipped_depth: false,
                 conservative: false,
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
+                depth_compare: Some(gpu::CompareFunction::Less),
+                stencil: gpu::StencilState::default(),
+                bias: gpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         },
@@ -85,7 +86,7 @@ pub(super) fn depth_prepass_draws_default() -> bool {
 impl Renderer {
     pub(super) fn record_hdr_scene_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         scene: &mut crate::scene::SceneGraph,
     ) {
@@ -195,14 +196,14 @@ impl Renderer {
             let prepass_ts = profiler.pass_timestamp_writes("depth_prepass");
             let color_attachments = [self.gpu_driven.visibility_raster_attachment()];
             #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("bloom_depth_prepass"),
                 color_attachments: &color_attachments,
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.0),
+                        store: gpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -316,7 +317,7 @@ impl Renderer {
                                 );
                                 pass.set_index_buffer(
                                     draw.index.slice(..),
-                                    wgpu::IndexFormat::Uint32,
+                                    gpu::IndexFormat::Uint32,
                                 );
                                 pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
                             }
@@ -391,50 +392,50 @@ impl Renderer {
             // This is what actually drops main_hdr_pass's per-pixel byte
             // footprint below the Adreno GMEM-overflow threshold; see build.rs.
             #[cfg(lean_mrt)]
-            let color_attachments: &[Option<wgpu::RenderPassColorAttachment<'_>>] = &[
-                Some(wgpu::RenderPassColorAttachment {
+            let color_attachments: &[Option<gpu::RenderPassColorAttachment<'_>>] = &[
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.hdr_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.clear_color),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(self.clear_color),
+                        store: gpu::StoreOp::Store,
                     },
                 }),
                 None,
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.velocity_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
+                    ops: gpu::Operations {
                         // Zero velocity = stationary pixel.
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                        load: gpu::LoadOp::Clear(gpu::Color {
                             r: 0.0,
                             g: 0.0,
                             b: 0.0,
                             a: 0.0,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        store: gpu::StoreOp::Store,
                     },
                 }),
                 None,
             ];
             #[cfg(not(lean_mrt))]
-            let color_attachments: &[Option<wgpu::RenderPassColorAttachment<'_>>] = &[
-                Some(wgpu::RenderPassColorAttachment {
+            let color_attachments: &[Option<gpu::RenderPassColorAttachment<'_>>] = &[
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.hdr_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.clear_color),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(self.clear_color),
+                        store: gpu::StoreOp::Store,
                     },
                 }),
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.material_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
+                    ops: gpu::Operations {
                         // Blank pixels clear to metallic=0. SSR's
                         // `metallic < 0.2` gate early-outs before
                         // roughness is read, so the roughness
@@ -443,60 +444,60 @@ impl Renderer {
                         // texture black in frame captures and
                         // avoids a false "green G-buffer" readout
                         // if the RT is ever viewed as RGBA.
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 }),
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.velocity_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
+                    ops: gpu::Operations {
                         // Zero velocity = stationary pixel.
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                        load: gpu::LoadOp::Clear(gpu::Color {
                             r: 0.0,
                             g: 0.0,
                             b: 0.0,
                             a: 0.0,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        store: gpu::StoreOp::Store,
                     },
                 }),
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.albedo_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
+                    ops: gpu::Operations {
                         // Clear to zero albedo — pixels the scene
                         // doesn't cover (before sky writes) absorb
                         // indirect light fully. Sky then writes 0
                         // too so SSGI rays landing on sky don't
                         // re-tint bounce by background radiance.
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                        load: gpu::LoadOp::Clear(gpu::Color {
                             r: 0.0,
                             g: 0.0,
                             b: 0.0,
                             a: 0.0,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        store: gpu::StoreOp::Store,
                     },
                 }),
             ];
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("bloom_hdr_pass"),
                 color_attachments,
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
+                    depth_ops: Some(gpu::Operations {
                         // EN-044 — LOAD, not Clear: the depth prepass just primed this
                         // buffer, and clearing it here would throw that away. Clear
                         // when the prepass didn't run (`main_pass_clears_depth`).
                         load: if main_pass_clears_depth {
-                            wgpu::LoadOp::Clear(1.0)
+                            gpu::LoadOp::Clear(1.0)
                         } else {
-                            wgpu::LoadOp::Load
+                            gpu::LoadOp::Load
                         },
-                        store: wgpu::StoreOp::Store,
+                        store: gpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -557,7 +558,7 @@ impl Renderer {
                 pass.set_bind_group(1, &self.lighting_bind_group, &[]);
                 pass.set_bind_group(3, &self.joint_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.persistent_vb_3d.slice(..));
-                pass.set_index_buffer(self.persistent_ib_3d.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_index_buffer(self.persistent_ib_3d.slice(..), gpu::IndexFormat::Uint32);
 
                 if self.draw_calls_3d.is_empty() {
                     pass.set_bind_group(2, &self.texture_bind_groups[0], &[]);
@@ -774,7 +775,7 @@ impl Renderer {
                                 );
                                 pass.set_index_buffer(
                                     draw.index.slice(index_offset..),
-                                    wgpu::IndexFormat::Uint32,
+                                    gpu::IndexFormat::Uint32,
                                 );
                                 pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
                             }
@@ -815,78 +816,78 @@ impl Renderer {
         if !self.dbg_skip("hdr_pass") && scene.has_visible_opaque_nodes_in_layer(1) {
             #[cfg(lean_mrt)]
             let overlay_color_attachments: &[Option<
-                wgpu::RenderPassColorAttachment<'_>,
+                gpu::RenderPassColorAttachment<'_>,
             >] = &[
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.hdr_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
                     },
                 }),
                 None,
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.velocity_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
                     },
                 }),
                 None,
             ];
             #[cfg(not(lean_mrt))]
             let overlay_color_attachments: &[Option<
-                wgpu::RenderPassColorAttachment<'_>,
+                gpu::RenderPassColorAttachment<'_>,
             >] = &[
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.hdr_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
                     },
                 }),
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.material_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
                     },
                 }),
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.velocity_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
                     },
                 }),
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::RenderPassColorAttachment {
                     view: &self.albedo_rt_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
                     },
                 }),
             ];
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("bloom_hdr_overlay_pass"),
                 color_attachments: overlay_color_attachments,
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &self.overlay_depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.0),
+                        store: gpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -933,7 +934,7 @@ impl Renderer {
 impl Renderer {
     fn draw_imported_refraction<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         scene: &'a crate::scene::SceneGraph,
         reactive: bool,
     ) {
@@ -1100,7 +1101,7 @@ impl Renderer {
             );
             pass.set_index_buffer(
                 draw.mesh.index.slice(draw.index_byte_offset..),
-                wgpu::IndexFormat::Uint32,
+                gpu::IndexFormat::Uint32,
             );
             pass.draw_indexed(draw.mesh.index_range(), draw.mesh.base_vertex, 0..1);
         }
@@ -1111,7 +1112,7 @@ impl Renderer {
 impl Renderer {
     fn prepare_gpu_driven_camera(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         scene: &crate::scene::SceneGraph,
     ) {
         self.gpu_driven.draw_scratch.clear();
@@ -1206,7 +1207,7 @@ impl Renderer {
     /// from end_frame_with_scene.
     pub(super) fn record_translucent_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         scene: &crate::scene::SceneGraph,
     ) {
@@ -1365,19 +1366,19 @@ impl Renderer {
                     .compiled_texture(plan_id, color)
                     .expect("compiled color snapshot");
                 encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
+                    gpu::TexelCopyTextureInfo {
                         texture: &self.hdr_rt_texture,
                         mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
+                        origin: gpu::Origin3d::ZERO,
+                        aspect: gpu::TextureAspect::All,
                     },
-                    wgpu::TexelCopyTextureInfo {
+                    gpu::TexelCopyTextureInfo {
                         texture: color_tex,
                         mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
+                        origin: gpu::Origin3d::ZERO,
+                        aspect: gpu::TextureAspect::All,
                     },
-                    wgpu::Extent3d {
+                    gpu::Extent3d {
                         width: render_w,
                         height: render_h,
                         depth_or_array_layers: 1,
@@ -1388,19 +1389,19 @@ impl Renderer {
                     .compiled_texture(plan_id, depth)
                     .expect("compiled depth snapshot");
                 encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
+                    gpu::TexelCopyTextureInfo {
                         texture: &self.depth_texture,
                         mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::DepthOnly,
+                        origin: gpu::Origin3d::ZERO,
+                        aspect: gpu::TextureAspect::DepthOnly,
                     },
-                    wgpu::TexelCopyTextureInfo {
+                    gpu::TexelCopyTextureInfo {
                         texture: depth_tex,
                         mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::DepthOnly,
+                        origin: gpu::Origin3d::ZERO,
+                        aspect: gpu::TextureAspect::DepthOnly,
                     },
-                    wgpu::Extent3d {
+                    gpu::Extent3d {
                         width: render_w,
                         height: render_h,
                         depth_or_array_layers: 1,
@@ -1500,20 +1501,20 @@ impl Renderer {
                         .transient_pool
                         .compiled_view(plan.plan_id, revealage)
                         .expect("compiled weighted revealage view");
-                    let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("weighted_transparency_resolve_bind_group"),
                         layout: self
                             .weighted_transparency_resolve_layout
                             .as_ref()
                             .expect("weighted resolve layout initialized"),
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
-                                resource: wgpu::BindingResource::TextureView(accumulation_view),
+                                resource: gpu::BindingResource::TextureView(accumulation_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(revealage_view),
+                                resource: gpu::BindingResource::TextureView(revealage_view),
                             },
                         ],
                     });
@@ -1533,42 +1534,42 @@ impl Renderer {
                 profiler.begin("refractive_pass");
                 if let Some(reactive_view) = reactive_view {
                     let refractive_ts = profiler.pass_timestamp_writes("refractive_pass");
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                         label: Some("bloom_imported_refractive_reactive_pass"),
                         color_attachments: &[
-                            Some(wgpu::RenderPassColorAttachment {
+                            Some(gpu::RenderPassColorAttachment {
                                 view: &self.hdr_rt_view,
                                 resolve_target: None,
                                 depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
+                                ops: gpu::Operations {
+                                    load: gpu::LoadOp::Load,
+                                    store: gpu::StoreOp::Store,
                                 },
                             }),
-                            Some(wgpu::RenderPassColorAttachment {
+                            Some(gpu::RenderPassColorAttachment {
                                 view: &self.velocity_rt_view,
                                 resolve_target: None,
                                 depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
+                                ops: gpu::Operations {
+                                    load: gpu::LoadOp::Load,
+                                    store: gpu::StoreOp::Store,
                                 },
                             }),
-                            Some(wgpu::RenderPassColorAttachment {
+                            Some(gpu::RenderPassColorAttachment {
                                 view: reactive_view,
                                 resolve_target: None,
                                 depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                    store: wgpu::StoreOp::Store,
+                                ops: gpu::Operations {
+                                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                                    store: gpu::StoreOp::Store,
                                 },
                             }),
                         ],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                             view: &self.depth_view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
+                            depth_ops: Some(gpu::Operations {
+                                load: gpu::LoadOp::Load,
+                                store: gpu::StoreOp::Store,
                             }),
                             stencil_ops: None,
                         }),
@@ -1580,33 +1581,33 @@ impl Renderer {
                     reactive_initialized = true;
                 } else {
                     let refractive_ts = profiler.pass_timestamp_writes("refractive_pass");
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                         label: Some("bloom_imported_refractive_pass"),
                         color_attachments: &[
-                            Some(wgpu::RenderPassColorAttachment {
+                            Some(gpu::RenderPassColorAttachment {
                                 view: &self.hdr_rt_view,
                                 resolve_target: None,
                                 depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
+                                ops: gpu::Operations {
+                                    load: gpu::LoadOp::Load,
+                                    store: gpu::StoreOp::Store,
                                 },
                             }),
-                            Some(wgpu::RenderPassColorAttachment {
+                            Some(gpu::RenderPassColorAttachment {
                                 view: &self.velocity_rt_view,
                                 resolve_target: None,
                                 depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
+                                ops: gpu::Operations {
+                                    load: gpu::LoadOp::Load,
+                                    store: gpu::StoreOp::Store,
                                 },
                             }),
                         ],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                             view: &self.depth_view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
+                            depth_ops: Some(gpu::Operations {
+                                load: gpu::LoadOp::Load,
+                                store: gpu::StoreOp::Store,
                             }),
                             stencil_ops: None,
                         }),
@@ -1643,33 +1644,33 @@ impl Renderer {
                     .expect("compiled weighted revealage view");
                 {
                     let weighted_ts = profiler.pass_timestamp_writes("weighted_transparency_pass");
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                         label: Some("bloom_weighted_transparency_accumulation_pass"),
                         color_attachments: &[
-                            Some(wgpu::RenderPassColorAttachment {
+                            Some(gpu::RenderPassColorAttachment {
                                 view: accumulation_view,
                                 resolve_target: None,
                                 depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                    store: wgpu::StoreOp::Store,
+                                ops: gpu::Operations {
+                                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                                    store: gpu::StoreOp::Store,
                                 },
                             }),
-                            Some(wgpu::RenderPassColorAttachment {
+                            Some(gpu::RenderPassColorAttachment {
                                 view: revealage_view,
                                 resolve_target: None,
                                 depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                                    store: wgpu::StoreOp::Store,
+                                ops: gpu::Operations {
+                                    load: gpu::LoadOp::Clear(gpu::Color::WHITE),
+                                    store: gpu::StoreOp::Store,
                                 },
                             }),
                         ],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                             view: &self.depth_view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
+                            depth_ops: Some(gpu::Operations {
+                                load: gpu::LoadOp::Load,
+                                store: gpu::StoreOp::Store,
                             }),
                             stencil_ops: None,
                         }),
@@ -1681,29 +1682,29 @@ impl Renderer {
                 }
                 if let Some(reactive_view) = reactive_view {
                     let reactive_load = if reactive_initialized {
-                        wgpu::LoadOp::Load
+                        gpu::LoadOp::Load
                     } else {
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
                     };
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                         label: Some("bloom_weighted_transparency_reactive_resolve_pass"),
                         color_attachments: &[
-                            Some(wgpu::RenderPassColorAttachment {
+                            Some(gpu::RenderPassColorAttachment {
                                 view: &self.hdr_rt_view,
                                 resolve_target: None,
                                 depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
+                                ops: gpu::Operations {
+                                    load: gpu::LoadOp::Load,
+                                    store: gpu::StoreOp::Store,
                                 },
                             }),
-                            Some(wgpu::RenderPassColorAttachment {
+                            Some(gpu::RenderPassColorAttachment {
                                 view: reactive_view,
                                 resolve_target: None,
                                 depth_slice: None,
-                                ops: wgpu::Operations {
+                                ops: gpu::Operations {
                                     load: reactive_load,
-                                    store: wgpu::StoreOp::Store,
+                                    store: gpu::StoreOp::Store,
                                 },
                             }),
                         ],
@@ -1727,15 +1728,15 @@ impl Renderer {
                     pass.draw(0..3, 0..1);
                     reactive_initialized = true;
                 } else {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                         label: Some("bloom_weighted_transparency_resolve_pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        color_attachments: &[Some(gpu::RenderPassColorAttachment {
                             view: &self.hdr_rt_view,
                             resolve_target: None,
                             depth_slice: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
+                            ops: gpu::Operations {
+                                load: gpu::LoadOp::Load,
+                                store: gpu::StoreOp::Store,
                             },
                         })],
                         depth_stencil_attachment: None,
@@ -1769,39 +1770,39 @@ impl Renderer {
                         let reactive_view =
                             reactive_view.expect("active reactive topology has a view");
                         let reactive_load = if reactive_initialized {
-                            wgpu::LoadOp::Load
+                            gpu::LoadOp::Load
                         } else {
-                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
                         };
                         let t_ts = profiler.pass_timestamp_writes("translucent_pass");
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                             label: Some("bloom_imported_transparency_reactive_pass"),
                             color_attachments: &[
-                                Some(wgpu::RenderPassColorAttachment {
+                                Some(gpu::RenderPassColorAttachment {
                                     view: &self.hdr_rt_view,
                                     resolve_target: None,
                                     depth_slice: None,
-                                    ops: wgpu::Operations {
-                                        load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                    ops: gpu::Operations {
+                                        load: gpu::LoadOp::Load,
+                                        store: gpu::StoreOp::Store,
                                     },
                                 }),
-                                Some(wgpu::RenderPassColorAttachment {
+                                Some(gpu::RenderPassColorAttachment {
                                     view: reactive_view,
                                     resolve_target: None,
                                     depth_slice: None,
-                                    ops: wgpu::Operations {
+                                    ops: gpu::Operations {
                                         load: reactive_load,
-                                        store: wgpu::StoreOp::Store,
+                                        store: gpu::StoreOp::Store,
                                     },
                                 }),
                             ],
                             depth_stencil_attachment: Some(
-                                wgpu::RenderPassDepthStencilAttachment {
+                                gpu::RenderPassDepthStencilAttachment {
                                     view: &self.depth_view,
-                                    depth_ops: Some(wgpu::Operations {
-                                        load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                    depth_ops: Some(gpu::Operations {
+                                        load: gpu::LoadOp::Load,
+                                        store: gpu::StoreOp::Store,
                                     }),
                                     stencil_ops: None,
                                 },
@@ -1824,39 +1825,39 @@ impl Renderer {
                         let reactive_view =
                             reactive_view.expect("active reactive topology has a view");
                         let reactive_load = if reactive_initialized {
-                            wgpu::LoadOp::Load
+                            gpu::LoadOp::Load
                         } else {
-                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
                         };
                         let t_ts = profiler.pass_timestamp_writes("translucent_pass");
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                             label: Some("bloom_custom_translucent_reactive_pass"),
                             color_attachments: &[
-                                Some(wgpu::RenderPassColorAttachment {
+                                Some(gpu::RenderPassColorAttachment {
                                     view: &self.hdr_rt_view,
                                     resolve_target: None,
                                     depth_slice: None,
-                                    ops: wgpu::Operations {
-                                        load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                    ops: gpu::Operations {
+                                        load: gpu::LoadOp::Load,
+                                        store: gpu::StoreOp::Store,
                                     },
                                 }),
-                                Some(wgpu::RenderPassColorAttachment {
+                                Some(gpu::RenderPassColorAttachment {
                                     view: reactive_view,
                                     resolve_target: None,
                                     depth_slice: None,
-                                    ops: wgpu::Operations {
+                                    ops: gpu::Operations {
                                         load: reactive_load,
-                                        store: wgpu::StoreOp::Store,
+                                        store: gpu::StoreOp::Store,
                                     },
                                 }),
                             ],
                             depth_stencil_attachment: Some(
-                                wgpu::RenderPassDepthStencilAttachment {
+                                gpu::RenderPassDepthStencilAttachment {
                                     view: &self.depth_view,
-                                    depth_ops: Some(wgpu::Operations {
-                                        load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
+                                    depth_ops: Some(gpu::Operations {
+                                        load: gpu::LoadOp::Load,
+                                        store: gpu::StoreOp::Store,
                                     }),
                                     stencil_ops: None,
                                 },
@@ -1885,26 +1886,26 @@ impl Renderer {
                     }
                 } else {
                     let t_ts = profiler.pass_timestamp_writes("translucent_pass");
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                         label: Some("bloom_translucent_pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        color_attachments: &[Some(gpu::RenderPassColorAttachment {
                             view: &self.hdr_rt_view,
                             resolve_target: None,
                             depth_slice: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
+                            ops: gpu::Operations {
+                                load: gpu::LoadOp::Load,
+                                store: gpu::StoreOp::Store,
                             },
                         })],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                             view: &self.depth_view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
+                            depth_ops: Some(gpu::Operations {
+                                load: gpu::LoadOp::Load,
                                 // Translucents don't write depth — keep
                                 // the opaque pass's depth pristine so
                                 // downstream post-FX (SSR/SSGI) still
                                 // sees the opaque geometry.
-                                store: wgpu::StoreOp::Store,
+                                store: gpu::StoreOp::Store,
                             }),
                             stencil_ops: None,
                         }),

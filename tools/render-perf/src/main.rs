@@ -1,4 +1,5 @@
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::models::MaterialAlphaMode;
 use bloom_shared::renderer::device_negotiation::{
     request_device_with_fallback_and_trace, DeviceRequestOptions, DeviceRequestProfile,
@@ -387,15 +388,15 @@ fn render_frame(engine: &mut EngineState, workload: Workload) -> FrameTiming {
 }
 
 fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::PRIMARY,
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .map_err(|error| format!("request_adapter failed: {error}"))?;
     let info = adapter.get_info();
-    if info.device_type == wgpu::DeviceType::Cpu {
+    if info.device_type == gpu::DeviceType::Cpu {
         return Err(format!(
             "refusing performance qualification on CPU adapter {}",
             info.name
@@ -409,9 +410,10 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
         std::fs::create_dir_all(directory)
             .map_err(|error| format!("create trace directory: {error}"))?;
     }
-    let trace = config.trace_dir.as_ref().map_or(wgpu::Trace::Off, |path| {
-        wgpu::Trace::Directory(path.clone())
-    });
+    let trace = config
+        .trace_dir
+        .as_ref()
+        .map_or(gpu::Trace::Off, |path| gpu::Trace::Directory(path.clone()));
     let negotiated = pollster::block_on(request_device_with_fallback_and_trace(
         &adapter,
         DeviceRequestOptions {
@@ -643,7 +645,7 @@ fn run() -> Result<(), String> {
         timing_samples.push(render_frame(&mut engine, config.workload));
     }
     let measurement_wall_ms = measurement_start.elapsed().as_secs_f64() * 1000.0;
-    let _ = engine.renderer.device.poll(wgpu::PollType::Wait {
+    let _ = engine.renderer.device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });

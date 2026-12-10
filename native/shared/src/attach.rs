@@ -10,12 +10,13 @@
 //!
 //! Each platform crate exposes a thin `bloom_attach_native(handle, w, h)`
 //! FFI that turns the host pointer into the platform's
-//! [`wgpu::SurfaceTargetUnsafe`] and calls [`attach_engine`]. The only
+//! [`gpu::SurfaceTargetUnsafe`] and calls [`attach_engine`]. The only
 //! per-platform deltas — backend bitmask, the raw-handle variant, and the
 //! swapchain format policy — are parameters here; the ~120 lines of
 //! adapter / feature / limit / device negotiation live in one place.
 
 use crate::engine::EngineState;
+use crate::gpu;
 use crate::renderer::Renderer;
 
 /// Minimal blocking executor for wgpu's async adapter/device requests.
@@ -65,9 +66,9 @@ pub enum FormatPreference {
 /// pixels the swapchain allocates) so HiDPI hosts pass both; non-HiDPI
 /// hosts pass equal values.
 pub struct AttachParams {
-    /// Backends to instantiate (e.g. `wgpu::Backends::METAL`, or
+    /// Backends to instantiate (e.g. `gpu::Backends::METAL`, or
     /// `VULKAN | GL` on Linux/Android).
-    pub backends: wgpu::Backends,
+    pub backends: gpu::Backends,
     pub logical_w: u32,
     pub logical_h: u32,
     pub physical_w: u32,
@@ -75,20 +76,20 @@ pub struct AttachParams {
     pub format: FormatPreference,
 }
 fn request_device(
-    instance: &wgpu::Instance,
-    compatible_surface: Option<&wgpu::Surface<'_>>,
+    instance: &gpu::Instance,
+    compatible_surface: Option<&gpu::Surface<'_>>,
 ) -> Result<
     (
-        wgpu::Adapter,
-        wgpu::Device,
-        wgpu::Queue,
+        gpu::Adapter,
+        gpu::Device,
+        gpu::Queue,
         crate::renderer::device_negotiation::DeviceNegotiationReport,
     ),
     String,
 > {
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let adapter = block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
         compatible_surface,
-        power_preference: wgpu::PowerPreference::HighPerformance,
+        power_preference: gpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .map_err(|e| format!("no compatible adapter: {e}"))?;
@@ -125,13 +126,13 @@ fn request_device(
 /// Used only by explicit batch/headless hosts, which need exact pixels and
 /// must not depend on window-system DPI or drawable availability.
 pub fn attach_headless_engine(
-    backends: wgpu::Backends,
+    backends: gpu::Backends,
     width: u32,
     height: u32,
 ) -> Result<EngineState, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let (_adapter, device, queue, negotiation) = request_device(&instance, None)?;
     let mut renderer = Renderer::new_headless(device, queue, width.max(1), height.max(1));
@@ -153,12 +154,12 @@ pub fn attach_headless_engine(
 /// that outlives the returned [`EngineState`]; the host owns it and must
 /// not free it while the engine renders.
 pub unsafe fn attach_engine(
-    target: wgpu::SurfaceTargetUnsafe,
+    target: gpu::SurfaceTargetUnsafe,
     params: AttachParams,
 ) -> Result<EngineState, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: params.backends,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
 
     let surface = instance
@@ -189,12 +190,12 @@ pub unsafe fn attach_engine(
 
     let physical_w = params.physical_w.max(1);
     let physical_h = params.physical_h.max(1);
-    let surface_config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    let surface_config = gpu::SurfaceConfiguration {
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
         format,
         width: physical_w,
         height: physical_h,
-        present_mode: wgpu::PresentMode::Fifo,
+        present_mode: gpu::PresentMode::Fifo,
         alpha_mode: surface_caps.alpha_modes[0],
         view_formats: vec![],
         desired_maximum_frame_latency: 2,

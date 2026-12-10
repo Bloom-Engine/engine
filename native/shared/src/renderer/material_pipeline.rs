@@ -12,6 +12,7 @@
 // writes, and FFI glue all land in follow-up phases.
 
 use super::shader_include::{process, BakedSource, IncludeError};
+use crate::gpu;
 
 // =====================================================================
 // Bind-group layouts — one struct, five layouts, matching RFC §1
@@ -19,17 +20,17 @@ use super::shader_include::{process, BakedSource, IncludeError};
 
 /// The five bind-group layouts every ABI-compliant pipeline binds.
 /// Owned by Renderer once per process (not per pipeline). Cheap to clone
-/// references since `wgpu::BindGroupLayout` is Arc'd internally.
+/// references since `gpu::BindGroupLayout` is Arc'd internally.
 pub struct MaterialAbiLayouts {
-    pub per_frame: wgpu::BindGroupLayout,
-    pub per_view: wgpu::BindGroupLayout,
-    pub per_material: wgpu::BindGroupLayout,
-    pub per_draw: wgpu::BindGroupLayout,
-    pub scene_inputs: wgpu::BindGroupLayout,
+    pub per_frame: gpu::BindGroupLayout,
+    pub per_view: gpu::BindGroupLayout,
+    pub per_material: gpu::BindGroupLayout,
+    pub per_draw: gpu::BindGroupLayout,
+    pub scene_inputs: gpu::BindGroupLayout,
 }
 
 impl MaterialAbiLayouts {
-    pub fn create(device: &wgpu::Device) -> Self {
+    pub fn create(device: &gpu::Device) -> Self {
         Self {
             per_frame: create_per_frame_layout(device),
             per_view: create_per_view_layout(device),
@@ -63,14 +64,14 @@ impl MaterialAbiLayouts {
 pub const WASM_SCENE_INPUTS_BASE: u32 = 1;
 
 #[cfg(not(fold_scene_inputs))]
-fn create_per_frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+fn create_per_frame_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("abi_per_frame"),
-        entries: &[wgpu::BindGroupLayoutEntry {
+        entries: &[gpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
+            visibility: gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
@@ -86,79 +87,79 @@ fn create_per_frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 /// eight entries — see `build_per_frame_bg_wasm` in
 /// material_system.rs, the single creation site.
 #[cfg(fold_scene_inputs)]
-fn create_per_frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+fn create_per_frame_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
     const B: u32 = WASM_SCENE_INPUTS_BASE;
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("abi_per_frame"),
         entries: &[
-            entry_ubo(0, wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT),
-            entry_tex_f(B, wgpu::ShaderStages::FRAGMENT),
+            entry_ubo(0, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT),
+            entry_tex_f(B, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 B + 1,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::Filtering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::Filtering,
             ),
-            entry_tex_depth(B + 2, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_depth(B + 2, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 B + 3,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::NonFiltering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::NonFiltering,
             ),
-            entry_tex_f_nonfilt(B + 4, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f_nonfilt(B + 4, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 B + 5,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::NonFiltering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::NonFiltering,
             ),
-            entry_tex_f(B + 6, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f(B + 6, gpu::ShaderStages::FRAGMENT),
         ],
     })
 }
 
-fn create_per_view_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+fn create_per_view_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
     // Mirror of the ABI header: UBO at 0, env colour + sampler at 1+2,
     // env diffuse at 3, BRDF LUT + sampler at 4+5, three cascades at
     // 6..8, comparison sampler at 9.
-    let frag = wgpu::ShaderStages::FRAGMENT;
+    let frag = gpu::ShaderStages::FRAGMENT;
     let mut entries = vec![
-        entry_ubo(0, wgpu::ShaderStages::VERTEX | frag),
+        entry_ubo(0, gpu::ShaderStages::VERTEX | frag),
         entry_tex_f(1, frag),
-        entry_samp(2, frag, wgpu::SamplerBindingType::Filtering),
+        entry_samp(2, frag, gpu::SamplerBindingType::Filtering),
         entry_tex_f(3, frag),
         entry_tex_f(4, frag),
-        entry_samp(5, frag, wgpu::SamplerBindingType::Filtering),
+        entry_samp(5, frag, gpu::SamplerBindingType::Filtering),
         entry_tex_depth(6, frag),
         entry_tex_depth(7, frag),
         entry_tex_depth(8, frag),
-        entry_samp(9, frag, wgpu::SamplerBindingType::Comparison),
+        entry_samp(9, frag, gpu::SamplerBindingType::Comparison),
     ];
     if crate::virtual_shadows::virtual_shadows_requested() {
         entries.extend([
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 10,
                 visibility: frag,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Uint,
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Uint,
+                    view_dimension: gpu::TextureViewDimension::D2Array,
                     multisampled: false,
                 },
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 11,
                 visibility: frag,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Depth,
+                    view_dimension: gpu::TextureViewDimension::D2Array,
                     multisampled: false,
                 },
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 12,
                 visibility: frag,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: std::num::NonZeroU64::new(
                         crate::virtual_shadows::VSM_SAMPLING_PARAMS_BYTES,
@@ -171,13 +172,13 @@ fn create_per_view_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     if super::local_light_shadows::supported() {
         entries.extend(super::local_light_shadows::material_layout_entries());
     }
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("abi_per_view"),
         entries: &entries,
     })
 }
 
-fn create_per_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+fn create_per_material_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
     // PBR texture + sampler pairs: base, normal, mr, emissive, occlusion.
     // Bindings 0..9 are texture/sampler pairs. Binding 10 is
     // MaterialFactors UBO. Binding 11 is the user_params UBO (shader-
@@ -189,115 +190,109 @@ fn create_per_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     // the EN-014 texture-array slots (albedo / normal / MR + a shared
     // sampler) for splat-mapped terrain materials — bound to a 1×1×1
     // black stub array when a material doesn't declare its own.
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("abi_per_material"),
         entries: &[
-            entry_tex_f(0, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f(0, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 1,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::Filtering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::Filtering,
             ),
-            entry_tex_f(2, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f(2, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 3,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::Filtering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::Filtering,
             ),
-            entry_tex_f(4, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f(4, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 5,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::Filtering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::Filtering,
             ),
-            entry_tex_f(6, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f(6, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 7,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::Filtering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::Filtering,
             ),
-            entry_tex_f(8, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f(8, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 9,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::Filtering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::Filtering,
             ),
-            entry_ubo(
-                10,
-                wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ),
-            entry_ubo(
-                11,
-                wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ),
+            entry_ubo(10, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT),
+            entry_ubo(11, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT),
             // EN-011 — planar reflection RT (texture + sampler).
-            entry_tex_f(12, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f(12, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 13,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::Filtering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::Filtering,
             ),
             // EN-014 — texture-array slots for splat-mapped terrain.
-            entry_tex_f_array(14, wgpu::ShaderStages::FRAGMENT),
-            entry_tex_f_array(15, wgpu::ShaderStages::FRAGMENT),
-            entry_tex_f_array(16, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f_array(14, gpu::ShaderStages::FRAGMENT),
+            entry_tex_f_array(15, gpu::ShaderStages::FRAGMENT),
+            entry_tex_f_array(16, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 17,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::Filtering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::Filtering,
             ),
         ],
     })
 }
 
-fn create_per_draw_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+fn create_per_draw_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("abi_per_draw"),
         entries: &[
-            entry_ubo(0, wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT),
-            entry_ubo(1, wgpu::ShaderStages::VERTEX), // JointMatrices (1024 × mat4)
+            entry_ubo(0, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT),
+            entry_ubo(1, gpu::ShaderStages::VERTEX), // JointMatrices (1024 × mat4)
         ],
     })
 }
 
-fn create_scene_inputs_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+fn create_scene_inputs_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("abi_scene_inputs"),
         entries: &[
-            entry_tex_f(0, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f(0, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 1,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::Filtering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::Filtering,
             ),
-            entry_tex_depth(2, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_depth(2, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 3,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::NonFiltering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::NonFiltering,
             ),
             // Phase 7 — impulse_tex is R32Float which is non-filterable
             // in wgpu 29 without a feature flag, so the binding is
             // declared NonFiltering. Materials sample via textureLoad
             // (no filtering; 0.5 m / texel is already coarse).
-            entry_tex_f_nonfilt(4, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f_nonfilt(4, gpu::ShaderStages::FRAGMENT),
             entry_samp(
                 5,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::SamplerBindingType::NonFiltering,
+                gpu::ShaderStages::FRAGMENT,
+                gpu::SamplerBindingType::NonFiltering,
             ),
-            entry_tex_f(6, wgpu::ShaderStages::FRAGMENT),
+            entry_tex_f(6, gpu::ShaderStages::FRAGMENT),
         ],
     })
 }
 
-fn entry_tex_f_nonfilt(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn entry_tex_f_nonfilt(binding: u32, vis: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
         visibility: vis,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: false },
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
@@ -305,25 +300,25 @@ fn entry_tex_f_nonfilt(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroup
 }
 
 // Small helpers for binding entry construction.
-fn entry_ubo(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn entry_ubo(binding: u32, vis: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
         visibility: vis,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     }
 }
-fn entry_tex_f(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn entry_tex_f(binding: u32, vis: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
         visibility: vis,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: true },
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
@@ -333,25 +328,25 @@ fn entry_tex_f(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEn
 /// splat-mapped terrain slots (albedo / normal / MR arrays) at
 /// bindings 14/15/16. Filterable so games can use linear filtering
 /// per-layer.
-fn entry_tex_f_array(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn entry_tex_f_array(binding: u32, vis: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
         visibility: vis,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2Array,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: true },
+            view_dimension: gpu::TextureViewDimension::D2Array,
             multisampled: false,
         },
         count: None,
     }
 }
-fn entry_tex_depth(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn entry_tex_depth(binding: u32, vis: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
         visibility: vis,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Depth,
-            view_dimension: wgpu::TextureViewDimension::D2,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Depth,
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
@@ -359,13 +354,13 @@ fn entry_tex_depth(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayo
 }
 fn entry_samp(
     binding: u32,
-    vis: wgpu::ShaderStages,
-    ty: wgpu::SamplerBindingType,
-) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+    vis: gpu::ShaderStages,
+    ty: gpu::SamplerBindingType,
+) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
         visibility: vis,
-        ty: wgpu::BindingType::Sampler(ty),
+        ty: gpu::BindingType::Sampler(ty),
         count: None,
     }
 }
@@ -441,9 +436,9 @@ impl Bucket {
 // =====================================================================
 
 struct OwnedVertexBufferLayout {
-    array_stride: wgpu::BufferAddress,
-    step_mode: wgpu::VertexStepMode,
-    attributes: Vec<wgpu::VertexAttribute>,
+    array_stride: gpu::BufferAddress,
+    step_mode: gpu::VertexStepMode,
+    attributes: Vec<gpu::VertexAttribute>,
 }
 
 /// CPU-only recipe retained until a custom translucent material first shares
@@ -454,10 +449,10 @@ struct OwnedVertexBufferLayout {
 /// unmixed paths; the recipe is dropped immediately after specialization.
 struct TranslucentReactiveRecipe {
     source: TranslucentReactiveSource,
-    pipeline_layout: wgpu::PipelineLayout,
+    pipeline_layout: gpu::PipelineLayout,
     vertex_buffers: Vec<OwnedVertexBufferLayout>,
-    hdr_format: wgpu::TextureFormat,
-    depth_format: wgpu::TextureFormat,
+    hdr_format: gpu::TextureFormat,
+    depth_format: gpu::TextureFormat,
     bucket: Bucket,
     label: String,
     writes_reactive: bool,
@@ -517,7 +512,7 @@ impl MaterialPipeline {
     /// Ordinary custom shaders use `fs_main` with an empty location-1 write
     /// mask. Opt-in responsive shaders use their authored `fs_reactive` entry
     /// and union its coverage into the R8 attachment.
-    pub(crate) fn ensure_reactive_pipeline(&mut self, device: &wgpu::Device) -> bool {
+    pub(crate) fn ensure_reactive_pipeline(&mut self, device: &gpu::Device) -> bool {
         if self.reactive_pipeline.is_some() {
             return false;
         }
@@ -531,65 +526,65 @@ impl MaterialPipeline {
                     .expect("custom material source was validated by its ordinary pipeline")
             }
         };
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some(&recipe.label),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: gpu::ShaderSource::Wgsl(source.into()),
         });
         let vertex_buffers = recipe
             .vertex_buffers
             .iter()
-            .map(|layout| wgpu::VertexBufferLayout {
+            .map(|layout| gpu::VertexBufferLayout {
                 array_stride: layout.array_stride,
                 step_mode: layout.step_mode,
                 attributes: &layout.attributes,
             })
             .collect::<Vec<_>>();
-        let additive_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
+        let additive_blend = gpu::BlendState {
+            color: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::One,
+                dst_factor: gpu::BlendFactor::One,
+                operation: gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent::OVER,
+            alpha: gpu::BlendComponent::OVER,
         };
         let color_blend = if recipe.bucket == Bucket::Additive {
             additive_blend
         } else {
-            wgpu::BlendState::ALPHA_BLENDING
+            gpu::BlendState::ALPHA_BLENDING
         };
         let reactive_target = if recipe.writes_reactive {
-            wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::R8Unorm,
+            gpu::ColorTargetState {
+                format: gpu::TextureFormat::R8Unorm,
                 blend: Some(super::temporal_reactive::reactive_union_blend()),
-                write_mask: wgpu::ColorWrites::RED,
+                write_mask: gpu::ColorWrites::RED,
             }
         } else {
-            wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::R8Unorm,
+            gpu::ColorTargetState {
+                format: gpu::TextureFormat::R8Unorm,
                 blend: None,
-                write_mask: wgpu::ColorWrites::empty(),
+                write_mask: gpu::ColorWrites::empty(),
             }
         };
         let targets = [
-            Some(wgpu::ColorTargetState {
+            Some(gpu::ColorTargetState {
                 format: recipe.hdr_format,
                 blend: Some(color_blend),
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             }),
             Some(reactive_target),
         ];
         self.reactive_pipeline = Some(super::vertex_formats::MeshPipelinePair::new(
             device,
-            &wgpu::RenderPipelineDescriptor {
+            &gpu::RenderPipelineDescriptor {
                 label: Some(&format!("{}_reactive_compatible", recipe.label)),
                 layout: Some(&recipe.pipeline_layout),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_main"),
                     buffers: &vertex_buffers,
                     compilation_options: Default::default(),
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(gpu::FragmentState {
                     module: &shader,
                     entry_point: Some(if recipe.writes_reactive {
                         "fs_reactive"
@@ -599,20 +594,20 @@ impl MaterialPipeline {
                     targets: &targets,
                     compilation_options: Default::default(),
                 }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleList,
+                    front_face: gpu::FrontFace::Ccw,
                     cull_mode: None,
                     ..Default::default()
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
+                depth_stencil: Some(gpu::DepthStencilState {
                     format: recipe.depth_format,
                     depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
+                    depth_compare: Some(gpu::CompareFunction::Less),
+                    stencil: gpu::StencilState::default(),
+                    bias: gpu::DepthBiasState::default(),
                 }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: gpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
             },
@@ -637,12 +632,12 @@ pub struct MaterialCompileDesc<'a> {
     pub profile: FragmentProfile,
     pub bucket: Bucket,
     pub reads_scene: bool,
-    pub hdr_format: wgpu::TextureFormat,
-    pub material_format: wgpu::TextureFormat,
-    pub velocity_format: wgpu::TextureFormat,
-    pub albedo_format: wgpu::TextureFormat,
-    pub depth_format: wgpu::TextureFormat,
-    pub vertex_buffers: &'a [wgpu::VertexBufferLayout<'a>],
+    pub hdr_format: gpu::TextureFormat,
+    pub material_format: gpu::TextureFormat,
+    pub velocity_format: gpu::TextureFormat,
+    pub albedo_format: gpu::TextureFormat,
+    pub depth_format: gpu::TextureFormat,
+    pub vertex_buffers: &'a [gpu::VertexBufferLayout<'a>],
     /// EN-001 — when true, `compile_material` appends
     /// `InstanceData3D::desc()` to `vertex_buffers` so the pipeline
     /// expects a second VB at slot 1 with step_mode = Instance.
@@ -805,7 +800,7 @@ fn declares_reactive_fragment(source: &str) -> Result<bool, MaterialCompileError
 /// Compile a material pipeline. This is the happy-path you call at
 /// `loadMaterial()` time.
 pub fn compile_material(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     layouts: &MaterialAbiLayouts,
     desc: &MaterialCompileDesc<'_>,
 ) -> Result<MaterialPipeline, MaterialCompileError> {
@@ -816,10 +811,10 @@ pub fn compile_material(
     // 2. Create shader module. wgpu's WGSL parser surfaces errors as
     //    panics through the default handler; we catch them by pushing
     //    the scope and popping on failure.
-    let _ = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let _ = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some(desc.label),
-        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(expanded.as_str())),
+        source: gpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(expanded.as_str())),
     });
     // Note: we don't poll the error scope here because wgpu 29 returns
     // validation errors synchronously via the device's uncaptured-error
@@ -827,7 +822,7 @@ pub fn compile_material(
 
     // 3. Pipeline layout — always binds groups 0..3; only includes
     //    scene_inputs when the material declares it.
-    let mut bg_layouts: Vec<Option<&wgpu::BindGroupLayout>> = vec![
+    let mut bg_layouts: Vec<Option<&gpu::BindGroupLayout>> = vec![
         Some(&layouts.per_frame),
         Some(&layouts.per_view),
         Some(&layouts.per_material),
@@ -839,7 +834,7 @@ pub fn compile_material(
     if desc.reads_scene && cfg!(not(fold_scene_inputs)) {
         bg_layouts.push(Some(&layouts.scene_inputs));
     }
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some(desc.label),
         bind_group_layouts: &bg_layouts,
         immediate_size: 0,
@@ -858,74 +853,74 @@ pub fn compile_material(
     // on `None`; scene_pass.rs's main_hdr_pass color_attachments mirrors this).
     #[cfg(lean_mrt)]
     let opaque_targets = [
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: desc.hdr_format,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
         None,
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: desc.velocity_format,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
         None,
     ];
     #[cfg(not(lean_mrt))]
     let opaque_targets = [
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: desc.hdr_format,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: desc.material_format,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: desc.velocity_format,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: desc.albedo_format,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
     ];
     // Additive bucket uses src+dst on color; alpha-blending buckets
     // (Transparent, Refractive) use SrcAlpha/OneMinusSrcAlpha. Both
     // share the single HDR attachment.
-    let additive_blend = wgpu::BlendState {
-        color: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
+    let additive_blend = gpu::BlendState {
+        color: gpu::BlendComponent {
+            src_factor: gpu::BlendFactor::One,
+            dst_factor: gpu::BlendFactor::One,
+            operation: gpu::BlendOperation::Add,
         },
-        alpha: wgpu::BlendComponent::OVER,
+        alpha: gpu::BlendComponent::OVER,
     };
     let translucent_blend = match desc.bucket {
         Bucket::Additive => additive_blend,
-        _ => wgpu::BlendState::ALPHA_BLENDING,
+        _ => gpu::BlendState::ALPHA_BLENDING,
     };
-    let translucent_targets = [Some(wgpu::ColorTargetState {
+    let translucent_targets = [Some(gpu::ColorTargetState {
         format: desc.hdr_format,
         blend: Some(translucent_blend),
-        write_mask: wgpu::ColorWrites::ALL,
+        write_mask: gpu::ColorWrites::ALL,
     })];
-    let targets: &[Option<wgpu::ColorTargetState>] = match desc.profile {
+    let targets: &[Option<gpu::ColorTargetState>] = match desc.profile {
         FragmentProfile::Opaque => &opaque_targets,
         FragmentProfile::Translucent => &translucent_targets,
     };
 
     // 5. Depth-stencil — translucent reads depth, doesn't write.
-    let depth_stencil = Some(wgpu::DepthStencilState {
+    let depth_stencil = Some(gpu::DepthStencilState {
         format: desc.depth_format,
         depth_write_enabled: Some(matches!(desc.profile, FragmentProfile::Opaque)),
-        depth_compare: Some(wgpu::CompareFunction::Less),
-        stencil: wgpu::StencilState::default(),
-        bias: wgpu::DepthBiasState::default(),
+        depth_compare: Some(gpu::CompareFunction::Less),
+        stencil: gpu::StencilState::default(),
+        bias: gpu::DepthBiasState::default(),
     });
 
     // 6. Vertex + fragment entry points. Convention: `vs_main` / `fs_main`.
@@ -938,8 +933,8 @@ pub fn compile_material(
     //    enough to be referenced by the RenderPipelineDescriptor.
     let writes_reactive = matches!(desc.profile, FragmentProfile::Translucent)
         && declares_reactive_fragment(&expanded)?;
-    let vertex_buffers_owned: Vec<wgpu::VertexBufferLayout<'_>>;
-    let vertex_buffers: &[wgpu::VertexBufferLayout<'_>] = if desc.wants_instancing {
+    let vertex_buffers_owned: Vec<gpu::VertexBufferLayout<'_>>;
+    let vertex_buffers: &[gpu::VertexBufferLayout<'_>] = if desc.wants_instancing {
         vertex_buffers_owned = desc
             .vertex_buffers
             .iter()
@@ -971,36 +966,36 @@ pub fn compile_material(
     {
         None
     } else {
-        Some(wgpu::Face::Back)
+        Some(gpu::Face::Back)
     };
 
-    let make_pipeline = |cull: Option<wgpu::Face>, label_suffix: &str| {
+    let make_pipeline = |cull: Option<gpu::Face>, label_suffix: &str| {
         let label_owned = format!("{}{}", desc.label, label_suffix);
         super::vertex_formats::MeshPipelinePair::new(
             device,
-            &wgpu::RenderPipelineDescriptor {
+            &gpu::RenderPipelineDescriptor {
                 label: Some(&label_owned),
                 layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &module,
                     entry_point: Some("vs_main"),
                     buffers: vertex_buffers,
                     compilation_options: Default::default(),
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(gpu::FragmentState {
                     module: &module,
                     entry_point: Some("fs_main"),
                     targets,
                     compilation_options: Default::default(),
                 }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleList,
+                    front_face: gpu::FrontFace::Ccw,
                     cull_mode: cull,
                     ..Default::default()
                 },
                 depth_stencil: depth_stencil.clone(),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: gpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
             },
@@ -1024,8 +1019,8 @@ pub fn compile_material(
     // than lazily at `set_reflection_probe` time so we never need to
     // stash the WGSL source for a later recompile.
     let reflection_pipeline = match main_cull {
-        Some(wgpu::Face::Back) => Some(make_pipeline(Some(wgpu::Face::Front), "_reflection")),
-        Some(wgpu::Face::Front) => Some(make_pipeline(Some(wgpu::Face::Back), "_reflection")),
+        Some(gpu::Face::Back) => Some(make_pipeline(Some(gpu::Face::Front), "_reflection")),
+        Some(gpu::Face::Front) => Some(make_pipeline(Some(gpu::Face::Back), "_reflection")),
         None => None,
     };
     let reactive_recipe = reactive_vertex_buffers.map(|vertex_buffers| {
@@ -1199,7 +1194,7 @@ mod tests {
         };
         let expanded = process(&source, "materials/test_minimal.wgsl")
             .expect("preprocessor resolves test_minimal.wgsl");
-        let result = wgpu::naga::front::wgsl::parse_str(&expanded);
+        let result = gpu::naga::front::wgsl::parse_str(&expanded);
         if let Err(ref e) = result {
             eprintln!("naga parse error:\n{}", e.emit_to_string(&expanded));
         }

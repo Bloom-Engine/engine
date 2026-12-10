@@ -283,6 +283,7 @@ impl<'a, Ctx> ExecutableGraph<'a, Ctx> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu;
     use crate::renderer::graph::{Extent, TextureDesc, TextureUsage};
 
     #[test]
@@ -301,7 +302,7 @@ mod tests {
             let resource = graph.create_texture(
                 "color",
                 TextureDesc::color(
-                    wgpu::TextureFormat::Rgba16Float,
+                    gpu::TextureFormat::Rgba16Float,
                     Extent::RenderRelative {
                         numerator: 1,
                         denominator: 1,

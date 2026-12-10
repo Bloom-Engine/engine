@@ -5,6 +5,7 @@
 //! production device negotiation, shared scene geometry, the depth-equal ID
 //! raster, full-screen reconstruction, and the debug composition pass.
 
+use bloom_shared::gpu;
 use bloom_shared::renderer::Vertex3D;
 
 #[test]
@@ -15,7 +16,7 @@ fn opt_in_runtime_raster_and_reconstruction_execute_on_real_gpu() {
     unsafe { std::env::set_var("BLOOM_VISIBILITY_BUFFER", "debug") };
     unsafe { std::env::set_var("BLOOM_SKIP_SKY", "1") };
     let mut engine =
-        match bloom_shared::attach::attach_headless_engine(wgpu::Backends::PRIMARY, 128, 128) {
+        match bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, 128, 128) {
             Ok(engine) => engine,
             Err(error) if error.contains("no compatible adapter") => {
                 eprintln!("skip: no native GPU adapter ({error})");
@@ -95,7 +96,7 @@ fn opt_in_runtime_raster_and_reconstruction_execute_on_real_gpu() {
         .expect("debug visibility frame produced a screenshot");
     if matches!(
         engine.renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for pixel in rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);
@@ -173,7 +174,7 @@ fn opt_in_runtime_raster_and_reconstruction_execute_on_real_gpu() {
         .expect("empty visibility frame produced a screenshot");
     if matches!(
         engine.renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for pixel in empty_rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);

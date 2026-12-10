@@ -6,6 +6,7 @@
 //! group-2 PT specialization only when that scene is actually path traced.
 
 use super::*;
+use crate::gpu;
 
 #[path = "layered_pbr_pt_anisotropy_texture.rs"]
 mod anisotropy_texture;
@@ -1504,34 +1505,34 @@ impl Renderer {
             self.ensure_scene_sheen_albedo_lut();
         }
         if self.pt_layered.layouts[resource_variant].is_none() {
-            let mut entries = vec![wgpu::BindGroupLayoutEntry {
+            let mut entries = vec![gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                visibility: gpu::ShaderStages::COMPUTE,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: false,
                     min_binding_size: std::num::NonZeroU64::new(PT_LAYERED_RECORD_BYTES),
                 },
                 count: None,
             }];
             if sheen {
-                entries.push(wgpu::BindGroupLayoutEntry {
+                entries.push(gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 });
             }
             if textures {
-                entries.push(wgpu::BindGroupLayoutEntry {
+                entries.push(gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: std::num::NonZeroU64::new(
                             PT_LAYERED_TEXTURE_RECORD_BYTES,
@@ -1541,11 +1542,11 @@ impl Renderer {
                 });
             }
             if uv1 {
-                entries.push(wgpu::BindGroupLayoutEntry {
+                entries.push(gpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: std::num::NonZeroU64::new(8),
                     },
@@ -1553,11 +1554,11 @@ impl Renderer {
                 });
             }
             if clearcoat_textures {
-                entries.push(wgpu::BindGroupLayoutEntry {
+                entries.push(gpu::BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: std::num::NonZeroU64::new(
                             PT_CLEARCOAT_TEXTURE_RECORD_BYTES,
@@ -1567,11 +1568,11 @@ impl Renderer {
                 });
             }
             if sheen_textures {
-                entries.push(wgpu::BindGroupLayoutEntry {
+                entries.push(gpu::BindGroupLayoutEntry {
                     binding: 5,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: std::num::NonZeroU64::new(PT_SHEEN_TEXTURE_RECORD_BYTES),
                     },
@@ -1579,11 +1580,11 @@ impl Renderer {
                 });
             }
             if iridescence_textures {
-                entries.push(wgpu::BindGroupLayoutEntry {
+                entries.push(gpu::BindGroupLayoutEntry {
                     binding: 6,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: std::num::NonZeroU64::new(
                             PT_IRIDESCENCE_TEXTURE_RECORD_BYTES,
@@ -1593,11 +1594,11 @@ impl Renderer {
                 });
             }
             if anisotropy_textures {
-                entries.push(wgpu::BindGroupLayoutEntry {
+                entries.push(gpu::BindGroupLayoutEntry {
                     binding: 7,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: std::num::NonZeroU64::new(
                             PT_ANISOTROPY_TEXTURE_RECORD_BYTES,
@@ -1607,11 +1608,11 @@ impl Renderer {
                 });
             }
             if clearcoat_normals {
-                entries.push(wgpu::BindGroupLayoutEntry {
+                entries.push(gpu::BindGroupLayoutEntry {
                     binding: 8,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: std::num::NonZeroU64::new(
                             PT_CLEARCOAT_NORMAL_RECORD_BYTES,
@@ -1621,7 +1622,7 @@ impl Renderer {
                 });
             }
             self.pt_layered.layouts[resource_variant] = Some(self.device.create_bind_group_layout(
-                &wgpu::BindGroupLayoutDescriptor {
+                &gpu::BindGroupLayoutDescriptor {
                     label: Some(if any_textures {
                         "pt_layered_texture_layout"
                     } else if sheen {
@@ -1705,7 +1706,7 @@ impl Renderer {
             );
             let shader = self
                 .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                .create_shader_module(gpu::ShaderModuleDescriptor {
                     label: Some(if any_textures {
                         "pt_layered_texture_shader"
                     } else if sheen {
@@ -1713,7 +1714,7 @@ impl Renderer {
                     } else {
                         "pt_layered_shader"
                     }),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                    source: gpu::ShaderSource::Wgsl(source.into()),
                 });
             let groups = [
                 self.pt_layout.as_ref(),
@@ -1722,7 +1723,7 @@ impl Renderer {
             ];
             let pipeline_layout =
                 self.device
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                         label: Some(if sheen {
                             if any_textures {
                                 "pt_layered_texture_pipeline_layout"
@@ -1739,7 +1740,7 @@ impl Renderer {
                     });
             self.pt_layered.pipelines[pipeline_variant] = Some(
                 self.device
-                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                         label: Some(if any_textures {
                             "pt_layered_texture_pipeline"
                         } else if iridescence {
@@ -1843,7 +1844,7 @@ impl Renderer {
                 .for_each(|group| *group = None);
         }
         if self.pt_layered.bind_groups[resource_variant].is_none() {
-            let mut entries = vec![wgpu::BindGroupEntry {
+            let mut entries = vec![gpu::BindGroupEntry {
                 binding: 0,
                 resource: self
                     .pt_layered
@@ -1853,15 +1854,15 @@ impl Renderer {
                     .as_entire_binding(),
             }];
             if sheen {
-                entries.push(wgpu::BindGroupEntry {
+                entries.push(gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(
+                    resource: gpu::BindingResource::TextureView(
                         &self.scene_sheen_albedo_lut.as_ref().unwrap().view,
                     ),
                 });
             }
             if textures {
-                entries.push(wgpu::BindGroupEntry {
+                entries.push(gpu::BindGroupEntry {
                     binding: 2,
                     resource: self
                         .pt_layered
@@ -1872,7 +1873,7 @@ impl Renderer {
                 });
             }
             if uv1 {
-                entries.push(wgpu::BindGroupEntry {
+                entries.push(gpu::BindGroupEntry {
                     binding: 3,
                     resource: self
                         .pt_layered
@@ -1883,7 +1884,7 @@ impl Renderer {
                 });
             }
             if clearcoat_textures {
-                entries.push(wgpu::BindGroupEntry {
+                entries.push(gpu::BindGroupEntry {
                     binding: 4,
                     resource: self
                         .pt_layered
@@ -1894,7 +1895,7 @@ impl Renderer {
                 });
             }
             if sheen_textures {
-                entries.push(wgpu::BindGroupEntry {
+                entries.push(gpu::BindGroupEntry {
                     binding: 5,
                     resource: self
                         .pt_layered
@@ -1905,7 +1906,7 @@ impl Renderer {
                 });
             }
             if iridescence_textures {
-                entries.push(wgpu::BindGroupEntry {
+                entries.push(gpu::BindGroupEntry {
                     binding: 6,
                     resource: self
                         .pt_layered
@@ -1916,7 +1917,7 @@ impl Renderer {
                 });
             }
             if anisotropy_textures {
-                entries.push(wgpu::BindGroupEntry {
+                entries.push(gpu::BindGroupEntry {
                     binding: 7,
                     resource: self
                         .pt_layered
@@ -1927,7 +1928,7 @@ impl Renderer {
                 });
             }
             if clearcoat_normals {
-                entries.push(wgpu::BindGroupEntry {
+                entries.push(gpu::BindGroupEntry {
                     binding: 8,
                     resource: self
                         .pt_layered
@@ -1938,7 +1939,7 @@ impl Renderer {
                 });
             }
             self.pt_layered.bind_groups[resource_variant] =
-                Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some(if any_textures {
                         "pt_layered_texture_bg"
                     } else if sheen {

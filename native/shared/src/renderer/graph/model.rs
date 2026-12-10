@@ -1,10 +1,11 @@
 //! Declarative render-graph model.
 //!
-//! This layer intentionally contains no `wgpu::Texture`, `wgpu::Buffer`, or
+//! This layer intentionally contains no `gpu::Texture`, `gpu::Buffer`, or
 //! encoder references. A frame plan can therefore be built, validated, cached,
 //! and dumped without touching the GPU. Runtime code binds execution closures
 //! to the compiled pass identifiers later.
 
+use crate::gpu;
 use std::fmt;
 
 /// Stable identifier of a logical graph resource.
@@ -283,7 +284,7 @@ pub enum AliasClass {
 /// Complete logical texture descriptor used by the compiler.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct TextureDesc {
-    pub format: wgpu::TextureFormat,
+    pub format: gpu::TextureFormat,
     pub extent: Extent,
     pub dimension: TextureDimension,
     pub mip_count: u32,
@@ -294,7 +295,7 @@ pub struct TextureDesc {
 }
 
 impl TextureDesc {
-    pub fn color(format: wgpu::TextureFormat, extent: Extent, allowed_usage: TextureUsage) -> Self {
+    pub fn color(format: gpu::TextureFormat, extent: Extent, allowed_usage: TextureUsage) -> Self {
         Self {
             format,
             extent,

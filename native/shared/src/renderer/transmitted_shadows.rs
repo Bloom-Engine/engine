@@ -9,12 +9,13 @@
 //! remain byte-identical in opaque-only applications.
 
 use super::*;
+use crate::gpu;
 
 pub(super) const TRANSMITTED_SHADOW_MAP_SIZE: u32 = 1024;
-pub(super) const TRANSMITTED_SHADOW_COLOR_FORMAT: wgpu::TextureFormat =
-    wgpu::TextureFormat::Rgba8Unorm;
-pub(super) const TRANSMITTED_SHADOW_DEPTH_FORMAT: wgpu::TextureFormat =
-    wgpu::TextureFormat::Depth16Unorm;
+pub(super) const TRANSMITTED_SHADOW_COLOR_FORMAT: gpu::TextureFormat =
+    gpu::TextureFormat::Rgba8Unorm;
+pub(super) const TRANSMITTED_SHADOW_DEPTH_FORMAT: gpu::TextureFormat =
+    gpu::TextureFormat::Depth16Unorm;
 pub(super) const TRANSMITTED_SHADOW_PERSISTENT_BYTES: u64 = TRANSMITTED_SHADOW_MAP_SIZE as u64
     * TRANSMITTED_SHADOW_MAP_SIZE as u64
     * crate::shadows::NUM_CASCADES as u64
@@ -578,17 +579,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 );
 
 fn create_transmitted_shadow_caster_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
     secondary_uv: bool,
 ) -> MeshPipelines {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some(if secondary_uv {
             "transmitted_shadow_caster_uv1_shader"
         } else {
             "transmitted_shadow_caster_shader"
         }),
-        source: wgpu::ShaderSource::Wgsl(
+        source: gpu::ShaderSource::Wgsl(
             transmitted_shadow_caster_shader_source(secondary_uv).into(),
         ),
     });
@@ -602,43 +603,43 @@ fn create_transmitted_shadow_caster_pipeline(
     };
     MeshPipelines::lazy(
         device,
-        &wgpu::RenderPipelineDescriptor {
+        &gpu::RenderPipelineDescriptor {
             label: Some(if secondary_uv {
                 "transmitted_shadow_caster_uv1_pipeline"
             } else {
                 "transmitted_shadow_caster_pipeline"
             }),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 buffers: vertex_layouts,
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(gpu::ColorTargetState {
                     format: TRANSMITTED_SHADOW_COLOR_FORMAT,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleList,
+                front_face: gpu::FrontFace::Ccw,
                 // Nearest-layer depth removes the back surface of closed volumes
                 // while still accepting either orientation of a pane.
                 cull_mode: None,
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: TRANSMITTED_SHADOW_DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_compare: Some(gpu::CompareFunction::Less),
                 stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
+                bias: gpu::DepthBiasState {
                     constant: 1,
                     slope_scale: 1.0,
                     clamp: 0.0,
@@ -652,20 +653,20 @@ fn create_transmitted_shadow_caster_pipeline(
 }
 
 pub(super) struct TransmittedShadowResources {
-    _color_textures: [wgpu::Texture; crate::shadows::NUM_CASCADES],
-    pub(super) color_views: [wgpu::TextureView; crate::shadows::NUM_CASCADES],
-    _depth_textures: [wgpu::Texture; crate::shadows::NUM_CASCADES],
-    pub(super) depth_views: [wgpu::TextureView; crate::shadows::NUM_CASCADES],
-    draw_uniform_buffer: wgpu::Buffer,
-    draw_uniform_bind_group: wgpu::BindGroup,
-    blocker_bind_groups: [wgpu::BindGroup; crate::shadows::NUM_CASCADES],
-    caster_pipeline_layout: wgpu::PipelineLayout,
+    _color_textures: [gpu::Texture; crate::shadows::NUM_CASCADES],
+    pub(super) color_views: [gpu::TextureView; crate::shadows::NUM_CASCADES],
+    _depth_textures: [gpu::Texture; crate::shadows::NUM_CASCADES],
+    pub(super) depth_views: [gpu::TextureView; crate::shadows::NUM_CASCADES],
+    draw_uniform_buffer: gpu::Buffer,
+    draw_uniform_bind_group: gpu::BindGroup,
+    blocker_bind_groups: [gpu::BindGroup; crate::shadows::NUM_CASCADES],
+    caster_pipeline_layout: gpu::PipelineLayout,
     caster_pipeline: MeshPipelines,
     caster_uv1_pipeline: Option<MeshPipelines>,
-    resolve_uniform_buffer: wgpu::Buffer,
-    resolve_layout: wgpu::BindGroupLayout,
-    resolve_pipeline: wgpu::RenderPipeline,
-    resolve_bind_group: Option<wgpu::BindGroup>,
+    resolve_uniform_buffer: gpu::Buffer,
+    resolve_layout: gpu::BindGroupLayout,
+    resolve_pipeline: gpu::RenderPipeline,
+    resolve_bind_group: Option<gpu::BindGroup>,
     rendered_signatures: [u64; crate::shadows::NUM_CASCADES],
     rendered_vps: Option<[[[f32; 4]; 4]; crate::shadows::NUM_CASCADES]>,
     blocker_generations: [u64; crate::shadows::NUM_CASCADES],
@@ -675,42 +676,40 @@ pub(super) struct TransmittedShadowResources {
 
 impl TransmittedShadowResources {
     pub(super) fn new(
-        device: &wgpu::Device,
+        device: &gpu::Device,
         shadow_map: &crate::shadows::ShadowMap,
-        material_layout: &wgpu::BindGroupLayout,
-        joint_layout: &wgpu::BindGroupLayout,
+        material_layout: &gpu::BindGroupLayout,
+        joint_layout: &gpu::BindGroupLayout,
     ) -> Self {
         let make_color = |cascade: usize| {
-            device.create_texture(&wgpu::TextureDescriptor {
+            device.create_texture(&gpu::TextureDescriptor {
                 label: Some(&format!("transmitted_shadow_color_{cascade}")),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: TRANSMITTED_SHADOW_MAP_SIZE,
                     height: TRANSMITTED_SHADOW_MAP_SIZE,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: gpu::TextureDimension::D2,
                 format: TRANSMITTED_SHADOW_COLOR_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
         };
         let make_depth = |cascade: usize| {
-            device.create_texture(&wgpu::TextureDescriptor {
+            device.create_texture(&gpu::TextureDescriptor {
                 label: Some(&format!("transmitted_shadow_depth_{cascade}")),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: TRANSMITTED_SHADOW_MAP_SIZE,
                     height: TRANSMITTED_SHADOW_MAP_SIZE,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: gpu::TextureDimension::D2,
                 format: TRANSMITTED_SHADOW_DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
         };
@@ -721,15 +720,15 @@ impl TransmittedShadowResources {
         let depth_views =
             std::array::from_fn(|i| depth_textures[i].create_view(&Default::default()));
 
-        let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let draw_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("transmitted_shadow_draw_layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
+            entries: &[gpu::BindGroupLayoutEntry {
                 binding: 0,
                 // The fragment stage reads `light_vp` for its hidden-glass
                 // tolerance.
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
                     min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
                         TransmittedShadowDrawUniforms,
@@ -738,22 +737,22 @@ impl TransmittedShadowResources {
                 count: None,
             }],
         });
-        let draw_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let draw_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("transmitted_shadow_draw_uniforms"),
             size: u64::from(
                 crate::shadows::SHADOW_UNIFORM_STRIDE
                     * crate::shadows::SHADOW_MAX_NODES
                     * crate::shadows::NUM_CASCADES as u32,
             ),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let draw_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let draw_uniform_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("transmitted_shadow_draw_bg"),
             layout: &draw_layout,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                     buffer: &draw_uniform_buffer,
                     offset: 0,
                     size: std::num::NonZeroU64::new(
@@ -762,31 +761,31 @@ impl TransmittedShadowResources {
                 }),
             }],
         });
-        let blocker_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let blocker_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("transmitted_shadow_blocker_layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
+            entries: &[gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Depth,
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
             }],
         });
         let blocker_bind_groups = std::array::from_fn(|cascade| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+            device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("transmitted_shadow_blocker_bg"),
                 layout: &blocker_layout,
-                entries: &[wgpu::BindGroupEntry {
+                entries: &[gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow_map.depth_views[cascade]),
+                    resource: gpu::BindingResource::TextureView(&shadow_map.depth_views[cascade]),
                 }],
             })
         });
         let caster_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("transmitted_shadow_caster_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&draw_layout),
@@ -799,10 +798,10 @@ impl TransmittedShadowResources {
         let caster_pipeline =
             create_transmitted_shadow_caster_pipeline(device, &caster_pipeline_layout, false);
 
-        let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let resolve_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("transmitted_shadow_resolve_layout"),
             entries: &[
-                uniform_layout_entry(0, wgpu::ShaderStages::FRAGMENT),
+                uniform_layout_entry(0, gpu::ShaderStages::FRAGMENT),
                 depth_texture_layout_entry(1),
                 float_texture_layout_entry(2),
                 float_texture_layout_entry(3),
@@ -814,41 +813,41 @@ impl TransmittedShadowResources {
                 depth_texture_layout_entry(9),
             ],
         });
-        let resolve_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let resolve_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("transmitted_shadow_resolve_shader"),
-            source: wgpu::ShaderSource::Wgsl(TRANSMITTED_SHADOW_RESOLVE_WGSL.into()),
+            source: gpu::ShaderSource::Wgsl(TRANSMITTED_SHADOW_RESOLVE_WGSL.into()),
         });
         let resolve_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("transmitted_shadow_resolve_pipeline_layout"),
                 bind_group_layouts: &[Some(&resolve_layout)],
                 immediate_size: 0,
             });
-        let resolve_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let resolve_pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some("transmitted_shadow_resolve_pipeline"),
             layout: Some(&resolve_pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: &resolve_shader,
                 entry_point: Some("vs_main"),
                 buffers: &[],
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: &resolve_shader,
                 entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(gpu::ColorTargetState {
                     format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
+                    blend: Some(gpu::BlendState {
+                        color: gpu::BlendComponent {
+                            src_factor: gpu::BlendFactor::One,
+                            dst_factor: gpu::BlendFactor::One,
+                            operation: gpu::BlendOperation::Add,
                         },
-                        alpha: wgpu::BlendComponent::REPLACE,
+                        alpha: gpu::BlendComponent::REPLACE,
                     }),
-                    write_mask: wgpu::ColorWrites::RED
-                        | wgpu::ColorWrites::GREEN
-                        | wgpu::ColorWrites::BLUE,
+                    write_mask: gpu::ColorWrites::RED
+                        | gpu::ColorWrites::GREEN
+                        | gpu::ColorWrites::BLUE,
                 })],
                 compilation_options: Default::default(),
             }),
@@ -858,7 +857,7 @@ impl TransmittedShadowResources {
             multiview_mask: None,
             cache: None,
         });
-        let resolve_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let resolve_uniform_buffer = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("transmitted_shadow_resolve_uniforms"),
             contents: bytemuck::bytes_of(&TransmittedShadowResolveUniforms {
                 inv_vp: IDENTITY_MAT4,
@@ -871,7 +870,7 @@ impl TransmittedShadowResources {
                 cloud: [0.0; 4],
                 target_size: [1.0, 1.0, 0.0, 0.0],
             }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         });
 
         Self {
@@ -901,7 +900,7 @@ impl TransmittedShadowResources {
         self.resolve_bind_group = None;
     }
 
-    fn ensure_uv1_pipeline(&mut self, device: &wgpu::Device) -> bool {
+    fn ensure_uv1_pipeline(&mut self, device: &gpu::Device) -> bool {
         if self.caster_uv1_pipeline.is_none() {
             self.caster_uv1_pipeline = Some(create_transmitted_shadow_caster_pipeline(
                 device,
@@ -914,15 +913,12 @@ impl TransmittedShadowResources {
     }
 }
 
-fn uniform_layout_entry(
-    binding: u32,
-    visibility: wgpu::ShaderStages,
-) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn uniform_layout_entry(binding: u32, visibility: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -930,26 +926,26 @@ fn uniform_layout_entry(
     }
 }
 
-fn float_texture_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn float_texture_layout_entry(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: true },
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
     }
 }
 
-fn depth_texture_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn depth_texture_layout_entry(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Depth,
-            view_dimension: wgpu::TextureViewDimension::D2,
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Depth,
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
@@ -1054,7 +1050,7 @@ impl Renderer {
 
     pub(super) fn record_transmitted_shadow_maps(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         scene: &crate::scene::SceneGraph,
     ) {
@@ -1066,11 +1062,11 @@ impl Renderer {
         };
 
         struct Draw<'a> {
-            vertex: &'a wgpu::Buffer,
+            vertex: &'a gpu::Buffer,
             layout: VertexLayout,
-            secondary_uv: Option<&'a wgpu::Buffer>,
-            index: &'a wgpu::Buffer,
-            material: &'a wgpu::BindGroup,
+            secondary_uv: Option<&'a gpu::Buffer>,
+            index: &'a gpu::Buffer,
+            material: &'a gpu::BindGroup,
             vertex_byte_offset: u64,
             index_byte_offset: u64,
             first_index: u32,
@@ -1300,22 +1296,22 @@ impl Renderer {
                 );
             }
             let timestamp_writes = profiler.pass_timestamp_writes("transmitted_shadow_maps");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("transmitted_shadow_map"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &resources.color_views[cascade],
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::WHITE),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &resources.depth_views[cascade],
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.0),
+                        store: gpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -1358,7 +1354,7 @@ impl Renderer {
                 );
                 pass.set_index_buffer(
                     draw.index.slice(draw.index_byte_offset..),
-                    wgpu::IndexFormat::Uint32,
+                    gpu::IndexFormat::Uint32,
                 );
                 pass.draw_indexed(
                     draw.first_index..draw.first_index + draw.index_count,
@@ -1378,7 +1374,7 @@ impl Renderer {
 
     pub(super) fn record_transmitted_shadow_resolve(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
         if !self.transmitted_shadows_active {
@@ -1411,49 +1407,49 @@ impl Renderer {
         );
         if resources.resolve_bind_group.is_none() {
             resources.resolve_bind_group =
-                Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("transmitted_shadow_resolve_bg"),
                     layout: &resources.resolve_layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
                             resource: resources.resolve_uniform_buffer.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                            resource: gpu::BindingResource::TextureView(&self.depth_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::TextureView(&self.albedo_rt_view),
+                            resource: gpu::BindingResource::TextureView(&self.albedo_rt_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::TextureView(&self.material_rt_view),
+                            resource: gpu::BindingResource::TextureView(&self.material_rt_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 4,
-                            resource: wgpu::BindingResource::TextureView(&resources.color_views[0]),
+                            resource: gpu::BindingResource::TextureView(&resources.color_views[0]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 5,
-                            resource: wgpu::BindingResource::TextureView(&resources.color_views[1]),
+                            resource: gpu::BindingResource::TextureView(&resources.color_views[1]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 6,
-                            resource: wgpu::BindingResource::TextureView(&resources.color_views[2]),
+                            resource: gpu::BindingResource::TextureView(&resources.color_views[2]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 7,
-                            resource: wgpu::BindingResource::TextureView(&resources.depth_views[0]),
+                            resource: gpu::BindingResource::TextureView(&resources.depth_views[0]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 8,
-                            resource: wgpu::BindingResource::TextureView(&resources.depth_views[1]),
+                            resource: gpu::BindingResource::TextureView(&resources.depth_views[1]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 9,
-                            resource: wgpu::BindingResource::TextureView(&resources.depth_views[2]),
+                            resource: gpu::BindingResource::TextureView(&resources.depth_views[2]),
                         },
                     ],
                 }));
@@ -1461,15 +1457,15 @@ impl Renderer {
 
         profiler.begin("transmitted_shadow_resolve");
         let timestamp_writes = profiler.pass_timestamp_writes("transmitted_shadow_resolve");
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
             label: Some("transmitted_shadow_resolve"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(gpu::RenderPassColorAttachment {
                 view: &self.hdr_rt_view,
                 resolve_target: None,
                 depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
+                ops: gpu::Operations {
+                    load: gpu::LoadOp::Load,
+                    store: gpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: None,
@@ -1500,7 +1496,7 @@ mod tests {
     fn transmitted_shadow_shaders_parse() {
         for secondary_uv in [false, true] {
             let caster = transmitted_shadow_caster_shader_source(secondary_uv);
-            wgpu::naga::front::wgsl::parse_str(&caster).unwrap_or_else(|error| {
+            gpu::naga::front::wgsl::parse_str(&caster).unwrap_or_else(|error| {
                 panic!(
                     "transmitted-shadow caster{} WGSL failed: {error:?}",
                     if secondary_uv { " UV1" } else { "" }
@@ -1512,7 +1508,7 @@ mod tests {
                 "ordinary transmitted shadows must not fetch a second vertex stream"
             );
         }
-        wgpu::naga::front::wgsl::parse_str(TRANSMITTED_SHADOW_RESOLVE_WGSL)
+        gpu::naga::front::wgsl::parse_str(TRANSMITTED_SHADOW_RESOLVE_WGSL)
             .unwrap_or_else(|error| panic!("transmitted-shadow resolve WGSL failed: {error:?}"));
     }
 

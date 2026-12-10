@@ -5,6 +5,7 @@ pub(super) const VIRTUAL_GEOMETRY_DECODE_WGSL: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu;
 
     #[test]
     fn raw_page_decoder_parses_for_float_and_quantized_payloads() {
@@ -18,7 +19,7 @@ mod tests {
             "}\n",
         ]
         .concat();
-        wgpu::naga::front::wgsl::parse_str(&source)
+        gpu::naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|error| panic!("virtual raw-page decoder WGSL failed: {error:?}"));
     }
 }

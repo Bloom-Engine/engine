@@ -27,6 +27,7 @@
 //! bind group is chosen and where the shader's offset is written.
 
 use super::*;
+use crate::gpu;
 
 /// Matrices in one page: what `array<mat4x4<f32>, 1024>` in the shaders holds.
 pub(super) const JOINTS_PER_PAGE: usize = 1024;
@@ -36,9 +37,9 @@ pub(super) const MAX_JOINT_PAGES: usize = 16;
 
 /// One 1024-matrix block beyond the first.
 pub(super) struct JointPage {
-    buffer: wgpu::Buffer,
-    prev_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    buffer: gpu::Buffer,
+    prev_buffer: gpu::Buffer,
+    bind_group: gpu::BindGroup,
 }
 
 /// Where a model's joint group goes in the frame's palette.
@@ -87,28 +88,28 @@ pub(super) fn joint_offset_in_page(joint_offset: f32) -> f32 {
 /// previous frame's (1), both uniform blocks, and the morph arena (2: per
 /// vertex previous-minus-current morph displacement, `morph_pass.rs`), all
 /// read by vertex shaders only. A shader may use any subset.
-pub(super) fn create_joint_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let palette = |binding| wgpu::BindGroupLayoutEntry {
+pub(super) fn create_joint_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let palette = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::VERTEX,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        visibility: gpu::ShaderStages::VERTEX,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("joint_layout"),
         entries: &[
             palette(0),
             palette(1),
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 2,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::VERTEX,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
@@ -119,27 +120,27 @@ pub(super) fn create_joint_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
 
 /// A bind group of `create_joint_layout`.
 pub(super) fn joint_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    palette: &wgpu::Buffer,
-    prev_palette: &wgpu::Buffer,
-    morph_arena: &wgpu::TextureView,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
+    device: &gpu::Device,
+    layout: &gpu::BindGroupLayout,
+    palette: &gpu::Buffer,
+    prev_palette: &gpu::Buffer,
+    morph_arena: &gpu::TextureView,
+) -> gpu::BindGroup {
+    device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("joint_bg"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 0,
                 resource: palette.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 1,
                 resource: prev_palette.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::TextureView(morph_arena),
+                resource: gpu::BindingResource::TextureView(morph_arena),
             },
         ],
     })
@@ -155,7 +156,7 @@ const IDENTITY_JOINT: [[f32; 4]; 4] = [
 impl Renderer {
     /// Bind group (of `joint_layout`) for a page; page 0 is the original.
     #[inline]
-    pub(super) fn joint_page_bind_group(&self, page: usize) -> &wgpu::BindGroup {
+    pub(super) fn joint_page_bind_group(&self, page: usize) -> &gpu::BindGroup {
         match page
             .checked_sub(1)
             .and_then(|i| self.joint_extra_pages.get(i))
@@ -169,7 +170,7 @@ impl Renderer {
     /// bind group around the palette (the compute skinning of the ray-traced
     /// path).
     #[inline]
-    pub(super) fn joint_page_buffer(&self, page: usize) -> &wgpu::Buffer {
+    pub(super) fn joint_page_buffer(&self, page: usize) -> &gpu::Buffer {
         match page
             .checked_sub(1)
             .and_then(|i| self.joint_extra_pages.get(i))
@@ -187,7 +188,7 @@ impl Renderer {
     #[inline]
     pub(super) fn bind_joint_page(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut gpu::RenderPass<'_>,
         group: u32,
         joint_offset: f32,
         bound: &mut usize,
@@ -327,10 +328,10 @@ impl Renderer {
     fn create_joint_page(&self) -> JointPage {
         let size = (JOINTS_PER_PAGE * std::mem::size_of::<[[f32; 4]; 4]>()) as u64;
         let make = |label| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some(label),
                 size,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
         };

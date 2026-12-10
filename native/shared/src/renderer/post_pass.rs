@@ -12,22 +12,22 @@
 //! V1 ships with one slot (no stack), depth access on, and a
 //! dedicated bind group layout — see EN-017 for rationale.
 
-use wgpu;
+use crate::gpu;
 
 /// Describes the format the post-pass fragment shader writes to
 /// (swapchain) plus the format of the intermediate LDR RT it
 /// samples. Both equal `surface_config.format` so the post-pass
 /// composes the engine's normal LDR output 1:1.
 pub struct PostPassPipeline {
-    pub pipeline: wgpu::RenderPipeline,
-    pub bind_group_layout: wgpu::BindGroupLayout,
+    pub pipeline: gpu::RenderPipeline,
+    pub bind_group_layout: gpu::BindGroupLayout,
     /// Both possible LDR ping-pong inputs. A pass normally uses only its
     /// index parity, but retaining both identities keeps the cache complete
     /// if stack editing grows beyond append/clear.
-    pub bind_group_cache: [Option<wgpu::BindGroup>; 2],
+    pub bind_group_cache: [Option<gpu::BindGroup>; 2],
     /// `post_frame` (binding 4): this pass's copy of the frame clock,
     /// written before the pass is drawn.
-    pub frame_buffer: wgpu::Buffer,
+    pub frame_buffer: gpu::Buffer,
 }
 
 /// The `post_frame` uniform every post-pass shader can read (binding 4).
@@ -113,54 +113,54 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
 /// Build the bind-group layout the post-pass uses. One layout per
 /// pipeline (recreated on each `set_post_pass`) — cheap and avoids
 /// having to thread a shared layout through the Renderer struct.
-pub fn create_post_pass_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+pub fn create_post_pass_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("post_pass_layout"),
         entries: &[
             // 0: scene color (LDR composite output).
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
             },
             // 1: filtering sampler for scene color.
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
                 count: None,
             },
             // 2: scene depth (Depth32Float — texture_depth_2d in WGSL).
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Depth,
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
             },
             // 3: non-filtering sampler for scene depth.
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::NonFiltering),
                 count: None,
             },
             // 4: the frame clock (`post_frame`).
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 4,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(
+                    min_binding_size: gpu::BufferSize::new(
                         std::mem::size_of::<PostFrameUniforms>() as u64,
                     ),
                 },
@@ -178,9 +178,9 @@ pub fn create_post_pass_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 /// user shader sees identical bits regardless of whether the
 /// post-pass is active.
 pub fn compile_post_pass(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     user_wgsl: &str,
-    swapchain_format: wgpu::TextureFormat,
+    swapchain_format: gpu::TextureFormat,
 ) -> Result<PostPassPipeline, PostPassCompileError> {
     let full_source = format!("{}\n{}", POST_PASS_PRELUDE, user_wgsl);
 
@@ -189,57 +189,57 @@ pub fn compile_post_pass(
     // uses. Pushing the scope keeps a syntax error from killing the
     // renderer; the real error text reaches the platform's eprintln
     // / console.error glue layer.
-    let _ = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let _ = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("post_pass_shader"),
-        source: wgpu::ShaderSource::Wgsl(full_source.into()),
+        source: gpu::ShaderSource::Wgsl(full_source.into()),
     });
 
     let bind_group_layout = create_post_pass_layout(device);
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("post_pass_pl_layout"),
         bind_group_layouts: &[Some(&bind_group_layout)],
         immediate_size: 0,
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some("post_pass_pipeline"),
         layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
+        vertex: gpu::VertexState {
             module: &module,
             entry_point: Some("vs_main"),
             buffers: &[],
             compilation_options: Default::default(),
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(gpu::FragmentState {
             module: &module,
             entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
+            targets: &[Some(gpu::ColorTargetState {
                 format: swapchain_format,
                 blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             })],
             compilation_options: Default::default(),
         }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
+        primitive: gpu::PrimitiveState {
+            topology: gpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
-            front_face: wgpu::FrontFace::Ccw,
+            front_face: gpu::FrontFace::Ccw,
             cull_mode: None,
-            polygon_mode: wgpu::PolygonMode::Fill,
+            polygon_mode: gpu::PolygonMode::Fill,
             unclipped_depth: false,
             conservative: false,
         },
         depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        multisample: gpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
     });
 
-    let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    let frame_buffer = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("post_pass_frame"),
         size: std::mem::size_of::<PostFrameUniforms>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
 
@@ -256,26 +256,26 @@ pub fn compile_post_pass(
 /// swapchain so the user shader sees identical bits to a normal
 /// composite output.
 pub fn create_composite_ldr_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-    format: wgpu::TextureFormat,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    format: gpu::TextureFormat,
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("composite_ldr_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: width.max(1),
             height: height.max(1),
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -285,21 +285,21 @@ mod tests {
 
     /// Headless wgpu device for tests. Mirrors the pattern in
     /// `transient.rs` so tests run on machines without a real GPU.
-    fn try_create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::LowPower,
             compatible_surface: None,
             force_fallback_adapter: true,
         }))
         .ok()?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("post-pass-test-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_features: gpu::Features::empty(),
+            required_limits: gpu::Limits::downlevel_defaults(),
             ..Default::default()
         }))
         .ok()?;
@@ -321,7 +321,7 @@ mod tests {
                 return vec4<f32>(scene.rgb * vec3<f32>(0.4, 0.7, 0.9), 1.0);
             }
         "#;
-        let result = compile_post_pass(&device, wgsl, wgpu::TextureFormat::Bgra8UnormSrgb);
+        let result = compile_post_pass(&device, wgsl, gpu::TextureFormat::Bgra8UnormSrgb);
         assert!(
             result.is_ok(),
             "underwater tint should compile: {:?}",
@@ -342,7 +342,7 @@ mod tests {
               return vec4<f32>(textureSample(scene_color_tex, scene_color_samp, uv + d).rgb, 1.0);
             }
         "#;
-        let module = wgpu::naga::front::wgsl::parse_str(&format!("{POST_PASS_PRELUDE}\n{wgsl}"))
+        let module = gpu::naga::front::wgsl::parse_str(&format!("{POST_PASS_PRELUDE}\n{wgsl}"))
             .unwrap_or_else(|error| panic!("heat haze failed to parse: {error:?}"));
         // The WGSL struct and the Rust upload agree on size.
         let (_, ty) = module
@@ -357,7 +357,7 @@ mod tests {
         let Some((device, _queue)) = try_create_device() else {
             return;
         };
-        let result = compile_post_pass(&device, wgsl, wgpu::TextureFormat::Bgra8UnormSrgb);
+        let result = compile_post_pass(&device, wgsl, gpu::TextureFormat::Bgra8UnormSrgb);
         assert!(
             result.is_ok(),
             "heat haze should compile: {:?}",

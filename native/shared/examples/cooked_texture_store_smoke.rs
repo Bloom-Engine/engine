@@ -4,6 +4,7 @@ use bloom_shared::cooked_texture_store::{
     CookedTextureStoreConfig, CookedTextureStoreLoader, CookedTextureStoreTicket,
     ResolvedCookedTexture,
 };
+use bloom_shared::gpu;
 use bloom_shared::{Renderer, TextureManager};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -22,21 +23,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: cooked_texture_store_smoke STORE LOGICAL_ID [QUALITY]".into());
     }
 
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::all(),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
-    let accepted_optional =
-        wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TEXTURE_COMPRESSION_BC;
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))?;
+    let accepted_optional = gpu::Features::TIMESTAMP_QUERY | gpu::Features::TEXTURE_COMPRESSION_BC;
     let required_features = adapter.features() & accepted_optional;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("cooked_texture_store_smoke"),
         required_features,
         required_limits: adapter.limits(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        trace: wgpu::Trace::Off,
+        experimental_features: gpu::ExperimentalFeatures::disabled(),
+        trace: gpu::Trace::Off,
         ..Default::default()
     }))?;
     let mut renderer = Renderer::new_headless(device, queue, 16, 16);

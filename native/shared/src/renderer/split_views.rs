@@ -39,6 +39,7 @@
 use super::draw2d::FrameTarget;
 use super::types::Uniforms3D;
 use super::{mat4_multiply, Renderer, MODEL_UNIFORM_STRIDE};
+use crate::gpu;
 
 pub const MAX_SPLIT_VIEWS: usize = 4;
 
@@ -264,16 +265,16 @@ impl Renderer {
 impl Renderer {
     /// How the final composite opens the window's frame: the first view (and
     /// every unsplit frame) clears it, later views keep what is there.
-    pub(super) fn split_output_load(&self) -> wgpu::LoadOp<wgpu::Color> {
+    pub(super) fn split_output_load(&self) -> gpu::LoadOp<gpu::Color> {
         if self.split.active && self.split.index > 0 {
-            wgpu::LoadOp::Load
+            gpu::LoadOp::Load
         } else {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
         }
     }
 
     /// Confine the final composite to the current view's rectangle (no-op unsplit).
-    pub(super) fn split_output_viewport(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(super) fn split_output_viewport(&self, pass: &mut gpu::RenderPass<'_>) {
         if !self.split.active {
             return;
         }

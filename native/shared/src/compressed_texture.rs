@@ -12,6 +12,8 @@
 //! runtime builds for RGBA8 uploads (variance in normal-map alpha, sRGB-aware
 //! colour averaging), so both paths shade alike.
 
+use crate::gpu;
+
 /// KTX2 file identifier.
 pub const KTX2_MAGIC: [u8; 12] = [
     0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -99,39 +101,39 @@ impl BlockFormat {
     }
 
     /// The device feature a direct upload needs.
-    pub fn required_feature(self) -> wgpu::Features {
+    pub fn required_feature(self) -> gpu::Features {
         match self {
-            Self::Astc { .. } => wgpu::Features::TEXTURE_COMPRESSION_ASTC,
-            Self::Bc7 => wgpu::Features::TEXTURE_COMPRESSION_BC,
+            Self::Astc { .. } => gpu::Features::TEXTURE_COMPRESSION_ASTC,
+            Self::Bc7 => gpu::Features::TEXTURE_COMPRESSION_BC,
         }
     }
 
     /// The texture format, always UNORM: game textures bind without hardware
     /// sRGB decode because the shaders apply the transfer themselves.
-    pub fn texture_format(self) -> Option<wgpu::TextureFormat> {
+    pub fn texture_format(self) -> Option<gpu::TextureFormat> {
         let block = match self {
-            Self::Bc7 => return Some(wgpu::TextureFormat::Bc7RgbaUnorm),
+            Self::Bc7 => return Some(gpu::TextureFormat::Bc7RgbaUnorm),
             Self::Astc { width, height } => match (width, height) {
-                (4, 4) => wgpu::AstcBlock::B4x4,
-                (5, 4) => wgpu::AstcBlock::B5x4,
-                (5, 5) => wgpu::AstcBlock::B5x5,
-                (6, 5) => wgpu::AstcBlock::B6x5,
-                (6, 6) => wgpu::AstcBlock::B6x6,
-                (8, 5) => wgpu::AstcBlock::B8x5,
-                (8, 6) => wgpu::AstcBlock::B8x6,
-                (8, 8) => wgpu::AstcBlock::B8x8,
-                (10, 5) => wgpu::AstcBlock::B10x5,
-                (10, 6) => wgpu::AstcBlock::B10x6,
-                (10, 8) => wgpu::AstcBlock::B10x8,
-                (10, 10) => wgpu::AstcBlock::B10x10,
-                (12, 10) => wgpu::AstcBlock::B12x10,
-                (12, 12) => wgpu::AstcBlock::B12x12,
+                (4, 4) => gpu::AstcBlock::B4x4,
+                (5, 4) => gpu::AstcBlock::B5x4,
+                (5, 5) => gpu::AstcBlock::B5x5,
+                (6, 5) => gpu::AstcBlock::B6x5,
+                (6, 6) => gpu::AstcBlock::B6x6,
+                (8, 5) => gpu::AstcBlock::B8x5,
+                (8, 6) => gpu::AstcBlock::B8x6,
+                (8, 8) => gpu::AstcBlock::B8x8,
+                (10, 5) => gpu::AstcBlock::B10x5,
+                (10, 6) => gpu::AstcBlock::B10x6,
+                (10, 8) => gpu::AstcBlock::B10x8,
+                (10, 10) => gpu::AstcBlock::B10x10,
+                (12, 10) => gpu::AstcBlock::B12x10,
+                (12, 12) => gpu::AstcBlock::B12x12,
                 _ => return None,
             },
         };
-        Some(wgpu::TextureFormat::Astc {
+        Some(gpu::TextureFormat::Astc {
             block,
-            channel: wgpu::AstcChannel::Unorm,
+            channel: gpu::AstcChannel::Unorm,
         })
     }
 }

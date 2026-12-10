@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,7 +41,7 @@ fn asynchronous_feedback_streams_missing_groups_without_hiding_ancestors() {
     )
     .unwrap();
     let instances = [GpuVirtualInstance::identity(mesh, 73)];
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_async_feedback_test_encoder"),
     });
     selector
@@ -57,7 +58,7 @@ fn asynchronous_feedback_streams_missing_groups_without_hiding_ancestors() {
     streamer.after_submit();
     assert_eq!(streamer.telemetry().in_flight_readbacks, 1);
 
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -150,7 +151,7 @@ fn selected_group_feedback_prevents_visible_page_eviction_churn() {
     )
     .unwrap();
     let instances = [GpuVirtualInstance::identity(mesh, 75)];
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_page_use_feedback_test_encoder"),
     });
     selector
@@ -165,7 +166,7 @@ fn selected_group_feedback_prevents_visible_page_eviction_churn() {
     assert!(streamer.record(&mut encoder, &selector));
     queue.submit(std::iter::once(encoder.finish()));
     streamer.after_submit();
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -214,7 +215,7 @@ fn selected_group_feedback_prevents_visible_page_eviction_churn() {
     // A newer complete traversal that no longer asks for the leaves must retire
     // those blocked requests. Otherwise a request from a previous camera can
     // remain pending forever and later displace the current working set.
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_stale_request_feedback_test_encoder"),
     });
     selector
@@ -229,7 +230,7 @@ fn selected_group_feedback_prevents_visible_page_eviction_churn() {
     assert!(streamer.record(&mut encoder, &selector));
     queue.submit(std::iter::once(encoder.finish()));
     streamer.after_submit();
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -271,7 +272,7 @@ fn newly_streamed_group_survives_until_selection_feedback_can_arrive() {
         },
     )
     .unwrap();
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_upload_grace_test_encoder"),
     });
     selector
@@ -286,7 +287,7 @@ fn newly_streamed_group_survives_until_selection_feedback_can_arrive() {
     assert!(streamer.record(&mut encoder, &selector));
     queue.submit(std::iter::once(encoder.finish()));
     streamer.after_submit();
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -367,7 +368,7 @@ fn file_backed_feedback_reads_only_requested_pages_off_thread() {
     )
     .unwrap();
     let instances = [GpuVirtualInstance::identity(mesh, 79)];
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_file_feedback_test_encoder"),
     });
     selector
@@ -382,7 +383,7 @@ fn file_backed_feedback_reads_only_requested_pages_off_thread() {
     assert!(streamer.record(&mut encoder, &selector));
     queue.submit(std::iter::once(encoder.finish()));
     streamer.after_submit();
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });

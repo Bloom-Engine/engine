@@ -2,13 +2,14 @@ use super::{
     GpuVirtualGeometryPool, GpuVirtualHierarchySelector, GpuVirtualVisibilityRaster,
     VirtualGeometryVisibilityError,
 };
+use crate::gpu;
 
 #[derive(Copy, Clone)]
 pub(crate) struct VirtualVisibilityPbrLayouts<'a> {
-    pub draw: &'a wgpu::BindGroupLayout,
-    pub lighting: &'a wgpu::BindGroupLayout,
-    pub global_materials: &'a wgpu::BindGroupLayout,
-    pub joints: &'a wgpu::BindGroupLayout,
+    pub draw: &'a gpu::BindGroupLayout,
+    pub lighting: &'a gpu::BindGroupLayout,
+    pub global_materials: &'a gpu::BindGroupLayout,
+    pub joints: &'a gpu::BindGroupLayout,
 }
 
 /// Explicit, unattached full-PBR consumer for namespaced virtual visibility
@@ -16,18 +17,18 @@ pub(crate) struct VirtualVisibilityPbrLayouts<'a> {
 /// scene-global bind groups and MRT/depth attachments.
 pub struct GpuVirtualVisibilityShading {
     selector_id: u64,
-    pipeline: wgpu::RenderPipeline,
-    bind_group: wgpu::BindGroup,
+    pipeline: gpu::RenderPipeline,
+    bind_group: gpu::BindGroup,
 }
 
 impl GpuVirtualVisibilityShading {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        device: &wgpu::Device,
+        device: &gpu::Device,
         pool: &GpuVirtualGeometryPool,
         selector: &GpuVirtualHierarchySelector,
         raster: &GpuVirtualVisibilityRaster,
-        visibility: &wgpu::Texture,
+        visibility: &gpu::Texture,
         layouts: VirtualVisibilityPbrLayouts<'_>,
         gpu_scene_source: &str,
     ) -> Result<Self, VirtualGeometryVisibilityError> {
@@ -48,20 +49,20 @@ impl GpuVirtualVisibilityShading {
         if visibility.format() != crate::renderer::visibility_buffer::VISIBILITY_FORMAT
             || !visibility
                 .usage()
-                .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+                .contains(gpu::TextureUsages::TEXTURE_BINDING)
         {
             return Err(VirtualGeometryVisibilityError::InvalidVisibilityTarget);
         }
 
         let layout = create_layout(device);
         let visibility_view = visibility.create_view(&Default::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("virtual_geometry_visibility_pbr_bind_group"),
             layout: &layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&visibility_view),
+                    resource: gpu::BindingResource::TextureView(&visibility_view),
                 },
                 binding(1, pool.physical_buffer()),
                 binding(2, pool.cluster_table_buffer()),
@@ -70,7 +71,7 @@ impl GpuVirtualVisibilityShading {
                 binding(5, raster.frame_buffer()),
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("virtual_geometry_visibility_pbr_pipeline_layout"),
             bind_group_layouts: &[
                 Some(layouts.draw),
@@ -82,9 +83,9 @@ impl GpuVirtualVisibilityShading {
             immediate_size: 0,
         });
         let source = crate::renderer::visibility_shading::make_virtual_shader(gpu_scene_source);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("virtual_geometry_visibility_pbr_shader"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: gpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline = crate::renderer::visibility_shading::create_virtual_pipeline(
             device,
@@ -100,12 +101,12 @@ impl GpuVirtualVisibilityShading {
 
     pub(crate) fn draw<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         selector: &GpuVirtualHierarchySelector,
-        draw: &'a wgpu::BindGroup,
-        lighting: &'a wgpu::BindGroup,
-        global_materials: &'a wgpu::BindGroup,
-        joints: &'a wgpu::BindGroup,
+        draw: &'a gpu::BindGroup,
+        lighting: &'a gpu::BindGroup,
+        global_materials: &'a gpu::BindGroup,
+        joints: &'a gpu::BindGroup,
     ) -> Result<(), VirtualGeometryVisibilityError> {
         if selector.id() != self.selector_id {
             return Err(VirtualGeometryVisibilityError::SelectorMismatch);
@@ -121,33 +122,33 @@ impl GpuVirtualVisibilityShading {
     }
 }
 
-fn binding(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry {
+fn binding(binding: u32, buffer: &gpu::Buffer) -> gpu::BindGroupEntry<'_> {
+    gpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
     }
 }
 
-fn create_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let storage = |binding| wgpu::BindGroupLayoutEntry {
+fn create_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let storage = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("virtual_geometry_visibility_pbr_layout"),
         entries: &[
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Uint,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Uint,
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
@@ -156,11 +157,11 @@ fn create_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             storage(2),
             storage(3),
             storage(4),
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 5,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },

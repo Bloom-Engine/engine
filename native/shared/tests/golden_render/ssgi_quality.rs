@@ -1,4 +1,5 @@
 use super::super::*;
+use bloom_shared::gpu;
 
 #[test]
 fn two_sided_mesh_cards_do_not_light_the_hidden_face_with_the_front_normal() {
@@ -69,10 +70,10 @@ fn two_sided_mesh_cards_do_not_light_the_hidden_face_with_the_front_normal() {
         .get(sheet)
         .and_then(|node| node.card_first_slot)
         .expect("test sheet did not receive Mesh Card slots");
-    let slots = eng.renderer.device.create_buffer(&wgpu::BufferDescriptor {
+    let slots = eng.renderer.device.create_buffer(&gpu::BufferDescriptor {
         label: Some("two_sided_card_slot_uniform"),
         size: 16,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     eng.renderer.queue.write_buffer(
@@ -80,24 +81,24 @@ fn two_sided_mesh_cards_do_not_light_the_hidden_face_with_the_front_normal() {
         0,
         bytemuck::cast_slice(&[first_slot + 2, first_slot + 3, 0_u32, 0_u32]),
     );
-    let samples = eng.renderer.device.create_buffer(&wgpu::BufferDescriptor {
+    let samples = eng.renderer.device.create_buffer(&gpu::BufferDescriptor {
         label: Some("two_sided_card_radiance_samples"),
         size: 32,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let staging = eng.renderer.device.create_buffer(&wgpu::BufferDescriptor {
+    let staging = eng.renderer.device.create_buffer(&gpu::BufferDescriptor {
         label: Some("two_sided_card_radiance_staging"),
         size: 32,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let shader = eng
         .renderer
         .device
-        .create_shader_module(wgpu::ShaderModuleDescriptor {
+        .create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("two_sided_card_radiance_readback_shader"),
-            source: wgpu::ShaderSource::Wgsl(
+            source: gpu::ShaderSource::Wgsl(
                 "
 struct Slots { values: vec4<u32> };
 @group(0) @binding(0) var atlas: texture_2d<f32>;
@@ -123,7 +124,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pipeline = eng
         .renderer
         .device
-        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
             label: Some("two_sided_card_radiance_readback_pipeline"),
             layout: None,
             module: &shader,
@@ -134,21 +135,21 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bind_group = eng
         .renderer
         .device
-        .create_bind_group(&wgpu::BindGroupDescriptor {
+        .create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("two_sided_card_radiance_readback_bg"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
+                    resource: gpu::BindingResource::TextureView(
                         &eng.renderer.mesh_card_radiance_view,
                     ),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
                     resource: slots.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
                     resource: samples.as_entire_binding(),
                 },
@@ -157,11 +158,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mut encoder = eng
         .renderer
         .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        .create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("two_sided_card_radiance_readback_encoder"),
         });
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("two_sided_card_radiance_readback_pass"),
             timestamp_writes: None,
         });
@@ -174,10 +175,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let slice = staging.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
+    slice.map_async(gpu::MapMode::Read, move |result| {
         let _ = tx.send(result);
     });
-    let _ = eng.renderer.device.poll(wgpu::PollType::Wait {
+    let _ = eng.renderer.device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -355,9 +356,9 @@ fn wsrc_bake_double_wraps_all_octahedral_corners() {
     let shader = eng
         .renderer
         .device
-        .create_shader_module(wgpu::ShaderModuleDescriptor {
+        .create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("wsrc_corner_readback_shader"),
-            source: wgpu::ShaderSource::Wgsl(
+            source: gpu::ShaderSource::Wgsl(
                 "
 @group(0) @binding(0) var atlas: texture_3d<f32>;
 @group(0) @binding(1) var atlas_sampler: sampler;
@@ -406,7 +407,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pipeline = eng
         .renderer
         .device
-        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
             label: Some("wsrc_corner_readback_pipeline"),
             layout: None,
             module: &shader,
@@ -414,34 +415,34 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             compilation_options: Default::default(),
             cache: None,
         });
-    let output = eng.renderer.device.create_buffer(&wgpu::BufferDescriptor {
+    let output = eng.renderer.device.create_buffer(&gpu::BufferDescriptor {
         label: Some("wsrc_corner_samples"),
         size: 16 * 16,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let staging = eng.renderer.device.create_buffer(&wgpu::BufferDescriptor {
+    let staging = eng.renderer.device.create_buffer(&gpu::BufferDescriptor {
         label: Some("wsrc_corner_staging"),
         size: 16 * 16,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let bind_group = eng
         .renderer
         .device
-        .create_bind_group(&wgpu::BindGroupDescriptor {
+        .create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("wsrc_corner_readback_bind_group"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&eng.renderer.wsrc_atlas_view),
+                    resource: gpu::BindingResource::TextureView(&eng.renderer.wsrc_atlas_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&eng.renderer.wsrc_atlas_sampler),
+                    resource: gpu::BindingResource::Sampler(&eng.renderer.wsrc_atlas_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
                     resource: output.as_entire_binding(),
                 },
@@ -450,11 +451,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mut encoder = eng
         .renderer
         .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        .create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("wsrc_corner_readback_encoder"),
         });
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.dispatch_workgroups(8, 1, 1);
@@ -464,12 +465,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let slice = staging.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
+    slice.map_async(gpu::MapMode::Read, move |result| {
         let _ = tx.send(result);
     });
     eng.renderer
         .device
-        .poll(wgpu::PollType::Wait {
+        .poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         })
@@ -1230,13 +1231,13 @@ fn detailed_bistro_ssgi_is_camera_path_stable_at_same_endpoint() {
             let header_bytes = u64::from(eng.renderer.probe_grid_w * eng.renderer.probe_grid_h)
                 * PROBE_HEADER_BYTES;
             let device = eng.renderer.device.clone();
-            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            let staging = device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("bistro_endpoint_probe_header_staging"),
                 size: header_bytes,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("bistro_endpoint_probe_header_copy"),
             });
             encoder.copy_buffer_to_buffer(
@@ -1249,10 +1250,10 @@ fn detailed_bistro_ssgi_is_camera_path_stable_at_same_endpoint() {
             eng.renderer.queue.submit(std::iter::once(encoder.finish()));
             let slice = staging.slice(..);
             let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |result| {
+            slice.map_async(gpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
-            let _ = device.poll(wgpu::PollType::Wait {
+            let _ = device.poll(gpu::PollType::Wait {
                 submission_index: None,
                 timeout: None,
             });
@@ -1271,30 +1272,30 @@ fn detailed_bistro_ssgi_is_camera_path_stable_at_same_endpoint() {
             let probe_grid_w = eng.renderer.probe_grid_w;
             let probe_grid_h = eng.renderer.probe_grid_h;
             let unpadded_bytes_per_row = probe_grid_w * 8;
-            let bytes_per_row = unpadded_bytes_per_row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-                * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let bytes_per_row = unpadded_bytes_per_row.div_ceil(gpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                * gpu::COPY_BYTES_PER_ROW_ALIGNMENT;
             let history_bytes = u64::from(bytes_per_row) * u64::from(probe_grid_h) * 64;
-            let history_staging = device.create_buffer(&wgpu::BufferDescriptor {
+            let history_staging = device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("bistro_endpoint_probe_history_staging"),
                 size: history_bytes,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("bistro_endpoint_probe_history_copy"),
             });
             let latest_history = 1 - eng.renderer.probe_history_idx;
             encoder.copy_texture_to_buffer(
                 eng.renderer.probe_history_textures[latest_history].as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
+                gpu::TexelCopyBufferInfo {
                     buffer: &history_staging,
-                    layout: wgpu::TexelCopyBufferLayout {
+                    layout: gpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(bytes_per_row),
                         rows_per_image: Some(probe_grid_h),
                     },
                 },
-                wgpu::Extent3d {
+                gpu::Extent3d {
                     width: probe_grid_w,
                     height: probe_grid_h,
                     depth_or_array_layers: 64,
@@ -1303,10 +1304,10 @@ fn detailed_bistro_ssgi_is_camera_path_stable_at_same_endpoint() {
             eng.renderer.queue.submit(std::iter::once(encoder.finish()));
             let history_slice = history_staging.slice(..);
             let (tx, rx) = std::sync::mpsc::channel();
-            history_slice.map_async(wgpu::MapMode::Read, move |result| {
+            history_slice.map_async(gpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
-            let _ = device.poll(wgpu::PollType::Wait {
+            let _ = device.poll(gpu::PollType::Wait {
                 submission_index: None,
                 timeout: None,
             });
@@ -1621,19 +1622,19 @@ fn dump_detailed_bistro_probe_state() {
     let trace_bytes = trace_padded_row * u64::from(gh) * 64;
 
     let device = eng.renderer.device.clone();
-    let header_staging = device.create_buffer(&wgpu::BufferDescriptor {
+    let header_staging = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("probe_header_dump_staging"),
         size: header_bytes,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let trace_staging = device.create_buffer(&wgpu::BufferDescriptor {
+    let trace_staging = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("probe_trace_dump_staging"),
         size: trace_bytes,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("probe_dump_encoder"),
     });
     encoder.copy_buffer_to_buffer(
@@ -1644,21 +1645,21 @@ fn dump_detailed_bistro_probe_state() {
         header_bytes,
     );
     encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
+        gpu::TexelCopyTextureInfo {
             texture: &eng.renderer.probe_trace_tex,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
         },
-        wgpu::TexelCopyBufferInfo {
+        gpu::TexelCopyBufferInfo {
             buffer: &trace_staging,
-            layout: wgpu::TexelCopyBufferLayout {
+            layout: gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(trace_padded_row as u32),
                 rows_per_image: Some(gh),
             },
         },
-        wgpu::Extent3d {
+        gpu::Extent3d {
             width: gw,
             height: gh,
             depth_or_array_layers: 64,
@@ -1666,13 +1667,13 @@ fn dump_detailed_bistro_probe_state() {
     );
     eng.renderer.queue.submit(std::iter::once(encoder.finish()));
 
-    let read_buffer = |buffer: &wgpu::Buffer| -> Vec<u8> {
+    let read_buffer = |buffer: &gpu::Buffer| -> Vec<u8> {
         let slice = buffer.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
+        slice.map_async(gpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });

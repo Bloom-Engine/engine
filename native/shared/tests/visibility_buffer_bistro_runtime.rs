@@ -10,6 +10,7 @@
 //! drives the same warmup and camera-motion corpus, and compares final output.
 
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::renderer::Renderer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -150,7 +151,7 @@ fn run_child_capture(scene_path: &Path, directory: &Path, profile: &str) {
     assert!(matches!(mode, "off" | "shade"));
 
     let mut engine =
-        bloom_shared::attach::attach_headless_engine(wgpu::Backends::PRIMARY, WIDTH, HEIGHT)
+        bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, WIDTH, HEIGHT)
             .unwrap_or_else(|error| panic!("{profile} Bistro device setup failed: {error}"));
     configure(&mut engine.renderer);
     // Occlusion consumes asynchronous previous-frame readback. Different A/B
@@ -440,7 +441,7 @@ fn take_screenshot(renderer: &mut Renderer) -> Vec<u8> {
         .expect("renderer produced a screenshot");
     if matches!(
         renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for pixel in rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);

@@ -1,10 +1,12 @@
 //! Split screen (split_views.rs): the material system's per-view re-bake.
 
+use crate::gpu;
+
 impl super::MaterialSystem {
     /// Split screen: re-derive every submitted draw's clip matrices (and the
     /// translucent sort depth) for another view's `vp`. `mvp` and `prev_mvp`
     /// are the first and third matrix of `PerDrawUniforms`; zero velocity.
-    pub fn split_rebake(&mut self, queue: &wgpu::Queue, vp: [[f32; 4]; 4]) {
+    pub fn split_rebake(&mut self, queue: &gpu::Queue, vp: [[f32; 4]; 4]) {
         const MAT: u64 = 64;
         for list in [&mut self.commands, &mut self.translucent_commands] {
             for cmd in list.iter_mut() {

@@ -8,6 +8,7 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu;
     use crate::renderer::formats;
     use crate::renderer::types::Vertex3D;
 
@@ -38,13 +39,13 @@ mod tests {
     /// Headless wgpu device. See sibling helpers in `transient.rs` /
     /// `impulse_field.rs` — same fallback adapter pattern. Returns None
     /// (test skips gracefully) when no GPU is available.
-    fn try_create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::LowPower,
             compatible_surface: None,
             force_fallback_adapter: true,
         }))
@@ -56,12 +57,12 @@ mod tests {
         // the user-material pipeline validates on every backend.
         // Also bump max_uniform_buffer_binding_size from 16KB to 64KB
         // for the JointMatrices UBO (1024 × mat4x4 = 64KB).
-        let mut required_limits = wgpu::Limits::downlevel_defaults();
+        let mut required_limits = gpu::Limits::downlevel_defaults();
         required_limits.max_bind_groups = 5;
         required_limits.max_uniform_buffer_binding_size = 64 << 10;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("material-test-device"),
-            required_features: wgpu::Features::empty(),
+            required_features: gpu::Features::empty(),
             required_limits,
             ..Default::default()
         }))
@@ -135,12 +136,12 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
     /// Create a tiny joint buffer so MaterialSystem::new is happy. The
     /// per_draw layout binds it at @binding(1); the test material
     /// doesn't read it but the bind group still has to validate.
-    fn make_joint_buffer(device: &wgpu::Device) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
+    fn make_joint_buffer(device: &gpu::Device) -> gpu::Buffer {
+        device.create_buffer(&gpu::BufferDescriptor {
             label: Some("test_joint_buffer"),
             // 1024 mat4s × 64 B = 64 KiB. Same size as production.
             size: 65536,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
     }
@@ -150,9 +151,9 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
     /// identity (we override it below) so the triangle covers the
     /// whole viewport.
     fn make_fullscreen_tri(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+    ) -> (gpu::Buffer, gpu::Buffer, u32) {
         let mut verts: [Vertex3D; 3] = [Vertex3D::default(); 3];
         verts[0].position = [-1.0, -1.0, 0.5];
         verts[1].position = [3.0, -1.0, 0.5];
@@ -161,18 +162,18 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         // for a translucent pass clears to 1.0 (far) by default in
         // production but in this test we use a depth attachment with
         // the CLEAR op and clear value 1.0, so anything < 1.0 passes.
-        let vb = device.create_buffer(&wgpu::BufferDescriptor {
+        let vb = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("test_tri_vb"),
             size: std::mem::size_of_val(&verts) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         queue.write_buffer(&vb, 0, bytemuck::cast_slice(&verts));
         let indices: [u32; 3] = [0, 1, 2];
-        let ib = device.create_buffer(&wgpu::BufferDescriptor {
+        let ib = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("test_tri_ib"),
             size: std::mem::size_of_val(&indices) as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::INDEX | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         queue.write_buffer(&ib, 0, bytemuck::cast_slice(&indices));
@@ -217,12 +218,12 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
                 TRANSLUCENT_WGSL,
                 FragmentProfile::Translucent,
                 Bucket::Transparent,
-                false,                            // reads_scene
-                false,                            // wants_instancing
-                wgpu::TextureFormat::Rgba16Float, // hdr_format
-                wgpu::TextureFormat::Rg8Unorm,    // material_format (unused in translucent)
-                wgpu::TextureFormat::Rg16Float,   // velocity_format (unused)
-                wgpu::TextureFormat::Rgba8Unorm,  // albedo_format (unused)
+                false,                           // reads_scene
+                false,                           // wants_instancing
+                gpu::TextureFormat::Rgba16Float, // hdr_format
+                gpu::TextureFormat::Rg8Unorm,    // material_format (unused in translucent)
+                gpu::TextureFormat::Rg16Float,   // velocity_format (unused)
+                gpu::TextureFormat::Rgba8Unorm,  // albedo_format (unused)
                 formats::DEPTH_FORMAT,
             )
             .expect("translucent material compiles");
@@ -266,66 +267,66 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
 
         // Build the HDR + depth render targets for the dispatch.
         let (rt_w, rt_h) = (64u32, 64u32);
-        let hdr_rt = device.create_texture(&wgpu::TextureDescriptor {
+        let hdr_rt = device.create_texture(&gpu::TextureDescriptor {
             label: Some("test_hdr_rt"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: rt_w,
                 height: rt_h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::Rgba16Float,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let hdr_view = hdr_rt.create_view(&Default::default());
-        let depth_rt = device.create_texture(&wgpu::TextureDescriptor {
+        let depth_rt = device.create_texture(&gpu::TextureDescriptor {
             label: Some("test_depth_rt"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: rt_w,
                 height: rt_h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: formats::DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let depth_view = depth_rt.create_view(&Default::default());
 
         // Pre-clear HDR to opaque cyan so we can detect alpha-blended red:
         // (1, 0, 0, 0.5) over (0, 1, 1, 1) → (0.5, 0.5, 0.5, 1.0).
-        let bg_color = wgpu::Color {
+        let bg_color = gpu::Color {
             r: 0.0,
             g: 1.0,
             b: 1.0,
             a: 1.0,
         };
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("test_translucent_encoder"),
         });
         {
             // Clear HDR + depth in one pass.
-            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let _clear = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("test_clear_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &hdr_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(bg_color),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(bg_color),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.0),
+                        store: gpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -336,22 +337,22 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         }
         // Translucent dispatch — Load (don't clear) HDR; depth read-only.
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("test_translucent_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &hdr_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -379,28 +380,28 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         let bpr_unpadded = rt_w * 8;
         let bpr = (bpr_unpadded + 255) & !255;
         let buf_size = (bpr * rt_h) as u64;
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("test_hdr_staging"),
             size: buf_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &hdr_rt,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bpr),
                     rows_per_image: Some(rt_h),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: rt_w,
                 height: rt_h,
                 depth_or_array_layers: 1,
@@ -410,10 +411,10 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
 
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        slice.map_async(gpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });
@@ -475,10 +476,10 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
                 Bucket::Transparent,
                 false,
                 false,
-                wgpu::TextureFormat::Rgba16Float,
-                wgpu::TextureFormat::Rg8Unorm,
-                wgpu::TextureFormat::Rg16Float,
-                wgpu::TextureFormat::Rgba8Unorm,
+                gpu::TextureFormat::Rgba16Float,
+                gpu::TextureFormat::Rg8Unorm,
+                gpu::TextureFormat::Rg16Float,
+                gpu::TextureFormat::Rgba8Unorm,
                 formats::DEPTH_FORMAT,
             )
             .expect("translucent material compiles");
@@ -490,10 +491,10 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
                 Bucket::Transparent,
                 false,
                 false,
-                wgpu::TextureFormat::Rgba16Float,
-                wgpu::TextureFormat::Rg8Unorm,
-                wgpu::TextureFormat::Rg16Float,
-                wgpu::TextureFormat::Rgba8Unorm,
+                gpu::TextureFormat::Rgba16Float,
+                gpu::TextureFormat::Rg8Unorm,
+                gpu::TextureFormat::Rg16Float,
+                gpu::TextureFormat::Rgba8Unorm,
                 formats::DEPTH_FORMAT,
             )
             .expect("reactive translucent material compiles");
@@ -540,7 +541,7 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         );
         assert!(sys.has_temporal_reactive_commands());
 
-        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let validation_scope = device.push_error_scope(gpu::ErrorFilter::Validation);
         sys.ensure_translucent_reactive_pipelines(&device);
         assert_eq!(sys.reactive_translucent_pipeline_count(), 2);
         assert_eq!(sys.pipeline_creation_count, 4);
@@ -550,39 +551,39 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
             "cached reactive material pipeline must not count twice"
         );
 
-        let extent = wgpu::Extent3d {
+        let extent = gpu::Extent3d {
             width: 8,
             height: 8,
             depth_or_array_layers: 1,
         };
-        let hdr = device.create_texture(&wgpu::TextureDescriptor {
+        let hdr = device.create_texture(&gpu::TextureDescriptor {
             label: Some("reactive_custom_hdr"),
             size: extent,
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::Rgba16Float,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        let coverage = device.create_texture(&wgpu::TextureDescriptor {
+        let coverage = device.create_texture(&gpu::TextureDescriptor {
             label: Some("reactive_custom_coverage"),
             size: extent,
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::R8Unorm,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let depth = device.create_texture(&wgpu::TextureDescriptor {
+        let depth = device.create_texture(&gpu::TextureDescriptor {
             label: Some("reactive_custom_depth"),
             size: extent,
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: formats::DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let hdr_view = hdr.create_view(&Default::default());
@@ -590,38 +591,38 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         let depth_view = depth.create_view(&Default::default());
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("reactive_custom_two_attachment_pass"),
                 color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
+                    Some(gpu::RenderPassColorAttachment {
                         view: &hdr_view,
                         resolve_target: None,
                         depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
+                        ops: gpu::Operations {
+                            load: gpu::LoadOp::Clear(gpu::Color::BLACK),
+                            store: gpu::StoreOp::Store,
                         },
                     }),
-                    Some(wgpu::RenderPassColorAttachment {
+                    Some(gpu::RenderPassColorAttachment {
                         view: &coverage_view,
                         resolve_target: None,
                         depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                        ops: gpu::Operations {
+                            load: gpu::LoadOp::Clear(gpu::Color {
                                 r: 0.25,
                                 g: 0.0,
                                 b: 0.0,
                                 a: 0.0,
                             }),
-                            store: wgpu::StoreOp::Store,
+                            store: gpu::StoreOp::Store,
                         },
                     }),
                 ],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.0),
+                        store: gpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -646,22 +647,22 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
                 ));
             }
         }
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        let readback = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("reactive_custom_coverage_readback"),
             size: 256 * 8,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &coverage,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(256),
                     rows_per_image: Some(8),
@@ -678,10 +679,10 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
 
         let slice = readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
+        slice.map_async(gpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });
@@ -782,10 +783,10 @@ fn fs_main(_in: VsOut) -> TranslucentOut {
                 Bucket::Transparent,
                 false,
                 false,
-                wgpu::TextureFormat::Rgba16Float,
-                wgpu::TextureFormat::Rg8Unorm,
-                wgpu::TextureFormat::Rg16Float,
-                wgpu::TextureFormat::Rgba8Unorm,
+                gpu::TextureFormat::Rgba16Float,
+                gpu::TextureFormat::Rg8Unorm,
+                gpu::TextureFormat::Rg16Float,
+                gpu::TextureFormat::Rgba8Unorm,
                 formats::DEPTH_FORMAT,
             )
             .expect("array-sampling material compiles");
@@ -830,63 +831,63 @@ fn fs_main(_in: VsOut) -> TranslucentOut {
         );
 
         let (rt_w, rt_h) = (64u32, 64u32);
-        let hdr_rt = device.create_texture(&wgpu::TextureDescriptor {
+        let hdr_rt = device.create_texture(&gpu::TextureDescriptor {
             label: Some("test_arr_hdr"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: rt_w,
                 height: rt_h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::Rgba16Float,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let hdr_view = hdr_rt.create_view(&Default::default());
-        let depth_rt = device.create_texture(&wgpu::TextureDescriptor {
+        let depth_rt = device.create_texture(&gpu::TextureDescriptor {
             label: Some("test_arr_depth"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: rt_w,
                 height: rt_h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: formats::DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let depth_view = depth_rt.create_view(&Default::default());
 
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("test_arr_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &hdr_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
+                    ops: gpu::Operations {
                         // Clear to RED: if the draw never lands, or the stub
                         // (white/black) is sampled, the assert below fails loudly
                         // instead of accidentally passing.
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                        load: gpu::LoadOp::Clear(gpu::Color {
                             r: 1.0,
                             g: 0.0,
                             b: 0.0,
                             a: 1.0,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        store: gpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.0),
+                        store: gpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -911,28 +912,28 @@ fn fs_main(_in: VsOut) -> TranslucentOut {
         }
 
         let bpr = ((rt_w * 8) + 255) & !255;
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("test_arr_staging"),
             size: (bpr * rt_h) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &hdr_rt,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bpr),
                     rows_per_image: Some(rt_h),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: rt_w,
                 height: rt_h,
                 depth_or_array_layers: 1,
@@ -942,10 +943,10 @@ fn fs_main(_in: VsOut) -> TranslucentOut {
 
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        slice.map_async(gpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });

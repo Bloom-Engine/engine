@@ -9,6 +9,7 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 use super::Renderer;
+use crate::gpu;
 
 pub(super) const REFRACTIVE_REFLECTION_MAX_DISTANCE: f32 = 8.0;
 pub(super) const REFRACTIVE_REFLECTION_STEPS: f32 = 8.0;
@@ -54,41 +55,41 @@ pub(super) fn refractive_reflection_hierarchy_enabled() -> bool {
 }
 
 #[cfg(not(fold_scene_inputs))]
-pub(super) fn create_inputs_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+pub(super) fn create_inputs_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("scene_refractive_inputs_layout"),
         entries: &[
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Depth,
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: Some(
                         std::num::NonZeroU64::new(REFRACTIVE_REFLECTION_PERSISTENT_BYTES)
@@ -97,12 +98,12 @@ pub(super) fn create_inputs_layout(device: &wgpu::Device) -> wgpu::BindGroupLayo
                 },
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 4,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
@@ -112,35 +113,35 @@ pub(super) fn create_inputs_layout(device: &wgpu::Device) -> wgpu::BindGroupLayo
 }
 
 #[cfg(not(fold_scene_inputs))]
-pub(super) fn create_params_buffer(device: &wgpu::Device) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+pub(super) fn create_params_buffer(device: &gpu::Device) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some("scene_refractive_reflection_params"),
         size: REFRACTIVE_REFLECTION_PERSISTENT_BYTES,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
 
 #[cfg(not(fold_scene_inputs))]
 pub(super) struct RefractiveInputs<'a> {
-    pub(super) layout: &'a wgpu::BindGroupLayout,
-    pub(super) params_buffer: &'a wgpu::Buffer,
-    pub(super) scene_color: &'a wgpu::TextureView,
-    pub(super) scene_color_sampler: &'a wgpu::Sampler,
-    pub(super) scene_depth: &'a wgpu::TextureView,
-    pub(super) planar_reflection: &'a wgpu::TextureView,
+    pub(super) layout: &'a gpu::BindGroupLayout,
+    pub(super) params_buffer: &'a gpu::Buffer,
+    pub(super) scene_color: &'a gpu::TextureView,
+    pub(super) scene_color_sampler: &'a gpu::Sampler,
+    pub(super) scene_depth: &'a gpu::TextureView,
+    pub(super) planar_reflection: &'a gpu::TextureView,
 }
 
 #[cfg(not(fold_scene_inputs))]
 pub(super) fn materialize_inputs(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
     inputs: RefractiveInputs<'_>,
     view: [[f32; 4]; 4],
     proj: [[f32; 4]; 4],
     screen_space_active: bool,
     planar_plane: Option<([f32; 3], f32)>,
-) -> wgpu::BindGroup {
+) -> gpu::BindGroup {
     let planar_plane = planar_plane.map_or([0.0; 4], |(normal, plane_y)| {
         [normal[0], normal[1], normal[2], normal[1] * plane_y]
     });
@@ -156,29 +157,29 @@ pub(super) fn materialize_inputs(
         planar_plane,
     };
     queue.write_buffer(inputs.params_buffer, 0, bytemuck::bytes_of(&params));
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
+    device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("scene_refractive_inputs_bg"),
         layout: inputs.layout,
         entries: &[
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(inputs.scene_color),
+                resource: gpu::BindingResource::TextureView(inputs.scene_color),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::Sampler(inputs.scene_color_sampler),
+                resource: gpu::BindingResource::Sampler(inputs.scene_color_sampler),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::TextureView(inputs.scene_depth),
+                resource: gpu::BindingResource::TextureView(inputs.scene_depth),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 3,
                 resource: inputs.params_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::TextureView(inputs.planar_reflection),
+                resource: gpu::BindingResource::TextureView(inputs.planar_reflection),
             },
         ],
     })

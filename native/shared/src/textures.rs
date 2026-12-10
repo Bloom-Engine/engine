@@ -14,7 +14,7 @@ pub struct ImageData {
 }
 
 /// Placeholder for Q1 render texture data. Actual GPU implementation
-/// requires creating a wgpu::Texture with RENDER_ATTACHMENT + TEXTURE_BINDING
+/// requires creating a gpu::Texture with RENDER_ATTACHMENT + TEXTURE_BINDING
 /// usage and wiring it into the renderer's pass management. The FFI surface
 /// is stable; the implementation lands in a focused GPU session.
 pub struct RenderTextureData {

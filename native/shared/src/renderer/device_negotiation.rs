@@ -2,6 +2,7 @@
 
 use super::capabilities::{forced_renderer_tier, RendererCapabilities, RendererCapabilityTier};
 use super::material_indirection::request_tier_a_if_supported;
+use crate::gpu;
 
 const CORE_BIND_GROUPS: u32 = 5;
 const CORE_COLOR_ATTACHMENTS: u32 = 4;
@@ -51,14 +52,14 @@ impl Default for DeviceRequestOptions {
 pub struct DeviceRequestPlan {
     pub label: &'static str,
     pub tier: RendererCapabilityTier,
-    pub required_features: wgpu::Features,
-    pub required_limits: wgpu::Limits,
-    pub experimental_features: wgpu::ExperimentalFeatures,
+    pub required_features: gpu::Features,
+    pub required_limits: gpu::Limits,
+    pub experimental_features: gpu::ExperimentalFeatures,
 }
 
 impl DeviceRequestPlan {
-    fn descriptor(&self, trace: wgpu::Trace) -> wgpu::DeviceDescriptor<'static> {
-        wgpu::DeviceDescriptor {
+    fn descriptor(&self, trace: gpu::Trace) -> gpu::DeviceDescriptor<'static> {
+        gpu::DeviceDescriptor {
             label: Some(self.label),
             required_features: self.required_features,
             required_limits: self.required_limits.clone(),
@@ -76,8 +77,8 @@ pub struct DeviceNegotiationReport {
     pub selected_tier: RendererCapabilityTier,
     pub selected_label: &'static str,
     pub fallback_cause: Option<String>,
-    pub required_features: wgpu::Features,
-    pub required_limits: wgpu::Limits,
+    pub required_features: gpu::Features,
+    pub required_limits: gpu::Limits,
 }
 
 impl DeviceNegotiationReport {
@@ -121,16 +122,16 @@ impl DeviceNegotiationReport {
 }
 
 pub struct NegotiatedDevice {
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
+    pub device: gpu::Device,
+    pub queue: gpu::Queue,
     pub report: DeviceNegotiationReport,
 }
 
 pub async fn request_device_with_fallback(
-    adapter: &wgpu::Adapter,
+    adapter: &gpu::Adapter,
     options: DeviceRequestOptions,
 ) -> Result<NegotiatedDevice, String> {
-    request_device_with_fallback_and_trace(adapter, options, wgpu::Trace::Off).await
+    request_device_with_fallback_and_trace(adapter, options, gpu::Trace::Off).await
 }
 
 /// Production device negotiation with an optional wgpu API trace.
@@ -140,9 +141,9 @@ pub async fn request_device_with_fallback(
 /// traced device has the exact same bounded feature/limit request and fallback
 /// report as the engine being measured.
 pub async fn request_device_with_fallback_and_trace(
-    adapter: &wgpu::Adapter,
+    adapter: &gpu::Adapter,
     options: DeviceRequestOptions,
-    trace: wgpu::Trace,
+    trace: gpu::Trace,
 ) -> Result<NegotiatedDevice, String> {
     let plans = build_device_request_plans(adapter.features(), &adapter.limits(), options)?;
     let preferred = &plans[0];
@@ -183,8 +184,8 @@ pub async fn request_device_with_fallback_and_trace(
 }
 
 pub fn build_device_request_plans(
-    supported: wgpu::Features,
-    adapter_limits: &wgpu::Limits,
+    supported: gpu::Features,
+    adapter_limits: &gpu::Limits,
     options: DeviceRequestOptions,
 ) -> Result<Vec<DeviceRequestPlan>, String> {
     build_device_request_plans_with_override(
@@ -196,8 +197,8 @@ pub fn build_device_request_plans(
 }
 
 fn build_device_request_plans_with_override(
-    supported: wgpu::Features,
-    adapter_limits: &wgpu::Limits,
+    supported: gpu::Features,
+    adapter_limits: &gpu::Limits,
     options: DeviceRequestOptions,
     forced_tier: Option<RendererCapabilityTier>,
 ) -> Result<Vec<DeviceRequestPlan>, String> {
@@ -205,11 +206,11 @@ fn build_device_request_plans_with_override(
     let capability =
         RendererCapabilities::detect_with_override(supported, adapter_limits, forced_tier);
     let high_paths_allowed = forced_tier.is_none_or(|tier| tier >= RendererCapabilityTier::HighEnd);
-    let mut preferred_features = wgpu::Features::empty();
+    let mut preferred_features = gpu::Features::empty();
     for optional in [
-        wgpu::Features::TIMESTAMP_QUERY,
-        wgpu::Features::TEXTURE_COMPRESSION_BC,
-        wgpu::Features::TEXTURE_COMPRESSION_ASTC,
+        gpu::Features::TIMESTAMP_QUERY,
+        gpu::Features::TEXTURE_COMPRESSION_BC,
+        gpu::Features::TEXTURE_COMPRESSION_ASTC,
     ] {
         if supported.contains(optional) {
             preferred_features |= optional;
@@ -241,7 +242,7 @@ fn build_device_request_plans_with_override(
             .min(OPTIONAL_LAYERED_PBR_SAMPLED_TEXTURES_MAX);
     }
 
-    let ray_query = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+    let ray_query = gpu::Features::EXPERIMENTAL_RAY_QUERY;
     if options.allow_ray_query && high_paths_allowed && supported.contains(ray_query) {
         preferred_features |= ray_query;
         preferred_limits.max_storage_buffers_per_shader_stage = PATH_TRACING_STORAGE_BUFFERS;
@@ -249,9 +250,9 @@ fn build_device_request_plans_with_override(
     }
     let preferred_experimental = if preferred_features.contains(ray_query) {
         // The renderer guards every query path and uses the wgpu v29 contract.
-        unsafe { wgpu::ExperimentalFeatures::enabled() }
+        unsafe { gpu::ExperimentalFeatures::enabled() }
     } else {
-        wgpu::ExperimentalFeatures::disabled()
+        gpu::ExperimentalFeatures::disabled()
     };
     let preferred = DeviceRequestPlan {
         label: "bloom_device_preferred",
@@ -263,16 +264,16 @@ fn build_device_request_plans_with_override(
 
     let fallback_limits = core_required_limits(adapter_limits, options.profile);
     let fallback_capability = RendererCapabilities::detect_with_override(
-        wgpu::Features::empty(),
+        gpu::Features::empty(),
         &fallback_limits,
         forced_tier,
     );
     let fallback = DeviceRequestPlan {
         label: "bloom_device_fallback",
         tier: fallback_capability.selected_tier,
-        required_features: wgpu::Features::empty(),
+        required_features: gpu::Features::empty(),
         required_limits: fallback_limits,
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        experimental_features: gpu::ExperimentalFeatures::disabled(),
     };
     if preferred.required_features.is_empty()
         && preferred.required_limits == fallback.required_limits
@@ -287,10 +288,10 @@ fn build_device_request_plans_with_override(
 const GEOMETRY_ARENA_BUFFER_CEILING: u64 = 1 << 30;
 
 fn core_required_limits(
-    adapter_limits: &wgpu::Limits,
+    adapter_limits: &gpu::Limits,
     profile: DeviceRequestProfile,
-) -> wgpu::Limits {
-    let mut limits = wgpu::Limits::downlevel_defaults()
+) -> gpu::Limits {
+    let mut limits = gpu::Limits::downlevel_defaults()
         .using_resolution(adapter_limits.clone())
         .using_alignment(adapter_limits.clone());
     limits.max_bind_groups = match profile {
@@ -322,7 +323,7 @@ fn core_required_limits(
 }
 
 fn validate_core_contract(
-    limits: &wgpu::Limits,
+    limits: &gpu::Limits,
     profile: DeviceRequestProfile,
 ) -> Result<(), String> {
     let required_bind_groups = match profile {
@@ -424,8 +425,8 @@ fn json_string(value: &str) -> String {
 mod tests {
     use super::*;
 
-    fn linux_asahi_limits() -> wgpu::Limits {
-        let mut limits = wgpu::Limits::default();
+    fn linux_asahi_limits() -> gpu::Limits {
+        let mut limits = gpu::Limits::default();
         limits.max_color_attachments = 5;
         limits.max_bind_groups = 7;
         limits.max_sampled_textures_per_shader_stage = 128;
@@ -437,7 +438,7 @@ mod tests {
     #[test]
     fn native_plan_requests_actual_four_mrt_contract_not_webgpu_default_eight() {
         let plans = build_device_request_plans_with_override(
-            wgpu::Features::empty(),
+            gpu::Features::empty(),
             &linux_asahi_limits(),
             DeviceRequestOptions::default(),
             None,
@@ -449,12 +450,12 @@ mod tests {
 
     #[test]
     fn preferred_high_end_request_has_a_featureless_modern_fallback() {
-        let supported = wgpu::Features::TIMESTAMP_QUERY
-            | wgpu::Features::TEXTURE_COMPRESSION_BC
-            | wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
-            | wgpu::Features::INDIRECT_FIRST_INSTANCE
-            | wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        let supported = gpu::Features::TIMESTAMP_QUERY
+            | gpu::Features::TEXTURE_COMPRESSION_BC
+            | gpu::Features::TEXTURE_BINDING_ARRAY
+            | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+            | gpu::Features::INDIRECT_FIRST_INSTANCE
+            | gpu::Features::EXPERIMENTAL_RAY_QUERY;
         let mut limits = linux_asahi_limits();
         limits.max_binding_array_elements_per_shader_stage = 500_000;
         limits.max_binding_array_sampler_elements_per_shader_stage = 1_000;
@@ -470,7 +471,7 @@ mod tests {
         assert_eq!(plans[0].tier, RendererCapabilityTier::HighEnd);
         assert!(plans[0]
             .required_features
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY));
+            .contains(gpu::Features::EXPERIMENTAL_RAY_QUERY));
         assert_eq!(
             plans[0]
                 .required_limits
@@ -514,7 +515,7 @@ mod tests {
 
     #[test]
     fn forced_baseline_requests_no_high_end_features() {
-        let supported = wgpu::Features::all();
+        let supported = gpu::Features::all();
         let plans = build_device_request_plans_with_override(
             supported,
             &linux_asahi_limits(),
@@ -526,13 +527,13 @@ mod tests {
         assert_eq!(plans[0].tier, RendererCapabilityTier::Baseline);
         assert!(!plans[0]
             .required_features
-            .intersects(wgpu::Features::EXPERIMENTAL_RAY_QUERY));
+            .intersects(gpu::Features::EXPERIMENTAL_RAY_QUERY));
         assert!(!plans[0]
             .required_features
             .intersects(super::super::material_indirection::TIER_A_FEATURES));
         assert!(!plans[0]
             .required_features
-            .intersects(wgpu::Features::INDIRECT_FIRST_INSTANCE));
+            .intersects(gpu::Features::INDIRECT_FIRST_INSTANCE));
         assert_eq!(
             plans[0]
                 .required_limits
@@ -543,8 +544,8 @@ mod tests {
 
     #[test]
     fn forced_modern_keeps_optional_layered_limit_out_of_the_request() {
-        let supported = wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        let supported = gpu::Features::TEXTURE_BINDING_ARRAY
+            | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         let mut limits = linux_asahi_limits();
         limits.max_binding_array_elements_per_shader_stage = 64;
         limits.max_binding_array_sampler_elements_per_shader_stage = 16;
@@ -566,8 +567,8 @@ mod tests {
 
     #[test]
     fn high_end_request_uses_only_the_available_layered_texture_budget() {
-        let supported = wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        let supported = gpu::Features::TEXTURE_BINDING_ARRAY
+            | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         let mut limits = linux_asahi_limits();
         limits.max_sampled_textures_per_shader_stage = 24;
         limits.max_binding_array_elements_per_shader_stage = 64;
@@ -596,8 +597,8 @@ mod tests {
 
     #[test]
     fn high_end_adapter_at_core_limit_keeps_layered_specialization_optional() {
-        let supported = wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        let supported = gpu::Features::TEXTURE_BINDING_ARRAY
+            | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         let mut limits = linux_asahi_limits();
         limits.max_sampled_textures_per_shader_stage = CORE_SAMPLED_TEXTURES;
         limits.max_binding_array_elements_per_shader_stage = 64;
@@ -629,7 +630,7 @@ mod tests {
         let mut limits = linux_asahi_limits();
         limits.max_bind_groups = 4;
         let error = build_device_request_plans_with_override(
-            wgpu::Features::empty(),
+            gpu::Features::empty(),
             &limits,
             DeviceRequestOptions::default(),
             None,
@@ -644,7 +645,7 @@ mod tests {
         limits.max_bind_groups = 4;
         limits.max_storage_buffers_per_shader_stage = 4;
         let plans = build_device_request_plans_with_override(
-            wgpu::Features::empty(),
+            gpu::Features::empty(),
             &limits,
             DeviceRequestOptions {
                 allow_ray_query: false,

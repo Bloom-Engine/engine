@@ -4,8 +4,9 @@
 //! to native IR and wgpu writes the result directly into Bloom-owned textures.
 
 use super::*;
+use crate::gpu;
+use crate::gpu::util::DeviceExt;
 use std::borrow::Cow;
-use wgpu::util::DeviceExt;
 
 const FULLSCREEN_VERTEX: &str = r#"
 struct VertexOut {
@@ -81,66 +82,66 @@ impl Renderer {
 
         let vertex = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("compat_fullscreen_vertex"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(FULLSCREEN_VERTEX)),
+                source: gpu::ShaderSource::Wgsl(Cow::Borrowed(FULLSCREEN_VERTEX)),
             });
         let fragment = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("compat_glsl_fragment"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Owned(wgsl)),
+                source: gpu::ShaderSource::Wgsl(Cow::Owned(wgsl)),
             });
         let layout = self
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("compat_glsl_rt_layout"),
                 bind_group_layouts: &[],
                 immediate_size: 0,
             });
         let pipeline = self
             .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            .create_render_pipeline(&gpu::RenderPipelineDescriptor {
                 label: Some("compat_glsl_rt_pipeline"),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &vertex,
                     entry_point: Some("vs_main"),
                     buffers: &[],
                     compilation_options: Default::default(),
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(gpu::FragmentState {
                     module: &fragment,
                     entry_point: Some("main"),
-                    targets: &[Some(wgpu::ColorTargetState {
+                    targets: &[Some(gpu::ColorTargetState {
                         format: target.format(),
                         blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: gpu::ColorWrites::ALL,
                     })],
                     compilation_options: Default::default(),
                 }),
-                primitive: wgpu::PrimitiveState::default(),
+                primitive: gpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: gpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
             });
         let view = target.create_view(&Default::default());
         let mut encoder = self
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            .create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("compat_glsl_rt_encoder"),
             });
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("compat_glsl_rt_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -178,30 +179,30 @@ impl Renderer {
             .ok_or_else(|| "Sobel source dimensions are unavailable".to_string())?;
         let layout = self
             .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                 label: Some("compat_sobel_layout"),
                 entries: &[
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
+                        visibility: gpu::ShaderStages::FRAGMENT,
+                        ty: gpu::BindingType::Texture {
+                            sample_type: gpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: gpu::TextureViewDimension::D2,
                             multisampled: false,
                         },
                         count: None,
                     },
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        visibility: gpu::ShaderStages::FRAGMENT,
+                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
                         count: None,
                     },
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
+                        visibility: gpu::ShaderStages::FRAGMENT,
+                        ty: gpu::BindingType::Buffer {
+                            ty: gpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -217,25 +218,25 @@ impl Renderer {
         ];
         let params_buffer = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("compat_sobel_params"),
                 contents: bytemuck::cast_slice(&params),
-                usage: wgpu::BufferUsages::UNIFORM,
+                usage: gpu::BufferUsages::UNIFORM,
             });
         let source_view = source.create_view(&Default::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("compat_sobel_bind_group"),
             layout: &layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&source_view),
+                    resource: gpu::BindingResource::TextureView(&source_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
                     resource: params_buffer.as_entire_binding(),
                 },
@@ -243,66 +244,66 @@ impl Renderer {
         });
         let pipeline_layout = self
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("compat_sobel_pipeline_layout"),
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
         let vertex = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("compat_sobel_vertex"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(FULLSCREEN_VERTEX)),
+                source: gpu::ShaderSource::Wgsl(Cow::Borrowed(FULLSCREEN_VERTEX)),
             });
         let fragment = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("compat_sobel_fragment"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(SOBEL_FRAGMENT)),
+                source: gpu::ShaderSource::Wgsl(Cow::Borrowed(SOBEL_FRAGMENT)),
             });
         let pipeline = self
             .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            .create_render_pipeline(&gpu::RenderPipelineDescriptor {
                 label: Some("compat_sobel_pipeline"),
                 layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &vertex,
                     entry_point: Some("vs_main"),
                     buffers: &[],
                     compilation_options: Default::default(),
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(gpu::FragmentState {
                     module: &fragment,
                     entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
+                    targets: &[Some(gpu::ColorTargetState {
                         format: target.format(),
                         blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: gpu::ColorWrites::ALL,
                     })],
                     compilation_options: Default::default(),
                 }),
-                primitive: wgpu::PrimitiveState::default(),
+                primitive: gpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: gpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
             });
         let target_view = target.create_view(&Default::default());
         let mut encoder = self
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            .create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("compat_sobel_encoder"),
             });
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("compat_sobel_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &target_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,

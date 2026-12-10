@@ -5,6 +5,7 @@
 //! shadow_pass.rs / model_draw.rs / scene_pass.rs).
 
 use super::*;
+use crate::gpu;
 
 impl Renderer {
     /// EN-011 — render every registered probe's RT for this frame.
@@ -28,7 +29,7 @@ impl Renderer {
     /// metadata on each compiled pipeline.
     pub fn dispatch_planar_reflections(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         scene: &crate::scene::SceneGraph,
         profiler: &mut crate::profiler::Profiler,
     ) {
@@ -55,39 +56,39 @@ impl Renderer {
         if self.reflect_scene_pipeline.is_none() {
             let model_dyn_layout =
                 self.device
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                         label: Some("reflect_model_dyn_layout"),
-                        entries: &[wgpu::BindGroupLayoutEntry {
+                        entries: &[gpu::BindGroupLayoutEntry {
                             binding: 0,
-                            visibility: wgpu::ShaderStages::VERTEX,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
+                            visibility: gpu::ShaderStages::VERTEX,
+                            ty: gpu::BindingType::Buffer {
+                                ty: gpu::BufferBindingType::Uniform,
                                 has_dynamic_offset: true,
                                 min_binding_size: std::num::NonZeroU64::new(128),
                             },
                             count: None,
                         }],
                     });
-            let shadow_tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            let shadow_tex_entry = |binding: u32| gpu::BindGroupLayoutEntry {
                 binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Depth,
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
             };
             let light_layout =
                 self.device
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                         label: Some("reflect_light_layout"),
                         entries: &[
-                            wgpu::BindGroupLayoutEntry {
+                            gpu::BindGroupLayoutEntry {
                                 binding: 0,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Buffer {
-                                    ty: wgpu::BufferBindingType::Uniform,
+                                visibility: gpu::ShaderStages::FRAGMENT,
+                                ty: gpu::BindingType::Buffer {
+                                    ty: gpu::BufferBindingType::Uniform,
                                     has_dynamic_offset: false,
                                     min_binding_size: None,
                                 },
@@ -100,25 +101,23 @@ impl Renderer {
                             shadow_tex_entry(1),
                             shadow_tex_entry(2),
                             shadow_tex_entry(3),
-                            wgpu::BindGroupLayoutEntry {
+                            gpu::BindGroupLayoutEntry {
                                 binding: 4,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Sampler(
-                                    wgpu::SamplerBindingType::Comparison,
-                                ),
+                                visibility: gpu::ShaderStages::FRAGMENT,
+                                ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Comparison),
                                 count: None,
                             },
                         ],
                     });
             let shader = self
                 .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                .create_shader_module(gpu::ShaderModuleDescriptor {
                     label: Some("reflect_scene_shader"),
-                    source: wgpu::ShaderSource::Wgsl(REFLECT_SCENE_WGSL.into()),
+                    source: gpu::ShaderSource::Wgsl(REFLECT_SCENE_WGSL.into()),
                 });
             let pl = self
                 .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("reflect_scene_pl"),
                     bind_group_layouts: &[
                         Some(&model_dyn_layout),
@@ -129,34 +128,34 @@ impl Renderer {
                 });
             let pipeline = MeshPipelines::lazy(
                 &self.device,
-                &wgpu::RenderPipelineDescriptor {
+                &gpu::RenderPipelineDescriptor {
                     label: Some("reflect_scene_pipeline"),
                     layout: Some(&pl),
-                    vertex: wgpu::VertexState {
+                    vertex: gpu::VertexState {
                         module: &shader,
                         entry_point: Some("vs_reflect"),
                         buffers: &[Vertex3D::desc()],
                         compilation_options: Default::default(),
                     },
-                    fragment: Some(wgpu::FragmentState {
+                    fragment: Some(gpu::FragmentState {
                         module: &shader,
                         entry_point: Some("fs_reflect"),
-                        targets: &[Some(wgpu::ColorTargetState {
+                        targets: &[Some(gpu::ColorTargetState {
                             format: HDR_FORMAT,
                             blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
+                            write_mask: gpu::ColorWrites::ALL,
                         })],
                         compilation_options: Default::default(),
                     }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
+                    primitive: gpu::PrimitiveState {
+                        topology: gpu::PrimitiveTopology::TriangleList,
                         cull_mode: None,
                         ..Default::default()
                     },
-                    depth_stencil: Some(wgpu::DepthStencilState {
+                    depth_stencil: Some(gpu::DepthStencilState {
                         format: DEPTH_FORMAT,
                         depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        depth_compare: Some(gpu::CompareFunction::Less),
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -165,18 +164,18 @@ impl Renderer {
                     cache: None,
                 },
             );
-            let model_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            let model_buf = self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("reflect_model_buf"),
                 size: REFLECT_STRIDE * REFLECT_MAX_DRAWS as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let model_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let model_bg = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("reflect_model_bg"),
                 layout: &model_dyn_layout,
-                entries: &[wgpu::BindGroupEntry {
+                entries: &[gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                         buffer: &model_buf,
                         offset: 0,
                         size: std::num::NonZeroU64::new(128),
@@ -185,41 +184,41 @@ impl Renderer {
             });
             // sun_dir + sun_color + ambient + cam_pos + shadow_splits (5 vec4)
             // + 3 cascade mat4s = 80 + 192 = 272 bytes.
-            let light_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            let light_buf = self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("reflect_light_buf"),
                 size: 272,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let light_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let light_bg = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("reflect_light_bg"),
                 layout: &light_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: light_buf.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: gpu::BindingResource::TextureView(
                             &self.shadow_map.depth_views[0],
                         ),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: gpu::BindingResource::TextureView(
                             &self.shadow_map.depth_views[1],
                         ),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: gpu::BindingResource::TextureView(
                             &self.shadow_map.depth_views[2],
                         ),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&self.shadow_map.sampler),
+                        resource: gpu::BindingResource::Sampler(&self.shadow_map.sampler),
                     },
                 ],
             });
@@ -507,95 +506,95 @@ impl Renderer {
             // shadow views, the per-probe UBO) are all stable objects;
             // env (re)loads and probe creation clear the cache slot.
             if self.planar_probe_view_bgs[i].is_none() {
-                let sky_view_owned: Option<wgpu::TextureView> = self
+                let sky_view_owned: Option<gpu::TextureView> = self
                     .sky_texture
                     .as_ref()
                     .map(|t| t.create_view(&Default::default()));
-                let env_view: &wgpu::TextureView = sky_view_owned
+                let env_view: &gpu::TextureView = sky_view_owned
                     .as_ref()
                     .unwrap_or(&self.scene_env_default_view);
-                let diffuse_view_owned: Option<wgpu::TextureView> = self
+                let diffuse_view_owned: Option<gpu::TextureView> = self
                     .env_diffuse_texture
                     .as_ref()
                     .map(|t| t.create_view(&Default::default()));
-                let env_diffuse_view: &wgpu::TextureView = diffuse_view_owned
+                let env_diffuse_view: &gpu::TextureView = diffuse_view_owned
                     .as_ref()
                     .unwrap_or(&self.scene_env_default_view);
                 let mut entries = vec![
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: view_buf.as_entire_binding(),
                     },
                     // env (specular) tex + sampler
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(env_view),
+                        resource: gpu::BindingResource::TextureView(env_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.env_sampler),
+                        resource: gpu::BindingResource::Sampler(&self.env_sampler),
                     },
                     // env diffuse tex
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(env_diffuse_view),
+                        resource: gpu::BindingResource::TextureView(env_diffuse_view),
                     },
                     // BRDF LUT tex + sampler
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&self.brdf_lut_view),
+                        resource: gpu::BindingResource::TextureView(&self.brdf_lut_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 5,
-                        resource: wgpu::BindingResource::Sampler(&self.brdf_lut_sampler),
+                        resource: gpu::BindingResource::Sampler(&self.brdf_lut_sampler),
                     },
                     // 3 shadow cascades — same depth views the main
                     // pass binds, so the reflection picks up sun
                     // shadows without re-rendering the cascades.
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 6,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: gpu::BindingResource::TextureView(
                             &self.shadow_map.depth_views[0],
                         ),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 7,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: gpu::BindingResource::TextureView(
                             &self.shadow_map.depth_views[1],
                         ),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 8,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: gpu::BindingResource::TextureView(
                             &self.shadow_map.depth_views[2],
                         ),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 9,
-                        resource: wgpu::BindingResource::Sampler(&self.shadow_map.sampler),
+                        resource: gpu::BindingResource::Sampler(&self.shadow_map.sampler),
                     },
                 ];
                 if self.shadow_map.virtual_map.requested() {
                     entries.extend([
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 10,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 self.shadow_map
                                     .virtual_map
                                     .page_table_view()
                                     .expect("requested VSM requires a page table"),
                             ),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 11,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 self.shadow_map
                                     .virtual_map
                                     .physical_array_view()
                                     .expect("requested VSM requires physical pages"),
                             ),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 12,
                             resource: self
                                 .shadow_map
@@ -610,7 +609,7 @@ impl Renderer {
                     local_light_shadows::push_material_bind_entries(&mut entries, maps, params);
                 }
                 self.planar_probe_view_bgs[i] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("planar_probe_per_view_bg_live"),
                         layout: &self.material_system.layouts.per_view,
                         entries: &entries,
@@ -735,7 +734,7 @@ impl Renderer {
             // Clear the probe to transparent black. Geometry fragments write
             // alpha 1, so the water shader can blend the probe over its analytic
             // sky by alpha (a=0 → no reflected geometry → show the sky dome).
-            let clear_color = wgpu::Color {
+            let clear_color = gpu::Color {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
@@ -755,46 +754,46 @@ impl Renderer {
             // dummies cleared here and discarded at store. Only the hdr
             // attachment (and depth, which pass B tests against) is kept.
             {
-                let aux_ops = wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Discard,
+                let aux_ops = gpu::Operations {
+                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    store: gpu::StoreOp::Discard,
                 };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                     label: Some("bloom_planar_reflection_materials"),
                     color_attachments: &[
-                        Some(wgpu::RenderPassColorAttachment {
+                        Some(gpu::RenderPassColorAttachment {
                             view: &color_view,
                             resolve_target: None,
                             depth_slice: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(clear_color),
-                                store: wgpu::StoreOp::Store,
+                            ops: gpu::Operations {
+                                load: gpu::LoadOp::Clear(clear_color),
+                                store: gpu::StoreOp::Store,
                             },
                         }),
-                        Some(wgpu::RenderPassColorAttachment {
+                        Some(gpu::RenderPassColorAttachment {
                             view: &aux_material_view,
                             resolve_target: None,
                             depth_slice: None,
                             ops: aux_ops,
                         }),
-                        Some(wgpu::RenderPassColorAttachment {
+                        Some(gpu::RenderPassColorAttachment {
                             view: &aux_velocity_view,
                             resolve_target: None,
                             depth_slice: None,
                             ops: aux_ops,
                         }),
-                        Some(wgpu::RenderPassColorAttachment {
+                        Some(gpu::RenderPassColorAttachment {
                             view: &aux_albedo_view,
                             resolve_target: None,
                             depth_slice: None,
                             ops: aux_ops,
                         }),
                     ],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                         view: &depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Store,
+                        depth_ops: Some(gpu::Operations {
+                            load: gpu::LoadOp::Clear(1.0),
+                            store: gpu::StoreOp::Store,
                         }),
                         stencil_ops: None,
                     }),
@@ -850,22 +849,22 @@ impl Renderer {
             // pass A's color + depth so the two batches depth-test
             // against each other.
             {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                     label: Some("bloom_planar_reflection_models"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
                         view: &color_view,
                         resolve_target: None,
                         depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
+                        ops: gpu::Operations {
+                            load: gpu::LoadOp::Load,
+                            store: gpu::StoreOp::Store,
                         },
                     })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                         view: &depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
+                        depth_ops: Some(gpu::Operations {
+                            load: gpu::LoadOp::Load,
+                            store: gpu::StoreOp::Store,
                         }),
                         stencil_ops: None,
                     }),
@@ -897,7 +896,7 @@ impl Renderer {
                                     bind_skin_zero(&mut pass, draw.layout, 1, zero);
                                     pass.set_index_buffer(
                                         draw.index.slice(..),
-                                        wgpu::IndexFormat::Uint32,
+                                        gpu::IndexFormat::Uint32,
                                     );
                                     pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
                                 }
@@ -917,7 +916,7 @@ impl Renderer {
                             pass.set_bind_group(2, *mat_bg, &[]);
                             pass.set_vertex_buffer(0, vb.slice(..));
                             bind_skin_zero(&mut pass, *layout, 1, zero);
-                            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.set_index_buffer(ib.slice(..), gpu::IndexFormat::Uint32);
                             pass.draw_indexed(0..*index_count, 0, 0..1);
                         }
                     }

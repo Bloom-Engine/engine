@@ -1,5 +1,7 @@
 //! One capability-owned package profile decision shared by cooked assets.
 
+use crate::gpu;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct AdapterAssetProfilePlan {
     runtime_platform: &'static str,
@@ -8,8 +10,8 @@ pub(crate) struct AdapterAssetProfilePlan {
 }
 
 impl AdapterAssetProfilePlan {
-    pub(crate) fn from_features(features: wgpu::Features) -> Self {
-        Self::from_bc_support(features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC))
+    pub(crate) fn from_features(features: gpu::Features) -> Self {
+        Self::from_bc_support(features.contains(gpu::Features::TEXTURE_COMPRESSION_BC))
     }
 
     pub(crate) fn from_bc_support(bc_supported: bool) -> Self {

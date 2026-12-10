@@ -12,6 +12,7 @@
 //! - Most scenes disable TAA; fixed warm-up counts settle temporal passes.
 //! - Tolerances absorb GPU-family rasterization differences.
 
+use bloom_shared::gpu;
 use bloom_shared::engine::EngineState;
 use bloom_shared::models::{
     MaterialAlphaMode, MaterialLayeredPbr, MaterialTextureBinding, MaterialTextureTransform,
@@ -386,24 +387,24 @@ fn capture_realtime_diagnostics(eng: &mut EngineState, final_rgba: &[u8]) {
     eng.renderer.set_path_tracing_debug_view(0);
 }
 fn try_engine() -> Option<EngineState> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         // WGPU_BACKEND=vulkan|dx12|metal|gl narrows the pick (Windows has two views of one GPU).
-        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
     // Software rasterizers (WARP on the Windows CI runners, llvmpipe on
     // Linux) are not regression targets — WARP crashes outright in the
     // surface-less path, and software fidelity differs from the real
     // GPUs the goldens were generated on. Real-GPU coverage comes from
     // the macos-14 runners.
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
         return None;
     }
-    let required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let required_features = adapter.features() & gpu::Features::TIMESTAMP_QUERY;
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features,
         required_limits: adapter.limits(),
         ..Default::default()
@@ -442,7 +443,7 @@ fn render(
     // formats to RGBA so goldens are stored in a fixed channel order.
     if matches!(
         eng.renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for px in data.chunks_exact_mut(4) {
             px.swap(0, 2);
@@ -1739,8 +1740,8 @@ fn golden_lit_primitives_taa() {
 static RT_GOLDEN_LOCK: Mutex<()> = Mutex::new(());
 
 struct RtDeviceContext {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: gpu::Device,
+    queue: gpu::Queue,
     adapter: AdapterMetadata,
 }
 
@@ -1756,19 +1757,19 @@ fn lock_rt_goldens() -> MutexGuard<'static, ()> {
 /// PT golden is not applicable. A ray-query adapter that fails device creation
 /// is an infrastructure/test failure, not a passing skip.
 fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
-    let mut backend_options = wgpu::BackendOptions::default();
-    backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
+    let mut backend_options = gpu::BackendOptions::default();
+    backend_options.dx12.shader_compiler = gpu::Dx12Compiler::DynamicDxc {
         dxc_path: String::from("dxcompiler.dll"),
     };
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::all(),
         backend_options,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
-    let rt_mask = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+    let rt_mask = gpu::Features::EXPERIMENTAL_RAY_QUERY;
     // The default adapter pick may be an FXC-capped DX12 view of a GPU
     // whose Vulkan view traces fine — enumerate and prefer ray query.
-    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(gpu::Backends::all()));
     for adapter in &adapters {
         let info = adapter.get_info();
         eprintln!(
@@ -1780,7 +1781,7 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         );
     }
     let adapter_index = adapters.iter().position(|a| {
-        a.get_info().device_type != wgpu::DeviceType::Cpu && a.features().contains(rt_mask)
+        a.get_info().device_type != gpu::DeviceType::Cpu && a.features().contains(rt_mask)
     });
     let adapter = if let Some(index) = adapter_index {
         Some(adapters.swap_remove(index))
@@ -1790,22 +1791,22 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         // still returns the same fully capable device. Enumeration remains the
         // first choice (it lets Windows prefer Vulkan/DXC-capable views), but a
         // default-adapter fallback prevents a supported GPU from false-skipping.
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()
             .filter(|a| {
-                a.get_info().device_type != wgpu::DeviceType::Cpu && a.features().contains(rt_mask)
+                a.get_info().device_type != gpu::DeviceType::Cpu && a.features().contains(rt_mask)
             })
     };
     let Some(adapter) = adapter else {
         return Ok(None);
     };
     let info = adapter.get_info();
-    let texture_array_features = wgpu::Features::TEXTURE_BINDING_ARRAY
-        | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+    let texture_array_features = gpu::Features::TEXTURE_BINDING_ARRAY
+        | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
     let enabled_texture_array_features = if adapter.features().contains(texture_array_features) {
         texture_array_features
     } else {
-        wgpu::Features::empty()
+        gpu::Features::empty()
     };
     eprintln!(
         "PT golden adapter: {}({:?}, {:?}), texture_arrays={}",
@@ -1815,11 +1816,11 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         !enabled_texture_array_features.is_empty(),
     );
     let supported_features = format!("{:?}", adapter.features());
-    let timing_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let timing_features = adapter.features() & gpu::Features::TIMESTAMP_QUERY;
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features: rt_mask | enabled_texture_array_features | timing_features,
         required_limits: adapter.limits(),
-        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+        experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
         ..Default::default()
     }))
     .map_err(|err| {

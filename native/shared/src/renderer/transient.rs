@@ -27,6 +27,7 @@
 //     anyway; multi-queue support is a later concern.
 
 use super::graph;
+use crate::gpu;
 use std::collections::HashMap;
 
 /// Size policy for a transient. Resolved against the swapchain each
@@ -63,8 +64,8 @@ impl SizePolicy {
 /// returned to the same reuse bucket.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct TransientDesc {
-    pub format: wgpu::TextureFormat,
-    pub usage: wgpu::TextureUsages,
+    pub format: gpu::TextureFormat,
+    pub usage: gpu::TextureUsages,
     pub size: SizePolicy,
     /// Mip levels. 1 for most RTs, N for bloom's mip chain etc.
     pub mips: u32,
@@ -73,7 +74,7 @@ pub struct TransientDesc {
 }
 
 impl TransientDesc {
-    pub fn new(format: wgpu::TextureFormat, usage: wgpu::TextureUsages, size: SizePolicy) -> Self {
+    pub fn new(format: gpu::TextureFormat, usage: gpu::TextureUsages, size: SizePolicy) -> Self {
         Self {
             format,
             usage,
@@ -101,8 +102,8 @@ struct Slot {
     desc: TransientDesc,
     /// Physical extent at allocation time — used for resize detection.
     extent: (u32, u32),
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    texture: gpu::Texture,
+    view: gpu::TextureView,
     /// True while the allocation is checked out. False means "in the
     /// reuse bucket, safe to hand back to the next caller matching
     /// the same desc".
@@ -111,10 +112,10 @@ struct Slot {
 
 enum CompiledSlot {
     Texture {
-        texture: wgpu::Texture,
-        view: wgpu::TextureView,
+        texture: gpu::Texture,
+        view: gpu::TextureView,
     },
-    Buffer(wgpu::Buffer),
+    Buffer(gpu::Buffer),
 }
 
 struct CompiledPlan {
@@ -212,7 +213,7 @@ impl TransientPool {
     /// Repeated calls for a stable plan/extent are allocation-free.
     pub fn prepare_compiled_plan(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         plan: &graph::CompiledGraph,
         render_extent: (u32, u32),
         output_extent: (u32, u32),
@@ -242,14 +243,14 @@ impl TransientPool {
                     let (width, height, depth_or_array_layers) =
                         desc.extent.resolve(render_extent, output_extent);
                     let dimension = match desc.dimension {
-                        graph::TextureDimension::D1 => wgpu::TextureDimension::D1,
-                        graph::TextureDimension::D2 => wgpu::TextureDimension::D2,
-                        graph::TextureDimension::D3 => wgpu::TextureDimension::D3,
+                        graph::TextureDimension::D1 => gpu::TextureDimension::D1,
+                        graph::TextureDimension::D2 => gpu::TextureDimension::D2,
+                        graph::TextureDimension::D3 => gpu::TextureDimension::D3,
                     };
                     let usage = compiled_texture_usage(desc.allowed_usage);
-                    let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    let texture = device.create_texture(&gpu::TextureDescriptor {
                         label: Some(&label),
-                        size: wgpu::Extent3d {
+                        size: gpu::Extent3d {
                             width,
                             height,
                             depth_or_array_layers,
@@ -262,11 +263,11 @@ impl TransientPool {
                         view_formats: &[],
                     });
                     creations.textures = creations.textures.saturating_add(1);
-                    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
                     CompiledSlot::Texture { texture, view }
                 }
                 graph::ResourceDesc::Buffer(desc) => {
-                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    let buffer = device.create_buffer(&gpu::BufferDescriptor {
                         label: Some(&label),
                         size: desc.size.max(1),
                         usage: compiled_buffer_usage(desc.allowed_usage),
@@ -306,7 +307,7 @@ impl TransientPool {
         &self,
         plan_id: u64,
         resource: graph::ResourceId,
-    ) -> Option<&wgpu::Texture> {
+    ) -> Option<&gpu::Texture> {
         let plan = self.compiled_plans.get(&plan_id)?;
         let slot = *plan.resource_to_slot.get(&resource)?;
         match plan.slots.get(slot)? {
@@ -319,7 +320,7 @@ impl TransientPool {
         &self,
         plan_id: u64,
         resource: graph::ResourceId,
-    ) -> Option<&wgpu::TextureView> {
+    ) -> Option<&gpu::TextureView> {
         let plan = self.compiled_plans.get(&plan_id)?;
         let slot = *plan.resource_to_slot.get(&resource)?;
         match plan.slots.get(slot)? {
@@ -332,7 +333,7 @@ impl TransientPool {
         &self,
         plan_id: u64,
         resource: graph::ResourceId,
-    ) -> Option<&wgpu::Buffer> {
+    ) -> Option<&gpu::Buffer> {
         let plan = self.compiled_plans.get(&plan_id)?;
         let slot = *plan.resource_to_slot.get(&resource)?;
         match plan.slots.get(slot)? {
@@ -352,7 +353,7 @@ impl TransientPool {
     /// slot from the reuse pool or allocates a new one via `device`.
     /// The returned handle is valid until `release()` or the next
     /// resize.
-    pub fn acquire(&mut self, device: &wgpu::Device, desc: TransientDesc) -> TransientId {
+    pub fn acquire(&mut self, device: &gpu::Device, desc: TransientDesc) -> TransientId {
         let target_extent = desc.size.extent(self.swap_size.0, self.swap_size.1);
 
         // Look for an existing free slot with identical desc + extent.
@@ -379,21 +380,21 @@ impl TransientPool {
                 n
             );
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("transient"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: target_extent.0,
                 height: target_extent.1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: desc.mips,
             sample_count: desc.samples,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: desc.format,
             usage: desc.usage,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
         let id = self.next_id;
         self.next_id += 1;
         // Ids are stable — surviving slots keep theirs across resizes
@@ -421,12 +422,12 @@ impl TransientPool {
 
     /// Get the underlying texture for a transient. Borrowed for the
     /// pool's lifetime — callers hold the borrow only while encoding.
-    pub fn texture(&self, id: TransientId) -> Option<&wgpu::Texture> {
+    pub fn texture(&self, id: TransientId) -> Option<&gpu::Texture> {
         self.slots.iter().find(|s| s.id == id.0).map(|s| &s.texture)
     }
 
     /// Get the default view for a transient.
-    pub fn view(&self, id: TransientId) -> Option<&wgpu::TextureView> {
+    pub fn view(&self, id: TransientId) -> Option<&gpu::TextureView> {
         self.slots.iter().find(|s| s.id == id.0).map(|s| &s.view)
     }
 
@@ -454,34 +455,34 @@ impl Default for TransientPool {
     }
 }
 
-fn compiled_texture_usage(usage: graph::TextureUsage) -> wgpu::TextureUsages {
-    let mut result = wgpu::TextureUsages::empty();
+fn compiled_texture_usage(usage: graph::TextureUsage) -> gpu::TextureUsages {
+    let mut result = gpu::TextureUsages::empty();
     for (declared, backend) in [
-        (graph::TextureUsage::COPY_SRC, wgpu::TextureUsages::COPY_SRC),
-        (graph::TextureUsage::COPY_DST, wgpu::TextureUsages::COPY_DST),
+        (graph::TextureUsage::COPY_SRC, gpu::TextureUsages::COPY_SRC),
+        (graph::TextureUsage::COPY_DST, gpu::TextureUsages::COPY_DST),
         (
             graph::TextureUsage::SAMPLED,
-            wgpu::TextureUsages::TEXTURE_BINDING,
+            gpu::TextureUsages::TEXTURE_BINDING,
         ),
         (
             graph::TextureUsage::STORAGE_READ,
-            wgpu::TextureUsages::STORAGE_BINDING,
+            gpu::TextureUsages::STORAGE_BINDING,
         ),
         (
             graph::TextureUsage::STORAGE_WRITE,
-            wgpu::TextureUsages::STORAGE_BINDING,
+            gpu::TextureUsages::STORAGE_BINDING,
         ),
         (
             graph::TextureUsage::COLOR_ATTACHMENT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            gpu::TextureUsages::RENDER_ATTACHMENT,
         ),
         (
             graph::TextureUsage::DEPTH_ATTACHMENT_READ,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            gpu::TextureUsages::RENDER_ATTACHMENT,
         ),
         (
             graph::TextureUsage::DEPTH_ATTACHMENT_WRITE,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            gpu::TextureUsages::RENDER_ATTACHMENT,
         ),
     ] {
         if usage.contains(declared) {
@@ -491,23 +492,20 @@ fn compiled_texture_usage(usage: graph::TextureUsage) -> wgpu::TextureUsages {
     result
 }
 
-fn compiled_buffer_usage(usage: graph::BufferUsage) -> wgpu::BufferUsages {
-    let mut result = wgpu::BufferUsages::empty();
+fn compiled_buffer_usage(usage: graph::BufferUsage) -> gpu::BufferUsages {
+    let mut result = gpu::BufferUsages::empty();
     for (declared, backend) in [
-        (graph::BufferUsage::COPY_SRC, wgpu::BufferUsages::COPY_SRC),
-        (graph::BufferUsage::COPY_DST, wgpu::BufferUsages::COPY_DST),
-        (graph::BufferUsage::UNIFORM, wgpu::BufferUsages::UNIFORM),
-        (
-            graph::BufferUsage::STORAGE_READ,
-            wgpu::BufferUsages::STORAGE,
-        ),
+        (graph::BufferUsage::COPY_SRC, gpu::BufferUsages::COPY_SRC),
+        (graph::BufferUsage::COPY_DST, gpu::BufferUsages::COPY_DST),
+        (graph::BufferUsage::UNIFORM, gpu::BufferUsages::UNIFORM),
+        (graph::BufferUsage::STORAGE_READ, gpu::BufferUsages::STORAGE),
         (
             graph::BufferUsage::STORAGE_WRITE,
-            wgpu::BufferUsages::STORAGE,
+            gpu::BufferUsages::STORAGE,
         ),
-        (graph::BufferUsage::VERTEX, wgpu::BufferUsages::VERTEX),
-        (graph::BufferUsage::INDEX, wgpu::BufferUsages::INDEX),
-        (graph::BufferUsage::INDIRECT, wgpu::BufferUsages::INDIRECT),
+        (graph::BufferUsage::VERTEX, gpu::BufferUsages::VERTEX),
+        (graph::BufferUsage::INDEX, gpu::BufferUsages::INDEX),
+        (graph::BufferUsage::INDIRECT, gpu::BufferUsages::INDIRECT),
     ] {
         if usage.contains(declared) {
             result |= backend;
@@ -526,16 +524,16 @@ mod tests {
 
     fn hdr_desc() -> TransientDesc {
         TransientDesc::new(
-            wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            gpu::TextureFormat::Rgba16Float,
+            gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             SizePolicy::Swapchain,
         )
     }
 
     fn r8_half() -> TransientDesc {
         TransientDesc::new(
-            wgpu::TextureFormat::R8Unorm,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            gpu::TextureFormat::R8Unorm,
+            gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             SizePolicy::HalfSwapchain,
         )
     }
@@ -544,21 +542,21 @@ mod tests {
     /// backend if available so tests run in CI without a GPU. Returns
     /// None on environments where no adapter is available — tests that
     /// need a device are skipped gracefully.
-    fn try_create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::LowPower,
             compatible_surface: None,
             force_fallback_adapter: true,
         }))
         .ok()?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("transient-test-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_features: gpu::Features::empty(),
+            required_limits: gpu::Limits::downlevel_defaults(),
             ..Default::default()
         }))
         .ok()?;
@@ -589,13 +587,13 @@ mod tests {
         // Simulate two slots without a device — push raw entries so
         // the invalidation logic gets exercised without needing wgpu.
         let dummy_swap = TransientDesc::new(
-            wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            gpu::TextureFormat::Rgba16Float,
+            gpu::TextureUsages::RENDER_ATTACHMENT,
             SizePolicy::Swapchain,
         );
         let dummy_fixed = TransientDesc::new(
-            wgpu::TextureFormat::Depth32Float,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            gpu::TextureFormat::Depth32Float,
+            gpu::TextureUsages::RENDER_ATTACHMENT,
             SizePolicy::Fixed(2048, 2048),
         );
 
@@ -671,8 +669,8 @@ mod tests {
         let f = pool.acquire(
             &device,
             TransientDesc::new(
-                wgpu::TextureFormat::Depth32Float,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                gpu::TextureFormat::Depth32Float,
+                gpu::TextureUsages::RENDER_ATTACHMENT,
                 SizePolicy::Fixed(2048, 2048),
             ),
         );
@@ -735,21 +733,21 @@ mod tests {
         // pass clears it to a known value. This mirrors the way the
         // opaque pass populates `Renderer::depth_texture` before the
         // translucent sub-pass snapshots it.
-        let src = device.create_texture(&wgpu::TextureDescriptor {
+        let src = device.create_texture(&gpu::TextureDescriptor {
             label: Some("depth_snapshot_src"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::Depth32Float,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let src_view = src.create_view(&wgpu::TextureViewDescriptor::default());
+        let src_view = src.create_view(&gpu::TextureViewDescriptor::default());
         let cleared_value: f32 = 0.375;
 
         // Acquire a snapshot transient. The renderer uses
@@ -757,10 +755,10 @@ mod tests {
         // so the test can read it back. The pool itself doesn't care
         // about the extra bit — it's the same desc-keyed bucket.
         let snap_desc = TransientDesc::new(
-            wgpu::TextureFormat::Depth32Float,
-            wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+            gpu::TextureFormat::Depth32Float,
+            gpu::TextureUsages::COPY_DST
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_SRC,
             SizePolicy::Swapchain,
         );
         let snap_id = pool.acquire(&device, snap_desc);
@@ -769,26 +767,26 @@ mod tests {
         let bpr_unpadded = width * 4; // Depth32Float = 4 B / texel
         let bpr = (bpr_unpadded + 255) & !255;
         let buf_size = (bpr * height) as u64;
-        let snap_staging = device.create_buffer(&wgpu::BufferDescriptor {
+        let snap_staging = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("depth_snap_staging"),
             size: buf_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
 
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("depth_snapshot_encoder"),
         });
         {
             // Empty render pass — only the clear matters.
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let _pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("depth_clear_pass"),
                 color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &src_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(cleared_value),
-                        store: wgpu::StoreOp::Store,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(cleared_value),
+                        store: gpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -800,19 +798,19 @@ mod tests {
         // The exact code path under test: copy from a live depth
         // attachment (DepthOnly aspect) into the snapshot transient.
         encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &src,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::DepthOnly,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::DepthOnly,
             },
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: snap_tex,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::DepthOnly,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::DepthOnly,
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
@@ -820,21 +818,21 @@ mod tests {
         );
         // Drain the snapshot to a buffer we can map back.
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: snap_tex,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::DepthOnly,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::DepthOnly,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &snap_staging,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bpr),
                     rows_per_image: Some(height),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
@@ -844,10 +842,10 @@ mod tests {
 
         let slice = snap_staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        slice.map_async(gpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });
@@ -893,7 +891,7 @@ mod tests {
             post_pass_count: 0,
             render_target_output: false,
         };
-        let plan = graph::build_renderer_frame_plan(key, wgpu::TextureFormat::Bgra8UnormSrgb)
+        let plan = graph::build_renderer_frame_plan(key, gpu::TextureFormat::Bgra8UnormSrgb)
             .compile(graph::CompileOptions::CONSERVATIVE_ALIASING)
             .unwrap();
         let color = plan.resource("translucent-scene-color").unwrap().id;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 use crate::virtual_geometry::VirtualGeometryHiZFrame;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,34 +33,34 @@ fn previous_hiz_culls_only_stable_captured_instances_and_rejects_camera_motion()
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    let source = device.create_texture(&wgpu::TextureDescriptor {
+    let source = device.create_texture(&gpu::TextureDescriptor {
         label: Some("virtual_hiz_uniform_occluder"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: 64,
             height: 64,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R32Float,
-        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::R32Float,
+        usage: gpu::TextureUsages::COPY_DST | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
+        gpu::TexelCopyTextureInfo {
             texture: &source,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
         },
         bytemuck::cast_slice(&vec![2.0f32; 64 * 64]),
-        wgpu::TexelCopyBufferLayout {
+        gpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(64 * 4),
             rows_per_image: Some(64),
         },
-        wgpu::Extent3d {
+        gpu::Extent3d {
             width: 64,
             height: 64,
             depth_or_array_layers: 1,
@@ -72,14 +73,14 @@ fn previous_hiz_culls_only_stable_captured_instances_and_rejects_camera_motion()
         render_extent: (128, 128),
         camera_cut: false,
     };
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_hiz_capture_oracle"),
     });
     selector.record_previous_hiz_capture(
         &device,
         &queue,
         &mut encoder,
-        &source.create_view(&wgpu::TextureViewDescriptor::default()),
+        &source.create_view(&gpu::TextureViewDescriptor::default()),
         (64, 64),
         captured,
         &[instance],
@@ -137,14 +138,14 @@ fn previous_hiz_culls_only_stable_captured_instances_and_rejects_camera_motion()
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_hiz_traversal(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
     pool: &GpuVirtualGeometryPool,
     selector: &GpuVirtualHierarchySelector,
     instance: GpuVirtualInstance,
     frame: VirtualGeometryHiZFrame,
 ) -> GpuVirtualTraversalCounters {
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_hiz_traversal_oracle"),
     });
     selector

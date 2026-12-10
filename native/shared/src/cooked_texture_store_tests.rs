@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -42,7 +43,7 @@ fn indexed_texture_loader_selects_adapter_profile_and_reports_deliberate_fallbac
             CookedTextureStoreRequest::for_runtime_features(
                 "textures/facade",
                 "high",
-                wgpu::Features::empty(),
+                gpu::Features::empty(),
             )
             .unwrap(),
         )
@@ -63,7 +64,7 @@ fn indexed_texture_loader_selects_adapter_profile_and_reports_deliberate_fallbac
             CookedTextureStoreRequest::for_runtime_features(
                 "textures/facade",
                 "high",
-                wgpu::Features::TEXTURE_COMPRESSION_BC,
+                gpu::Features::TEXTURE_COMPRESSION_BC,
             )
             .unwrap(),
         )
@@ -82,7 +83,7 @@ fn indexed_texture_loader_selects_adapter_profile_and_reports_deliberate_fallbac
             CookedTextureStoreRequest::for_runtime_features(
                 "textures/fallback",
                 "high",
-                wgpu::Features::TEXTURE_COMPRESSION_BC,
+                gpu::Features::TEXTURE_COMPRESSION_BC,
             )
             .unwrap(),
         )
@@ -137,7 +138,7 @@ fn indexed_texture_loader_rejects_hash_damage_and_bc_portable_artifacts() {
             CookedTextureStoreRequest::for_runtime_features(
                 "textures/damaged",
                 "high",
-                wgpu::Features::empty(),
+                gpu::Features::empty(),
             )
             .unwrap(),
         )
@@ -168,7 +169,7 @@ fn indexed_texture_loader_rejects_hash_damage_and_bc_portable_artifacts() {
             CookedTextureStoreRequest::for_runtime_features(
                 "textures/nonportable",
                 "high",
-                wgpu::Features::empty(),
+                gpu::Features::empty(),
             )
             .unwrap(),
         )
@@ -430,34 +431,34 @@ fn temporary_store(label: &str) -> PathBuf {
     root
 }
 
-fn try_device(require_bc: bool) -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+fn try_device(require_bc: bool) -> Option<(gpu::Device, gpu::Queue)> {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::all(),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
         return None;
     }
     if require_bc
         && !adapter
             .features()
-            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+            .contains(gpu::Features::TEXTURE_COMPRESSION_BC)
     {
         return None;
     }
-    let mut required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+    let mut required_features = adapter.features() & gpu::Features::TIMESTAMP_QUERY;
     if require_bc {
-        required_features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
+        required_features |= gpu::Features::TEXTURE_COMPRESSION_BC;
     }
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("cooked_texture_portable_upload_test"),
         required_features,
         required_limits: adapter.limits(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        trace: wgpu::Trace::Off,
+        experimental_features: gpu::ExperimentalFeatures::disabled(),
+        trace: gpu::Trace::Off,
         ..Default::default()
     }))
     .ok()

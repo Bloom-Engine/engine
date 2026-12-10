@@ -593,10 +593,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 #[cfg(test)]
 mod tests {
     use super::SSAO_SHADER_WGSL;
+    use crate::gpu;
 
     #[test]
     fn gtao_reprojection_maps_normalized_uv_into_velocity_extent() {
-        wgpu::naga::front::wgsl::parse_str(SSAO_SHADER_WGSL)
+        gpu::naga::front::wgsl::parse_str(SSAO_SHADER_WGSL)
             .unwrap_or_else(|error| panic!("GTAO WGSL failed: {error:?}"));
         assert!(SSAO_SHADER_WGSL
             .contains("let velocity_size = vec2<i32>(textureDimensions(velocity_tex));"));
@@ -607,7 +608,7 @@ mod tests {
 
     #[test]
     fn gtao_history_refreshes_during_motion_without_another_velocity_sample() {
-        let module = wgpu::naga::front::wgsl::parse_str(SSAO_SHADER_WGSL)
+        let module = gpu::naga::front::wgsl::parse_str(SSAO_SHADER_WGSL)
             .expect("GTAO shader must remain valid WGSL");
         assert!(!module.entry_points.is_empty());
         assert!(SSAO_SHADER_WGSL

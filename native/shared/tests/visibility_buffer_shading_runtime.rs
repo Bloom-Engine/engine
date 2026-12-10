@@ -10,6 +10,7 @@ use bloom_geometry_format::{
     FLAG_COARSE_ROOT, FLAG_DOUBLE_SIDED, HEADER_BYTES, MAGIC, MIN_PAGE_BYTES, NO_RELATION,
     PAGE_RECORD_BYTES, VERSION,
 };
+use bloom_shared::gpu;
 use bloom_shared::{
     models::{
         MaterialAlphaMode, MaterialLayeredPbr, MaterialTransmission, MeshData, ModelData,
@@ -29,7 +30,7 @@ fn opt_in_visibility_shading_replaces_eligible_forward_pixels() {
     unsafe { std::env::set_var("BLOOM_VISIBILITY_BUFFER", "shade") };
     unsafe { std::env::set_var("BLOOM_SKIP_SKY", "1") };
     let mut engine =
-        match bloom_shared::attach::attach_headless_engine(wgpu::Backends::PRIMARY, 128, 128) {
+        match bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, 128, 128) {
             Ok(engine) => engine,
             Err(error) if error.contains("no compatible adapter") => {
                 eprintln!("skip: no native GPU adapter ({error})");
@@ -251,7 +252,7 @@ fn opt_in_visibility_shading_replaces_eligible_forward_pixels() {
         .expect("registered virtual no-op frame produced a screenshot");
     if matches!(
         engine.renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for pixel in virtual_noop_rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);
@@ -348,7 +349,7 @@ fn opt_in_visibility_shading_replaces_eligible_forward_pixels() {
         .expect("virtual geometry frame produced a screenshot");
     if matches!(
         engine.renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for pixel in virtual_rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);
@@ -533,7 +534,7 @@ fn opt_in_visibility_shading_replaces_eligible_forward_pixels() {
                 .expect("mixed compatibility frame produced a screenshot");
             if matches!(
                 engine.renderer.surface_format(),
-                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+                gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
             ) {
                 for pixel in pixels.chunks_exact_mut(4) {
                     pixel.swap(0, 2);
@@ -867,7 +868,7 @@ fn take_rgba_screenshot(renderer: &mut bloom_shared::renderer::Renderer) -> Vec<
         .expect("renderer produced a screenshot");
     if matches!(
         renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.swap(0, 2);

@@ -3,6 +3,7 @@
 //! Unlike immediate-mode drawing, the scene graph holds persistent meshes.
 //! Systems update geometry and transforms; the renderer draws visible nodes automatically.
 
+use crate::gpu;
 use crate::handles::HandleRegistry;
 use crate::models::{
     MaterialAlphaMode, MaterialLayeredPbr, MaterialTextureAffineTransform, MaterialTransmission,
@@ -18,7 +19,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-use wgpu::util::DeviceExt;
+use crate::gpu::util::DeviceExt;
 
 // ============================================================
 // PBR Material
@@ -213,11 +214,11 @@ pub struct SceneNode {
     pub world_bounds_min: [f32; 3],
     pub world_bounds_max: [f32; 3],
     // GPU resources (lazily created)
-    pub gpu_vb: Option<wgpu::Buffer>,
+    pub gpu_vb: Option<gpu::Buffer>,
     /// The format `gpu_vb` holds (64 bytes unless a vertex is skinned).
     pub(crate) gpu_vb_layout: VertexLayout,
-    pub(crate) gpu_secondary_uv_vb: Option<wgpu::Buffer>,
-    pub gpu_ib: Option<wgpu::Buffer>,
+    pub(crate) gpu_secondary_uv_vb: Option<gpu::Buffer>,
+    pub gpu_ib: Option<gpu::Buffer>,
     /// Deduplicated geometry used only by the GPU-driven main/depth path.
     /// Compatibility consumers retain `gpu_vb`/`gpu_ib`, so shadows,
     /// reflections, GI, LODs and ray tracing remain byte-for-byte unchanged.
@@ -243,7 +244,7 @@ pub struct SceneNode {
     /// non-RT adapters or until the first upload. Build is scheduled
     /// by `prepare()`, committed to the GPU by the renderer's main
     /// encoder in `build_acceleration_structures`.
-    pub blas: Option<wgpu::Blas>,
+    pub blas: Option<gpu::Blas>,
     /// True only after the BLAS has been encoded in a submitted build batch.
     /// Large imports create handles eagerly but amortize builds so raster
     /// output starts without one unbounded acceleration-structure job.
@@ -264,8 +265,8 @@ pub struct SceneNode {
     /// resolution (`MESH_SDF_RES`³). Used later by the SW probe
     /// trace for sphere-marching when the adapter lacks HW RT.
     /// `None` on non-RT-capable adapters or until the bake lands.
-    pub mesh_sdf: Option<wgpu::Texture>,
-    pub mesh_sdf_view: Option<wgpu::TextureView>,
+    pub mesh_sdf: Option<gpu::Texture>,
+    pub mesh_sdf_view: Option<gpu::TextureView>,
     /// Content hash of (positions, indices) computed at upload time.
     /// Set whenever `mesh_sdf` exists; the renderer reads it back when
     /// flushing cache writes after a fresh bake. `None` until the
@@ -288,7 +289,7 @@ pub struct SceneNode {
     /// the pool reallocates so the next prepare re-assigns + rebuilds
     /// `gpu_uniform_bg`.
     uniform_slot: Option<u32>,
-    gpu_uniform_bg: Option<wgpu::BindGroup>,
+    gpu_uniform_bg: Option<gpu::BindGroup>,
     /// Transient: set by `prepare()` based on the camera frustum, read
     /// by `render()` to skip off-screen nodes. Shadow pass ignores this
     /// flag — off-screen geometry can still cast shadows into view.
@@ -301,21 +302,21 @@ pub struct SceneNode {
     /// normal, metallic-roughness and emissive texture views in one
     /// group. Rebuilt whenever one of the material texture indices
     /// changes (tracked via `mat_dirty`).
-    pub gpu_material_bg: Option<wgpu::BindGroup>,
-    pub gpu_material_uniform_buf: Option<wgpu::Buffer>,
-    pub(crate) gpu_refractive_material_bg: Option<wgpu::BindGroup>,
-    gpu_refractive_uniform_buf: Option<wgpu::Buffer>,
-    gpu_refractive_layered_uniform_buf: Option<wgpu::Buffer>,
+    pub gpu_material_bg: Option<gpu::BindGroup>,
+    pub gpu_material_uniform_buf: Option<gpu::Buffer>,
+    pub(crate) gpu_refractive_material_bg: Option<gpu::BindGroup>,
+    gpu_refractive_uniform_buf: Option<gpu::Buffer>,
+    gpu_refractive_layered_uniform_buf: Option<gpu::Buffer>,
     pub(crate) gpu_refractive_layered: bool,
     pub(crate) gpu_refractive_uses_uv1: bool,
-    pub(crate) gpu_layered_material_bg: Option<wgpu::BindGroup>,
-    gpu_layered_uniform_buf: Option<wgpu::Buffer>,
+    pub(crate) gpu_layered_material_bg: Option<gpu::BindGroup>,
+    gpu_layered_uniform_buf: Option<gpu::Buffer>,
     pub(crate) gpu_layered_uses_uv1: bool,
     /// Alpha-tested shadow-caster bind group for MASK materials (base
     /// colour + sampler + cutoff). None for opaque casters. Built with
     /// the material bind group; consumed by the shadow pass's cutout
     /// pipeline so scene-node foliage casts dappled, not solid, shadows.
-    pub gpu_shadow_cutout_bg: Option<wgpu::BindGroup>,
+    pub gpu_shadow_cutout_bg: Option<gpu::BindGroup>,
     pub mat_dirty: bool,
     geo_dirty: bool,
     /// Reduced-detail geometry variants, ordered coarser and coarser
@@ -374,9 +375,9 @@ type BatchUniformKey = ([u32; 16], [u32; 5]);
 
 /// The material bind groups batched nodes of one material share.
 struct BatchMaterial {
-    bind_group: wgpu::BindGroup,
-    uniform: wgpu::Buffer,
-    shadow_cutout: Option<wgpu::BindGroup>,
+    bind_group: gpu::BindGroup,
+    uniform: gpu::Buffer,
+    shadow_cutout: Option<gpu::BindGroup>,
     order: u32,
 }
 
@@ -391,10 +392,10 @@ pub struct LodLevel {
     /// Use this level when the node's projected screen coverage (longest
     /// NDC extent of its world AABB, 0..1) drops below this value.
     pub max_coverage: f32,
-    gpu_vb: Option<wgpu::Buffer>,
+    gpu_vb: Option<gpu::Buffer>,
     gpu_vb_layout: VertexLayout,
-    gpu_secondary_uv_vb: Option<wgpu::Buffer>,
-    gpu_ib: Option<wgpu::Buffer>,
+    gpu_secondary_uv_vb: Option<gpu::Buffer>,
+    gpu_ib: Option<gpu::Buffer>,
     gpu_index_count: u32,
     /// This level's slice of the shared static-geometry arena, so a node on a
     /// reduced level stays on the GPU-driven path and in the batched shadow
@@ -412,7 +413,7 @@ impl SceneNode {
     }
     /// The active level's own GPU geometry (vertex buffer, index buffer, index count, vertex
     /// format), or None when the base geometry is drawn or the level is not uploaded.
-    pub fn active_lod_geometry(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32, VertexLayout)> {
+    pub fn active_lod_geometry(&self) -> Option<(&gpu::Buffer, &gpu::Buffer, u32, VertexLayout)> {
         if self.active_lod < 0 {
             return None;
         }
@@ -580,13 +581,13 @@ struct SharedSceneGeometry {
 
 #[derive(Clone)]
 struct SharedSceneGpuResources {
-    vertex: wgpu::Buffer,
+    vertex: gpu::Buffer,
     layout: VertexLayout,
-    index: wgpu::Buffer,
-    blas: Option<wgpu::Blas>,
+    index: gpu::Buffer,
+    blas: Option<gpu::Blas>,
     blas_ready: bool,
-    mesh_sdf: Option<wgpu::Texture>,
-    mesh_sdf_view: Option<wgpu::TextureView>,
+    mesh_sdf: Option<gpu::Texture>,
+    mesh_sdf_view: Option<gpu::TextureView>,
     mesh_hash: Option<crate::sdf_cache::MeshHash>,
     references: u32,
 }
@@ -614,7 +615,7 @@ pub struct SceneGraph {
     /// `queue.write_buffer` call per frame, replacing what used to be
     /// one write per node. Grows on demand; bind groups referencing
     /// the old buffer get invalidated when that happens.
-    uniform_pool: Option<wgpu::Buffer>,
+    uniform_pool: Option<gpu::Buffer>,
     uniform_pool_capacity: u32,
     /// Next free slot index. Slots are never released — they only grow
     /// with the high-water-mark node count. Sufficient for the current
@@ -696,7 +697,7 @@ pub struct SceneGraph {
     /// transform and tint, their bind groups by slot, the frame each slot
     /// was last written, the shared materials, and the draw order.
     batch_uniforms: HashMap<BatchUniformKey, u32>,
-    batch_uniform_bgs: HashMap<u32, wgpu::BindGroup>,
+    batch_uniform_bgs: HashMap<u32, gpu::BindGroup>,
     slot_written: Vec<u64>,
     prepare_serial: u64,
     batch_materials: HashMap<SceneMaterialKey, BatchMaterial>,
@@ -1805,11 +1806,11 @@ impl SceneGraph {
     /// buffer (motion blur + TAA per-object reprojection).
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         vp_matrix: &[[f32; 4]; 4],
         prev_vp_matrix: &[[f32; 4]; 4],
-        uniform_layout: &wgpu::BindGroupLayout,
+        uniform_layout: &gpu::BindGroupLayout,
         occlusion: Option<&crate::renderer::OcclusionCuller>,
         gpu_driven: &mut crate::renderer::gpu_driven::GpuDrivenRenderer,
     ) {
@@ -1827,11 +1828,11 @@ impl SceneGraph {
 
     pub(crate) fn prepare_with_refraction(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         vp_matrix: &[[f32; 4]; 4],
         prev_vp_matrix: &[[f32; 4]; 4],
-        uniform_layout: &wgpu::BindGroupLayout,
+        uniform_layout: &gpu::BindGroupLayout,
         occlusion: Option<&crate::renderer::OcclusionCuller>,
         gpu_driven: &mut crate::renderer::gpu_driven::GpuDrivenRenderer,
         imported_refraction_enabled: bool,
@@ -2041,17 +2042,17 @@ impl SceneGraph {
                         let layout = VertexLayout::for_vertices(&lod.vertices);
                         lod.gpu_vb_layout = layout;
                         lod.gpu_vb = Some(device.create_buffer_init(
-                            &wgpu::util::BufferInitDescriptor {
+                            &gpu::util::BufferInitDescriptor {
                                 label: Some("scene_node_lod_vb"),
                                 contents: &layout.encode(&lod.vertices),
-                                usage: wgpu::BufferUsages::VERTEX,
+                                usage: gpu::BufferUsages::VERTEX,
                             },
                         ));
                         lod.gpu_ib = Some(device.create_buffer_init(
-                            &wgpu::util::BufferInitDescriptor {
+                            &gpu::util::BufferInitDescriptor {
                                 label: Some("scene_node_lod_ib"),
                                 contents: bytemuck::cast_slice(&lod.indices),
-                                usage: wgpu::BufferUsages::INDEX,
+                                usage: gpu::BufferUsages::INDEX,
                             },
                         ));
                         lod.gpu_index_count = lod.indices.len() as u32;
@@ -2064,10 +2065,10 @@ impl SceneGraph {
                 };
                 if needs_secondary_uv && lod.gpu_secondary_uv_vb.is_none() {
                     lod.gpu_secondary_uv_vb = lod_uv1.map(|coords| {
-                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                             label: Some("scene_node_lod_refractive_uv1_vb"),
                             contents: bytemuck::cast_slice(coords),
-                            usage: wgpu::BufferUsages::VERTEX,
+                            usage: gpu::BufferUsages::VERTEX,
                         })
                     });
                 } else if !needs_secondary_uv {
@@ -2172,18 +2173,18 @@ impl SceneGraph {
                 // BLAS_INPUT stays gated on `hw_rt` since it's wgpu-29
                 // ray-tracing-only.
                 let vb_usage = if hw_rt {
-                    wgpu::BufferUsages::VERTEX
-                        | wgpu::BufferUsages::BLAS_INPUT
-                        | wgpu::BufferUsages::STORAGE
+                    gpu::BufferUsages::VERTEX
+                        | gpu::BufferUsages::BLAS_INPUT
+                        | gpu::BufferUsages::STORAGE
                 } else {
-                    wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE
+                    gpu::BufferUsages::VERTEX | gpu::BufferUsages::STORAGE
                 };
                 let ib_usage = if hw_rt {
-                    wgpu::BufferUsages::INDEX
-                        | wgpu::BufferUsages::BLAS_INPUT
-                        | wgpu::BufferUsages::STORAGE
+                    gpu::BufferUsages::INDEX
+                        | gpu::BufferUsages::BLAS_INPUT
+                        | gpu::BufferUsages::STORAGE
                 } else {
-                    wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE
+                    gpu::BufferUsages::INDEX | gpu::BufferUsages::STORAGE
                 };
                 if !reused_resources && resource_key.is_some() {
                     let build_started = std::time::Instant::now();
@@ -2193,7 +2194,7 @@ impl SceneGraph {
                         let vertices = node.vertices();
                         let encoded = layout.encode(&vertices);
                         (
-                            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                                 label: Some("scene_shared_vb"),
                                 contents: &encoded,
                                 usage: vb_usage,
@@ -2203,7 +2204,7 @@ impl SceneGraph {
                     };
                     node.gpu_vb = Some(vertex_buffer);
                     node.gpu_ib = Some(device.create_buffer_init(
-                        &wgpu::util::BufferInitDescriptor {
+                        &gpu::util::BufferInitDescriptor {
                             label: Some("scene_shared_ib"),
                             contents: bytemuck::cast_slice(node.indices()),
                             usage: ib_usage,
@@ -2267,20 +2268,20 @@ impl SceneGraph {
 
                     if node.render_layer == 0 && !node.no_ray_scene && hw_rt && !reused_resources {
                         // BLAS creation only on HW-RT adapters.
-                        let size_desc = wgpu::BlasTriangleGeometrySizeDescriptor {
-                            vertex_format: wgpu::VertexFormat::Float32x3,
+                        let size_desc = gpu::BlasTriangleGeometrySizeDescriptor {
+                            vertex_format: gpu::VertexFormat::Float32x3,
                             vertex_count: node.gpu_vertex_count,
-                            index_format: Some(wgpu::IndexFormat::Uint32),
+                            index_format: Some(gpu::IndexFormat::Uint32),
                             index_count: Some(node.gpu_index_count),
-                            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+                            flags: gpu::AccelerationStructureGeometryFlags::OPAQUE,
                         };
                         node.blas = Some(device.create_blas(
-                            &wgpu::CreateBlasDescriptor {
+                            &gpu::CreateBlasDescriptor {
                                 label: Some("scene_node_blas"),
-                                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                                flags: gpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                                update_mode: gpu::AccelerationStructureUpdateMode::Build,
                             },
-                            wgpu::BlasGeometrySizeDescriptors::Triangles {
+                            gpu::BlasGeometrySizeDescriptors::Triangles {
                                 descriptors: vec![size_desc],
                             },
                         ));
@@ -2341,19 +2342,19 @@ impl SceneGraph {
                                     }
                                 }
                                 queue.write_texture(
-                                    wgpu::TexelCopyTextureInfo {
+                                    gpu::TexelCopyTextureInfo {
                                         texture: &sdf_tex,
                                         mip_level: 0,
-                                        origin: wgpu::Origin3d::ZERO,
-                                        aspect: wgpu::TextureAspect::All,
+                                        origin: gpu::Origin3d::ZERO,
+                                        aspect: gpu::TextureAspect::All,
                                     },
                                     &padded,
-                                    wgpu::TexelCopyBufferLayout {
+                                    gpu::TexelCopyBufferLayout {
                                         offset: 0,
                                         bytes_per_row: Some(row_padded),
                                         rows_per_image: Some(RES),
                                     },
-                                    wgpu::Extent3d {
+                                    gpu::Extent3d {
                                         width: RES,
                                         height: RES,
                                         depth_or_array_layers: RES,
@@ -2392,10 +2393,10 @@ impl SceneGraph {
             }
             if needs_secondary_uv && node.gpu_secondary_uv_vb.is_none() {
                 node.gpu_secondary_uv_vb = node.secondary_tex_coords().map(|coords| {
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                         label: Some("scene_node_refractive_uv1_vb"),
                         contents: bytemuck::cast_slice(coords),
-                        usage: wgpu::BufferUsages::VERTEX,
+                        usage: gpu::BufferUsages::VERTEX,
                     })
                 });
             } else if !needs_secondary_uv {
@@ -2526,10 +2527,10 @@ impl SceneGraph {
         if needed_capacity > self.uniform_pool_capacity {
             let new_cap = needed_capacity.next_power_of_two().max(64);
             let byte_size = (new_cap as u64) * NODE_UNIFORM_STRIDE;
-            self.uniform_pool = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            self.uniform_pool = Some(device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("scene_node_uniform_pool"),
                 size: byte_size,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
             self.uniform_pool_capacity = new_cap;
@@ -2574,12 +2575,12 @@ impl SceneGraph {
                 max_byte_offset = max_byte_offset.max(off + stride);
                 if node.gpu_uniform_bg.is_none() {
                     let shared = self.batch_uniform_bgs.entry(slot).or_insert_with(|| {
-                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        device.create_bind_group(&gpu::BindGroupDescriptor {
                             label: Some("scene_batch_uniform_bg"),
                             layout: uniform_layout,
-                            entries: &[wgpu::BindGroupEntry {
+                            entries: &[gpu::BindGroupEntry {
                                 binding: 0,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                                     buffer: pool_buf,
                                     offset: (slot as u64) * NODE_UNIFORM_STRIDE,
                                     size: std::num::NonZeroU64::new(uniform_size as u64),
@@ -2627,12 +2628,12 @@ impl SceneGraph {
             max_byte_offset = max_byte_offset.max(off + stride);
 
             if node.gpu_uniform_bg.is_none() {
-                node.gpu_uniform_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                node.gpu_uniform_bg = Some(device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("scene_node_uniform_bg"),
                     layout: uniform_layout,
-                    entries: &[wgpu::BindGroupEntry {
+                    entries: &[gpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                             buffer: pool_buf,
                             offset: (slot as u64) * NODE_UNIFORM_STRIDE,
                             size: std::num::NonZeroU64::new(uniform_size as u64),
@@ -2984,13 +2985,13 @@ impl SceneGraph {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_with_material_specializations<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         gpu_driven_enabled: bool,
         imported_refraction_enabled: bool,
         base_pipeline: &'a crate::renderer::vertex_formats::MeshPipelines,
         layered: Option<&'a crate::renderer::layered_pbr_scene::SceneLayeredPbrResources>,
         prepassed_pipeline: Option<&'a crate::renderer::vertex_formats::MeshPipelines>,
-        skin_zero: &'a wgpu::Buffer,
+        skin_zero: &'a gpu::Buffer,
     ) {
         self.render_with_material_pipeline_selection(
             pass,
@@ -3006,12 +3007,12 @@ impl SceneGraph {
 
     pub(crate) fn render_layer_with_material_specializations<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         render_layer: u32,
         imported_refraction_enabled: bool,
         base_pipeline: &'a crate::renderer::vertex_formats::MeshPipelines,
         layered: Option<&'a crate::renderer::layered_pbr_scene::SceneLayeredPbrResources>,
-        skin_zero: &'a wgpu::Buffer,
+        skin_zero: &'a gpu::Buffer,
     ) {
         self.render_with_material_pipeline_selection(
             pass,
@@ -3038,8 +3039,8 @@ impl SceneGraph {
         Item = (
             &'a SceneNode,
             Option<&'a LodLevel>,
-            &'a wgpu::Buffer,
-            &'a wgpu::Buffer,
+            &'a gpu::Buffer,
+            &'a gpu::Buffer,
             u32,
             VertexLayout,
         ),
@@ -3116,11 +3117,11 @@ impl SceneGraph {
     /// cutout.
     pub(crate) fn render_depth_prepass<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         gpu_driven_enabled: bool,
         imported_refraction_enabled: bool,
         depth_pipeline: &'a crate::renderer::vertex_formats::MeshPipelines,
-        skin_zero: &'a wgpu::Buffer,
+        skin_zero: &'a gpu::Buffer,
     ) {
         let mut current_layout = None;
         for (node, _lod, vb, ib, index_count, layout) in
@@ -3140,7 +3141,7 @@ impl SceneGraph {
             pass.set_bind_group(2, material, &[]);
             pass.set_vertex_buffer(0, vb.slice(..));
             crate::renderer::vertex_formats::bind_skin_zero(pass, layout, 1, skin_zero);
-            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_index_buffer(ib.slice(..), gpu::IndexFormat::Uint32);
             pass.draw_indexed(0..index_count, 0, 0..1);
         }
     }
@@ -3148,14 +3149,14 @@ impl SceneGraph {
     #[allow(clippy::too_many_arguments)]
     fn render_with_material_pipeline_selection<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         gpu_driven_enabled: bool,
         imported_refraction_enabled: bool,
         base_pipeline: &'a crate::renderer::vertex_formats::MeshPipelines,
         layered: Option<&'a crate::renderer::layered_pbr_scene::SceneLayeredPbrResources>,
         render_layer: u32,
         prepassed_pipeline: Option<&'a crate::renderer::vertex_formats::MeshPipelines>,
-        skin_zero: &'a wgpu::Buffer,
+        skin_zero: &'a gpu::Buffer,
     ) {
         // With `prepassed_pipeline`, the nodes the depth prepass drew
         // (`SceneNode::depth_prepassed`) take it, or the layered prepassed one;
@@ -3207,7 +3208,7 @@ impl SceneGraph {
                 crate::renderer::vertex_formats::zero_slot(u32::from(secondary_uv.is_some())),
                 skin_zero,
             );
-            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_index_buffer(ib.slice(..), gpu::IndexFormat::Uint32);
             pass.draw_indexed(0..index_count, 0, 0..1);
         }
     }

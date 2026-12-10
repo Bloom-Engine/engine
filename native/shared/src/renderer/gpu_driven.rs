@@ -7,6 +7,7 @@
 //! `instance_count` for culled draws. Keeping command slots ordered avoids the
 //! alpha/cutout ordering changes caused by atomic append compaction.
 
+use crate::gpu;
 use super::lazy_pipeline::{LazyComputePipeline, LazyRenderPipeline};
 use super::{
     MeshDrawRef, Renderer, Uniforms3D, Vertex3D, DEPTH_FORMAT, HDR_FORMAT, MATERIAL_FORMAT,
@@ -18,7 +19,7 @@ use std::sync::OnceLock;
 mod geometry_arena;
 use geometry_arena::GeometryArena;
 
-pub const GPU_DRIVEN_FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
+pub const GPU_DRIVEN_FEATURES: gpu::Features = gpu::Features::INDIRECT_FIRST_INSTANCE;
 pub(crate) const DRAW_FLAG_DOUBLE_SIDED: u32 = 1 << 0;
 pub(crate) const DRAW_FLAG_VISIBILITY_ELIGIBLE: u32 = 1 << 1;
 
@@ -41,12 +42,12 @@ pub const GPU_DRIVEN_MIN_DRAWS: usize = 32;
 ///
 /// `MULTI_DRAW_INDIRECT_COUNT` is optional and is currently absent on Metal;
 /// fixed-count multi-draw remains a one-call GPU submission there.
-pub fn request_features_if_supported(supported: wgpu::Features, required: &mut wgpu::Features) {
-    if supported.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
-        *required |= wgpu::Features::INDIRECT_FIRST_INSTANCE;
+pub fn request_features_if_supported(supported: gpu::Features, required: &mut gpu::Features) {
+    if supported.contains(gpu::Features::INDIRECT_FIRST_INSTANCE) {
+        *required |= gpu::Features::INDIRECT_FIRST_INSTANCE;
     }
-    if supported.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT) {
-        *required |= wgpu::Features::MULTI_DRAW_INDIRECT_COUNT;
+    if supported.contains(gpu::Features::MULTI_DRAW_INDIRECT_COUNT) {
+        *required |= gpu::Features::MULTI_DRAW_INDIRECT_COUNT;
     }
     super::visibility_buffer::request_feature_if_supported(supported, required);
 }
@@ -65,8 +66,8 @@ pub enum MeshGeometry {
     /// A slice of the arena, in the arena's format (`arena_layout()`).
     Shared(GeometrySlice),
     Dedicated {
-        vertex: wgpu::Buffer,
-        index: wgpu::Buffer,
+        vertex: gpu::Buffer,
+        index: gpu::Buffer,
         /// The format `vertex` holds.
         layout: super::VertexLayout,
     },
@@ -109,15 +110,15 @@ pub struct GpuDrivenRenderer {
     enabled: bool,
     count_supported: bool,
     draw_capacity: usize,
-    draw_buffer: wgpu::Buffer,
-    indirect_buffer: wgpu::Buffer,
-    compatibility_indirect_buffer: Option<wgpu::Buffer>,
-    cull_params: wgpu::Buffer,
-    counter_buffer: wgpu::Buffer,
-    cull_layout: wgpu::BindGroupLayout,
-    cull_bind_group: wgpu::BindGroup,
-    draw_layout: wgpu::BindGroupLayout,
-    draw_bind_group: wgpu::BindGroup,
+    draw_buffer: gpu::Buffer,
+    indirect_buffer: gpu::Buffer,
+    compatibility_indirect_buffer: Option<gpu::Buffer>,
+    cull_params: gpu::Buffer,
+    counter_buffer: gpu::Buffer,
+    cull_layout: gpu::BindGroupLayout,
+    cull_bind_group: gpu::BindGroup,
+    draw_layout: gpu::BindGroupLayout,
+    draw_bind_group: gpu::BindGroup,
     cull_pipeline: Option<LazyComputePipeline>,
     depth_pipeline: Option<LazyRenderPipeline>,
     main_pipeline: Option<LazyRenderPipeline>,
@@ -126,7 +127,7 @@ pub struct GpuDrivenRenderer {
     main_visibility_compat_prepassed_pipeline: Option<LazyRenderPipeline>,
     visibility: super::visibility_buffer::VisibilityBufferRuntime,
     /// Zero joints/weights for 64-byte static draws (`vertex_formats.rs`).
-    skin_zero: wgpu::Buffer,
+    skin_zero: gpu::Buffer,
     pub(super) draw_scratch: Vec<GpuDrawRecord>,
     pub stats: SubmissionStats,
 }
@@ -149,22 +150,22 @@ impl GpuDrivenRenderer {
 
 impl GpuDrivenRenderer {
     pub fn new(
-        device: &wgpu::Device,
-        lighting_layout: &wgpu::BindGroupLayout,
-        joint_layout: &wgpu::BindGroupLayout,
-        global_material_layout: Option<&wgpu::BindGroupLayout>,
+        device: &gpu::Device,
+        lighting_layout: &gpu::BindGroupLayout,
+        joint_layout: &gpu::BindGroupLayout,
+        global_material_layout: Option<&gpu::BindGroupLayout>,
         scene_source: &str,
     ) -> Self {
         let forced_off = gpu_driven_forced_off();
         let feature_ready = device
             .features()
-            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+            .contains(gpu::Features::INDIRECT_FIRST_INSTANCE);
         let tier_ready = global_material_layout.is_some();
         let enabled =
             cfg!(not(target_arch = "wasm32")) && feature_ready && tier_ready && !forced_off;
         let count_supported = device
             .features()
-            .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
+            .contains(gpu::Features::MULTI_DRAW_INDIRECT_COUNT);
         let routed_visibility = super::visibility_buffer::requested_mode().shades()
             && enabled
             && super::visibility_buffer::shading_device_supported(device);
@@ -179,19 +180,19 @@ impl GpuDrivenRenderer {
                 "gpu_driven_compatibility_indirect_commands",
             )
         });
-        let cull_params = device.create_buffer(&wgpu::BufferDescriptor {
+        let cull_params = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("gpu_driven_cull_params"),
             size: std::mem::size_of::<CullParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let counter_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let counter_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("gpu_driven_counters"),
             size: 16,
-            usage: wgpu::BufferUsages::STORAGE
+            usage: gpu::BufferUsages::STORAGE
                 | indirect_usage(device)
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
+                | gpu::BufferUsages::COPY_DST
+                | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let cull_layout = create_cull_layout(device, routed_visibility);
@@ -214,19 +215,19 @@ impl GpuDrivenRenderer {
             main_visibility_compat_pipeline,
             main_visibility_compat_prepassed_pipeline,
         ) = if let Some(global_layout) = global_material_layout.filter(|_| enabled) {
-            let cull_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let cull_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("gpu_driven_cull_shader"),
-                source: wgpu::ShaderSource::Wgsl(cull_shader_source(routed_visibility)),
+                source: gpu::ShaderSource::Wgsl(cull_shader_source(routed_visibility)),
             });
             let cull_pipeline_layout =
-                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("gpu_driven_cull_pipeline_layout"),
                     bind_group_layouts: &[Some(&cull_layout)],
                     immediate_size: 0,
                 });
             let cull_pipeline = LazyComputePipeline::new(
                 device,
-                &wgpu::ComputePipelineDescriptor {
+                &gpu::ComputePipelineDescriptor {
                     label: Some("gpu_driven_cull_pipeline"),
                     layout: Some(&cull_pipeline_layout),
                     module: &cull_shader,
@@ -245,36 +246,36 @@ impl GpuDrivenRenderer {
                 .as_deref()
                 .map(strip_prepass_discard);
             let visibility_depth_shader = routed_visibility.then(|| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                device.create_shader_module(gpu::ShaderModuleDescriptor {
                     label: Some("gpu_driven_visibility_depth_shader"),
-                    source: wgpu::ShaderSource::Wgsl(
+                    source: gpu::ShaderSource::Wgsl(
                         super::visibility_shading::make_visibility_depth_shader(&shader_source)
                             .into(),
                     ),
                 })
             });
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("gpu_driven_scene_shader"),
-                source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+                source: gpu::ShaderSource::Wgsl(shader_source.into()),
             });
-            let prepassed_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let prepassed_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("gpu_driven_scene_prepassed_shader"),
-                source: wgpu::ShaderSource::Wgsl(prepassed_source.into()),
+                source: gpu::ShaderSource::Wgsl(prepassed_source.into()),
             });
             let visibility_compat_shader = visibility_compat_source.as_deref().map(|source| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                device.create_shader_module(gpu::ShaderModuleDescriptor {
                     label: Some("gpu_driven_visibility_compat_shader"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                    source: gpu::ShaderSource::Wgsl(source.into()),
                 })
             });
             let visibility_compat_prepassed_shader =
                 visibility_compat_prepassed_source.as_deref().map(|source| {
-                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    device.create_shader_module(gpu::ShaderModuleDescriptor {
                         label: Some("gpu_driven_visibility_compat_prepassed_shader"),
-                        source: wgpu::ShaderSource::Wgsl(source.into()),
+                        source: gpu::ShaderSource::Wgsl(source.into()),
                     })
                 });
-            let render_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let render_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("gpu_driven_scene_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&draw_layout),
@@ -380,16 +381,16 @@ impl GpuDrivenRenderer {
     }
 
     #[cfg(feature = "models3d")]
-    pub(super) fn draw_layout(&self) -> &wgpu::BindGroupLayout {
+    pub(super) fn draw_layout(&self) -> &gpu::BindGroupLayout {
         &self.draw_layout
     }
 
     #[cfg(feature = "models3d")]
-    pub(super) fn draw_bind_group(&self) -> &wgpu::BindGroup {
+    pub(super) fn draw_bind_group(&self) -> &gpu::BindGroup {
         &self.draw_bind_group
     }
 
-    pub(super) fn shared_geometry(&self) -> (&wgpu::Buffer, &wgpu::Buffer) {
+    pub(super) fn shared_geometry(&self) -> (&gpu::Buffer, &gpu::Buffer) {
         (&self.arena.vertex, &self.arena.index)
     }
 
@@ -399,14 +400,14 @@ impl GpuDrivenRenderer {
     }
 
     /// The shared zero joints/weights that static draws bind.
-    pub(crate) fn skin_zero(&self) -> &wgpu::Buffer {
+    pub(crate) fn skin_zero(&self) -> &gpu::Buffer {
         &self.skin_zero
     }
 
     pub fn upload_static(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         vertices: &[Vertex3D],
         indices: &[u32],
     ) -> Option<GeometrySlice> {
@@ -417,25 +418,25 @@ impl GpuDrivenRenderer {
     /// or buffers of its own once the arena has reached the device limit.
     pub fn upload_static_or_dedicated(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         vertices: &[Vertex3D],
         indices: &[u32],
     ) -> MeshGeometry {
-        use wgpu::util::DeviceExt;
+        use crate::gpu::util::DeviceExt;
         match self.arena.upload(device, queue, vertices, indices) {
             Some(slice) => MeshGeometry::Shared(slice),
             None => MeshGeometry::Dedicated {
                 layout: self.arena.layout,
-                vertex: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                vertex: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                     label: Some("cached_static_model_vb"),
                     contents: &self.arena.layout.encode(vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
+                    usage: gpu::BufferUsages::VERTEX,
                 }),
-                index: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                index: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                     label: Some("cached_static_model_ib"),
                     contents: bytemuck::cast_slice(indices),
-                    usage: wgpu::BufferUsages::INDEX,
+                    usage: gpu::BufferUsages::INDEX,
                 }),
             },
         }
@@ -443,7 +444,7 @@ impl GpuDrivenRenderer {
 
     pub fn retire_shared(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         slices: impl IntoIterator<Item = GeometrySlice>,
     ) {
         self.arena.retire_many(queue, slices);
@@ -521,9 +522,9 @@ impl GpuDrivenRenderer {
 
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
         planes: [[f32; 4]; 6],
         compatibility_count: u32,
         frustum_visible_oracle: u32,
@@ -559,7 +560,7 @@ impl GpuDrivenRenderer {
             0,
             bytemuck::cast_slice(&[self.draw_scratch.len() as u32, 0u32, 0, 0]),
         );
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("gpu_driven_frustum_cull"),
             timestamp_writes: None,
         });
@@ -581,7 +582,7 @@ impl GpuDrivenRenderer {
         };
         let routed_streams = self.compatibility_indirect_buffer.is_some();
         let routed_indirect_bytes = if routed_streams {
-            (self.draw_capacity * std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>()) as u64
+            (self.draw_capacity * std::mem::size_of::<gpu::util::DrawIndexedIndirectArgs>()) as u64
         } else {
             0
         };
@@ -614,10 +615,10 @@ impl GpuDrivenRenderer {
 
     pub fn draw_depth<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        lighting: &'a wgpu::BindGroup,
-        global_materials: &'a wgpu::BindGroup,
-        joints: &'a wgpu::BindGroup,
+        pass: &mut gpu::RenderPass<'a>,
+        lighting: &'a gpu::BindGroup,
+        global_materials: &'a gpu::BindGroup,
+        joints: &'a gpu::BindGroup,
     ) -> bool {
         let Some(pipeline) = self.depth_pipeline.as_ref() else {
             return false;
@@ -632,10 +633,10 @@ impl GpuDrivenRenderer {
 
     pub fn draw_main<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        lighting: &'a wgpu::BindGroup,
-        global_materials: &'a wgpu::BindGroup,
-        joints: &'a wgpu::BindGroup,
+        pass: &mut gpu::RenderPass<'a>,
+        lighting: &'a gpu::BindGroup,
+        global_materials: &'a gpu::BindGroup,
+        joints: &'a gpu::BindGroup,
         prepassed: bool,
     ) {
         let pipeline = match (prepassed, self.visibility.shading_active()) {
@@ -692,7 +693,7 @@ impl GpuDrivenRenderer {
     #[cfg(feature = "models3d")]
     pub(crate) fn prepare_visibility_shading(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         extent: (u32, u32),
         force_target: bool,
     ) -> super::visibility_buffer::ResourceCreations {
@@ -718,7 +719,7 @@ impl GpuDrivenRenderer {
     #[cfg(not(feature = "models3d"))]
     pub(crate) fn prepare_visibility_shading(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         extent: (u32, u32),
     ) -> super::visibility_buffer::ResourceCreations {
         if !self.visibility.shading_requested() || self.draw_scratch.is_empty() {
@@ -741,7 +742,7 @@ impl GpuDrivenRenderer {
 
     pub(crate) fn visibility_raster_attachment(
         &self,
-    ) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+    ) -> Option<gpu::RenderPassColorAttachment<'_>> {
         self.visibility
             .shading_requested()
             .then(|| self.visibility.raster_attachment())
@@ -749,7 +750,7 @@ impl GpuDrivenRenderer {
     }
 
     #[cfg(feature = "models3d")]
-    pub(crate) fn visibility_texture(&self) -> Option<&wgpu::Texture> {
+    pub(crate) fn visibility_texture(&self) -> Option<&gpu::Texture> {
         self.visibility.visibility_texture()
     }
 
@@ -762,13 +763,13 @@ impl GpuDrivenRenderer {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_visibility_diagnostic(
         &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        device: &gpu::Device,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
-        depth_view: &wgpu::TextureView,
-        lighting: &wgpu::BindGroup,
-        global_materials: &wgpu::BindGroup,
-        joints: &wgpu::BindGroup,
+        depth_view: &gpu::TextureView,
+        lighting: &gpu::BindGroup,
+        global_materials: &gpu::BindGroup,
+        joints: &gpu::BindGroup,
         extent: (u32, u32),
     ) -> super::visibility_buffer::ResourceCreations {
         if !self.visibility.enabled() {
@@ -829,10 +830,10 @@ impl GpuDrivenRenderer {
 
     pub(crate) fn draw_visibility_shading<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        lighting: &'a wgpu::BindGroup,
-        global_materials: &'a wgpu::BindGroup,
-        joints: &'a wgpu::BindGroup,
+        pass: &mut gpu::RenderPass<'a>,
+        lighting: &'a gpu::BindGroup,
+        global_materials: &'a gpu::BindGroup,
+        joints: &'a gpu::BindGroup,
     ) {
         self.visibility.draw_shading(
             pass,
@@ -845,9 +846,9 @@ impl GpuDrivenRenderer {
 
     pub(crate) fn record_visibility_debug_overlay(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
-        hdr_view: &wgpu::TextureView,
+        hdr_view: &gpu::TextureView,
     ) {
         if !self.visibility.debug_overlay_enabled() {
             return;
@@ -863,10 +864,10 @@ impl GpuDrivenRenderer {
 
     fn bind_and_draw<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        lighting: &'a wgpu::BindGroup,
-        global_materials: &'a wgpu::BindGroup,
-        joints: &'a wgpu::BindGroup,
+        pass: &mut gpu::RenderPass<'a>,
+        lighting: &'a gpu::BindGroup,
+        global_materials: &'a gpu::BindGroup,
+        joints: &'a gpu::BindGroup,
         route: IndirectRoute,
     ) {
         pass.set_bind_group(0, &self.draw_bind_group, &[]);
@@ -875,7 +876,7 @@ impl GpuDrivenRenderer {
         pass.set_bind_group(3, joints, &[]);
         pass.set_vertex_buffer(0, self.arena.vertex.slice(..));
         super::bind_skin_zero(pass, self.arena.layout, 1, &self.skin_zero);
-        pass.set_index_buffer(self.arena.index.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(self.arena.index.slice(..), gpu::IndexFormat::Uint32);
         let indirect = match route {
             IndirectRoute::All => &self.indirect_buffer,
             IndirectRoute::Compatibility => self
@@ -891,7 +892,7 @@ impl GpuDrivenRenderer {
         }
     }
 
-    fn ensure_draw_capacity(&mut self, device: &wgpu::Device, required: usize) {
+    fn ensure_draw_capacity(&mut self, device: &gpu::Device, required: usize) {
         if required <= self.draw_capacity {
             return;
         }
@@ -1069,24 +1070,24 @@ fn gpu_driven_forced_off() -> bool {
     })
 }
 
-fn create_draw_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+fn create_draw_buffer(device: &gpu::Device, capacity: usize) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some("gpu_driven_draw_records"),
         size: (capacity * std::mem::size_of::<GpuDrawRecord>()) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
 
 fn create_indirect_buffer(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     capacity: usize,
     label: &'static str,
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some(label),
-        size: (capacity * std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>()) as u64,
-        usage: wgpu::BufferUsages::STORAGE | indirect_usage(device),
+        size: (capacity * std::mem::size_of::<gpu::util::DrawIndexedIndirectArgs>()) as u64,
+        usage: gpu::BufferUsages::STORAGE | indirect_usage(device),
         mapped_at_creation: false,
     })
 }
@@ -1099,23 +1100,23 @@ fn create_indirect_buffer(
 /// enable the GPU-driven path (it needs `INDIRECT_FIRST_INSTANCE`, which Metal
 /// reports for the same GPU families), so the buffers are only ever bound as
 /// storage there.
-fn indirect_usage(device: &wgpu::Device) -> wgpu::BufferUsages {
+fn indirect_usage(device: &gpu::Device) -> gpu::BufferUsages {
     if device
         .features()
-        .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+        .contains(gpu::Features::INDIRECT_FIRST_INSTANCE)
     {
-        wgpu::BufferUsages::INDIRECT
+        gpu::BufferUsages::INDIRECT
     } else {
-        wgpu::BufferUsages::empty()
+        gpu::BufferUsages::empty()
     }
 }
 
-fn create_cull_layout(device: &wgpu::Device, routed_visibility: bool) -> wgpu::BindGroupLayout {
-    let storage = |binding, read_only, visibility| wgpu::BindGroupLayoutEntry {
+fn create_cull_layout(device: &gpu::Device, routed_visibility: bool) -> gpu::BindGroupLayout {
+    let storage = |binding, read_only, visibility| gpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -1125,38 +1126,38 @@ fn create_cull_layout(device: &wgpu::Device, routed_visibility: bool) -> wgpu::B
         storage(
             0,
             true,
-            wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::COMPUTE,
+            gpu::ShaderStages::VERTEX | gpu::ShaderStages::COMPUTE,
         ),
-        storage(1, false, wgpu::ShaderStages::COMPUTE),
-        wgpu::BindGroupLayoutEntry {
+        storage(1, false, gpu::ShaderStages::COMPUTE),
+        gpu::BindGroupLayoutEntry {
             binding: 2,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
+            visibility: gpu::ShaderStages::COMPUTE,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
             count: None,
         },
-        storage(3, false, wgpu::ShaderStages::COMPUTE),
+        storage(3, false, gpu::ShaderStages::COMPUTE),
     ];
     if routed_visibility {
-        entries.push(storage(4, false, wgpu::ShaderStages::COMPUTE));
+        entries.push(storage(4, false, gpu::ShaderStages::COMPUTE));
     }
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("gpu_driven_cull_layout"),
         entries: &entries,
     })
 }
 
-fn create_draw_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+fn create_draw_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("gpu_driven_draw_layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
+        entries: &[gpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
+            visibility: gpu::ShaderStages::VERTEX,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
@@ -1166,14 +1167,14 @@ fn create_draw_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 fn create_draw_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    draws: &wgpu::Buffer,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
+    device: &gpu::Device,
+    layout: &gpu::BindGroupLayout,
+    draws: &gpu::Buffer,
+) -> gpu::BindGroup {
+    device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("gpu_driven_draw_bind_group"),
         layout,
-        entries: &[wgpu::BindGroupEntry {
+        entries: &[gpu::BindGroupEntry {
             binding: 0,
             resource: draws.as_entire_binding(),
         }],
@@ -1181,39 +1182,39 @@ fn create_draw_bind_group(
 }
 
 fn create_cull_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    draws: &wgpu::Buffer,
-    indirect: &wgpu::Buffer,
-    compatibility_indirect: Option<&wgpu::Buffer>,
-    params: &wgpu::Buffer,
-    counters: &wgpu::Buffer,
-) -> wgpu::BindGroup {
+    device: &gpu::Device,
+    layout: &gpu::BindGroupLayout,
+    draws: &gpu::Buffer,
+    indirect: &gpu::Buffer,
+    compatibility_indirect: Option<&gpu::Buffer>,
+    params: &gpu::Buffer,
+    counters: &gpu::Buffer,
+) -> gpu::BindGroup {
     let mut entries = vec![
-        wgpu::BindGroupEntry {
+        gpu::BindGroupEntry {
             binding: 0,
             resource: draws.as_entire_binding(),
         },
-        wgpu::BindGroupEntry {
+        gpu::BindGroupEntry {
             binding: 1,
             resource: indirect.as_entire_binding(),
         },
-        wgpu::BindGroupEntry {
+        gpu::BindGroupEntry {
             binding: 2,
             resource: params.as_entire_binding(),
         },
-        wgpu::BindGroupEntry {
+        gpu::BindGroupEntry {
             binding: 3,
             resource: counters.as_entire_binding(),
         },
     ];
     if let Some(compatibility) = compatibility_indirect {
-        entries.push(wgpu::BindGroupEntry {
+        entries.push(gpu::BindGroupEntry {
             binding: 4,
             resource: compatibility.as_entire_binding(),
         });
     }
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
+    device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("gpu_driven_cull_bind_group"),
         layout,
         entries: &entries,
@@ -1222,35 +1223,35 @@ fn create_cull_bind_group(
 
 /// The vertex streams of a pipeline drawing the arena: its format, plus the
 /// zero joints/weights at slot 1 when that is the 64-byte one.
-pub(super) fn arena_buffers() -> Vec<wgpu::VertexBufferLayout<'static>> {
+pub(super) fn arena_buffers() -> Vec<gpu::VertexBufferLayout<'static>> {
     super::vertex_formats::layout_buffers(super::VertexLayout::arena(), &[Vertex3D::desc()])
 }
 
 fn create_depth_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    shader: &gpu::ShaderModule,
     visibility_target: bool,
 ) -> LazyRenderPipeline {
-    let targets = [visibility_target.then_some(wgpu::ColorTargetState {
+    let targets = [visibility_target.then_some(gpu::ColorTargetState {
         format: super::visibility_buffer::VISIBILITY_FORMAT,
         blend: None,
         // Shade mode's specialized depth fragment writes packed IDs while
         // priming depth; the ordinary path has no color target at all.
-        write_mask: wgpu::ColorWrites::ALL,
+        write_mask: gpu::ColorWrites::ALL,
     })];
     LazyRenderPipeline::new(
         device,
-        &wgpu::RenderPipelineDescriptor {
+        &gpu::RenderPipelineDescriptor {
             label: Some("gpu_driven_depth_pipeline"),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_main_scene"),
                 buffers: &arena_buffers(),
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: shader,
                 entry_point: Some("fs_depth_prepass"),
                 // Slot zero is normally unattached. Shade mode declares the
@@ -1258,14 +1259,14 @@ fn create_depth_pipeline(
                 targets: &targets,
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
+            primitive: gpu::PrimitiveState {
                 cull_mode: None,
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_compare: Some(gpu::CompareFunction::Less),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -1277,89 +1278,89 @@ fn create_depth_pipeline(
 }
 
 fn create_main_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    vertex_shader: &wgpu::ShaderModule,
-    fragment_shader: &wgpu::ShaderModule,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    vertex_shader: &gpu::ShaderModule,
+    fragment_shader: &gpu::ShaderModule,
     prepassed: bool,
 ) -> LazyRenderPipeline {
     #[cfg(lean_mrt)]
     let targets = &[
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: HDR_FORMAT,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
+            blend: Some(gpu::BlendState::ALPHA_BLENDING),
+            write_mask: gpu::ColorWrites::ALL,
         }),
         None,
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: VELOCITY_FORMAT,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
         None,
     ];
     #[cfg(not(lean_mrt))]
     let targets = &[
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: HDR_FORMAT,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
+            blend: Some(gpu::BlendState::ALPHA_BLENDING),
+            write_mask: gpu::ColorWrites::ALL,
         }),
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: MATERIAL_FORMAT,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: VELOCITY_FORMAT,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
-        Some(wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::Rgba8Unorm,
+        Some(gpu::ColorTargetState {
+            format: gpu::TextureFormat::Rgba8Unorm,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
     ];
     LazyRenderPipeline::new(
         device,
-        &wgpu::RenderPipelineDescriptor {
+        &gpu::RenderPipelineDescriptor {
             label: Some(if prepassed {
                 "gpu_driven_main_prepassed_pipeline"
             } else {
                 "gpu_driven_main_pipeline"
             }),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: vertex_shader,
                 entry_point: Some("vs_main_scene"),
                 buffers: &arena_buffers(),
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: fragment_shader,
                 entry_point: Some("fs_main_scene"),
                 targets,
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
+            primitive: gpu::PrimitiveState {
                 // Match the canonical prepassed scene pipeline: the depth pass is
                 // two-sided, so the Equal-test main pass must shade the same face
                 // if overlapping geometry made a back face win depth.
                 cull_mode: if prepassed {
                     None
                 } else {
-                    Some(wgpu::Face::Back)
+                    Some(gpu::Face::Back)
                 },
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(!prepassed),
                 depth_compare: Some(if prepassed {
-                    wgpu::CompareFunction::Equal
+                    gpu::CompareFunction::Equal
                 } else {
-                    wgpu::CompareFunction::Less
+                    gpu::CompareFunction::Less
                 }),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -1614,7 +1615,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Uniforms3D>(), 224);
         assert_eq!(std::mem::size_of::<GpuDrawRecord>(), 272);
         assert_eq!(
-            std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>(),
+            std::mem::size_of::<gpu::util::DrawIndexedIndirectArgs>(),
             20
         );
         assert_eq!(draw_flags(false, false), 0);
@@ -1628,7 +1629,7 @@ mod tests {
     #[test]
     fn generated_scene_shader_preserves_legacy_color_decode() {
         let generated = make_gpu_scene_shader(super::super::SCENE_SHADER);
-        wgpu::naga::front::wgsl::parse_str(&generated)
+        gpu::naga::front::wgsl::parse_str(&generated)
             .unwrap_or_else(|error| panic!("GPU-driven scene WGSL failed to parse: {error:?}"));
         assert!(generated.contains("bloom_sample_raw_bias(material.texture_ids_0.x"));
         assert!(generated.contains("bloom_sample_raw_bias(material.texture_ids_0.w"));
@@ -1642,9 +1643,9 @@ mod tests {
     fn routed_cull_shader_is_opt_in_and_partitions_instance_counts() {
         let ordinary = cull_shader_source(false);
         let routed = cull_shader_source(true);
-        wgpu::naga::front::wgsl::parse_str(&ordinary)
+        gpu::naga::front::wgsl::parse_str(&ordinary)
             .unwrap_or_else(|error| panic!("ordinary cull WGSL failed: {error:?}"));
-        wgpu::naga::front::wgsl::parse_str(&routed)
+        gpu::naga::front::wgsl::parse_str(&routed)
             .unwrap_or_else(|error| panic!("routed cull WGSL failed: {error:?}"));
         assert!(!ordinary.contains("visibility_indirect"));
         assert!(!ordinary.contains("compatibility_indirect"));
@@ -1658,22 +1659,22 @@ mod tests {
     #[test]
     fn routed_cull_gpu_preserves_slots_and_excludes_cross_route_instances() {
         use bytemuck::Zeroable as _;
-        use wgpu::util::DeviceExt as _;
+        use crate::gpu::util::DeviceExt as _;
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
         let Ok(adapter) =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
         else {
             eprintln!("no GPU adapter — skipping routed-cull oracle");
             return;
         };
-        let mut required_limits = wgpu::Limits::downlevel_defaults();
+        let mut required_limits = gpu::Limits::downlevel_defaults();
         required_limits.max_storage_buffers_per_shader_stage = 5;
         let Ok((device, queue)) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
                 label: Some("gpu_driven_routed_cull_oracle_device"),
                 required_limits,
                 ..Default::default()
@@ -1715,28 +1716,28 @@ mod tests {
             planes,
             meta: [draws.len() as u32, 0, 0, 0],
         };
-        let draws_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let draws_buffer = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("routed_cull_oracle_draws"),
             contents: bytemuck::cast_slice(&draws),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: gpu::BufferUsages::STORAGE,
         });
-        let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params_buffer = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("routed_cull_oracle_params"),
             contents: bytemuck::bytes_of(&params),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: gpu::BufferUsages::UNIFORM,
         });
-        let counters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let counters = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("routed_cull_oracle_counters"),
             contents: bytemuck::cast_slice(&[draws.len() as u32, 0, 0, 0]),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: gpu::BufferUsages::STORAGE,
         });
         let command_bytes =
-            (draws.len() * std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>()) as u64;
+            (draws.len() * std::mem::size_of::<gpu::util::DrawIndexedIndirectArgs>()) as u64;
         let make_commands = |label| {
-            device.create_buffer(&wgpu::BufferDescriptor {
+            device.create_buffer(&gpu::BufferDescriptor {
                 label: Some(label),
                 size: command_bytes,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             })
         };
@@ -1752,16 +1753,16 @@ mod tests {
             &params_buffer,
             &counters,
         );
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("routed_cull_oracle_shader"),
-            source: wgpu::ShaderSource::Wgsl(cull_shader_source(true)),
+            source: gpu::ShaderSource::Wgsl(cull_shader_source(true)),
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("routed_cull_oracle_pipeline_layout"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
             label: Some("routed_cull_oracle_pipeline"),
             layout: Some(&pipeline_layout),
             module: &shader,
@@ -1770,21 +1771,21 @@ mod tests {
             cache: None,
         });
         let readbacks = std::array::from_fn::<_, 2, _>(|index| {
-            device.create_buffer(&wgpu::BufferDescriptor {
+            device.create_buffer(&gpu::BufferDescriptor {
                 label: Some(match index {
                     0 => "routed_cull_oracle_all_readback",
                     _ => "routed_cull_oracle_compatibility_readback",
                 }),
                 size: command_bytes,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             })
         });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("routed_cull_oracle_encoder"),
         });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("routed_cull_oracle_pass"),
                 timestamp_writes: None,
             });
@@ -1797,13 +1798,13 @@ mod tests {
         }
         queue.submit(std::iter::once(encoder.finish()));
 
-        let read = |buffer: &wgpu::Buffer| {
+        let read = |buffer: &gpu::Buffer| {
             let slice = buffer.slice(..);
             let (sender, receiver) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |result| {
+            slice.map_async(gpu::MapMode::Read, move |result| {
                 let _ = sender.send(result);
             });
-            let _ = device.poll(wgpu::PollType::Wait {
+            let _ = device.poll(gpu::PollType::Wait {
                 submission_index: None,
                 timeout: None,
             });

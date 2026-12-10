@@ -8,7 +8,8 @@
 // three methods: `compile_material`, `submit_draw`, and (internally)
 // `dispatch` which runs inside the main HDR pass.
 
-use wgpu::util::DeviceExt;
+use crate::gpu;
+use crate::gpu::util::DeviceExt;
 
 use super::layered_pbr::{
     bound_material_lobe_mask_lane, bound_material_version_lane, MaterialLobeMask,
@@ -184,11 +185,11 @@ pub struct InstanceDrawInfo {
     pub keep: f32,
 }
 
-/// EN-001 — owned wgpu::Buffer + element count for an instance buffer.
+/// EN-001 — owned gpu::Buffer + element count for an instance buffer.
 /// Lives in the `MaterialSystem::instance_buffers` registry, indexed
 /// by 1-based handle (0 = invalid).
 pub struct InstanceBuffer {
-    pub buffer: wgpu::Buffer,
+    pub buffer: gpu::Buffer,
     pub count: u32,
     /// Spatial tiles over the instances (built at creation by
     /// reordering instances into an XZ grid). Empty = untiled (small
@@ -217,14 +218,14 @@ pub struct InstanceTile {
     pub lod_floor: f32,
 }
 
-/// EN-014 — owned wgpu::Texture + view + layer-count for a texture
+/// EN-014 — owned gpu::Texture + view + layer-count for a texture
 /// array. Lives in the `MaterialSystem::texture_arrays` registry,
 /// indexed by 1-based handle (0 = invalid). The view is a D2Array
 /// view over all `layer_count` layers (so `textureSample(arr, samp,
 /// uv, layer_idx)` resolves layers 0..layer_count-1).
 pub struct TextureArray {
-    pub texture: wgpu::Texture,
-    pub view: wgpu::TextureView,
+    pub texture: gpu::Texture,
+    pub view: gpu::TextureView,
     pub layer_count: u32,
 }
 
@@ -242,11 +243,11 @@ pub const TEX_ARRAY_FORMAT_LINEAR: u32 = 1;
 /// Map a TS-side format code to a wgpu format. sRGB suits albedo; linear
 /// is mandatory for normal/MR data textures (sRGB decoding would corrupt
 /// the encoded normals or rough/metal channels).
-pub fn map_texture_array_format(code: u32) -> wgpu::TextureFormat {
+pub fn map_texture_array_format(code: u32) -> gpu::TextureFormat {
     match code {
-        TEX_ARRAY_FORMAT_SRGB => wgpu::TextureFormat::Rgba8UnormSrgb,
-        TEX_ARRAY_FORMAT_LINEAR => wgpu::TextureFormat::Rgba8Unorm,
-        _ => wgpu::TextureFormat::Rgba8UnormSrgb,
+        TEX_ARRAY_FORMAT_SRGB => gpu::TextureFormat::Rgba8UnormSrgb,
+        TEX_ARRAY_FORMAT_LINEAR => gpu::TextureFormat::Rgba8Unorm,
+        _ => gpu::TextureFormat::Rgba8UnormSrgb,
     }
 }
 
@@ -258,7 +259,7 @@ pub struct MaterialSystem {
     pub layouts: MaterialAbiLayouts,
     pub(super) pipeline_creation_count: u64,
     /// Zero joints/weights for 64-byte static meshes (vertex_formats.rs).
-    pub(super) skin_zero: wgpu::Buffer,
+    pub(super) skin_zero: gpu::Buffer,
 
     // Compiled pipelines, indexed by MaterialHandle (1-based; 0 = invalid).
     pub pipelines: Vec<Option<MaterialPipeline>>,
@@ -276,44 +277,44 @@ pub struct MaterialSystem {
     pub probe_visible: Vec<bool>,
 
     // Per-frame UBO + bind group (rewritten at the start of every frame).
-    pub per_frame_buffer: wgpu::Buffer,
-    pub per_frame_bg: wgpu::BindGroup,
+    pub per_frame_buffer: gpu::Buffer,
+    pub per_frame_bg: gpu::BindGroup,
 
     // Per-view UBO — one for now (single camera). Phase 2 may add more
     // for split-screen / shadow cascades.
-    pub per_view_buffer: wgpu::Buffer,
-    pub per_view_bg: wgpu::BindGroup,
+    pub per_view_buffer: gpu::Buffer,
+    pub per_view_bg: gpu::BindGroup,
 
     // Default per-material bind group: all white 1×1 textures, default
     // factors, zero-initialised user-params. Materials that don't
     // provide their own share this.
-    pub default_per_material_bg: wgpu::BindGroup,
+    pub default_per_material_bg: gpu::BindGroup,
     /// Kept alive so the BG it backs doesn't dangle.
-    _default_material_factors_buffer: wgpu::Buffer,
-    _default_user_params_buffer: wgpu::Buffer,
-    _default_white_tex: wgpu::Texture,
-    _default_white_view: wgpu::TextureView,
-    _default_sampler: wgpu::Sampler,
+    _default_material_factors_buffer: gpu::Buffer,
+    _default_user_params_buffer: gpu::Buffer,
+    _default_white_tex: gpu::Texture,
+    _default_white_view: gpu::TextureView,
+    _default_sampler: gpu::Sampler,
     /// EN-011 — 1×1 black texture bound at @group(2) @binding(12) for
     /// materials that don't have a planar reflection probe linked.
     /// Lets shaders unconditionally `textureSample(planar_reflection_tex,
     /// …)` without branching on probe presence.
-    _default_black_tex: wgpu::Texture,
-    pub default_black_view: wgpu::TextureView,
+    _default_black_tex: gpu::Texture,
+    pub default_black_view: gpu::TextureView,
     /// EN-014 — 1×1×1 transparent-black texture-array stub bound to
     /// bindings 14/15/16 (@group(2)) for materials that don't declare
     /// their own array. Has to be a real D2Array view (not a 2D
     /// texture cast) so the layout's `view_dimension: D2Array`
     /// matches at bind time.
-    _default_array_tex: wgpu::Texture,
-    pub default_array_view: wgpu::TextureView,
+    _default_array_tex: gpu::Texture,
+    pub default_array_view: gpu::TextureView,
 
     /// Phase 5 — per-material `user_params` UBOs. Indexed by
     /// `MaterialHandle - 1`; `None` means the material uses the default
     /// (zero-initialised) bind group. Created lazily on first
     /// `set_user_params` call.
-    pub material_params_buffers: Vec<Option<wgpu::Buffer>>,
-    pub material_per_material_bgs: Vec<Option<wgpu::BindGroup>>,
+    pub material_params_buffers: Vec<Option<gpu::Buffer>>,
+    pub material_per_material_bgs: Vec<Option<gpu::BindGroup>>,
 
     /// EN-011 — link from material → planar reflection probe handle
     /// (1-based; `None` → default 1×1 black texture at binding 12).
@@ -327,29 +328,29 @@ pub struct MaterialSystem {
     // Per-draw UBO pool. Buffers grow 1-by-1 as draws pile up.
     // Each entry is `(PerDraw UBO, bind group binding it + the global
     // joint buffer at binding 1)`.
-    pub per_draw_buffers: Vec<wgpu::Buffer>,
-    pub per_draw_bgs: Vec<wgpu::BindGroup>,
+    pub per_draw_buffers: Vec<gpu::Buffer>,
+    pub per_draw_bgs: Vec<gpu::BindGroup>,
 
     // Phase 4b — group 4 (SceneInputs) bind group. Rebuilt per-frame
     // when any Refractive material is submitted and a scene-colour
     // snapshot is available. `None` means "no material needs this
     // group this frame" — translucent dispatch skips group 4
     // binding entirely.
-    pub scene_inputs_bg: Option<wgpu::BindGroup>,
+    pub scene_inputs_bg: Option<gpu::BindGroup>,
     /// Linear sampler for scene-colour sampling (group 4 binding 1).
-    _scene_color_sampler: wgpu::Sampler,
+    _scene_color_sampler: gpu::Sampler,
     /// Non-filtering sampler for scene-depth sampling (binding 3).
-    _scene_depth_sampler: wgpu::Sampler,
+    _scene_depth_sampler: gpu::Sampler,
     /// 1×1 default texture for impulse / motion-vectors slots when
     /// no Phase 7 impulse system is wired up yet.
-    _scene_stub_tex: wgpu::Texture,
-    _scene_stub_view: wgpu::TextureView,
+    _scene_stub_tex: gpu::Texture,
+    _scene_stub_view: gpu::TextureView,
     /// 1×1 stub depth texture — bound to scene_depth_tex in Phase 4b
     /// because the live depth buffer can't be simultaneously sampled
     /// and used as a depth-stencil attachment. Phase 4c will add a
     /// copy-to-sample depth snapshot for shoreline-fade materials.
-    _scene_stub_depth: wgpu::Texture,
-    _scene_stub_depth_view: wgpu::TextureView,
+    _scene_stub_depth: gpu::Texture,
+    _scene_stub_depth_view: gpu::TextureView,
 
     // Frame state — commands split by bucket so the graph can
     // schedule them into the right pass. Phase 4a keeps them in
@@ -404,36 +405,36 @@ pub struct MaterialSystem {
     /// Indexed by `MaterialHandle - 1`. The CPU-side mirror in
     /// `material_factors_data` lets us partial-update one field at a
     /// time without losing the others.
-    pub material_factors_buffers: Vec<Option<wgpu::Buffer>>,
+    pub material_factors_buffers: Vec<Option<gpu::Buffer>>,
     pub material_factors_data: Vec<MaterialFactorsUniforms>,
 }
 
 impl MaterialSystem {
     pub fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         // Joint-buffer plumbing is per-draw (used by ensure_draw_slot,
         // not at construction time). Kept on the constructor's
         // signature for symmetry with the per-draw path.
-        _joint_buffer: &wgpu::Buffer,
+        _joint_buffer: &gpu::Buffer,
     ) -> Self {
         let layouts = MaterialAbiLayouts::create(device);
 
         // Per-frame UBO.
-        let per_frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let per_frame_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("material_per_frame"),
             size: std::mem::size_of::<PerFrameUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         // EN-063 — on wasm32 the per_frame group also carries the seven
         // folded SceneInputs bindings, whose stub resources are only
         // created further down; the wasm32 bind group is built there.
         #[cfg(not(fold_scene_inputs))]
-        let per_frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let per_frame_bg = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("material_per_frame_bg"),
             layout: &layouts.per_frame,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
                 resource: per_frame_buffer.as_entire_binding(),
             }],
@@ -442,18 +443,18 @@ impl MaterialSystem {
         // Default white 1×1 texture + sampler shared across optional PBR bindings.
         let default_white_tex = device.create_texture_with_data(
             queue,
-            &wgpu::TextureDescriptor {
+            &gpu::TextureDescriptor {
                 label: Some("material_default_white"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: 1,
                     height: 1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8UnormSrgb,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
             Default::default(),
@@ -468,18 +469,18 @@ impl MaterialSystem {
         let black_pixel: [u16; 4] = [0, 0, 0, 0];
         let default_black_tex = device.create_texture_with_data(
             queue,
-            &wgpu::TextureDescriptor {
+            &gpu::TextureDescriptor {
                 label: Some("material_default_black_reflection"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: 1,
                     height: 1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: gpu::TextureDimension::D2,
                 format: super::formats::HDR_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
             Default::default(),
@@ -497,44 +498,44 @@ impl MaterialSystem {
         // (normal/MR) typically encode that into the layer they upload.
         let default_array_tex = device.create_texture_with_data(
             queue,
-            &wgpu::TextureDescriptor {
+            &gpu::TextureDescriptor {
                 label: Some("material_default_array_stub"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: 1,
                     height: 1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
             Default::default(),
             &[0, 0, 0, 0],
         );
-        let default_array_view = default_array_tex.create_view(&wgpu::TextureViewDescriptor {
+        let default_array_view = default_array_tex.create_view(&gpu::TextureViewDescriptor {
             label: Some("material_default_array_stub_view"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
 
-        let default_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let default_sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("material_default_samp"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            address_mode_u: gpu::AddressMode::Repeat,
+            address_mode_v: gpu::AddressMode::Repeat,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            mipmap_filter: gpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 
         // Per-view UBO — zero init; write the real data each frame in `begin_frame`.
-        let per_view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let per_view_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("material_per_view"),
             size: std::mem::size_of::<PerViewUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         // We don't have the env / BRDF LUT / shadow textures plumbed through
@@ -544,88 +545,88 @@ impl MaterialSystem {
         // as placeholders so draws validate.
         let white_samp = &default_sampler;
         let white_view = &default_white_view;
-        let cmp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let cmp_sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("material_default_cmp_samp"),
-            compare: Some(wgpu::CompareFunction::LessEqual),
+            compare: Some(gpu::CompareFunction::LessEqual),
             ..Default::default()
         });
         // PerView layout wants a depth texture for shadow bindings 6-8.
         // Use a 1×1 depth as a stub.
-        let stub_depth = device.create_texture(&wgpu::TextureDescriptor {
+        let stub_depth = device.create_texture(&gpu::TextureDescriptor {
             label: Some("material_stub_depth"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: 1,
                 height: 1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::Depth32Float,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let stub_depth_view = stub_depth.create_view(&Default::default());
-        let stub_depth_array_view = stub_depth.create_view(&wgpu::TextureViewDescriptor {
+        let stub_depth_array_view = stub_depth.create_view(&gpu::TextureViewDescriptor {
             label: Some("material_stub_depth_array"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
         let vsm_stub = crate::virtual_shadows::material_stub_resources(device);
         let local_shadow_stub = super::local_light_shadows::stub_params_buffer(device);
         let mut per_view_entries = vec![
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 0,
                 resource: per_view_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(white_view),
+                resource: gpu::BindingResource::TextureView(white_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(white_samp),
+                resource: gpu::BindingResource::Sampler(white_samp),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 3,
-                resource: wgpu::BindingResource::TextureView(white_view),
+                resource: gpu::BindingResource::TextureView(white_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::TextureView(white_view),
+                resource: gpu::BindingResource::TextureView(white_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 5,
-                resource: wgpu::BindingResource::Sampler(white_samp),
+                resource: gpu::BindingResource::Sampler(white_samp),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 6,
-                resource: wgpu::BindingResource::TextureView(&stub_depth_view),
+                resource: gpu::BindingResource::TextureView(&stub_depth_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 7,
-                resource: wgpu::BindingResource::TextureView(&stub_depth_view),
+                resource: gpu::BindingResource::TextureView(&stub_depth_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 8,
-                resource: wgpu::BindingResource::TextureView(&stub_depth_view),
+                resource: gpu::BindingResource::TextureView(&stub_depth_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 9,
-                resource: wgpu::BindingResource::Sampler(&cmp_sampler),
+                resource: gpu::BindingResource::Sampler(&cmp_sampler),
             },
         ];
         if let Some((_, page_table_view, params)) = vsm_stub.as_ref() {
             per_view_entries.extend([
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 10,
-                    resource: wgpu::BindingResource::TextureView(page_table_view),
+                    resource: gpu::BindingResource::TextureView(page_table_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 11,
-                    resource: wgpu::BindingResource::TextureView(&stub_depth_array_view),
+                    resource: gpu::BindingResource::TextureView(&stub_depth_array_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 12,
                     resource: params.as_entire_binding(),
                 },
@@ -636,7 +637,7 @@ impl MaterialSystem {
             &stub_depth_array_view,
             &local_shadow_stub,
         );
-        let per_view_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let per_view_bg = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("material_per_view_bg"),
             layout: &layouts.per_view,
             entries: &per_view_entries,
@@ -657,104 +658,104 @@ impl MaterialSystem {
         // Default MaterialFactors UBO.
         let default_mf = MaterialFactorsUniforms::default();
         let default_material_factors_buffer =
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("material_default_factors"),
                 contents: bytemuck::bytes_of(&default_mf),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             });
         // Default user-params UBO — 256 bytes of zeros (ABI §1.4).
-        let default_user_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let default_user_params_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("material_default_user_params"),
             size: 256,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         // Need a SECOND sampler here because wgpu requires distinct sampler
         // handles when binding the same logical sampler to multiple slots
         // within one BG — actually it doesn't, the same handle works fine.
         // We reuse default_sampler for every material-tex sampler slot.
-        let default_per_material_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let default_per_material_bg = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("material_default_per_material_bg"),
             layout: &layouts.per_material,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&default_white_view),
+                    resource: gpu::BindingResource::TextureView(&default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&default_sampler),
+                    resource: gpu::BindingResource::Sampler(&default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&default_white_view),
+                    resource: gpu::BindingResource::TextureView(&default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&default_sampler),
+                    resource: gpu::BindingResource::Sampler(&default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&default_white_view),
+                    resource: gpu::BindingResource::TextureView(&default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&default_sampler),
+                    resource: gpu::BindingResource::Sampler(&default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&default_white_view),
+                    resource: gpu::BindingResource::TextureView(&default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&default_sampler),
+                    resource: gpu::BindingResource::Sampler(&default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&default_white_view),
+                    resource: gpu::BindingResource::TextureView(&default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::Sampler(&default_sampler),
+                    resource: gpu::BindingResource::Sampler(&default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 10,
                     resource: default_material_factors_buffer.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 11,
                     resource: default_user_params_buffer.as_entire_binding(),
                 },
                 // EN-011 — default black 1×1 reflection texture +
                 // shared linear sampler. Replaced per-material when a
                 // game calls `set_material_reflection_probe`.
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 12,
-                    resource: wgpu::BindingResource::TextureView(&default_black_view),
+                    resource: gpu::BindingResource::TextureView(&default_black_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 13,
-                    resource: wgpu::BindingResource::Sampler(&default_sampler),
+                    resource: gpu::BindingResource::Sampler(&default_sampler),
                 },
                 // EN-014 — default 1×1×1 stub array bound to all 3
                 // texture-array slots, with the shared default
                 // sampler at binding 17. Replaced per-slot when a
                 // game calls `set_material_texture_array`.
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 14,
-                    resource: wgpu::BindingResource::TextureView(&default_array_view),
+                    resource: gpu::BindingResource::TextureView(&default_array_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 15,
-                    resource: wgpu::BindingResource::TextureView(&default_array_view),
+                    resource: gpu::BindingResource::TextureView(&default_array_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 16,
-                    resource: wgpu::BindingResource::TextureView(&default_array_view),
+                    resource: gpu::BindingResource::TextureView(&default_array_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 17,
-                    resource: wgpu::BindingResource::Sampler(&default_sampler),
+                    resource: gpu::BindingResource::Sampler(&default_sampler),
                 },
             ],
         });
@@ -762,40 +763,40 @@ impl MaterialSystem {
         // Phase 4b — scene-inputs scratch resources. Samplers are
         // stable across frames; the bind group itself is rebuilt
         // when a scene-colour snapshot becomes available.
-        let scene_color_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let scene_color_sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("scene_color_samp"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            address_mode_u: gpu::AddressMode::ClampToEdge,
+            address_mode_v: gpu::AddressMode::ClampToEdge,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            mipmap_filter: gpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
-        let scene_depth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let scene_depth_sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("scene_depth_samp"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            address_mode_u: gpu::AddressMode::ClampToEdge,
+            address_mode_v: gpu::AddressMode::ClampToEdge,
+            mag_filter: gpu::FilterMode::Nearest,
+            min_filter: gpu::FilterMode::Nearest,
+            mipmap_filter: gpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
         // 1×1 black texture as the stub impulse / motion-vector slot
         // until Phase 7 wires real sources.
         let scene_stub_tex = device.create_texture_with_data(
             queue,
-            &wgpu::TextureDescriptor {
+            &gpu::TextureDescriptor {
                 label: Some("scene_inputs_stub"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: 1,
                     height: 1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
             Default::default(),
@@ -804,18 +805,18 @@ impl MaterialSystem {
         let scene_stub_view = scene_stub_tex.create_view(&Default::default());
 
         // Stub depth texture — Depth32Float 1×1, cleared to 1.0 (far).
-        let scene_stub_depth = device.create_texture(&wgpu::TextureDescriptor {
+        let scene_stub_depth = device.create_texture(&gpu::TextureDescriptor {
             label: Some("scene_depth_stub"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: 1,
                 height: 1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::Depth32Float,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let scene_stub_depth_view = scene_stub_depth.create_view(&Default::default());
@@ -901,17 +902,17 @@ impl MaterialSystem {
     /// 0 is reserved for "invalid material".
     pub fn compile(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         wgsl_source: &str,
         profile: FragmentProfile,
         bucket: Bucket,
         reads_scene: bool,
         wants_instancing: bool,
-        hdr_format: wgpu::TextureFormat,
-        material_format: wgpu::TextureFormat,
-        velocity_format: wgpu::TextureFormat,
-        albedo_format: wgpu::TextureFormat,
-        depth_format: wgpu::TextureFormat,
+        hdr_format: gpu::TextureFormat,
+        material_format: gpu::TextureFormat,
+        velocity_format: gpu::TextureFormat,
+        albedo_format: gpu::TextureFormat,
+        depth_format: gpu::TextureFormat,
     ) -> Result<MaterialHandle, MaterialCompileError> {
         // Inject the user's WGSL under a synthetic path so the
         // preprocessor can resolve `#include "material_abi.wgsl"` etc.
@@ -973,8 +974,8 @@ impl MaterialSystem {
     /// end_frame, so draws submitted during the frame survive).
     pub fn update_frame_uniforms(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         per_frame: &PerFrameUniforms,
         per_view: &PerViewUniforms,
     ) {
@@ -995,7 +996,7 @@ impl MaterialSystem {
     /// this patch wins over the earlier stale upload.
     pub fn refresh_shadow_uniforms(
         &self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         shadow_splits: [f32; 4],
         shadow_view: [[f32; 4]; 4],
         shadow_cascades: [[[f32; 4]; 4]; 3],
@@ -1049,8 +1050,8 @@ impl MaterialSystem {
     /// restores the shared zero UBO; storage is otherwise reused.
     pub fn set_user_params(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         handle: MaterialHandle,
         params: &[u8],
     ) -> Result<(), &'static str> {
@@ -1085,17 +1086,17 @@ impl MaterialSystem {
         // linked via `set_reflection_probe`, the reflection BG will be
         // rebuilt by that path the next time the link changes.
         if self.material_params_buffers[idx].is_none() {
-            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            let buf = device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("material_user_params"),
                 size: 256,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             // EN-012 — resolve the per-material factors UBO so a
             // material that previously called `set_shading_model` /
             // `set_foliage` keeps its custom factors at binding 10
             // when user_params is later set on it.
-            let factors_buf: &wgpu::Buffer = self
+            let factors_buf: &gpu::Buffer = self
                 .material_factors_buffers
                 .get(idx)
                 .and_then(|b| b.as_ref())
@@ -1107,81 +1108,81 @@ impl MaterialSystem {
             // simply never appeared. Resolve the links like every other
             // BG-build path does.
             let [albedo_view, normal_view, mr_view] = self.resolve_array_views(idx);
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("material_per_material_bg_user"),
                 layout: &self.layouts.per_material,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 5,
-                        resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 7,
-                        resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 8,
-                        resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 9,
-                        resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 10,
                         resource: factors_buf.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 11,
                         resource: buf.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 12,
-                        resource: wgpu::BindingResource::TextureView(&self.default_black_view),
+                        resource: gpu::BindingResource::TextureView(&self.default_black_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 13,
-                        resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 14,
-                        resource: wgpu::BindingResource::TextureView(albedo_view),
+                        resource: gpu::BindingResource::TextureView(albedo_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 15,
-                        resource: wgpu::BindingResource::TextureView(normal_view),
+                        resource: gpu::BindingResource::TextureView(normal_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 16,
-                        resource: wgpu::BindingResource::TextureView(mr_view),
+                        resource: gpu::BindingResource::TextureView(mr_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 17,
-                        resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
                     },
                 ],
             });
@@ -1198,7 +1199,7 @@ impl MaterialSystem {
     }
 
     /// Per-material BG when set, otherwise the shared default.
-    pub(crate) fn per_material_bg_for(&self, handle: MaterialHandle) -> &wgpu::BindGroup {
+    pub(crate) fn per_material_bg_for(&self, handle: MaterialHandle) -> &gpu::BindGroup {
         let idx = (handle as usize).wrapping_sub(1);
         self.material_per_material_bgs
             .get(idx)
@@ -1230,10 +1231,10 @@ impl MaterialSystem {
     /// helper picks the right one.
     pub fn set_reflection_probe(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         handle: MaterialHandle,
         probe_handle: u32,
-        probe_view: &wgpu::TextureView,
+        probe_view: &gpu::TextureView,
     ) -> Result<(), &'static str> {
         if handle == 0 {
             return Err("invalid material handle");
@@ -1257,7 +1258,7 @@ impl MaterialSystem {
 
         // Resolve binding 11 — per-material UBO if one's been
         // allocated, else the shared zero-init default.
-        let user_params_buf: &wgpu::Buffer = self
+        let user_params_buf: &gpu::Buffer = self
             .material_params_buffers
             .get(idx)
             .and_then(|b| b.as_ref())
@@ -1268,7 +1269,7 @@ impl MaterialSystem {
         // `set_foliage`. Otherwise the reflection-probe rebind would
         // silently revert a foliage-flagged material back to the
         // default factors at binding 10.
-        let factors_buf: &wgpu::Buffer = self
+        let factors_buf: &gpu::Buffer = self
             .material_factors_buffers
             .get(idx)
             .and_then(|b| b.as_ref())
@@ -1279,83 +1280,83 @@ impl MaterialSystem {
         // its splat layers when the BG gets rebuilt.
         let [albedo_view, normal_view, mr_view] = self.resolve_array_views(idx);
 
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("material_per_material_bg_reflection"),
             layout: &self.layouts.per_material,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 10,
                     resource: factors_buf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 11,
                     resource: user_params_buf.as_entire_binding(),
                 },
                 // EN-011 — probe's color view + a filtering sampler.
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 12,
-                    resource: wgpu::BindingResource::TextureView(probe_view),
+                    resource: gpu::BindingResource::TextureView(probe_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 13,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
                 // EN-014 — resolved texture arrays + shared sampler.
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 14,
-                    resource: wgpu::BindingResource::TextureView(albedo_view),
+                    resource: gpu::BindingResource::TextureView(albedo_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 15,
-                    resource: wgpu::BindingResource::TextureView(normal_view),
+                    resource: gpu::BindingResource::TextureView(normal_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 16,
-                    resource: wgpu::BindingResource::TextureView(mr_view),
+                    resource: gpu::BindingResource::TextureView(mr_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 17,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
             ],
         });
@@ -1368,8 +1369,8 @@ impl MaterialSystem {
     /// when the slot has no link. Returns borrowed views that share
     /// the lifetime of `self`. Callers use these to populate bindings
     /// 14/15/16 when (re)building a per-material BG.
-    fn resolve_array_views(&self, idx: usize) -> [&wgpu::TextureView; 3] {
-        let mut out: [&wgpu::TextureView; 3] = [
+    fn resolve_array_views(&self, idx: usize) -> [&gpu::TextureView; 3] {
+        let mut out: [&gpu::TextureView; 3] = [
             &self.default_array_view,
             &self.default_array_view,
             &self.default_array_view,
@@ -1395,7 +1396,7 @@ impl MaterialSystem {
     /// per-material BG-build path so EN-011 / EN-014 rebinds don't
     /// silently revert a material's foliage / shading-model state to
     /// the default factors.
-    fn resolve_factors_buffer(&self, idx: usize) -> &wgpu::Buffer {
+    fn resolve_factors_buffer(&self, idx: usize) -> &gpu::Buffer {
         self.material_factors_buffers
             .get(idx)
             .and_then(|b| b.as_ref())
@@ -1410,7 +1411,7 @@ impl MaterialSystem {
     /// `material_factors_data` so `idx` is in bounds.
     fn ensure_material_factors(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         idx: usize,
     ) -> &mut MaterialFactorsUniforms {
         while self.material_factors_buffers.len() <= idx {
@@ -1422,10 +1423,10 @@ impl MaterialSystem {
             // Allocate a fresh per-material factors UBO seeded with the
             // current CPU-side data (defaults on first call).
             let init = self.material_factors_data[idx];
-            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let buf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("material_factors_per_material"),
                 contents: bytemuck::bytes_of(&init),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             });
             self.material_factors_buffers[idx] = Some(buf);
         }
@@ -1435,7 +1436,7 @@ impl MaterialSystem {
     /// EN-012 — write the current CPU-side `MaterialFactorsUniforms`
     /// for `idx` to the per-material UBO. Caller must have previously
     /// called `ensure_material_factors` so the buffer exists.
-    fn flush_material_factors(&mut self, queue: &wgpu::Queue, idx: usize) {
+    fn flush_material_factors(&mut self, queue: &gpu::Queue, idx: usize) {
         if let Some(Some(buf)) = self.material_factors_buffers.get(idx) {
             let data = &self.material_factors_data[idx];
             queue.write_buffer(buf, 0, bytemuck::bytes_of(data));
@@ -1487,9 +1488,9 @@ impl MaterialSystem {
     /// either the probe's RT view or the default 1×1 black view).
     fn rebuild_per_material_bg(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         idx: usize,
-        probe_view: &wgpu::TextureView,
+        probe_view: &gpu::TextureView,
     ) {
         // Grow parallel BG vector so `idx` is in bounds.
         while self.material_per_material_bgs.len() <= idx {
@@ -1497,89 +1498,89 @@ impl MaterialSystem {
             self.material_per_material_bgs.push(None);
         }
 
-        let factors_buf: &wgpu::Buffer = self.resolve_factors_buffer(idx);
-        let user_params_buf: &wgpu::Buffer = self
+        let factors_buf: &gpu::Buffer = self.resolve_factors_buffer(idx);
+        let user_params_buf: &gpu::Buffer = self
             .material_params_buffers
             .get(idx)
             .and_then(|b| b.as_ref())
             .unwrap_or(&self._default_user_params_buffer);
         let [albedo_view, normal_view, mr_view] = self.resolve_array_views(idx);
 
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("material_per_material_bg_factors"),
             layout: &self.layouts.per_material,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 10,
                     resource: factors_buf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 11,
                     resource: user_params_buf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 12,
-                    resource: wgpu::BindingResource::TextureView(probe_view),
+                    resource: gpu::BindingResource::TextureView(probe_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 13,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 14,
-                    resource: wgpu::BindingResource::TextureView(albedo_view),
+                    resource: gpu::BindingResource::TextureView(albedo_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 15,
-                    resource: wgpu::BindingResource::TextureView(normal_view),
+                    resource: gpu::BindingResource::TextureView(normal_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 16,
-                    resource: wgpu::BindingResource::TextureView(mr_view),
+                    resource: gpu::BindingResource::TextureView(mr_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 17,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
             ],
         });
@@ -1594,11 +1595,11 @@ impl MaterialSystem {
     /// reflection links survive — see `Renderer::set_material_shading_model`.
     pub fn set_material_shading_model(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         material: MaterialHandle,
         model: u32,
-        probe_view: &wgpu::TextureView,
+        probe_view: &gpu::TextureView,
     ) -> Result<(), &'static str> {
         if material == 0 {
             return Err("invalid material handle");
@@ -1623,13 +1624,13 @@ impl MaterialSystem {
     /// allocates a per-material UBO on first call.
     pub fn set_material_foliage(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         material: MaterialHandle,
         trans_color: [f32; 3],
         trans_amount: f32,
         wrap_factor: f32,
-        probe_view: &wgpu::TextureView,
+        probe_view: &gpu::TextureView,
     ) -> Result<(), &'static str> {
         if material == 0 {
             return Err("invalid material handle");
@@ -1667,11 +1668,11 @@ impl MaterialSystem {
     /// unknown handles are no-ops with a diagnostic.
     pub fn set_material_texture_array(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         material: MaterialHandle,
         slot: u32,
         array: u32,
-        probe_view: &wgpu::TextureView,
+        probe_view: &gpu::TextureView,
     ) {
         if material == 0 {
             return;
@@ -1709,14 +1710,14 @@ impl MaterialSystem {
             self.material_params_buffers.push(None);
             self.material_per_material_bgs.push(None);
         }
-        let user_params_buf: &wgpu::Buffer = self
+        let user_params_buf: &gpu::Buffer = self
             .material_params_buffers
             .get(idx)
             .and_then(|b| b.as_ref())
             .unwrap_or(&self._default_user_params_buffer);
         // EN-012 — preserve any per-material MaterialFactors UBO
         // across an EN-014 array rebind.
-        let factors_buf: &wgpu::Buffer = self
+        let factors_buf: &gpu::Buffer = self
             .material_factors_buffers
             .get(idx)
             .and_then(|b| b.as_ref())
@@ -1724,81 +1725,81 @@ impl MaterialSystem {
 
         let [albedo_view, normal_view, mr_view] = self.resolve_array_views(idx);
 
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("material_per_material_bg_array"),
             layout: &self.layouts.per_material,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 10,
                     resource: factors_buf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 11,
                     resource: user_params_buf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 12,
-                    resource: wgpu::BindingResource::TextureView(probe_view),
+                    resource: gpu::BindingResource::TextureView(probe_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 13,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 14,
-                    resource: wgpu::BindingResource::TextureView(albedo_view),
+                    resource: gpu::BindingResource::TextureView(albedo_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 15,
-                    resource: wgpu::BindingResource::TextureView(normal_view),
+                    resource: gpu::BindingResource::TextureView(normal_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 16,
-                    resource: wgpu::BindingResource::TextureView(mr_view),
+                    resource: gpu::BindingResource::TextureView(mr_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 17,
-                    resource: wgpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
                 },
             ],
         });
@@ -1828,9 +1829,9 @@ impl MaterialSystem {
     /// and queues the command for dispatch.
     pub fn submit_draw(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        joint_buffer: &wgpu::Buffer,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        joint_buffer: &gpu::Buffer,
         material: MaterialHandle,
         mesh_handle: u64,
         mesh_idx: usize,
@@ -1910,9 +1911,9 @@ impl MaterialSystem {
     /// per-draw (in addition to the per-instance tint).
     pub fn submit_draw_instanced(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        joint_buffer: &wgpu::Buffer,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        joint_buffer: &gpu::Buffer,
         material: MaterialHandle,
         mesh_handle: u64,
         mesh_idx: usize,
@@ -1992,28 +1993,23 @@ impl MaterialSystem {
         }
     }
 
-    fn ensure_draw_slot(
-        &mut self,
-        device: &wgpu::Device,
-        joint_buffer: &wgpu::Buffer,
-        slot: usize,
-    ) {
+    fn ensure_draw_slot(&mut self, device: &gpu::Device, joint_buffer: &gpu::Buffer, slot: usize) {
         while self.per_draw_buffers.len() <= slot {
-            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            let buf = device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("material_per_draw"),
                 size: std::mem::size_of::<PerDrawUniforms>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("material_per_draw_bg"),
                 layout: &self.layouts.per_draw,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: buf.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
                         resource: joint_buffer.as_entire_binding(),
                     },
@@ -2032,7 +2028,7 @@ impl MaterialSystem {
     /// `model_gpu_cache` without this module taking a dependency on it.
     pub(crate) fn dispatch<'pass, F>(
         &'pass self,
-        pass: &mut wgpu::RenderPass<'pass>,
+        pass: &mut gpu::RenderPass<'pass>,
         planes: Option<&[[f32; 4]; 6]>,
         lod_eye: Option<[f32; 3]>,
         mesh_fetch: F,
@@ -2062,8 +2058,8 @@ impl MaterialSystem {
     /// pipeline already cull-mode = None and no flip is needed).
     pub(crate) fn dispatch_with_view<'pass, F, A>(
         &'pass self,
-        pass: &mut wgpu::RenderPass<'pass>,
-        per_view_bg: &'pass wgpu::BindGroup,
+        pass: &mut gpu::RenderPass<'pass>,
+        per_view_bg: &'pass gpu::BindGroup,
         mut accept: A,
         use_reflection_pipeline: bool,
         // View frustum for instance-tile culling (`mesh_fetch` supplies
@@ -2123,7 +2119,7 @@ impl MaterialSystem {
                     super::vertex_formats::zero_slot(u32::from(mat.wants_instancing)),
                     &self.skin_zero,
                 );
-                pass.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_index_buffer(mesh.index.slice(..), gpu::IndexFormat::Uint32);
                 let instance_range = self.bind_instance_buffer(pass, &cmd.instance);
                 if instance_range.end <= instance_range.start {
                     continue;
@@ -2149,7 +2145,7 @@ impl MaterialSystem {
     /// handle.
     pub(crate) fn bind_instance_buffer<'pass>(
         &'pass self,
-        pass: &mut wgpu::RenderPass<'pass>,
+        pass: &mut gpu::RenderPass<'pass>,
         info: &Option<InstanceDrawInfo>,
     ) -> std::ops::Range<u32> {
         match info {
@@ -2180,16 +2176,16 @@ impl MaterialSystem {
     /// until Phase 7 wires them.
     pub fn update_scene_inputs(
         &mut self,
-        device: &wgpu::Device,
-        scene_color_view: &wgpu::TextureView,
-        scene_depth_view: Option<&wgpu::TextureView>,
-        impulse_view: Option<(&wgpu::TextureView, &wgpu::Sampler)>,
+        device: &gpu::Device,
+        scene_color_view: &gpu::TextureView,
+        scene_depth_view: Option<&gpu::TextureView>,
+        impulse_view: Option<(&gpu::TextureView, &gpu::Sampler)>,
     ) {
         let depth_view = scene_depth_view.unwrap_or(&self._scene_stub_depth_view);
         // Layout entry 5 is NonFiltering — fallback uses the depth
         // sampler (which is also NonFiltering) rather than the
         // filtering color sampler so the layout matches either way.
-        let (imp_view, imp_samp): (&wgpu::TextureView, &wgpu::Sampler) = match impulse_view {
+        let (imp_view, imp_samp): (&gpu::TextureView, &gpu::Sampler) = match impulse_view {
             Some((v, s)) => (v, s),
             None => (&self._scene_stub_view, &self._scene_depth_sampler),
         };
@@ -2200,37 +2196,37 @@ impl MaterialSystem {
         // already held here; `Renderer::end_frame_with_scene` acquires
         // a transient depth texture when any translucent material
         // declares a depth read.
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("scene_inputs_bg"),
             layout: &self.layouts.scene_inputs,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(scene_color_view),
+                    resource: gpu::BindingResource::TextureView(scene_color_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self._scene_color_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._scene_color_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(depth_view),
+                    resource: gpu::BindingResource::TextureView(depth_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self._scene_depth_sampler),
+                    resource: gpu::BindingResource::Sampler(&self._scene_depth_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(imp_view),
+                    resource: gpu::BindingResource::TextureView(imp_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::Sampler(imp_samp),
+                    resource: gpu::BindingResource::Sampler(imp_samp),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&self._scene_stub_view),
+                    resource: gpu::BindingResource::TextureView(&self._scene_stub_view),
                 },
             ],
         });
@@ -2279,7 +2275,7 @@ impl MaterialSystem {
     /// frame for that to be non-None.
     pub(crate) fn dispatch_translucent<'pass, F>(
         &'pass self,
-        pass: &mut wgpu::RenderPass<'pass>,
+        pass: &mut gpu::RenderPass<'pass>,
         mut mesh_fetch: F,
     ) where
         F: FnMut(u64, usize) -> Option<super::MeshDrawRef<'pass>>,

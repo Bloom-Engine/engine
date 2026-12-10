@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::gpu;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -745,7 +746,7 @@ fn gpu_hierarchy_selector_rejects_other_pools_and_retiring_meshes_before_dispatc
     let selector = GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
     let mut other_pool = GpuVirtualGeometryPool::new(&device, gpu_config(1)).unwrap();
     let other_mesh = other_pool.register_mesh(&queue, asset).unwrap();
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_selector_ownership_encoder"),
     });
     assert_eq!(
@@ -850,7 +851,7 @@ fn retired_mesh_ids_and_slots_are_reused_only_after_gpu_completion() {
         VirtualGeometryGpuError::MeshTableExhausted
     );
 
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });

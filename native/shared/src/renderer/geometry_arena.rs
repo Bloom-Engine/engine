@@ -8,6 +8,7 @@
 
 use super::super::{material_indirection::GpuCompletionTracker, Vertex3D, VertexLayout};
 use super::GeometrySlice;
+use crate::gpu;
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 struct FreeRange {
@@ -21,8 +22,8 @@ struct RetiredGeometry {
 }
 
 pub(super) struct GeometryArena {
-    pub(super) vertex: wgpu::Buffer,
-    pub(super) index: wgpu::Buffer,
+    pub(super) vertex: gpu::Buffer,
+    pub(super) index: gpu::Buffer,
     vertex_capacity: u64,
     index_capacity: u64,
     pub(super) vertex_end: u64,
@@ -44,7 +45,7 @@ pub(super) struct GeometryArena {
 impl GeometryArena {
     const INITIAL_CAPACITY: u64 = 64 * 1024;
 
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &gpu::Device) -> Self {
         let limits = device.limits();
         let layout = VertexLayout::arena();
         Self {
@@ -71,8 +72,8 @@ impl GeometryArena {
 
     pub(super) fn upload(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         vertices: &[Vertex3D],
         indices: &[u32],
     ) -> Option<GeometrySlice> {
@@ -145,7 +146,7 @@ impl GeometryArena {
 
     pub(super) fn retire_many(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         slices: impl IntoIterator<Item = GeometrySlice>,
     ) {
         let slices: Vec<_> = slices.into_iter().collect();
@@ -188,8 +189,8 @@ impl GeometryArena {
 
     fn grow_if_needed(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         required_vertex: u64,
         required_index: u64,
         copy_vertex_end: u64,
@@ -203,7 +204,7 @@ impl GeometryArena {
         {
             return;
         }
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("gpu_geometry_arena_grow"),
         });
         if new_vertex_capacity != self.vertex_capacity {
@@ -227,26 +228,26 @@ impl GeometryArena {
     }
 }
 
-fn create_vertex_arena(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+fn create_vertex_arena(device: &gpu::Device, size: u64) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some("gpu_driven_shared_vertices"),
         size,
-        usage: wgpu::BufferUsages::VERTEX
-            | wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_SRC
-            | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::VERTEX
+            | gpu::BufferUsages::STORAGE
+            | gpu::BufferUsages::COPY_SRC
+            | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
 
-fn create_index_arena(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+fn create_index_arena(device: &gpu::Device, size: u64) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some("gpu_driven_shared_indices"),
         size,
-        usage: wgpu::BufferUsages::INDEX
-            | wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_SRC
-            | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::INDEX
+            | gpu::BufferUsages::STORAGE
+            | gpu::BufferUsages::COPY_SRC
+            | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }

@@ -6,6 +6,7 @@
 //! last submitted bytes and emits at most one aligned range for each logical
 //! region: fixed/directional fields, point lights, and view/shadow/frame data.
 
+use crate::gpu;
 use std::ops::Range;
 
 use super::types::LightingUniforms;
@@ -80,9 +81,9 @@ fn changed_word_range(
     previous: &[u8],
     region: Range<usize>,
 ) -> Option<Range<usize>> {
-    debug_assert_eq!(region.start % wgpu::COPY_BUFFER_ALIGNMENT as usize, 0);
-    debug_assert_eq!(region.end % wgpu::COPY_BUFFER_ALIGNMENT as usize, 0);
-    let alignment = wgpu::COPY_BUFFER_ALIGNMENT as usize;
+    debug_assert_eq!(region.start % gpu::COPY_BUFFER_ALIGNMENT as usize, 0);
+    debug_assert_eq!(region.end % gpu::COPY_BUFFER_ALIGNMENT as usize, 0);
+    let alignment = gpu::COPY_BUFFER_ALIGNMENT as usize;
     let first = (region.start..region.end)
         .step_by(alignment)
         .find(|&offset| {

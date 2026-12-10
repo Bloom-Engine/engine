@@ -8,6 +8,7 @@
 
 use super::{ArtifactIdentity, VirtualGeometryAsset, VirtualGeometryLoadError};
 use crate::adapter_profile::AdapterAssetProfilePlan;
+use crate::gpu;
 use bloom_geometry_format::hex_hash;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,7 +92,7 @@ impl VirtualGeometryStoreRequest {
     pub fn for_device(
         logical_id: impl Into<String>,
         quality: &str,
-        device: &wgpu::Device,
+        device: &gpu::Device,
     ) -> Result<Self, VirtualGeometryStoreError> {
         Self::for_runtime_features(logical_id, quality, device.features())
     }
@@ -99,7 +100,7 @@ impl VirtualGeometryStoreRequest {
     fn for_runtime_features(
         logical_id: impl Into<String>,
         quality: &str,
-        features: wgpu::Features,
+        features: gpu::Features,
     ) -> Result<Self, VirtualGeometryStoreError> {
         let plan = AdapterAssetProfilePlan::from_features(features);
         let requested = VirtualGeometryAssetProfile::new(plan.selected_platform(), quality)?;
@@ -797,7 +798,7 @@ mod request_policy_tests {
         let native = VirtualGeometryStoreRequest::for_runtime_features(
             "city/bistro",
             "high",
-            wgpu::Features::TEXTURE_COMPRESSION_BC,
+            gpu::Features::TEXTURE_COMPRESSION_BC,
         )
         .unwrap();
         let bc_plan = AdapterAssetProfilePlan::from_bc_support(true);
@@ -813,7 +814,7 @@ mod request_policy_tests {
         let portable = VirtualGeometryStoreRequest::for_runtime_features(
             "city/bistro",
             "high",
-            wgpu::Features::empty(),
+            gpu::Features::empty(),
         )
         .unwrap();
         assert_eq!(portable.requested.label(), "portable/high");

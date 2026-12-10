@@ -4,6 +4,7 @@
 //! shadow_pass.rs).
 
 use super::*;
+use crate::gpu;
 
 /// What popping the staged-pose queue gave a draw.
 pub(super) enum StagedSkin {
@@ -867,17 +868,17 @@ impl Renderer {
 
     /// Bind group for one 256 B slot of the pooled model uniform buffer.
     pub(super) fn model_uniform_bg_for_slot(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        pool: &wgpu::Buffer,
+        device: &gpu::Device,
+        layout: &gpu::BindGroupLayout,
+        pool: &gpu::Buffer,
         slot: usize,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+    ) -> gpu::BindGroup {
+        device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("model_uniform_bg"),
             layout,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                     buffer: pool,
                     offset: (slot * MODEL_UNIFORM_STRIDE) as u64,
                     size: std::num::NonZeroU64::new(std::mem::size_of::<Uniforms3D>() as u64),
@@ -926,10 +927,10 @@ impl Renderer {
         let new_cap = (slot + 1)
             .next_power_of_two()
             .max(self.model_uniform_pool_capacity * 2);
-        self.model_uniform_pool = self.device.create_buffer(&wgpu::BufferDescriptor {
+        self.model_uniform_pool = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("model_uniform_pool"),
             size: (new_cap * MODEL_UNIFORM_STRIDE) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         self.model_uniform_bind_groups = (0..new_cap)

@@ -6,6 +6,7 @@
 //! thread; the completed DDS is uploaded through the established texture path.
 
 use crate::adapter_profile::AdapterAssetProfilePlan;
+use crate::gpu;
 use image_dds::ddsfile::{Dds, DxgiFormat};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -86,7 +87,7 @@ impl CookedTextureStoreRequest {
     pub fn for_device(
         logical_id: impl Into<String>,
         quality: &str,
-        device: &wgpu::Device,
+        device: &gpu::Device,
     ) -> Result<Self, CookedTextureStoreError> {
         Self::for_runtime_features(logical_id, quality, device.features())
     }
@@ -94,7 +95,7 @@ impl CookedTextureStoreRequest {
     fn for_runtime_features(
         logical_id: impl Into<String>,
         quality: &str,
-        features: wgpu::Features,
+        features: gpu::Features,
     ) -> Result<Self, CookedTextureStoreError> {
         let plan = AdapterAssetProfilePlan::from_features(features);
         let requested = CookedTextureProfile::new(plan.selected_platform(), quality)?;

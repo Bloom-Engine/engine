@@ -36,6 +36,7 @@
 //! the instance buffer and the arena are uploaded from CPU copies.
 
 use super::*;
+use crate::gpu;
 use crate::morph_targets::{MorphEntry, MorphTargets};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -158,12 +159,12 @@ pub(super) struct MorphMeshGpu {
     targets: Arc<MorphTargets>,
     /// `None` on the CPU path. Blocks and lane-interleaved entries
     /// (`interleave_blocks`).
-    blocks: Option<wgpu::Buffer>,
-    entries: Option<wgpu::Buffer>,
+    blocks: Option<gpu::Buffer>,
+    entries: Option<gpu::Buffer>,
 }
 
 struct MorphInstance {
-    vertex: wgpu::Buffer,
+    vertex: gpu::Buffer,
     initialized: bool,
     last_frame: u64,
     /// CPU path: the instance's current vertices.
@@ -175,13 +176,13 @@ struct MorphInstance {
 
 /// A job's bind group with what it was built from.
 struct MorphBind {
-    group: wgpu::BindGroup,
+    group: gpu::BindGroup,
     /// Offset of the job's parameters in the params buffer.
     params_at: u64,
     /// [`MorphPass::shared_generation`] when it was built.
     shared_generation: u64,
     /// Source vertices, target blocks and entries.
-    buffers: [wgpu::Buffer; 3],
+    buffers: [gpu::Buffer; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -229,54 +230,54 @@ pub(super) struct MorphPass {
     arena_cursor: u32,
     /// Morphed vertex buffers by (absolute joint offset, mesh index): those
     /// recorded for the coming frame, and those of the frame being drawn.
-    pending_overrides: HashMap<(u32, usize), wgpu::Buffer>,
-    overrides: HashMap<(u32, usize), wgpu::Buffer>,
-    arena: wgpu::Texture,
-    arena_view: wgpu::TextureView,
+    pending_overrides: HashMap<(u32, usize), gpu::Buffer>,
+    overrides: HashMap<(u32, usize), gpu::Buffer>,
+    arena: gpu::Texture,
+    arena_view: gpu::TextureView,
     arena_rows: u32,
     compute: bool,
-    pipeline: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
-    weights_buffer: Option<(wgpu::Buffer, u64)>,
-    params_buffer: Option<(wgpu::Buffer, u64)>,
+    pipeline: Option<(gpu::ComputePipeline, gpu::BindGroupLayout)>,
+    weights_buffer: Option<(gpu::Buffer, u64)>,
+    params_buffer: Option<(gpu::Buffer, u64)>,
     /// Counts the replacements of what every job's bind group shares: the
     /// weights and params buffers and the arena.
     shared_generation: u64,
     cpu_arena: Vec<[f32; 4]>,
     /// Timestamp queries around the pass (benches): set, resolve, readback.
-    timing: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>,
+    timing: Option<(gpu::QuerySet, gpu::Buffer, gpu::Buffer)>,
     frame: u64,
     stats: MorphFrameStats,
 }
 
 fn create_arena(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     rows: u32,
     compute: bool,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+) -> (gpu::Texture, gpu::TextureView) {
+    let mut usage = gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST;
     if compute {
-        usage |= wgpu::TextureUsages::STORAGE_BINDING;
+        usage |= gpu::TextureUsages::STORAGE_BINDING;
     }
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("morph_prev_displacement"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: ARENA_WIDTH,
             height: rows.max(1),
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba32Float,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Rgba32Float,
         usage,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
 /// Whether this device can run the morph compute pass.
-fn device_has_compute(device: &wgpu::Device) -> bool {
+fn device_has_compute(device: &gpu::Device) -> bool {
     let l = device.limits();
     l.max_compute_invocations_per_workgroup >= WORKGROUP
         && l.max_compute_workgroup_size_x >= WORKGROUP
@@ -327,7 +328,7 @@ pub(super) fn interleave_blocks(targets: &MorphTargets) -> (Vec<[u32; 2]>, Vec<M
 }
 
 impl MorphPass {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &gpu::Device) -> Self {
         let compute = device_has_compute(device) && std::env::var_os("BLOOM_MORPH_CPU").is_none();
         let (arena, arena_view) = create_arena(device, 1, device_has_compute(device));
         Self {
@@ -359,7 +360,7 @@ impl MorphPass {
 
     /// The previous-position displacement texture, bound at group 3
     /// binding 2 of every joint bind group.
-    pub(super) fn arena_view(&self) -> &wgpu::TextureView {
+    pub(super) fn arena_view(&self) -> &gpu::TextureView {
         &self.arena_view
     }
 
@@ -412,11 +413,7 @@ impl MorphPass {
 
     /// The morphed vertex buffer of the draw at this joint offset and mesh.
     #[inline]
-    pub(super) fn vertex_buffer(
-        &self,
-        joint_offset: f32,
-        mesh_idx: usize,
-    ) -> Option<&wgpu::Buffer> {
+    pub(super) fn vertex_buffer(&self, joint_offset: f32, mesh_idx: usize) -> Option<&gpu::Buffer> {
         if self.overrides.is_empty() {
             return None;
         }
@@ -473,10 +470,10 @@ impl Renderer {
             }
             let upload = |label, contents: &[u8]| {
                 self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    .create_buffer_init(&gpu::util::BufferInitDescriptor {
                         label: Some(label),
                         contents,
-                        usage: wgpu::BufferUsages::STORAGE,
+                        usage: gpu::BufferUsages::STORAGE,
                     })
             };
             let (blocks, entries) = if compute {
@@ -587,12 +584,12 @@ impl Renderer {
             let key = (staged.key, handle, i);
             let device = &self.device;
             let instance = instances.entry(key).or_insert_with(|| MorphInstance {
-                vertex: device.create_buffer(&wgpu::BufferDescriptor {
+                vertex: device.create_buffer(&gpu::BufferDescriptor {
                     label: Some("morph_instance_vb"),
                     size: (vc as u64 * std::mem::size_of::<Vertex3D>() as u64).max(4),
-                    usage: wgpu::BufferUsages::VERTEX
-                        | wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_DST,
+                    usage: gpu::BufferUsages::VERTEX
+                        | gpu::BufferUsages::STORAGE
+                        | gpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
                 initialized: false,
@@ -665,20 +662,20 @@ impl Renderer {
     }
 
     fn ensure_morph_buffer(
-        device: &wgpu::Device,
-        slot: &mut Option<(wgpu::Buffer, u64)>,
+        device: &gpu::Device,
+        slot: &mut Option<(gpu::Buffer, u64)>,
         bytes: u64,
-        usage: wgpu::BufferUsages,
+        usage: gpu::BufferUsages,
         label: &'static str,
     ) -> bool {
         let grow = slot.as_ref().is_none_or(|(_, size)| *size < bytes);
         if slot.as_ref().is_none_or(|(_, size)| *size < bytes) {
             let size = bytes.next_power_of_two().max(256);
             *slot = Some((
-                device.create_buffer(&wgpu::BufferDescriptor {
+                device.create_buffer(&gpu::BufferDescriptor {
                     label: Some(label),
                     size,
-                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    usage: usage | gpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
                 size,
@@ -691,11 +688,11 @@ impl Renderer {
         if self.morph.pipeline.is_some() {
             return;
         }
-        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+        let storage = |binding, read_only| gpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only },
+            visibility: gpu::ShaderStages::COMPUTE,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Storage { read_only },
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
@@ -703,14 +700,14 @@ impl Renderer {
         };
         let layout = self
             .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                 label: Some("morph_layout"),
                 entries: &[
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
+                        visibility: gpu::ShaderStages::COMPUTE,
+                        ty: gpu::BindingType::Buffer {
+                            ty: gpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -721,13 +718,13 @@ impl Renderer {
                     storage(3, true),
                     storage(4, true),
                     storage(5, true),
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 6,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::StorageTexture {
-                            access: wgpu::StorageTextureAccess::WriteOnly,
-                            format: wgpu::TextureFormat::Rgba32Float,
-                            view_dimension: wgpu::TextureViewDimension::D2,
+                        visibility: gpu::ShaderStages::COMPUTE,
+                        ty: gpu::BindingType::StorageTexture {
+                            access: gpu::StorageTextureAccess::WriteOnly,
+                            format: gpu::TextureFormat::Rgba32Float,
+                            view_dimension: gpu::TextureViewDimension::D2,
                         },
                         count: None,
                     },
@@ -735,20 +732,20 @@ impl Renderer {
             });
         let shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("morph_shader"),
-                source: wgpu::ShaderSource::Wgsl(MORPH_WGSL.into()),
+                source: gpu::ShaderSource::Wgsl(MORPH_WGSL.into()),
             });
         let pl = self
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("morph_pl"),
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
         let pipeline = self
             .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                 label: Some("morph_pipeline"),
                 layout: Some(&pl),
                 module: &shader,
@@ -767,14 +764,14 @@ impl Renderer {
             &self.device,
             &mut self.morph.weights_buffer,
             weights_bytes,
-            wgpu::BufferUsages::STORAGE,
+            gpu::BufferUsages::STORAGE,
             "morph_weights",
         );
         let new_params = Self::ensure_morph_buffer(
             &self.device,
             &mut self.morph.params_buffer,
             jobs.len() as u64 * PARAMS_STRIDE,
-            wgpu::BufferUsages::UNIFORM,
+            gpu::BufferUsages::UNIFORM,
             "morph_params",
         );
         if new_weights || new_params {
@@ -789,7 +786,7 @@ impl Renderer {
             );
         }
         let mut params = vec![0u8; jobs.len() * PARAMS_STRIDE as usize];
-        let mut dispatches: Vec<(wgpu::BindGroup, u32, u32)> = Vec::with_capacity(jobs.len());
+        let mut dispatches: Vec<(gpu::BindGroup, u32, u32)> = Vec::with_capacity(jobs.len());
         for (j, job) in jobs.iter().enumerate() {
             let (_, cache, mesh_idx) = job.key;
             let Some(mesh) = self
@@ -858,41 +855,41 @@ impl Renderer {
                         && bind.buffers[2] == *entries
                 });
             if !reuse {
-                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                let group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("morph_bg"),
                     layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                                 buffer: params_buffer,
                                 offset: at as u64,
                                 size: std::num::NonZeroU64::new(32),
                             }),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
                             resource: src.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
                             resource: instance.vertex.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 3,
                             resource: blocks.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 4,
                             resource: entries.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 5,
                             resource: weights.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 6,
-                            resource: wgpu::BindingResource::TextureView(&self.morph.arena_view),
+                            resource: gpu::BindingResource::TextureView(&self.morph.arena_view),
                         },
                     ],
                 });
@@ -910,7 +907,7 @@ impl Renderer {
             .write_buffer(&self.morph.params_buffer.as_ref().unwrap().0, 0, &params);
         let mut encoder = self
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            .create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("morph_encoder"),
             });
         {
@@ -918,12 +915,12 @@ impl Renderer {
                 self.morph
                     .timing
                     .as_ref()
-                    .map(|(set, _, _)| wgpu::ComputePassTimestampWrites {
+                    .map(|(set, _, _)| gpu::ComputePassTimestampWrites {
                         query_set: set,
                         beginning_of_pass_write_index: Some(0),
                         end_of_pass_write_index: Some(1),
                     });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("morph"),
                 timestamp_writes,
             });
@@ -941,10 +938,10 @@ impl Renderer {
         if let Some((_, _, readback)) = self.morph.timing.as_ref() {
             let slice = readback.slice(..);
             let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
+            slice.map_async(gpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
-            let _ = self.device.poll(wgpu::PollType::Wait {
+            let _ = self.device.poll(gpu::PollType::Wait {
                 submission_index: None,
                 timeout: None,
             });
@@ -1014,19 +1011,19 @@ impl Renderer {
         let rows = used.div_ceil(ARENA_WIDTH);
         arena.resize((rows * ARENA_WIDTH) as usize, [0.0; 4]);
         self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &self.morph.arena,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
             bytemuck::cast_slice(&arena),
-            wgpu::TexelCopyBufferLayout {
+            gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(ARENA_WIDTH * 16),
                 rows_per_image: Some(rows),
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: ARENA_WIDTH,
                 height: rows,
                 depth_or_array_layers: 1,
@@ -1048,27 +1045,27 @@ impl Renderer {
             || !self
                 .device
                 .features()
-                .contains(wgpu::Features::TIMESTAMP_QUERY)
+                .contains(gpu::Features::TIMESTAMP_QUERY)
         {
             self.morph.timing = None;
             return false;
         }
         if self.morph.timing.is_none() {
-            let set = self.device.create_query_set(&wgpu::QuerySetDescriptor {
+            let set = self.device.create_query_set(&gpu::QuerySetDescriptor {
                 label: Some("morph_timing"),
-                ty: wgpu::QueryType::Timestamp,
+                ty: gpu::QueryType::Timestamp,
                 count: 2,
             });
             let buffer = |usage| {
-                self.device.create_buffer(&wgpu::BufferDescriptor {
+                self.device.create_buffer(&gpu::BufferDescriptor {
                     label: Some("morph_timing"),
                     size: 16,
                     usage,
                     mapped_at_creation: false,
                 })
             };
-            let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
-            let readback = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+            let resolve = buffer(gpu::BufferUsages::QUERY_RESOLVE | gpu::BufferUsages::COPY_SRC);
+            let readback = buffer(gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST);
             self.morph.timing = Some((set, resolve, readback));
         }
         true

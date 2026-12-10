@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 
 /// Suffix overrides for skinned cached draws. Each channel occupies the padding
 /// of one base-color UV transform row.
@@ -8,8 +9,8 @@ pub(super) struct Profiles(HashMap<String, f32>);
 impl Profiles {
     pub(super) fn write(
         &self,
-        queue: &wgpu::Queue,
-        uniform: &wgpu::Buffer,
+        queue: &gpu::Queue,
+        uniform: &gpu::Buffer,
         name: &str,
         row: usize,
         clear: bool,
@@ -79,9 +80,9 @@ impl Renderer {
 
 /// Keep the lightweight and full versions of the same descriptor. Both are lazy.
 pub(super) fn variants<T>(
-    device: &wgpu::Device,
-    descriptor: &wgpu::RenderPipelineDescriptor<'_>,
-    build: impl Fn(&wgpu::Device, &wgpu::RenderPipelineDescriptor<'_>) -> T,
+    device: &gpu::Device,
+    descriptor: &gpu::RenderPipelineDescriptor<'_>,
+    build: impl Fn(&gpu::Device, &gpu::RenderPipelineDescriptor<'_>) -> T,
 ) -> (T, T) {
     let full = build(device, descriptor);
     let mut lean = descriptor.clone();

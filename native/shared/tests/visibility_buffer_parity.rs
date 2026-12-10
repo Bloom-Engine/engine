@@ -5,6 +5,7 @@
 //! identical scenes. This exercises the real forward-suppression/composition
 //! path rather than comparing two standalone shader helpers.
 
+use bloom_shared::gpu;
 use bloom_shared::{models::MaterialLayeredPbr, renderer::Vertex3D};
 use std::path::Path;
 
@@ -54,19 +55,16 @@ fn layered_compatibility_materials() -> [MaterialLayeredPbr; 6] {
 
 fn render_scene(path: &Path) {
     unsafe { std::env::set_var("BLOOM_SKIP_SKY", "1") };
-    let mut engine = match bloom_shared::attach::attach_headless_engine(
-        wgpu::Backends::PRIMARY,
-        WIDTH,
-        HEIGHT,
-    ) {
-        Ok(engine) => engine,
-        Err(error) if error.contains("no compatible adapter") => {
-            eprintln!("skip: no native GPU adapter ({error})");
-            std::fs::write(path, []).expect("write skipped parity marker");
-            return;
-        }
-        Err(error) => panic!("production renderer device negotiation failed: {error}"),
-    };
+    let mut engine =
+        match bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, WIDTH, HEIGHT) {
+            Ok(engine) => engine,
+            Err(error) if error.contains("no compatible adapter") => {
+                eprintln!("skip: no native GPU adapter ({error})");
+                std::fs::write(path, []).expect("write skipped parity marker");
+                return;
+            }
+            Err(error) => panic!("production renderer device negotiation failed: {error}"),
+        };
     engine.renderer.set_render_scale(1.0);
     engine.renderer.set_taa_enabled(false);
 
@@ -344,7 +342,7 @@ fn render_scene(path: &Path) {
         .expect("parity frame produced a screenshot");
     if matches!(
         engine.renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for pixel in rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);

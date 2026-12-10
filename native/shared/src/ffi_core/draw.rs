@@ -649,26 +649,28 @@ macro_rules! __bloom_ffi_draw {
                     // We need to call begin_texture_mode with a reference to the texture,
                     // but get_texture_ref borrows renderer immutably. Clone the texture view
                     // data we need first, then call the mutable method.
-                    let color_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    let color_view =
+                        texture.create_view(&$crate::gpu::TextureViewDescriptor::default());
                     // Create depth texture for this RT.
-                    let depth_tex = eng
-                        .renderer
-                        .device
-                        .create_texture(&wgpu::TextureDescriptor {
-                            label: Some("rt_depth"),
-                            size: wgpu::Extent3d {
-                                width: w,
-                                height: h,
-                                depth_or_array_layers: 1,
-                            },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format: wgpu::TextureFormat::Depth32Float,
-                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                            view_formats: &[],
-                        });
-                    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                    let depth_tex =
+                        eng.renderer
+                            .device
+                            .create_texture(&$crate::gpu::TextureDescriptor {
+                                label: Some("rt_depth"),
+                                size: $crate::gpu::Extent3d {
+                                    width: w,
+                                    height: h,
+                                    depth_or_array_layers: 1,
+                                },
+                                mip_level_count: 1,
+                                sample_count: 1,
+                                dimension: $crate::gpu::TextureDimension::D2,
+                                format: $crate::gpu::TextureFormat::Depth32Float,
+                                usage: $crate::gpu::TextureUsages::RENDER_ATTACHMENT,
+                                view_formats: &[],
+                            });
+                    let depth_view =
+                        depth_tex.create_view(&$crate::gpu::TextureViewDescriptor::default());
                     eng.renderer.rt_color_view = Some(color_view);
                     eng.renderer.rt_depth_view = Some(depth_view);
                     eng.renderer.rt_depth_texture = Some(depth_tex);

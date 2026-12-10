@@ -6,6 +6,7 @@
 //! dynamic-overlay, dedicated-buffer, overflow, small, and unsupported cases
 //! remain on the compatibility renderer.
 
+use crate::gpu;
 use std::ops::Range;
 
 /// Below this per-page count the compatibility loop is lower overhead.
@@ -46,22 +47,22 @@ pub(super) struct VsmGpuCasterStats {
 struct Resources {
     caster_capacity: usize,
     indirect_capacity: usize,
-    casters: wgpu::Buffer,
-    indirect: wgpu::Buffer,
-    draw_bind_group: wgpu::BindGroup,
+    casters: gpu::Buffer,
+    indirect: gpu::Buffer,
+    draw_bind_group: gpu::BindGroup,
 }
 
 pub(super) struct VsmGpuCasters {
     enabled: bool,
-    draw_layout: Option<wgpu::BindGroupLayout>,
-    render_pipeline: Option<wgpu::RenderPipeline>,
+    draw_layout: Option<gpu::BindGroupLayout>,
+    render_pipeline: Option<gpu::RenderPipeline>,
     resources: Option<Resources>,
     indirect_upload: Vec<DrawIndexedIndirect>,
     pub(super) stats: VsmGpuCasterStats,
 }
 
 impl VsmGpuCasters {
-    pub(super) fn new(device: &wgpu::Device, gpu_driven_enabled: bool) -> Self {
+    pub(super) fn new(device: &gpu::Device, gpu_driven_enabled: bool) -> Self {
         let limits = device.limits();
         let max_caster_bytes =
             MAX_CASTER_RECORDS as u64 * std::mem::size_of::<VsmGpuCaster>() as u64;
@@ -124,8 +125,8 @@ impl VsmGpuCasters {
 
     pub(super) fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         page_count: usize,
         casters: &[VsmGpuCaster],
     ) -> bool {
@@ -175,10 +176,10 @@ impl VsmGpuCasters {
 
     pub(super) fn draw_page<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         range: Range<u32>,
-        vertex: &'a wgpu::Buffer,
-        index: &'a wgpu::Buffer,
+        vertex: &'a gpu::Buffer,
+        index: &'a gpu::Buffer,
     ) {
         if range.is_empty() {
             return;
@@ -193,7 +194,7 @@ impl VsmGpuCasters {
         );
         pass.set_bind_group(0, &resources.draw_bind_group, &[]);
         pass.set_vertex_buffer(0, vertex.slice(..));
-        pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(index.slice(..), gpu::IndexFormat::Uint32);
         pass.multi_draw_indexed_indirect(
             &resources.indirect,
             range.start as u64 * INDIRECT_COMMAND_BYTES,
@@ -201,23 +202,23 @@ impl VsmGpuCasters {
         );
     }
 
-    fn ensure_resources(&mut self, device: &wgpu::Device, required_casters: usize) {
+    fn ensure_resources(&mut self, device: &gpu::Device, required_casters: usize) {
         if self.draw_layout.is_none() {
             let draw_layout = create_draw_layout(device);
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("vsm_indirect_caster_shader"),
-                source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+                source: gpu::ShaderSource::Wgsl(SHADER.into()),
             });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("vsm_indirect_caster_pipeline_layout"),
                 bind_group_layouts: &[Some(&draw_layout)],
                 immediate_size: 0,
             });
             self.render_pipeline = Some(device.create_render_pipeline(
-                &wgpu::RenderPipelineDescriptor {
+                &gpu::RenderPipelineDescriptor {
                     label: Some("vsm_indirect_caster_pipeline"),
                     layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
+                    vertex: gpu::VertexState {
                         module: &shader,
                         entry_point: Some("vs_shadow"),
                         // The shared arena, in its vertex format; the shader
@@ -226,18 +227,18 @@ impl VsmGpuCasters {
                         compilation_options: Default::default(),
                     },
                     fragment: None,
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        front_face: wgpu::FrontFace::Ccw,
+                    primitive: gpu::PrimitiveState {
+                        topology: gpu::PrimitiveTopology::TriangleList,
+                        front_face: gpu::FrontFace::Ccw,
                         cull_mode: None,
                         ..Default::default()
                     },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth32Float,
+                    depth_stencil: Some(gpu::DepthStencilState {
+                        format: gpu::TextureFormat::Depth32Float,
                         depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        depth_compare: Some(gpu::CompareFunction::Less),
                         stencil: Default::default(),
-                        bias: wgpu::DepthBiasState {
+                        bias: gpu::DepthBiasState {
                             constant: 1,
                             slope_scale: 1.0,
                             clamp: 0.0,
@@ -266,25 +267,25 @@ impl VsmGpuCasters {
             .map_or(required_capacity, |resources| {
                 resources.caster_capacity.max(required_capacity)
             });
-        let casters = device.create_buffer(&wgpu::BufferDescriptor {
+        let casters = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("vsm_indirect_casters"),
             size: capacity as u64 * std::mem::size_of::<VsmGpuCaster>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let indirect = device.create_buffer(&wgpu::BufferDescriptor {
+        let indirect = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("vsm_indirect_commands"),
             size: capacity as u64 * INDIRECT_COMMAND_BYTES,
-            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::INDIRECT | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let draw_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let draw_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("vsm_indirect_caster_bind_group"),
             layout: self
                 .draw_layout
                 .as_ref()
                 .expect("enabled VSM indirect caster path owns layout"),
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
                 resource: casters.as_entire_binding(),
             }],
@@ -310,14 +311,14 @@ fn gpu_casters_requested() -> bool {
         .unwrap_or(true)
 }
 
-fn create_draw_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+fn create_draw_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("vsm_indirect_caster_layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
+        entries: &[gpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
+            visibility: gpu::ShaderStages::VERTEX,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
@@ -366,7 +367,7 @@ mod tests {
 
     #[test]
     fn gpu_caster_shader_parses() {
-        if let Err(error) = wgpu::naga::front::wgsl::parse_str(SHADER) {
+        if let Err(error) = gpu::naga::front::wgsl::parse_str(SHADER) {
             panic!("{}", error.emit_to_string(SHADER));
         }
     }

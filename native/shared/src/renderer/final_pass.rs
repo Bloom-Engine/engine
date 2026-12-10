@@ -3,14 +3,15 @@
 //! Kept in one module so the compiled frame graph can execute the complete
 //! visible frame without growing `renderer/mod.rs`.
 
+use crate::gpu;
 use super::{CompositeParams, Renderer};
 
 impl Renderer {
     pub(super) fn record_final_composite_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
-        output_view: &wgpu::TextureView,
+        output_view: &gpu::TextureView,
         exposure_dst_idx: usize,
     ) {
         profiler.begin("post_fx");
@@ -77,55 +78,55 @@ impl Renderer {
                 super::frame_resource_stats::BindGroupCreationSite::FinalComposite,
             );
             let composite_src_view = self.composite_source_view_for(composite_source);
-            let composite_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let composite_bg = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("composite_bg"),
                 layout: &self.composite_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(composite_src_view),
+                        resource: gpu::BindingResource::TextureView(composite_src_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                        resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
                         resource: self.composite_uniform_buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: gpu::BindingResource::TextureView(
                             &self.exposure_views[exposure_dst_idx],
                         ),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                        resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&self.ssao_blur_rt_view),
+                        resource: gpu::BindingResource::TextureView(&self.ssao_blur_rt_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 6,
-                        resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                        resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 7,
-                        resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                        resource: gpu::BindingResource::TextureView(&self.depth_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 8,
-                        resource: wgpu::BindingResource::TextureView(&self.tonemap_lut.view),
+                        resource: gpu::BindingResource::TextureView(&self.tonemap_lut.view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 9,
-                        resource: wgpu::BindingResource::TextureView(&self.color_grade.view),
+                        resource: gpu::BindingResource::TextureView(&self.color_grade.view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 10,
-                        resource: wgpu::BindingResource::TextureView(&self.albedo_rt_view),
+                        resource: gpu::BindingResource::TextureView(&self.albedo_rt_view),
                     },
                 ],
             });
@@ -138,19 +139,19 @@ impl Renderer {
         };
         {
             let timestamp_writes = profiler.pass_timestamp_writes("final_composite_pass");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("bloom_composite_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: composite_target_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
+                    ops: gpu::Operations {
                         load: if self.post_passes.is_empty() {
                             self.split_output_load()
                         } else {
-                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
                         },
-                        store: wgpu::StoreOp::Store,
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -205,27 +206,27 @@ impl Renderer {
                 self.frame_resource_stats.created_bind_group(
                     super::frame_resource_stats::BindGroupCreationSite::CustomPostPass,
                 );
-                let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("post_pass_bg"),
                     layout: &self.post_passes[index].bind_group_layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
-                            resource: wgpu::BindingResource::TextureView(input_view),
+                            resource: gpu::BindingResource::TextureView(input_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                            resource: gpu::BindingResource::TextureView(&self.depth_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::Sampler(&self.post_pass_depth_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.post_pass_depth_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 4,
                             resource: self.post_passes[index].frame_buffer.as_entire_binding(),
                         },
@@ -237,19 +238,19 @@ impl Renderer {
             self.queue
                 .write_buffer(&post_pass.frame_buffer, 0, bytemuck::bytes_of(&post_frame));
             let timestamp_writes = profiler.pass_timestamp_writes("post_pass");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("bloom_post_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: target_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
+                    ops: gpu::Operations {
                         load: if is_last {
                             self.split_output_load()
                         } else {
-                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
                         },
-                        store: wgpu::StoreOp::Store,
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -278,9 +279,9 @@ impl Renderer {
 
     pub(super) fn record_overlay_2d_pass(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
-        output_view: &wgpu::TextureView,
+        output_view: &gpu::TextureView,
     ) {
         profiler.begin("overlay_2d");
         if self.vertices_2d.is_empty() || self.overlay_2d_drawn {
@@ -288,15 +289,15 @@ impl Renderer {
             return;
         }
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("bloom_2d_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: output_view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -310,10 +311,10 @@ impl Renderer {
     }
 
     /// The frame's 2D draws, into a pass that targets the output.
-    fn draw_overlay_2d(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn draw_overlay_2d(&self, pass: &mut gpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline_2d);
         pass.set_vertex_buffer(0, self.persistent_vb_2d.slice(..));
-        pass.set_index_buffer(self.persistent_ib_2d.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(self.persistent_ib_2d.slice(..), gpu::IndexFormat::Uint32);
 
         let index_count = self.indices_2d.len() as u32;
         for (index, call) in self.draw_calls_2d.iter().enumerate() {

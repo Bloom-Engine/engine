@@ -5,6 +5,7 @@
 //! still composites on top afterwards.
 
 use super::*;
+use crate::gpu;
 
 impl Renderer {
     /// Path-tracing mode request (0 off / 1 progressive / 2 realtime).
@@ -65,7 +66,7 @@ impl Renderer {
     }
     pub(super) fn record_pt_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         surf_w: u32,
         surf_h: u32,
@@ -240,14 +241,14 @@ impl Renderer {
         };
         if recreate {
             for (i, slot) in self.pt_accum_buffers.iter_mut().enumerate() {
-                *slot = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                *slot = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                     label: Some(if i == 0 { "pt_accum_a" } else { "pt_accum_b" }),
                     size: needed,
                     // COPY_SRC: the debug-16 numeric readback copies a
                     // window of this buffer to a staging buffer.
-                    usage: wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_DST
-                        | wgpu::BufferUsages::COPY_SRC,
+                    usage: gpu::BufferUsages::STORAGE
+                        | gpu::BufferUsages::COPY_DST
+                        | gpu::BufferUsages::COPY_SRC,
                     mapped_at_creation: false,
                 }));
             }
@@ -255,40 +256,40 @@ impl Renderer {
             // depth), ping-pong with the accum pair. wgpu zero-inits,
             // and pt_accum_count = 0 marks the whole history invalid.
             for (i, slot) in self.pt_moments_buffers.iter_mut().enumerate() {
-                *slot = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                *slot = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                     label: Some(if i == 0 {
                         "pt_moments_a"
                     } else {
                         "pt_moments_b"
                     }),
                     size: needed,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }));
             }
             // PT-4 — ReSTIR reservoirs (light idx, W, M, target pdf).
             // Zero-init M = 0 marks every reservoir empty.
             for (i, slot) in self.pt_resv_buffers.iter_mut().enumerate() {
-                *slot = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                *slot = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                     label: Some(if i == 0 { "pt_resv_a" } else { "pt_resv_b" }),
                     size: needed,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }));
             }
             // COPY_SRC: the first à-trous iteration's output is copied
             // back over the accum buffer as next frame's colour history
             // (SVGF feeds back the once-filtered signal).
-            self.pt_atrous_scratch = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.pt_atrous_scratch = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("pt_atrous_scratch"),
                 size: needed,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }));
-            self.pt_atrous_scratch2 = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.pt_atrous_scratch2 = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("pt_atrous_scratch2"),
                 size: needed,
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: gpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }));
             self.pt_bg = [None, None];
@@ -426,15 +427,15 @@ impl Renderer {
             }
             let tlas = self.tlas.as_ref().unwrap();
             let entries = vec![
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
                     resource: self.pt_uniform_buffer.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
                     resource: tlas.as_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
                     resource: self
                         .tlas_instance_data_buffer
@@ -442,41 +443,41 @@ impl Renderer {
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                    resource: gpu::BindingResource::TextureView(&self.depth_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self.albedo_rt_view),
+                    resource: gpu::BindingResource::TextureView(&self.albedo_rt_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&self.material_rt_view),
+                    resource: gpu::BindingResource::TextureView(&self.material_rt_view),
                 },
                 // Raw albedo atlas, NOT the pre-lit radiance atlas the
                 // GI probe trace uses — PT computes its own lighting at
                 // hits; radiance would double-count.
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&self.mesh_card_atlas_view),
+                    resource: gpu::BindingResource::TextureView(&self.mesh_card_atlas_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&self.mesh_card_atlas_sampler),
+                    resource: gpu::BindingResource::Sampler(&self.mesh_card_atlas_sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 8,
                     resource: self.pt_accum_buffers[i]
                         .as_ref()
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::TextureView(&self.hdr_rt_view),
+                    resource: gpu::BindingResource::TextureView(&self.hdr_rt_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 10,
                     resource: self
                         .pt_geo_vertex_buffer
@@ -484,7 +485,7 @@ impl Renderer {
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 11,
                     resource: self
                         .pt_geo_index_buffer
@@ -492,39 +493,39 @@ impl Renderer {
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 13,
                     resource: self.pt_accum_buffers[1 - i]
                         .as_ref()
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 14,
-                    resource: wgpu::BindingResource::TextureView(&self.shadow_map.depth_views[0]),
+                    resource: gpu::BindingResource::TextureView(&self.shadow_map.depth_views[0]),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 15,
-                    resource: wgpu::BindingResource::TextureView(&self.shadow_map.depth_views[1]),
+                    resource: gpu::BindingResource::TextureView(&self.shadow_map.depth_views[1]),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 16,
-                    resource: wgpu::BindingResource::TextureView(&self.shadow_map.depth_views[2]),
+                    resource: gpu::BindingResource::TextureView(&self.shadow_map.depth_views[2]),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 17,
-                    resource: wgpu::BindingResource::Sampler(&self.shadow_map.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.shadow_map.sampler),
                 },
                 // SVGF moments: read prev (paired with accum read
                 // side), write out (paired with the write side).
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 18,
                     resource: self.pt_moments_buffers[i]
                         .as_ref()
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 19,
                     resource: self.pt_moments_buffers[1 - i]
                         .as_ref()
@@ -532,14 +533,14 @@ impl Renderer {
                         .as_entire_binding(),
                 },
                 // PT-4 ReSTIR reservoirs, same ping-pong pairing.
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 20,
                     resource: self.pt_resv_buffers[i]
                         .as_ref()
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 21,
                     resource: self.pt_resv_buffers[1 - i]
                         .as_ref()
@@ -548,12 +549,12 @@ impl Renderer {
                 },
                 // PT-7 — velocity MRT (written by hdr_scene, which
                 // runs before the PT node every frame).
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 22,
-                    resource: wgpu::BindingResource::TextureView(&self.velocity_rt_view),
+                    resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                 },
             ];
-            self.pt_bg[i] = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            self.pt_bg[i] = Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("pt_bg"),
                 layout: self.pt_layout.as_ref().unwrap(),
                 entries: &entries,
@@ -564,21 +565,21 @@ impl Renderer {
         // bind group holds refs, so the temporary views live with it.
         if self.pt_texture_arrays_enabled && self.pt_tex_bg.is_none() {
             let n = self.textures.len().min(PT_MAX_TEXTURES);
-            let tex_views: Vec<wgpu::TextureView> = (0..n.max(1))
+            let tex_views: Vec<gpu::TextureView> = (0..n.max(1))
                 .map(|i| {
                     self.textures[i.min(self.textures.len() - 1)]
-                        .create_view(&wgpu::TextureViewDescriptor::default())
+                        .create_view(&gpu::TextureViewDescriptor::default())
                 })
                 .collect();
-            let tex_view_refs: Vec<&wgpu::TextureView> = (0..PT_MAX_TEXTURES)
+            let tex_view_refs: Vec<&gpu::TextureView> = (0..PT_MAX_TEXTURES)
                 .map(|i| &tex_views[if i < n { i } else { 0 }])
                 .collect();
-            self.pt_tex_bg = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            self.pt_tex_bg = Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("pt_tex_bg"),
                 layout: self.pt_tex_layout.as_ref().unwrap(),
-                entries: &[wgpu::BindGroupEntry {
+                entries: &[gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureViewArray(&tex_view_refs),
+                    resource: gpu::BindingResource::TextureViewArray(&tex_view_refs),
                 }],
             }));
             self.pt_bg_texture_count = self.textures.len();
@@ -587,7 +588,7 @@ impl Renderer {
         // ---- dispatch ----
         {
             let ts = profiler.compute_pass_timestamp_writes("pt_pass");
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("pt_pass"),
                 timestamp_writes: ts,
             });
@@ -659,7 +660,7 @@ impl Renderer {
                 // scratch. cs_final never writes dst; it gets whichever
                 // scratch is not its src (RO+RW of one buffer in a
                 // single group fails validation).
-                let chain: [(&wgpu::Buffer, &wgpu::Buffer); 6] = [
+                let chain: [(&gpu::Buffer, &gpu::Buffer); 6] = [
                     (accum_w, scratch),
                     (scratch, scratch2),
                     (scratch2, scratch),
@@ -669,37 +670,37 @@ impl Renderer {
                 ];
                 for (i, (src, dst)) in chain.iter().enumerate() {
                     self.pt_atrous_bgs[written_idx][i] =
-                        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                             label: Some("pt_atrous_bg"),
                             layout: self.pt_atrous_layout.as_ref().unwrap(),
                             entries: &[
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 0,
                                     resource: self.pt_atrous_params_bufs[i].as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 1,
                                     resource: src.as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 2,
                                     resource: dst.as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 3,
-                                    resource: wgpu::BindingResource::TextureView(&self.hdr_rt_view),
+                                    resource: gpu::BindingResource::TextureView(&self.hdr_rt_view),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 4,
-                                    resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                                    resource: gpu::BindingResource::TextureView(&self.depth_view),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 5,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.albedo_rt_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 6,
                                     resource: moments_w.as_entire_binding(),
                                 },
@@ -710,7 +711,7 @@ impl Renderer {
 
             {
                 let ts = profiler.compute_pass_timestamp_writes("pt_atrous");
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("pt_atrous"),
                     timestamp_writes: ts,
                 });
@@ -729,7 +730,7 @@ impl Renderer {
             );
             {
                 let ts = profiler.compute_pass_timestamp_writes("pt_atrous2");
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("pt_atrous2"),
                     timestamp_writes: ts,
                 });
@@ -773,13 +774,12 @@ impl Renderer {
             let row = (trace_h / 2) as u64;
             let offset = row * trace_w as u64 * 16;
             if self.pt_readback_buffer.is_none() {
-                self.pt_readback_buffer =
-                    Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("pt_readback"),
-                        size: dump_pixels * 16,
-                        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    }));
+                self.pt_readback_buffer = Some(self.device.create_buffer(&gpu::BufferDescriptor {
+                    label: Some("pt_readback"),
+                    size: dump_pixels * 16,
+                    usage: gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
                 encoder.copy_buffer_to_buffer(
                     // written_idx == pt_accum_idx here (already flipped):
                     // the buffer this frame's dispatch wrote.
@@ -793,8 +793,8 @@ impl Renderer {
                 // Previous frame's copy has been submitted; map it now.
                 let buf = self.pt_readback_buffer.as_ref().unwrap();
                 let slice = buf.slice(..);
-                slice.map_async(wgpu::MapMode::Read, |_| {});
-                let _ = self.device.poll(wgpu::PollType::Wait {
+                slice.map_async(gpu::MapMode::Read, |_| {});
+                let _ = self.device.poll(gpu::PollType::Wait {
                     submission_index: None,
                     timeout: None,
                 });

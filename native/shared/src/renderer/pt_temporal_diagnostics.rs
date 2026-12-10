@@ -4,6 +4,7 @@
 //! accumulation and exposes their decisions without modifying denoiser state.
 
 use super::*;
+use crate::gpu;
 
 pub(super) const PT_TEMPORAL_DIAGNOSTIC_NAMES: [&str; 4] = [
     "pt-rejection-reason",
@@ -11,81 +12,81 @@ pub(super) const PT_TEMPORAL_DIAGNOSTIC_NAMES: [&str; 4] = [
     "pt-reprojected-uv",
     "pt-temporal-confidence",
 ];
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
 const SHADER: &str = include_str!("pt_temporal_diagnostics.wgsl");
 
 pub(super) struct PtTemporalDiagnosticResources {
-    textures: Vec<wgpu::Texture>,
-    views: Vec<wgpu::TextureView>,
-    pipeline: wgpu::ComputePipeline,
-    layout: wgpu::BindGroupLayout,
+    textures: Vec<gpu::Texture>,
+    views: Vec<gpu::TextureView>,
+    pipeline: gpu::ComputePipeline,
+    layout: gpu::BindGroupLayout,
     width: u32,
     height: u32,
 }
 
 impl PtTemporalDiagnosticResources {
-    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+    fn new(device: &gpu::Device, width: u32, height: u32) -> Self {
         let textures = PT_TEMPORAL_DIAGNOSTIC_NAMES
             .iter()
             .map(|name| {
-                device.create_texture(&wgpu::TextureDescriptor {
+                device.create_texture(&gpu::TextureDescriptor {
                     label: Some(name),
-                    size: wgpu::Extent3d {
+                    size: gpu::Extent3d {
                         width,
                         height,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
                     sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
+                    dimension: gpu::TextureDimension::D2,
                     format: FORMAT,
-                    usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                    usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 })
             })
             .collect::<Vec<_>>();
         let views = textures
             .iter()
-            .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()))
+            .map(|texture| texture.create_view(&gpu::TextureViewDescriptor::default()))
             .collect::<Vec<_>>();
-        let buffer = |binding, read_only| wgpu::BindGroupLayoutEntry {
+        let buffer = |binding, read_only| gpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only },
+            visibility: gpu::ShaderStages::COMPUTE,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Storage { read_only },
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
             count: None,
         };
-        let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+        let texture = |binding, sample_type| gpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Texture {
+            visibility: gpu::ShaderStages::COMPUTE,
+            ty: gpu::BindingType::Texture {
                 sample_type,
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: gpu::TextureViewDimension::D2,
                 multisampled: false,
             },
             count: None,
         };
-        let storage = |binding| wgpu::BindGroupLayoutEntry {
+        let storage = |binding| gpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::StorageTexture {
-                access: wgpu::StorageTextureAccess::WriteOnly,
+            visibility: gpu::ShaderStages::COMPUTE,
+            ty: gpu::BindingType::StorageTexture {
+                access: gpu::StorageTextureAccess::WriteOnly,
                 format: FORMAT,
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: gpu::TextureViewDimension::D2,
             },
             count: None,
         };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("pt_temporal_diagnostic_layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -94,24 +95,24 @@ impl PtTemporalDiagnosticResources {
                 buffer(1, true),
                 buffer(2, true),
                 buffer(3, true),
-                texture(4, wgpu::TextureSampleType::Depth),
-                texture(5, wgpu::TextureSampleType::Float { filterable: false }),
+                texture(4, gpu::TextureSampleType::Depth),
+                texture(5, gpu::TextureSampleType::Float { filterable: false }),
                 storage(6),
                 storage(7),
                 storage(8),
                 storage(9),
             ],
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("pt_temporal_diagnostic_shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: gpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("pt_temporal_diagnostic_pipeline_layout"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
             label: Some("pt_temporal_diagnostic_pipeline"),
             layout: Some(&pipeline_layout),
             module: &shader,
@@ -133,7 +134,7 @@ impl PtTemporalDiagnosticResources {
 impl Renderer {
     pub(super) fn record_pt_temporal_diagnostics(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         current_index: usize,
         width: u32,
         height: u32,
@@ -154,62 +155,62 @@ impl Renderer {
         }
         let resources = self.pt_temporal_diagnostics.as_ref().unwrap();
         let previous_index = 1 - current_index;
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("pt_temporal_diagnostic_bg"),
             layout: &resources.layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
                     resource: self.pt_uniform_buffer.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
                     resource: self.pt_accum_buffers[current_index]
                         .as_ref()
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
                     resource: self.pt_moments_buffers[current_index]
                         .as_ref()
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
                     resource: self.pt_moments_buffers[previous_index]
                         .as_ref()
                         .unwrap()
                         .as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                    resource: gpu::BindingResource::TextureView(&self.depth_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&self.velocity_rt_view),
+                    resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&resources.views[0]),
+                    resource: gpu::BindingResource::TextureView(&resources.views[0]),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&resources.views[1]),
+                    resource: gpu::BindingResource::TextureView(&resources.views[1]),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&resources.views[2]),
+                    resource: gpu::BindingResource::TextureView(&resources.views[2]),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::TextureView(&resources.views[3]),
+                    resource: gpu::BindingResource::TextureView(&resources.views[3]),
                 },
             ],
         });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("pt_temporal_diagnostic_pass"),
             timestamp_writes: None,
         });
@@ -218,7 +219,7 @@ impl Renderer {
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }
 
-    pub(super) fn pt_temporal_diagnostic_textures(&self) -> Option<&[wgpu::Texture]> {
+    pub(super) fn pt_temporal_diagnostic_textures(&self) -> Option<&[gpu::Texture]> {
         self.pt_temporal_diagnostics
             .as_ref()
             .map(|resources| resources.textures.as_slice())
@@ -254,10 +255,11 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::SHADER;
+    use crate::gpu;
 
     #[test]
     fn diagnostic_shader_parses_without_modifying_production_svgf() {
-        wgpu::naga::front::wgsl::parse_str(SHADER)
+        gpu::naga::front::wgsl::parse_str(SHADER)
             .unwrap_or_else(|error| panic!("PT temporal diagnostics WGSL failed: {error}"));
         let production = super::super::shaders::PT_KERNEL_WGSL;
         for contract in [
