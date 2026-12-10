@@ -13,6 +13,9 @@ use super::convert::is_depth;
 use ash::vk;
 use std::collections::HashMap;
 
+/// Framebuffers made since the program began: a test asks whether a steady scene makes any.
+pub static FRAMEBUFFERS_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub const MAX_COLOR_TARGETS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -151,6 +154,7 @@ impl Passes {
             .layers(shape.layers);
         let framebuffer =
             unsafe { self.device.create_framebuffer(&info, None) }.expect("gpu: a framebuffer");
+        FRAMEBUFFERS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.framebuffers.insert(*shape, framebuffer);
         framebuffer
     }

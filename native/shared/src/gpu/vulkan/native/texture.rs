@@ -3,6 +3,7 @@
 use super::core::{lock, Core, Kept};
 use super::memory::Allocation;
 use super::recorder::ImageState;
+use super::surface::Swap;
 use crate::gpu::vulkan::convert;
 use ::wgpu::{
     Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
@@ -11,7 +12,7 @@ use ::wgpu::{
 use ash::vk;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 /// The Vulkan image and its memory, destroyed together.
 #[derive(Debug)]
@@ -21,6 +22,11 @@ pub struct RawTexture {
     /// None for an image the swapchain owns.
     allocation: Option<Allocation>,
     pub state: Arc<ImageState>,
+    /// Of a swapchain's image: the swapchain, which lives as long as its images are named.
+    swap: Option<Arc<Swap>>,
+    /// Of a swapchain's image: its whole views by format, made once. The engine asks for one
+    /// every frame, and a new view would be a new framebuffer for every pass that draws to it.
+    views: Mutex<Vec<(TextureFormat, Kept<RawView>)>>,
 }
 
 impl Drop for RawTexture {
@@ -45,6 +51,8 @@ pub struct RawView {
     /// Of the view's first mip.
     pub width: u32,
     pub height: u32,
+    /// A kept view of a swapchain's image holds the swapchain as the image does.
+    swap: Option<Arc<Swap>>,
 }
 
 impl Drop for RawView {
@@ -165,7 +173,7 @@ impl Texture {
         );
         unsafe { device.bind_image_memory(raw, allocation.memory, allocation.offset) }
             .expect("gpu: an image's memory");
-        Self::of(core, raw, Some(allocation), desc)
+        Self::of(core, raw, Some(allocation), None, desc)
     }
 
     /// `allocation`: None for an image that is not this backend's to destroy.
@@ -173,6 +181,7 @@ impl Texture {
         core: &Arc<Core>,
         raw: vk::Image,
         allocation: Option<Allocation>,
+        swap: Option<Arc<Swap>>,
         desc: &TextureDescriptor<'_>,
     ) -> Self {
         let layers = desc.array_layer_count();
@@ -185,6 +194,8 @@ impl Texture {
             raw,
             allocation,
             state,
+            swap,
+            views: Mutex::new(Vec::new()),
         };
         Self(
             Kept::new(core, texture),
@@ -293,6 +304,20 @@ impl Texture {
             TextureDimension::D3 => TextureViewDimension::D3,
         });
         let format = desc.format.unwrap_or(info.format);
+        let kept = self.0.swap.is_some()
+            && desc.base_mip_level == 0
+            && desc.base_array_layer == 0
+            && desc.mip_level_count.is_none()
+            && desc.array_layer_count.is_none()
+            && desc.dimension.is_none()
+            && desc.usage.is_none()
+            && desc.aspect == ::wgpu::TextureAspect::All;
+        if kept {
+            let views = lock(&self.0.views);
+            if let Some((_, view)) = views.iter().find(|(theirs, _)| *theirs == format) {
+                return TextureView(view.clone(), self.clone());
+            }
+        }
         // One aspect of a depth-stencil format when a shader is to read it.
         let aspects = match desc.aspect {
             ::wgpu::TextureAspect::DepthOnly => vk::ImageAspectFlags::DEPTH,
@@ -331,8 +356,13 @@ impl Texture {
             format,
             width: size.width,
             height: size.height,
+            swap: self.0.swap.clone().filter(|_| kept),
         };
-        TextureView(Kept::new(core, view), self.clone())
+        let view = Kept::new(core, view);
+        if kept {
+            lock(&self.0.views).push((format, view.clone()));
+        }
+        TextureView(view, self.clone())
     }
 }
 

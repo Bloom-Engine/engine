@@ -132,6 +132,12 @@ web-sys = { version = "0.3", features = ["console"] }
 name = "framebuffer_surface"
 harness = false
 
+# The same, for Bloom's own Vulkan backend
+[[test]]
+name = "vulkan_surface"
+harness = false
+required-features = ["vulkan-backend"]
+
 [dev-dependencies]
 log = "0.4"
 pollster = "0.4"

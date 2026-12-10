@@ -247,74 +247,76 @@ that). Every node of the graph uses it; no node's declared steps drive a barrier
 - Staging for the queue's writes: 4 MiB blocks, at most 4 kept free; a larger write gets a block of its size that
   is not kept.
 
-## The surface (`native/surface.rs`, commit 602fda1b): read against a real driver's rules, 11 December
+## The surface (`native/surface.rs`): read against a real driver's rules, then run on a Mac, 11 December
 
-Read, not run: the code compiled on a Mac only and no window has been opened with it. MoltenVK enforces none of
-this, so the list is what to look at in the first run on a real driver. "Wrong" means the code breaks a rule as it
-stands; "check" means it reads right and only a run can say.
+`tests/vulkan_surface.rs` opens a view without a window on a Mac and takes, draws and presents 40 frames at each
+of four sizes over MoltenVK with the validation layer: it passes and the layer is silent. Run it with the
+environment of "wgpu's Vulkan backend as the reference, on a Mac" above and `WGPU_VALIDATION=1`:
+`cargo test --release --features vulkan-backend --test vulkan_surface`. **No window of a real window system and
+no real driver has seen this code**; it compiles for Linux, Windows and Android.
 
-### Was wrong in 602fda1b (1 to 4 fixed in the commit after it, 5 open)
+### Found by reading and fixed
 
-Fixed as each "Fix:" below says, compiled for the three targets, still not run. For 3 the device enables
-`VK_KHR_swapchain_mutable_format`, `VK_KHR_image_format_list` and `VK_KHR_maintenance2` when it has all three,
-and a view format on a device without them stops the program with a message.
+1. **A minimised window on Windows** allows only an extent of 0 x 0, and a swapchain of that size is not allowed
+   (`VUID-VkSwapchainCreateInfoKHR-imageExtent-01689`). Now no swapchain is made; `get_current_texture` answers
+   `Outdated`, and the renderer skips the frame, sleeps 16 ms and configures again on the 1st and every 60th
+   failure (`renderer/draw2d.rs`, `should_reconfigure_surface`). The test asks for a size of zero; a real
+   minimised window has not been tried.
+2. **Whether the queue can present** was never asked (`VUID-VkSwapchainCreateInfoKHR-surface-01270`). Asked now
+   in `get_capabilities` (no formats if it cannot) and `Adapter::is_surface_supported`.
+3. **A view of the image in another format** (the renderer's sRGB view of a surface that is not sRGB, EN-063):
+   the swapchain is made with `VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR` and the list of formats; the device
+   enables `VK_KHR_swapchain_mutable_format`, `VK_KHR_image_format_list` and `VK_KHR_maintenance2` when it has
+   all three, and without them a view format stops the program with a message. Not run: no test asks for one.
+4. **`device_wait_idle` without the queue's lock** is gone; the swapchain is destroyed under the queue's lock
+   after `queue_wait_idle`.
 
-1. **A minimised window on Windows.** The surface then reports a current extent of 0 x 0, and `configure` makes a
-   swapchain of that size, which is not allowed (`VUID-VkSwapchainCreateInfoKHR-imageExtent-01689`); the
-   `unwrap_or_else` there then stops the program. Fix: with an extent of zero, make no swapchain and leave the
-   surface without one; `get_current_texture` then answers `Outdated`, and the renderer skips the frame, sleeps
-   16 ms and asks for a new configuration on the 1st and every 60th failure (`renderer/draw2d.rs`,
-   `should_reconfigure_surface`), which is the behaviour wanted.
-2. **Whether the queue can present is never asked.** A swapchain may only be made for a surface the device's
-   queue family supports, and the validation layer wants `vkGetPhysicalDeviceSurfaceSupportKHR` to have been
-   called (`VUID-VkSwapchainCreateInfoKHR-surface-01270`). The adapter takes the first graphics queue family
-   without looking. Fix: ask in `get_capabilities`, and answer with no formats if it cannot.
-3. **A view of the image in another format.** The renderer draws through an sRGB view when the surface's format
-   is not sRGB and names it in `view_formats` (`renderer/mod.rs`, EN-063). The swapchain is made without
-   `VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR` and a format list, so such a view is not allowed. It does not
-   arise where the surface offers an sRGB format and the platform crate picks it (the usual case on all three
-   systems); it does where a driver offers only UNORM formats. Fix: with `view_formats` not empty, enable
-   `VK_KHR_swapchain_mutable_format` (with `VK_KHR_image_format_list`) and pass the list; without the extension,
-   say so instead of making the view.
-4. **`device_wait_idle` without the queue's lock** in `Chain::drop`. The call needs every queue of the device
-   to be left alone meanwhile; another thread submitting at that moment breaks the rule. `settle()` has
-   already waited for all that was submitted, so the call can go, or be made under the lock.
-5. **A surface texture that is dropped and not presented** is never given back: the image stays taken. After as
+### Found by the validation layer on the Mac and fixed
+
+5. **One semaphore for all images** was wrong (`VUID-vkQueueSubmit-pSignalSemaphores-00067`): a semaphore a
+   presentation waited for stays in use by the swapchain until that image is taken again. Each image has its
+   own now, destroyed with the swapchain (`VUID-vkDestroySemaphore-semaphore-05149`).
+6. **A view held past its swapchain** (the engine does this across a resize; `VUID-vkDestroySwapchainKHR-
+   swapchain-01282`): the swapchain now lives as long as one of its images or a kept view is named, and the
+   Vulkan surface as long as a swapchain. A new swapchain is made from the last one still alive, since a
+   surface has only one that is not retired (`VK_ERROR_NATIVE_WINDOW_IN_USE_KHR` otherwise).
+7. **The size.** MoltenVK reports a current extent of 0 x 0 for a layer that was never laid out, and taking it
+   left the surface without a swapchain. The size is now the one asked for, held between the surface's smallest
+   and largest, as wgpu-hal does; where the window system fixes the size those two are that size.
+
+### One view of each image is kept
+
+The engine asks for a view of the frame's image every frame. A new view each time would be a new framebuffer for
+every pass that draws to it (the fork of wgpu-hal has the same repair, `tests/framebuffer_surface.rs`). A whole
+view of a swapchain's image is made once for each format and handed out again; the test counts 3 framebuffers
+for 3 images in 40 frames of two passes.
+
+### Open
+
+8. **A surface texture that is dropped and not presented** is never given back: the image stays taken. After as
    many such frames as the swapchain has images, taking one times out for good. The renderer presents every
-   frame it takes today. Fix when it matters: present it anyway, or remake the swapchain.
-
-### Check in the first run
-
-6. **Layouts of the image.** A new image is tracked as `UNDEFINED`. The frame's passes move it through the
-   tracker like any texture; `present` moves it to `PRESENT_SRC_KHR`; the next time the same image is taken the
-   tracker still says `PRESENT_SRC_KHR`, which is true. Its contents are undefined after it is taken: a pass
-   that loads rather than clears it reads rubbish, legally. A frame that takes an image and draws nothing goes
-   from `UNDEFINED` straight to `PRESENT_SRC_KHR`: allowed, and shows rubbish.
-7. **The order of fence and semaphore.** Taking an image uses a fence and waits for it, so no pass waits on a
-   semaphore. Presenting submits commands of its own that signal the one semaphore, and the presentation waits
-   for it. One semaphore serves every frame: right as long as a presentation is queued before the next frame's
-   commands signal it again, which the order of calls on the one queue gives. If the layer reports the
-   semaphore as signalled twice, give each image its own.
-8. **The wait for the fence has no time limit.** The image is taken with a limit of one second, the wait for
+   frame it takes today.
+9. **The wait for the fence has no time limit.** The image is taken with a limit of one second, the wait for
    its fence with none. A compositor that names an image and never signals would hang the render thread.
-9. **A presentation that fails** (`OUT_OF_DATE`, `SURFACE_LOST`) is not looked at; the next take reports it.
-   The rules say the semaphore is still waited for in those cases, so it is free again. Check that no
-   "semaphore still signalled" message follows a resize.
-10. **Resize.** `SUBOPTIMAL` is passed on as a usable image and the renderer draws to it: no new swapchain
+
+### Check in the first run on a real driver
+
+10. **Layouts of the image.** A new image is tracked as `UNDEFINED`. The frame's passes move it through the
+    tracker like any texture; `present` moves it to `PRESENT_SRC_KHR`; the next time the same image is taken the
+    tracker still says `PRESENT_SRC_KHR`, which is true. Its contents are undefined after it is taken: a pass
+    that loads rather than clears it reads rubbish, legally. MoltenVK does not check any of it.
+11. **A presentation that fails** (`OUT_OF_DATE`, `SURFACE_LOST`) is not looked at; the next take reports it.
+    The rules say the semaphore is still waited for in those cases. Check that nothing is reported after a
+    resize by hand.
+12. **Resize.** `SUBOPTIMAL` is passed on as a usable image and the renderer draws to it: no new swapchain
     until the platform crate's resize handler configures. `OUT_OF_DATE` gives `Outdated` and the renderer
-    configures. The new swapchain is made from the old one; the old one is destroyed right after, when all
-    submitted work is done and dropped views have been freed. Views are freed only while no command encoder is
-    open: an encoder open across a resize would leave a view of the old images alive past their swapchain.
-11. **Wayland.** No fixed extent (`0xFFFFFFFF`): the configured size is used, held between the surface's
-    smallest and largest. A hidden surface gives no image: the take times out after a second, the renderer
-    skips the frame. Present modes other than FIFO and mailbox are usually absent; a mode that is asked for and
-    absent becomes FIFO.
-12. **Android.** The transform asked for is the identity where the surface supports it, so the compositor turns
+    configures.
+13. **Wayland.** No fixed extent: the configured size is used. A hidden surface gives no image: the take times
+    out after a second, the renderer skips the frame. A present mode that is asked for and absent becomes FIFO.
+14. **Android.** The transform asked for is the identity where the surface supports it, so the compositor turns
     the picture on a device held sideways (a cost in time, not a fault). Often only `INHERIT` alpha is
-    offered: the first supported kind is taken. When the app is paused the surface is lost: the platform crate
-    drops the surface and makes a new one; a surface texture still held at that moment would keep the swapchain
-    alive past its surface, which is not allowed.
-13. **The number of images** is the latency asked for plus one, held to the surface's limits. Some drivers
+    offered: the first supported kind is taken. When the app is paused the surface is lost and the platform
+    crate makes a new one.
+15. **The number of images** is the latency asked for plus one, held to the surface's limits. Some drivers
     want one more than their minimum for a take never to block; watch frame times with FIFO.
-14. **Usage.** The images get the attachment usage and, where the surface allows, copy source and destination.
-    A surface without them and a frame that copies to or from the image would be refused.
+16. **Usage.** The images get the attachment usage and, where the surface allows, copy source and destination.

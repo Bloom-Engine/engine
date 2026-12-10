@@ -2,7 +2,10 @@
 //!
 //! An image is taken with a fence and waited for, so the passes that draw to it need no
 //! semaphore; presenting moves it to the layout for that in commands of its own, which signal
-//! the semaphore the presentation waits for.
+//! the image's semaphore, which the presentation waits for.
+//!
+//! The swapchain lives as long as one of its images or a kept view of one is named, and the
+//! Vulkan surface as long as a swapchain: the engine may hold a view past either.
 
 use super::core::{lock, Loaded};
 use super::device::Shared;
@@ -15,7 +18,7 @@ use ::wgpu::{
 use ash::vk;
 use std::ffi::CStr;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 /// What the instance must have for a surface, besides `VK_KHR_surface`: one of these.
 pub fn instance_extensions() -> &'static [&'static CStr] {
@@ -51,55 +54,90 @@ fn mutable(loaded: &Loaded, physical: vk::PhysicalDevice) -> bool {
 }
 
 pub struct Surface<'window> {
+    window: Arc<Window>,
+    chain: Mutex<Option<Arc<Chain>>>,
+    /// The swapchain made last, if a name of one of its images keeps it alive: the next is
+    /// made from it, since a surface has one swapchain that is not retired.
+    last: Mutex<Weak<Swap>>,
+    lives: PhantomData<&'window ()>,
+}
+
+/// The Vulkan surface. Lives as long as a swapchain made for it.
+struct Window {
     loaded: Arc<Loaded>,
     surfaces: ash::khr::surface::Instance,
     raw: vk::SurfaceKHR,
-    chain: Mutex<Option<Arc<Chain>>>,
-    window: PhantomData<&'window ()>,
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe { self.surfaces.destroy_surface(self.raw, None) };
+    }
 }
 
 impl std::fmt::Debug for Surface<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Surface({:?})", self.raw)
+        write!(f, "Surface({:?})", self.window.raw)
+    }
+}
+
+/// The Vulkan swapchain. Lives as long as one of its images or a kept view of one is named:
+/// the engine may hold a view past the next configuration, and past the surface.
+pub(super) struct Swap {
+    core: Arc<super::core::Core>,
+    swapchains: ash::khr::swapchain::Device,
+    raw: vk::SwapchainKHR,
+    /// One for each image: signalled by the commands that end a frame on it, waited for by
+    /// its presentation, and in use by the swapchain until the image is taken again.
+    drawn: Vec<vk::Semaphore>,
+    /// Dropped after the swapchain is destroyed.
+    _window: Arc<Window>,
+}
+
+impl std::fmt::Debug for Swap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Swap({:?})", self.raw)
+    }
+}
+
+impl Drop for Swap {
+    fn drop(&mut self) {
+        // Its presentations must be over, and nothing may use the queue meanwhile.
+        let queue = lock(&self.core.queue);
+        unsafe {
+            let _ = self.core.raw.queue_wait_idle(*queue);
+            self.swapchains.destroy_swapchain(self.raw, None);
+            for semaphore in &self.drawn {
+                self.core.raw.destroy_semaphore(*semaphore, None);
+            }
+        }
     }
 }
 
 /// A swapchain and its images, as textures.
 struct Chain {
     shared: Arc<Shared>,
-    swapchains: ash::khr::swapchain::Device,
-    raw: vk::SwapchainKHR,
+    swap: Arc<Swap>,
     images: Vec<Texture>,
     /// Signalled when an image is taken.
     taken: vk::Fence,
-    /// Signalled by the commands that end a frame, waited for by its presentation.
-    drawn: vk::Semaphore,
 }
 
 impl std::fmt::Debug for Chain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Chain({:?})", self.raw)
+        write!(f, "Chain({:?})", self.swap.raw)
     }
 }
 
 impl Drop for Chain {
     fn drop(&mut self) {
-        // Views of the images go before the swapchain.
+        // The swapchain goes with the last name of its images (`Swap`).
         self.images.clear();
         self.shared.settle();
         let device = &self.shared.core.raw;
         unsafe {
-            self.swapchains.destroy_swapchain(self.raw, None);
             device.destroy_fence(self.taken, None);
-            device.destroy_semaphore(self.drawn, None);
         }
-    }
-}
-
-impl Drop for Surface<'_> {
-    fn drop(&mut self) {
-        lock(&self.chain).take();
-        unsafe { self.surfaces.destroy_surface(self.raw, None) };
     }
 }
 
@@ -185,7 +223,19 @@ unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::Sur
             let make = ash::khr::wayland_surface::Instance::new(entry, instance);
             unsafe { make.create_wayland_surface(&info, None) }.map_err(failed)
         }
-        // MoltenVK, for tests on a Mac.
+        // MoltenVK, for tests on a Mac: a view and its layer.
+        #[cfg(target_os = "macos")]
+        SurfaceTargetUnsafe::RawHandle {
+            raw_window_handle: W::AppKit(window),
+            ..
+        } => {
+            use objc2::{msg_send, runtime::AnyObject};
+            let view = window.ns_view.as_ptr() as *mut AnyObject;
+            let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
+            let info = vk::MetalSurfaceCreateInfoEXT::default().layer(layer as _);
+            let make = ash::ext::metal_surface::Instance::new(entry, instance);
+            unsafe { make.create_metal_surface(&info, None) }.map_err(failed)
+        }
         #[cfg(target_vendor = "apple")]
         SurfaceTargetUnsafe::CoreAnimationLayer(layer) => {
             let info = vk::MetalSurfaceCreateInfoEXT::default().layer(layer as _);
@@ -193,6 +243,15 @@ unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::Sur
             unsafe { make.create_metal_surface(&info, None) }.map_err(failed)
         }
         _ => Err("gpu: a window this Vulkan backend has no surface for".into()),
+    }
+}
+
+impl Device {
+    /// Framebuffers made since the program began: a test asks whether a steady scene makes
+    /// any.
+    #[doc(hidden)]
+    pub fn framebuffers_made(&self) -> u64 {
+        crate::gpu::vulkan::pass::FRAMEBUFFERS_MADE.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -214,12 +273,16 @@ impl Instance {
         if !loaded.surfaces {
             return Err("gpu: this Vulkan has no surfaces for windows".into());
         }
-        Ok(Surface {
+        let window = Window {
             raw: unsafe { create(loaded, target) }?,
             surfaces: ash::khr::surface::Instance::new(&loaded.entry, &loaded.raw),
             loaded: loaded.clone(),
+        };
+        Ok(Surface {
+            window: Arc::new(window),
             chain: Mutex::new(None),
-            window: PhantomData,
+            last: Mutex::new(Weak::new()),
+            lives: PhantomData,
         })
     }
 }
@@ -252,19 +315,19 @@ const MODES: [(vk::PresentModeKHR, PresentMode); 4] = [
 
 impl Surface<'_> {
     fn modes(&self, physical: vk::PhysicalDevice) -> Vec<vk::PresentModeKHR> {
-        unsafe { self.surfaces.get_physical_device_surface_present_modes(physical, self.raw) }
+        unsafe { self.window.surfaces.get_physical_device_surface_present_modes(physical, self.window.raw) }
             .unwrap_or_default()
     }
 
     fn raw_capabilities(&self, physical: vk::PhysicalDevice) -> vk::SurfaceCapabilitiesKHR {
-        unsafe { self.surfaces.get_physical_device_surface_capabilities(physical, self.raw) }
+        unsafe { self.window.surfaces.get_physical_device_surface_capabilities(physical, self.window.raw) }
             .unwrap_or_default()
     }
 
     /// The queue family can show pictures on this surface.
     fn shown_by(&self, physical: vk::PhysicalDevice, family: u32) -> bool {
-        let surfaces = &self.surfaces;
-        unsafe { surfaces.get_physical_device_surface_support(physical, family, self.raw) }
+        let surfaces = &self.window.surfaces;
+        unsafe { surfaces.get_physical_device_surface_support(physical, family, self.window.raw) }
             .unwrap_or(false)
     }
 
@@ -275,7 +338,7 @@ impl Surface<'_> {
         let shown = adapter.family().is_some_and(|family| self.shown_by(physical, family));
         let formats = match shown {
             true => unsafe {
-                self.surfaces.get_physical_device_surface_formats(physical, self.raw)
+                self.window.surfaces.get_physical_device_surface_formats(physical, self.window.raw)
             }
             .unwrap_or_default(),
             false => Vec::new(),
@@ -320,6 +383,8 @@ impl Surface<'_> {
         // when the new one is made from it.
         shared.settle();
         let old = chain.take();
+        let mut last = lock(&self.last);
+        let before = last.upgrade();
         assert!(
             self.shown_by(core.physical, core.family),
             "gpu: the device cannot show pictures on this surface"
@@ -349,19 +414,21 @@ impl Surface<'_> {
         let alpha = ALPHA.iter().filter(supported);
         let alpha = alpha.clone().find(|(_, ours)| *ours == wanted_alpha).or(alpha.clone().next());
         let alpha = alpha.map_or(vk::CompositeAlphaFlagsKHR::OPAQUE, |(theirs, _)| *theirs);
-        // The surface says its size where the window system fixes it.
-        let extent = match has.current_extent.width {
-            u32::MAX => vk::Extent2D {
-                width: config.width.clamp(has.min_image_extent.width, has.max_image_extent.width),
-                height: config
-                    .height
-                    .clamp(has.min_image_extent.height, has.max_image_extent.height),
-            },
-            _ => has.current_extent,
+        // The size asked for, held to what the surface allows, as wgpu does. Where the window
+        // system fixes the size the limits are that size; a minimised window allows only zero.
+        let extent = vk::Extent2D {
+            width: config.width.clamp(has.min_image_extent.width, has.max_image_extent.width),
+            height: config
+                .height
+                .clamp(has.min_image_extent.height, has.max_image_extent.height),
         };
+        if std::env::var_os("BLOOM_VULKAN_SURFACE_LOG").is_some() {
+            eprintln!("gpu surface: asked {}x{}, surface {has:?}", config.width, config.height);
+        }
         // A minimised window has no size and can have no swapchain: there is none until the
         // next configuration, and taking an image says `Outdated` meanwhile.
-        if extent.width == 0 || extent.height == 0 {
+        let asked = config.width.min(config.height);
+        if asked == 0 || extent.width == 0 || extent.height == 0 {
             return;
         }
         // Views in other formats must be announced.
@@ -371,7 +438,7 @@ impl Surface<'_> {
         let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
         let views = formats.len() > 1;
         assert!(
-            !views || mutable(&self.loaded, core.physical),
+            !views || mutable(&self.window.loaded, core.physical),
             "gpu: this device has no views of a swapchain's images in another format ({:?})",
             config.view_formats
         );
@@ -387,7 +454,7 @@ impl Surface<'_> {
                 .push_next(&mut list);
         }
         let info = info
-            .surface(self.raw)
+            .surface(self.window.raw)
             .min_image_count(count)
             .image_format(convert::format(config.format))
             .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
@@ -402,12 +469,23 @@ impl Surface<'_> {
             .composite_alpha(alpha)
             .present_mode(present_mode)
             .clipped(true)
-            .old_swapchain(old.as_ref().map_or(vk::SwapchainKHR::null(), |old| old.raw));
-        let swapchains = ash::khr::swapchain::Device::new(&self.loaded.raw, &core.raw);
+            .old_swapchain(before.as_ref().map_or(vk::SwapchainKHR::null(), |old| old.raw));
+        let swapchains = ash::khr::swapchain::Device::new(&self.window.loaded.raw, &core.raw);
         let raw = unsafe { swapchains.create_swapchain(&info, None) }
             .unwrap_or_else(|error| panic!("gpu: no swapchain {config:?}: {error}"));
-        drop(old);
+        drop((old, before));
         let images = unsafe { swapchains.get_swapchain_images(raw) }.expect("gpu: a swapchain's images");
+        let semaphore = vk::SemaphoreCreateInfo::default();
+        let drawn = images.iter().map(|_| {
+            unsafe { core.raw.create_semaphore(&semaphore, None) }.expect("gpu: a semaphore")
+        });
+        let swap = Arc::new(Swap {
+            drawn: drawn.collect(),
+            core: core.clone(),
+            swapchains,
+            raw,
+            _window: self.window.clone(),
+        });
         let desc = TextureDescriptor {
             label: None,
             size: Extent3d {
@@ -424,19 +502,17 @@ impl Surface<'_> {
         };
         let texture = |image| {
             // Not this backend's to free, and drawn all over before it is shown.
-            let texture = Texture::of(core, image, None, &desc);
+            let texture = Texture::of(core, image, None, Some(swap.clone()), &desc);
             texture.take_unzeroed();
             texture
         };
         let fence = vk::FenceCreateInfo::default();
-        let semaphore = vk::SemaphoreCreateInfo::default();
+        *last = Arc::downgrade(&swap);
         *chain = Some(Arc::new(Chain {
             shared: shared.clone(),
             images: images.into_iter().map(texture).collect(),
             taken: unsafe { core.raw.create_fence(&fence, None) }.expect("gpu: a fence"),
-            drawn: unsafe { core.raw.create_semaphore(&semaphore, None) }.expect("gpu: a semaphore"),
-            swapchains,
-            raw,
+            swap: swap.clone(),
         }));
     }
 
@@ -449,7 +525,7 @@ impl Surface<'_> {
         let second = 1_000_000_000;
         let none = vk::Semaphore::null();
         let taken =
-            unsafe { chain.swapchains.acquire_next_image(chain.raw, second, none, chain.taken) };
+            unsafe { chain.swap.swapchains.acquire_next_image(chain.swap.raw, second, none, chain.taken) };
         let (index, suboptimal) = match taken {
             Ok(taken) => taken,
             Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => return CurrentSurfaceTexture::Timeout,
@@ -481,14 +557,15 @@ impl SurfaceTexture {
         let mut recorder = shared.recorder();
         recorder.require_whole(&self.texture.raw().state, vk::ImageLayout::PRESENT_SRC_KHR);
         recorder.flush();
-        shared.submit_signalling(vec![recorder.finish()], Vec::new(), Some(chain.drawn));
-        let (waits, swapchains, indices) = ([chain.drawn], [chain.raw], [self.index]);
+        let drawn = chain.swap.drawn[self.index as usize];
+        shared.submit_signalling(vec![recorder.finish()], Vec::new(), Some(drawn));
+        let (waits, swapchains, indices) = ([drawn], [chain.swap.raw], [self.index]);
         let info = vk::PresentInfoKHR::default()
             .wait_semaphores(&waits)
             .swapchains(&swapchains)
             .image_indices(&indices);
         let queue = lock(&shared.core.queue);
         // Out of date or lost: the next `get_current_texture` says so.
-        let _ = unsafe { chain.swapchains.queue_present(*queue, &info) };
+        let _ = unsafe { chain.swap.swapchains.queue_present(*queue, &info) };
     }
 }
