@@ -35,6 +35,21 @@ pub fn instance_extensions() -> &'static [&'static CStr] {
     &[]
 }
 
+/// What a swapchain needs for views of its images in another format than its own.
+pub const MUTABLE: [&CStr; 3] = [
+    ash::khr::swapchain_mutable_format::NAME,
+    ash::khr::image_format_list::NAME,
+    ash::khr::maintenance2::NAME,
+];
+
+/// The device has all of `MUTABLE`, and so, made for an instance with surfaces, has them on.
+fn mutable(loaded: &Loaded, physical: vk::PhysicalDevice) -> bool {
+    let has = unsafe { loaded.raw.enumerate_device_extension_properties(physical) }
+        .unwrap_or_default();
+    let named = |name: &&CStr| has.iter().any(|e| e.extension_name_as_c_str() == Ok(*name));
+    MUTABLE.iter().all(|name| named(&name))
+}
+
 pub struct Surface<'window> {
     loaded: Arc<Loaded>,
     surfaces: ash::khr::surface::Instance,
@@ -74,7 +89,6 @@ impl Drop for Chain {
         self.shared.settle();
         let device = &self.shared.core.raw;
         unsafe {
-            let _ = device.device_wait_idle();
             self.swapchains.destroy_swapchain(self.raw, None);
             device.destroy_fence(self.taken, None);
             device.destroy_semaphore(self.drawn, None);
@@ -110,6 +124,7 @@ pub enum CurrentSurfaceTexture {
 /// The surface of a window of this system.
 #[allow(unused_variables)]
 unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::SurfaceKHR, String> {
+    #[allow(unused_imports)]
     use ::wgpu::rwh::{RawDisplayHandle as D, RawWindowHandle as W};
     let (entry, instance) = (&loaded.entry, &loaded.raw);
     let failed = |error: vk::Result| format!("gpu: no surface: {error}");
@@ -239,11 +254,25 @@ impl Surface<'_> {
             .unwrap_or_default()
     }
 
-    /// Formats in the driver's order, of those the engine knows, in sRGB's colour space.
+    /// The queue family can show pictures on this surface.
+    fn shown_by(&self, physical: vk::PhysicalDevice, family: u32) -> bool {
+        let surfaces = &self.surfaces;
+        unsafe { surfaces.get_physical_device_surface_support(physical, family, self.raw) }
+            .unwrap_or(false)
+    }
+
+    /// Formats in the driver's order, of those the engine knows, in sRGB's colour space. None
+    /// if the adapter's queue cannot show pictures on this surface.
     pub fn get_capabilities(&self, adapter: &Adapter) -> SurfaceCapabilities {
         let physical = adapter.physical;
-        let formats = unsafe { self.surfaces.get_physical_device_surface_formats(physical, self.raw) }
-            .unwrap_or_default();
+        let shown = adapter.family().is_some_and(|family| self.shown_by(physical, family));
+        let formats = match shown {
+            true => unsafe {
+                self.surfaces.get_physical_device_surface_formats(physical, self.raw)
+            }
+            .unwrap_or_default(),
+            false => Vec::new(),
+        };
         let srgb = |f: &&vk::SurfaceFormatKHR| f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR;
         let modes = self.modes(physical);
         let has = self.raw_capabilities(physical);
@@ -284,6 +313,10 @@ impl Surface<'_> {
         // when the new one is made from it.
         shared.settle();
         let old = chain.take();
+        assert!(
+            self.shown_by(core.physical, core.family),
+            "gpu: the device cannot show pictures on this surface"
+        );
         let has = self.raw_capabilities(core.physical);
         let modes = self.modes(core.physical);
         let mode = |wanted: &[vk::PresentModeKHR]| {
@@ -319,12 +352,34 @@ impl Surface<'_> {
             },
             _ => has.current_extent,
         };
+        // A minimised window has no size and can have no swapchain: there is none until the
+        // next configuration, and taking an image says `Outdated` meanwhile.
+        if extent.width == 0 || extent.height == 0 {
+            return;
+        }
+        // Views in other formats must be announced.
+        let mut formats = vec![convert::format(config.format)];
+        formats.extend(config.view_formats.iter().map(|format| convert::format(*format)));
+        formats.dedup();
+        let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
+        let views = formats.len() > 1;
+        assert!(
+            !views || mutable(&self.loaded, core.physical),
+            "gpu: this device has no views of a swapchain's images in another format ({:?})",
+            config.view_formats
+        );
         let most = if has.max_image_count == 0 { u32::MAX } else { has.max_image_count };
         let count = (config.desired_maximum_frame_latency + 1).clamp(has.min_image_count, most);
         let transfers = vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
         let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | (transfers & has.supported_usage_flags);
         let identity = vk::SurfaceTransformFlagsKHR::IDENTITY;
-        let info = vk::SwapchainCreateInfoKHR::default()
+        let mut info = vk::SwapchainCreateInfoKHR::default();
+        if views {
+            info = info
+                .flags(vk::SwapchainCreateFlagsKHR::MUTABLE_FORMAT)
+                .push_next(&mut list);
+        }
+        let info = info
             .surface(self.raw)
             .min_image_count(count)
             .image_format(convert::format(config.format))

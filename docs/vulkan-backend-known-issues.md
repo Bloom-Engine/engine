@@ -253,7 +253,11 @@ Read, not run: the code compiled on a Mac only and no window has been opened wit
 this, so the list is what to look at in the first run on a real driver. "Wrong" means the code breaks a rule as it
 stands; "check" means it reads right and only a run can say.
 
-### Wrong as it stands, to fix before the first run with a window
+### Was wrong in 602fda1b (1 to 4 fixed in the commit after it, 5 open)
+
+Fixed as each "Fix:" below says, compiled for the three targets, still not run. For 3 the device enables
+`VK_KHR_swapchain_mutable_format`, `VK_KHR_image_format_list` and `VK_KHR_maintenance2` when it has all three,
+and a view format on a device without them stops the program with a message.
 
 1. **A minimised window on Windows.** The surface then reports a current extent of 0 x 0, and `configure` makes a
    swapchain of that size, which is not allowed (`VUID-VkSwapchainCreateInfoKHR-imageExtent-01689`); the

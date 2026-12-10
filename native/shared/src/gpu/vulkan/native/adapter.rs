@@ -227,6 +227,16 @@ impl Adapter {
             })
     }
 
+    /// The queue family the device will use: the first that draws and computes.
+    pub(super) fn family(&self) -> Option<u32> {
+        let instance = &self.loaded.raw;
+        let families =
+            unsafe { instance.get_physical_device_queue_family_properties(self.physical) };
+        let both = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE;
+        let found = families.iter().position(|f| f.queue_flags.contains(both));
+        found.map(|family| family as u32)
+    }
+
     pub(super) fn extensions(&self) -> Vec<vk::ExtensionProperties> {
         unsafe { self.loaded.raw.enumerate_device_extension_properties(self.physical) }
             .unwrap_or_default()
@@ -346,8 +356,20 @@ impl Adapter {
         // The swapchain's extension comes with the surface (`surface.rs`).
         let arrays = desc.required_features.contains(Features::TEXTURE_BINDING_ARRAY);
         let indexing = ash::ext::descriptor_indexing::NAME;
-        let swapchain = (ash::khr::swapchain::NAME, self.loaded.surfaces);
-        for (name, wanted) in [(c"VK_KHR_portability_subset", true), (indexing, arrays), swapchain] {
+        let surfaces = self.loaded.surfaces;
+        let wanted = [
+            (c"VK_KHR_portability_subset", true),
+            (indexing, arrays),
+            (ash::khr::swapchain::NAME, surfaces),
+        ];
+        // Views of a swapchain's images in another format: all three or none.
+        let mutable = super::surface::MUTABLE;
+        let mutable_too = surfaces
+            && mutable
+                .iter()
+                .all(|name| available.iter().any(|e| e.extension_name_as_c_str() == Ok(*name)));
+        let wanted = wanted.into_iter().chain(mutable.iter().map(|name| (*name, mutable_too)));
+        for (name, wanted) in wanted {
             if wanted && available.iter().any(|e| e.extension_name_as_c_str() == Ok(name)) {
                 extensions.push(name.as_ptr());
             }
