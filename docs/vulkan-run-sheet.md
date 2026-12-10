@@ -16,6 +16,20 @@ feature named in the last section. About 20 minutes per computer.
 Everything below runs in `native/shared`. `WGPU_BACKEND=vulkan` matters on Windows, where wgpu otherwise picks
 DirectX 12. A test fails if no Vulkan adapter is found; it no longer skips.
 
+## 0. Which GPU and driver (one minute)
+
+```sh
+WGPU_BACKEND=vulkan cargo test --release --test golden_render golden_lit_primitives_3d -- --nocapture
+```
+
+(PowerShell: `$env:WGPU_BACKEND="vulkan"` first, then the `cargo test` part.) It must print a line such as
+`golden adapter: NVIDIA GeForce RTX 4070 (Vulkan, DiscreteGpu), driver NVIDIA 560.94` and `1 passed`. Stop here if the
+adapter is not the GPU meant, if the backend is not Vulkan, or if the test fails with "no adapter of that backend
+was found": the rest would measure the wrong thing. Send that line with the results.
+
+**The PowerShell lines on this sheet were written on a Mac and have not been run.** If one fails, the Linux line
+beside it says what it is meant to do.
+
 ## 1. Golden tests, three times
 
 Linux:
@@ -68,7 +82,10 @@ done
 ```
 
 Instructions per frame, the number the Mac's gates use, are counted on macOS only. On Windows and Linux the report
-has milliseconds, which confirm and do not decide.
+has milliseconds, which confirm and do not decide. A millisecond figure means something only against the other
+backend on the same computer in the same sitting: once Bloom's backend draws, run the two builds in turn, three
+rounds each (reference, native, reference, native...), with nothing else running, and compare the medians. Between
+computers, or between days, the numbers are not comparable.
 
 ## Send back
 
