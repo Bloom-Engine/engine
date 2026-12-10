@@ -1,0 +1,228 @@
+//! Bind groups as descriptor sets.
+//!
+//! A bind group layout is one `VkDescriptorSetLayout`; its bindings keep the
+//! numbers the WGSL gives them, because the cooked shaders do (`cook.rs`).
+//! wgpu renumbers them, so the same bind group has other binding numbers on
+//! wgpu's side of a hybrid frame; nothing here depends on that.
+//!
+//! Sets come from pools that belong to their layout and hold `SETS_PER_POOL`
+//! sets each, so a pool's sizes are exact and a set is freed by itself.
+
+use super::convert;
+use ash::vk;
+use std::sync::{Arc, Mutex};
+use wgpu::BindGroupLayoutEntry;
+
+const SETS_PER_POOL: u32 = 64;
+
+pub struct GroupLayout {
+    device: ash::Device,
+    pub raw: vk::DescriptorSetLayout,
+    /// By binding.
+    pub entries: Vec<BindGroupLayoutEntry>,
+    pools: Mutex<Vec<Pool>>,
+}
+
+struct Pool {
+    raw: vk::DescriptorPool,
+    live: u32,
+    /// Sets handed out and not yet returned to the pool as free.
+    free: Vec<vk::DescriptorSet>,
+    made: u32,
+}
+
+impl GroupLayout {
+    pub fn new(device: ash::Device, entries: &[BindGroupLayoutEntry]) -> Arc<Self> {
+        let mut entries = entries.to_vec();
+        entries.sort_by_key(|entry| entry.binding);
+        let bindings: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(entry.binding)
+                    .descriptor_type(convert::descriptor_type(&entry.ty))
+                    .descriptor_count(entry.count.map_or(1, |count| count.get()))
+                    .stage_flags(convert::stages(entry.visibility))
+            })
+            .collect();
+        let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+        let raw = unsafe { device.create_descriptor_set_layout(&info, None) }
+            .expect("gpu: a descriptor set layout");
+        Arc::new(Self {
+            device,
+            raw,
+            entries,
+            pools: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn entry(&self, binding: u32) -> &BindGroupLayoutEntry {
+        let at = self
+            .entries
+            .binary_search_by_key(&binding, |entry| entry.binding);
+        &self.entries[at.unwrap_or_else(|_| panic!("gpu: the layout has no binding {binding}"))]
+    }
+
+    /// A set of this layout and the pool it is from.
+    fn take(&self) -> (vk::DescriptorSet, usize) {
+        let mut pools = self.pools.lock().unwrap();
+        for (index, pool) in pools.iter_mut().enumerate() {
+            if let Some(set) = pool.free.pop() {
+                pool.live += 1;
+                return (set, index);
+            }
+            if pool.made < SETS_PER_POOL {
+                return (self.make(pool), index);
+            }
+        }
+        let mut sizes: Vec<vk::DescriptorPoolSize> = Vec::new();
+        for entry in &self.entries {
+            let ty = convert::descriptor_type(&entry.ty);
+            let count = entry.count.map_or(1, |count| count.get()) * SETS_PER_POOL;
+            match sizes.iter_mut().find(|size| size.ty == ty) {
+                Some(size) => size.descriptor_count += count,
+                None => sizes.push(
+                    vk::DescriptorPoolSize::default()
+                        .ty(ty)
+                        .descriptor_count(count),
+                ),
+            }
+        }
+        let info = vk::DescriptorPoolCreateInfo::default()
+            .max_sets(SETS_PER_POOL)
+            .pool_sizes(&sizes);
+        let raw = unsafe { self.device.create_descriptor_pool(&info, None) }
+            .expect("gpu: a descriptor pool");
+        pools.push(Pool {
+            raw,
+            live: 0,
+            free: Vec::new(),
+            made: 0,
+        });
+        let index = pools.len() - 1;
+        (self.make(&mut pools[index]), index)
+    }
+
+    fn make(&self, pool: &mut Pool) -> vk::DescriptorSet {
+        let layouts = [self.raw];
+        let info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(pool.raw)
+            .set_layouts(&layouts);
+        let set = unsafe { self.device.allocate_descriptor_sets(&info) }
+            .expect("gpu: a descriptor set")[0];
+        pool.made += 1;
+        pool.live += 1;
+        set
+    }
+
+    fn give_back(&self, set: vk::DescriptorSet, pool: usize) {
+        let mut pools = self.pools.lock().unwrap();
+        pools[pool].live -= 1;
+        pools[pool].free.push(set);
+    }
+}
+
+impl Drop for GroupLayout {
+    fn drop(&mut self) {
+        for pool in self.pools.get_mut().unwrap().drain(..) {
+            debug_assert_eq!(pool.live, 0, "a bind group outlived its layout");
+            unsafe { self.device.destroy_descriptor_pool(pool.raw, None) };
+        }
+        unsafe { self.device.destroy_descriptor_set_layout(self.raw, None) };
+    }
+}
+
+/// What a binding holds. The caller keeps the objects alive as long as the group.
+#[derive(Clone, Copy, Debug)]
+pub enum Resource {
+    Buffer {
+        buffer: vk::Buffer,
+        offset: u64,
+        /// `vk::WHOLE_SIZE` for the rest of the buffer.
+        size: u64,
+    },
+    /// A view and the layout its image is in whenever a pass uses the group.
+    Texture(vk::ImageView, vk::ImageLayout),
+    Sampler(vk::Sampler),
+}
+
+pub struct BindGroup {
+    pub layout: Arc<GroupLayout>,
+    pub raw: vk::DescriptorSet,
+    pool: usize,
+    /// How many dynamic offsets `bind` takes: the layout's dynamic buffers, by binding.
+    pub dynamic_offsets: u32,
+}
+
+impl BindGroup {
+    pub fn new(layout: Arc<GroupLayout>, entries: &[(u32, Resource)]) -> Self {
+        let (raw, pool) = layout.take();
+        // The infos must stay where they are until the update: sized first, then filled.
+        let mut buffers = Vec::with_capacity(entries.len());
+        let mut images = Vec::with_capacity(entries.len());
+        for (_, resource) in entries {
+            match *resource {
+                Resource::Buffer {
+                    buffer,
+                    offset,
+                    size,
+                } => buffers.push(
+                    vk::DescriptorBufferInfo::default()
+                        .buffer(buffer)
+                        .offset(offset)
+                        .range(size),
+                ),
+                Resource::Texture(view, layout) => images.push(
+                    vk::DescriptorImageInfo::default()
+                        .image_view(view)
+                        .image_layout(layout),
+                ),
+                Resource::Sampler(sampler) => {
+                    images.push(vk::DescriptorImageInfo::default().sampler(sampler))
+                }
+            }
+        }
+        let (mut buffer_at, mut image_at) = (0, 0);
+        let mut writes = Vec::with_capacity(entries.len());
+        for (binding, resource) in entries {
+            let ty = convert::descriptor_type(&layout.entry(*binding).ty);
+            let write = vk::WriteDescriptorSet::default()
+                .dst_set(raw)
+                .dst_binding(*binding)
+                .descriptor_type(ty);
+            writes.push(match resource {
+                Resource::Buffer { .. } => {
+                    buffer_at += 1;
+                    write.buffer_info(&buffers[buffer_at - 1..buffer_at])
+                }
+                Resource::Texture(..) | Resource::Sampler(_) => {
+                    image_at += 1;
+                    write.image_info(&images[image_at - 1..image_at])
+                }
+            });
+        }
+        unsafe { layout.device.update_descriptor_sets(&writes, &[]) };
+        let dynamic = |entry: &&BindGroupLayoutEntry| {
+            matches!(
+                entry.ty,
+                wgpu::BindingType::Buffer {
+                    has_dynamic_offset: true,
+                    ..
+                }
+            )
+        };
+        let dynamic_offsets = layout.entries.iter().filter(dynamic).count() as u32;
+        Self {
+            layout,
+            raw,
+            pool,
+            dynamic_offsets,
+        }
+    }
+}
+
+impl Drop for BindGroup {
+    fn drop(&mut self) {
+        self.layout.give_back(self.raw, self.pool);
+    }
+}

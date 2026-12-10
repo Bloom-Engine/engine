@@ -83,3 +83,131 @@ pub fn is_depth(format: vk::Format) -> bool {
 pub fn samples(count: u32) -> vk::SampleCountFlags {
     vk::SampleCountFlags::from_raw(count)
 }
+
+pub fn compare(function: wgpu::CompareFunction) -> vk::CompareOp {
+    use wgpu::CompareFunction as C;
+    match function {
+        C::Never => vk::CompareOp::NEVER,
+        C::Less => vk::CompareOp::LESS,
+        C::LessEqual => vk::CompareOp::LESS_OR_EQUAL,
+        C::Equal => vk::CompareOp::EQUAL,
+        C::GreaterEqual => vk::CompareOp::GREATER_OR_EQUAL,
+        C::Greater => vk::CompareOp::GREATER,
+        C::NotEqual => vk::CompareOp::NOT_EQUAL,
+        C::Always => vk::CompareOp::ALWAYS,
+    }
+}
+
+pub fn blend_factor(factor: wgpu::BlendFactor) -> vk::BlendFactor {
+    use vk::BlendFactor as V;
+    use wgpu::BlendFactor as B;
+    match factor {
+        B::Zero => V::ZERO,
+        B::One => V::ONE,
+        B::Src => V::SRC_COLOR,
+        B::OneMinusSrc => V::ONE_MINUS_SRC_COLOR,
+        B::SrcAlpha => V::SRC_ALPHA,
+        B::OneMinusSrcAlpha => V::ONE_MINUS_SRC_ALPHA,
+        B::Dst => V::DST_COLOR,
+        B::OneMinusDst => V::ONE_MINUS_DST_COLOR,
+        B::DstAlpha => V::DST_ALPHA,
+        B::OneMinusDstAlpha => V::ONE_MINUS_DST_ALPHA,
+        B::SrcAlphaSaturated => V::SRC_ALPHA_SATURATE,
+        B::Constant => V::CONSTANT_COLOR,
+        B::OneMinusConstant => V::ONE_MINUS_CONSTANT_COLOR,
+        B::Src1 => V::SRC1_COLOR,
+        B::OneMinusSrc1 => V::ONE_MINUS_SRC1_COLOR,
+        B::Src1Alpha => V::SRC1_ALPHA,
+        B::OneMinusSrc1Alpha => V::ONE_MINUS_SRC1_ALPHA,
+    }
+}
+
+pub fn blend_operation(operation: wgpu::BlendOperation) -> vk::BlendOp {
+    use wgpu::BlendOperation as B;
+    match operation {
+        B::Add => vk::BlendOp::ADD,
+        B::Subtract => vk::BlendOp::SUBTRACT,
+        B::ReverseSubtract => vk::BlendOp::REVERSE_SUBTRACT,
+        B::Min => vk::BlendOp::MIN,
+        B::Max => vk::BlendOp::MAX,
+    }
+}
+
+pub fn topology(topology: wgpu::PrimitiveTopology) -> vk::PrimitiveTopology {
+    use wgpu::PrimitiveTopology as T;
+    match topology {
+        T::PointList => vk::PrimitiveTopology::POINT_LIST,
+        T::LineList => vk::PrimitiveTopology::LINE_LIST,
+        T::LineStrip => vk::PrimitiveTopology::LINE_STRIP,
+        T::TriangleList => vk::PrimitiveTopology::TRIANGLE_LIST,
+        T::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
+    }
+}
+
+pub fn stages(stages: wgpu::ShaderStages) -> vk::ShaderStageFlags {
+    let mut flags = vk::ShaderStageFlags::empty();
+    if stages.contains(wgpu::ShaderStages::VERTEX) {
+        flags |= vk::ShaderStageFlags::VERTEX;
+    }
+    if stages.contains(wgpu::ShaderStages::FRAGMENT) {
+        flags |= vk::ShaderStageFlags::FRAGMENT;
+    }
+    if stages.contains(wgpu::ShaderStages::COMPUTE) {
+        flags |= vk::ShaderStageFlags::COMPUTE;
+    }
+    flags
+}
+
+/// The descriptor type of a binding, as wgpu-hal picks it.
+pub fn descriptor_type(ty: &wgpu::BindingType) -> vk::DescriptorType {
+    use wgpu::{BindingType as B, BufferBindingType as U};
+    match *ty {
+        B::Buffer {
+            ty,
+            has_dynamic_offset,
+            ..
+        } => match (ty, has_dynamic_offset) {
+            (U::Uniform, false) => vk::DescriptorType::UNIFORM_BUFFER,
+            (U::Uniform, true) => vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
+            (U::Storage { .. }, false) => vk::DescriptorType::STORAGE_BUFFER,
+            (U::Storage { .. }, true) => vk::DescriptorType::STORAGE_BUFFER_DYNAMIC,
+        },
+        B::Sampler(_) => vk::DescriptorType::SAMPLER,
+        B::Texture { .. } => vk::DescriptorType::SAMPLED_IMAGE,
+        B::StorageTexture { .. } => vk::DescriptorType::STORAGE_IMAGE,
+        B::AccelerationStructure { .. } => vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
+        B::ExternalTexture => panic!("gpu: no external textures on Vulkan"),
+    }
+}
+
+/// Vertex formats the engine's pipelines use.
+pub fn vertex_format(format: wgpu::VertexFormat) -> vk::Format {
+    use vk::Format as F;
+    use wgpu::VertexFormat as V;
+    match format {
+        V::Float32 => F::R32_SFLOAT,
+        V::Float32x2 => F::R32G32_SFLOAT,
+        V::Float32x3 => F::R32G32B32_SFLOAT,
+        V::Float32x4 => F::R32G32B32A32_SFLOAT,
+        V::Uint32 => F::R32_UINT,
+        V::Uint32x2 => F::R32G32_UINT,
+        V::Uint32x3 => F::R32G32B32_UINT,
+        V::Uint32x4 => F::R32G32B32A32_UINT,
+        V::Sint32 => F::R32_SINT,
+        V::Sint32x2 => F::R32G32_SINT,
+        V::Sint32x4 => F::R32G32B32A32_SINT,
+        V::Uint16x2 => F::R16G16_UINT,
+        V::Uint16x4 => F::R16G16B16A16_UINT,
+        V::Unorm16x2 => F::R16G16_UNORM,
+        V::Unorm16x4 => F::R16G16B16A16_UNORM,
+        V::Snorm16x2 => F::R16G16_SNORM,
+        V::Snorm16x4 => F::R16G16B16A16_SNORM,
+        V::Float16x2 => F::R16G16_SFLOAT,
+        V::Float16x4 => F::R16G16B16A16_SFLOAT,
+        V::Uint8x4 => F::R8G8B8A8_UINT,
+        V::Unorm8x4 => F::R8G8B8A8_UNORM,
+        V::Snorm8x4 => F::R8G8B8A8_SNORM,
+        V::Unorm10_10_10_2 => F::A2B10G10R10_UNORM_PACK32,
+        other => panic!("gpu: no Vulkan format for the vertex format {other:?}"),
+    }
+}

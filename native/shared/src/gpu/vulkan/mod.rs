@@ -6,8 +6,10 @@
 pub mod convert;
 #[cfg(feature = "shader-cook")]
 pub mod cook;
+pub mod group;
 #[cfg(all(test, feature = "graph-check"))]
 mod hybrid_probe;
 pub mod pass;
+pub mod pipeline;
 #[cfg(test)]
 mod testing;
