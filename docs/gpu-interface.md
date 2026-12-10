@@ -237,6 +237,9 @@ console's own format otherwise. `LazyPipeline` (compile on worker threads, wait 
 Vulkan needs a compatible `VkRenderPass` from the `TargetLayout` unless it uses dynamic rendering. D3D12 and Metal need
 only formats. Pipeline caches are the backend's, keyed by Bloom's descriptor hash.
 
+**No compile outlives its device.** Dropping a device's owner must not leave a thread compiling on that device: some drivers crash when the process exits meanwhile. The renderer joins its
+prewarm threads when it is dropped (`lazy_pipeline::Prewarming`). A backend that compiles on threads of its own joins them in its device's drop. The Metal backend has none.
+
 ## 5a. Shaders
 
 Today: 103 bind group layouts; WGSL from Rust constants and `.wgsl` files, with `#include` and text substitution resolved at run time (`shader_library`);

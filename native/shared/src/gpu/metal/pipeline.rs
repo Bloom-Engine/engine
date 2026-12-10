@@ -222,6 +222,10 @@ pub fn function(
     layouts: &[Option<Arc<GroupLayout>>],
     points: bool,
 ) -> Result<(Retained<ProtocolObject<dyn MTLFunction>>, Translated), BuildError> {
+    if super::shader::samplers_meet(layouts) {
+        let error = "groups 0 and 2 have more than 10 samplers together".to_owned();
+        return Err(BuildError::Shader(error));
+    }
     let constants = stage.constants.iter().cloned().collect();
     let entry = stage.entry.as_deref();
     let translated = translate(&stage.shader, kind, entry, &constants, layouts, points)

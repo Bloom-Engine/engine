@@ -88,15 +88,15 @@ fn direct(entries: &[BindGroupLayoutEntry], index: usize) -> bool {
         let members = entries.iter().filter(|e| place(e) == Place::Member);
         members.filter(|e| is(&e.ty)).count()
     };
-    let compute = entries
-        .iter()
-        .all(|e| e.visibility == ShaderStages::COMPUTE);
+    let no = |kind| !entries.iter().any(|entry| place(entry) == kind);
+    let free = usize::from(no(Place::Dynamic)) * (1 + usize::from(no(Place::Scene)));
     !entries.iter().any(|entry| place(entry) == Place::Array)
         && count(|ty| matches!(ty, BindingType::Buffer { .. }))
-            <= DIRECT_BUFFERS + usize::from(compute)
-        && count(|ty| matches!(ty, BindingType::Texture { .. })) <= DIRECT_TEXTURES
+            <= DIRECT_BUFFERS + free
+        && count(|ty| matches!(ty, BindingType::Texture { .. }))
+            <= DIRECT_TEXTURES[index + 1] - DIRECT_TEXTURES[index]
         && count(|ty| matches!(ty, BindingType::Sampler(_)))
-            <= DIRECT_SAMPLERS[index + 1] - DIRECT_SAMPLERS[index]
+            <= DIRECT_SAMPLERS[index].0
 }
 
 impl GroupLayout {
@@ -120,6 +120,12 @@ impl GroupLayout {
             (Place::Member, _) => Place::Sampled,
             (place, _) => place,
         }
+    }
+
+    /// How many of its bindings reach the shader like this.
+    pub fn count(&self, index: usize, kind: Place) -> usize {
+        let entries = self.entries.iter();
+        entries.filter(|e| self.place(e, index) == kind).count()
     }
 
     pub fn visible(&self, stage: ShaderStages) -> bool {
@@ -240,6 +246,19 @@ impl BindGroup {
     #[inline(always)]
     pub fn encoded(&self, index: usize) -> &Encoded {
         self.encoded[usize::from(!self.layout.direct[index])].get_or_init(|| self.encode(index))
+    }
+
+    /// Every texture, and whether shaders write it.
+    #[cfg(feature = "unwritten-check")]
+    pub fn each_texture(&self, mut each: impl FnMut(&Texture, bool)) {
+        for entry in &self.layout.entries {
+            let writes = writes(entry);
+            match self.entries.iter().find(|(at, _)| *at == entry.binding) {
+                Some((_, Resource::Texture(texture))) => each(texture, writes),
+                Some((_, Resource::TextureArray(all))) => all.iter().for_each(|t| each(t, writes)),
+                _ => {}
+            }
+        }
     }
 
     /// The size of a buffer binding, for `arrayLength` and bounds checks.

@@ -150,6 +150,19 @@ impl CommandEncoder {
 
     #[inline]
     pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
+        #[cfg(feature = "unwritten-check")]
+        {
+            super::unwritten::pass(targets.label);
+            let color = targets.color.iter().flatten();
+            let color = color.map(|target| (target.view, matches!(target.load, crate::gpu::LoadOp::Load)));
+            let depth = targets.depth.as_ref();
+            for (view, loads) in color.chain(depth.map(|t| (t.view, matches!(t.load, crate::gpu::LoadOp::Load)))) {
+                if loads {
+                    super::unwritten::read(view.raw(), "loaded by");
+                }
+                super::unwritten::written(view.raw());
+            }
+        }
         let mut color = [const { None }; MAX_COLOR_TARGETS];
         for (slot, target) in color.iter_mut().zip(targets.color) {
             *slot = target.as_ref().map(|target| Target {
@@ -183,6 +196,8 @@ impl CommandEncoder {
                 begin: times.beginning_of_pass_write_index,
                 end: times.end_of_pass_write_index,
             });
+        #[cfg(feature = "unwritten-check")]
+        super::unwritten::pass(desc.label);
         let pass = metal::ComputePass::begin(self.raw(), desc.label, times);
         ComputePass(pass, PhantomData)
     }
@@ -217,6 +232,8 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
+        #[cfg(feature = "unwritten-check")]
+        super::unwritten::written(to.texture.raw());
         let image = Image::new(to.texture, from.layout, size);
         let blit = self.blit();
         copy_extent(&to, size, &image, |to| {
@@ -243,6 +260,12 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
+        #[cfg(feature = "unwritten-check")]
+        {
+            super::unwritten::pass(Some("a copy"));
+            super::unwritten::read(from.texture.raw(), "read by");
+            super::unwritten::written(to.texture.raw());
+        }
         self.blit().texture_to_texture(&from, &to, size);
     }
 
@@ -289,6 +312,8 @@ impl RenderPass<'_> {
         offsets: &[u32],
     ) {
         if let Some(group) = group.into() {
+            #[cfg(feature = "unwritten-check")]
+            super::unwritten::group(group);
             self.0.set_bind_group(index, &group.0, offsets);
         }
     }
@@ -380,6 +405,8 @@ impl ComputePass<'_> {
         offsets: &[u32],
     ) {
         if let Some(group) = group.into() {
+            #[cfg(feature = "unwritten-check")]
+            super::unwritten::group(group);
             self.0.set_bind_group(index, &group.0, offsets);
         }
     }

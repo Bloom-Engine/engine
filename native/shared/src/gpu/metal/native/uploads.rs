@@ -193,6 +193,8 @@ impl Queue {
             return;
         }
         let mut state = self.0.state();
+        #[cfg(feature = "unwritten-check")]
+        super::unwritten::written(to.texture.raw());
         state.zero_first(&self.0, to.texture.raw().as_object());
         let data = &data[layout.offset as usize..];
         let (block, at) = state.staging.filled(&self.0.raw, data);
@@ -244,6 +246,8 @@ impl Device {
 
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
         let texture = Texture::new(&self.0, desc);
+        #[cfg(feature = "unwritten-check")]
+        super::unwritten::made(&texture, desc.label);
         let bytes = MTLAllocation::allocatedSize(&**texture.raw());
         let desc = desc.map_label_and_view_formats(|_| (), |_| Vec::new());
         self.0

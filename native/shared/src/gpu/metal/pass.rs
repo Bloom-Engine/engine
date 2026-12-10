@@ -2,7 +2,7 @@
 
 use super::group::BindGroup;
 use super::pipeline::{Built, RenderPipeline};
-use super::shader::{direct_buffer, direct_texture, DIRECT_SAMPLERS};
+use super::shader::{direct_buffer, direct_sampler, direct_texture};
 use super::shader::{ARRAYS, DYNAMIC, GROUPS, TEXTURES, VERTEX};
 use super::{Buffer, CommandBuffer, Kept, Texture};
 use crate::gpu::{LoadOp, ShaderStages, StoreOp};
@@ -214,7 +214,7 @@ impl RenderPass {
                 }
             }
             for (n, (sampler, stages)) in encoded.samplers.iter().enumerate() {
-                let slot = DIRECT_SAMPLERS[at] + n;
+                let slot = direct_sampler(at, n);
                 unsafe {
                     if stages.contains(vertex) {
                         self.encoder

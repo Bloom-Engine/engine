@@ -13,6 +13,8 @@ mod queue;
 mod rays;
 mod surface;
 mod texture;
+#[cfg(feature = "unwritten-check")]
+mod unwritten;
 mod uploads;
 
 pub use ::naga;

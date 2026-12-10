@@ -7,6 +7,8 @@ use naga::back::msl;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+const _: () = assert!(DIRECT_TEXTURES[0] == GROUPS * TEXTURES);
+
 /// Buffer slots. Groups are at their own index, 0 to 4.
 pub const GROUPS: usize = 5;
 /// The buffer with a dynamic offset of group `g` is at `DYNAMIC + g`.
@@ -22,27 +24,50 @@ pub const VERTEX: usize = 28;
 pub const SIZES: usize = 30;
 /// Writable texture `n` of group `g` is at `g * TEXTURES + n`.
 pub const TEXTURES: usize = 6;
-/// What a direct group may have, and where. Its buffers are at `direct_buffer`,
-/// the fourth only in compute passes: the vertex buffers may have its slot.
+/// What a direct group may have, and where. Its buffers are at `direct_buffer`: these
+/// many, one more without a dynamic offset, and another if it has no scene either.
 pub const DIRECT_BUFFERS: usize = 3;
-/// Texture `n` of direct group `g` is at `GROUPS * TEXTURES + g * DIRECT_TEXTURES + n`.
-/// The last is 89; every GPU since the A11 has 96.
-pub const DIRECT_TEXTURES: usize = 12;
-/// The samplers of direct group `g` are from the first number to below the next.
-/// Group 0 has the most: a pass over the screen has all it reads there.
-pub const DIRECT_SAMPLERS: [usize; GROUPS + 1] = [0, 7, 10, 12, 14, 16];
+/// The textures of direct group `g` are from the first number to below the next, after the
+/// writable ones. Group 2, the material's, has the most. The last is 95; every GPU since
+/// the A11 has 96.
+pub const DIRECT_TEXTURES: [usize; GROUPS + 1] = [30, 42, 54, 78, 84, 96];
+/// How many samplers a direct group may have, and the first one's slot. A pass over
+/// the screen has all it reads in group 0, a material has it in group 2, so those two
+/// share ten slots and take them from opposite ends. `samplers_meet` finds a
+/// pipeline in which they would overlap. Nothing has samplers in group 3.
+pub const DIRECT_SAMPLERS: [(usize, usize); GROUPS] = [(8, 9), (3, 10), (10, 0), (0, 16), (3, 13)];
 
-/// The slots a group's argument buffer and arrays would have, then one more.
+pub fn direct_sampler(group: usize, n: usize) -> usize {
+    let first = DIRECT_SAMPLERS[group].1;
+    if group == 0 {
+        first - n
+    } else {
+        first + n
+    }
+}
+
+/// Whether groups 0 and 2 of one pipeline want the same sampler slot.
+pub fn samplers_meet(layouts: &[Option<Arc<GroupLayout>>]) -> bool {
+    let count = |group: usize| {
+        let layout = layouts.get(group).and_then(Option::as_ref);
+        layout.map_or(0, |layout| layout.count(group, Place::Sampler))
+    };
+    count(0) + count(2) > DIRECT_SAMPLERS[2].0
+}
+
+/// The slots a group's argument buffer, arrays, dynamic offset and scene would have.
+/// Vertex buffers come down to the last of these only if there are more than four.
 pub fn direct_buffer(group: usize, n: usize) -> usize {
     match n {
         0 => group,
         1 | 2 => ARRAYS + 2 * group + n - 1,
-        _ => SCENE + GROUPS + group,
+        3 => DYNAMIC + group,
+        _ => SCENE + group,
     }
 }
 
 pub fn direct_texture(group: usize, n: usize) -> usize {
-    GROUPS * TEXTURES + group * DIRECT_TEXTURES + n
+    DIRECT_TEXTURES[group] + n
 }
 
 // What will be a member of a group gets a number of its own first, to be
@@ -222,7 +247,7 @@ pub fn translate(
                 target.texture = Some(slot as u8);
             }
             Place::Sampler => {
-                let slot = DIRECT_SAMPLERS[binding.group as usize] + before(Place::Sampler);
+                let slot = direct_sampler(binding.group as usize, before(Place::Sampler));
                 target.sampler = Some(msl::BindSamplerTarget::Resource(slot as u8));
             }
             Place::Array => {

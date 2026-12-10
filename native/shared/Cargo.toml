@@ -32,6 +32,8 @@ vulkan-reference = ["wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom
 # Needs the patched wgpu-hal.
 metal-hybrid = ["dep:block2", "dep:objc2-metal", "dep:objc2-foundation"]
 # On Apple's systems: Metal without wgpu (src/gpu/metal/native).
+# Tests only, with metal-native: names the textures bound before their first write (src/gpu/metal/native/unwritten.rs).
+unwritten-check = ["metal-native"]
 metal-native = ["dep:block2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
 # EN-014 — 3D model loading (glTF + DDS) and the ModelManager. Pure-2D
 # games disable this via Perry's `[native-library."<pkg>"]` feature

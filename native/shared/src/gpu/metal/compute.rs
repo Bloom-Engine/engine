@@ -3,7 +3,7 @@
 use super::group::BindGroup;
 use super::pass::{sample, Timestamps};
 use super::pipeline::{function, BuildError, Stage};
-use super::shader::{direct_buffer, direct_texture, DIRECT_SAMPLERS};
+use super::shader::{direct_buffer, direct_sampler, direct_texture};
 use super::shader::{ARRAYS, DYNAMIC, GROUPS, SCENE, SIZES, TEXTURES};
 use super::{Buffer, CommandBuffer, ComputeState, Device, GroupLayout, Kept};
 use objc2::{rc::Retained, runtime::ProtocolObject};
@@ -200,7 +200,7 @@ impl ComputePass {
                     encoder.setTexture_atIndex(Some(texture), direct_texture(at, n));
                 }
                 for (n, (sampler, _)) in encoded.samplers.iter().enumerate() {
-                    encoder.setSamplerState_atIndex(Some(sampler), DIRECT_SAMPLERS[at] + n);
+                    encoder.setSamplerState_atIndex(Some(sampler), direct_sampler(at, n));
                 }
                 for (n, handles) in encoded.arrays.iter().enumerate() {
                     encoder.setBuffer_offset_atIndex(Some(handles), 0, ARRAYS + 2 * at + n);
