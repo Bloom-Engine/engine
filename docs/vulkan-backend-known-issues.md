@@ -61,3 +61,47 @@ Run with the feature `vulkan-reference` and `WGPU_BACKEND=vulkan`, over MoltenVK
 - One uniform buffer is written once per mip inside a single encoder in the environment prefilter and the procedural
   IBL bake (`prefilter_uniform_buffer`), and likewise in the SDF bake. If so, every mip is drawn with the last value.
 - The translucent pass may sample the HDR target while it is attached.
+
+## The hybrid (`vulkan-hybrid`), 10 December
+
+- **14 golden tests do not run on Vulkan on a Mac whatever `WGPU_BACKEND` says.** They ask for an adapter of any
+  backend (ray queries) and get Metal: `golden_pt_*`, `physical_transmission_gi_*`, three of `temporal_history`,
+  `frame_objects::a_dynamic_slot_*`, `layered_pbr_parity::layered_forward_and_path_*`, `local_light_shadows`, and
+  others that print `PT golden adapter`. Their frames in every "Vulkan" run here are Metal's. The hybrid records
+  nothing natively there. On a real Vulkan driver with ray queries they would be Vulkan frames.
+- **Few golden frames depend on bloom.** With the native bloom passes drawing nothing, 1 frame of 1,633 differed.
+  `tests/golden_render/bloom.rs` is the frame that shows it.
+- **wgpu hides one validation rule.** wgpu-hal drops `VUID-StandaloneSpirv-None-10684` (naga's layout decorations,
+  wgpu issue 7696) in its message callback. With `WGPU_VALIDATION=1` and without `WGPU_DEBUG=1` there is no callback
+  and the layer prints those errors itself, for wgpu's own modules. Always set both.
+- **`/usr/bin/env` and `/bin/zsh` drop `DYLD_FALLBACK_LIBRARY_PATH`** (system binaries do). A wrapper script must
+  set it itself, and `env VAR=… binary` loses it: the test then reports no Vulkan adapter.
+- **Left at `vkDestroyDevice`: only wgpu's staging buffers**, with native passes too (checked by listing all of them
+  in one test). In 5 tests the hybrid has the error and the reference does not: there the reference never destroys
+  the device before the process ends.
+- **What the hybrid costs is not what the backend costs.** A native pass has a command buffer and a submit of its
+  own, reads wgpu's tracker for layouts, and looks up wgpu's views; none of that is in a backend that owns the frame.
+  `BLOOM_PASS_STATS` gives the recording alone.
+
+## The staging buffer pool of the patched wgpu-core outlives its device (found 10 December; not fixed)
+
+`third_party/wgpu-core-patched/src/resource.rs`, `STAGING_POOL` (commit 6f13e0dd): one pool for the process, entries
+keyed by the address of the wgpu-core device (`Arc::as_ptr`), filled when a submission completes, and never emptied
+when a device is dropped.
+
+- At `vkDestroyDevice` the pooled buffers are still alive: the `VUID-vkDestroyDevice-device-05137` errors, all of
+  them `(wgpu internal) Staging`.
+- A device created later at the same address takes buffers of the dead device from the pool (`staging_take` in
+  `StagingBuffer::new`). On Vulkan that is an invalid `VkBuffer`: `VUID-vkCmdCopyBuffer-srcBuffer-parameter`,
+  `VUID-VkBufferMemoryBarrier-buffer-parameter`, `VUID-vkCmdCopyBufferToImage-srcBuffer-parameter`,
+  `UNASSIGNED-Threading-Info`, and in MoltenVK a crash in `MVKBuffer::applyBufferMemoryBarrier` below the new
+  renderer's first submit (`TonemapLut::new`). Backtrace taken in
+  `transparency::weighted_transparency_is_order_independent_for_intersecting_imported_blend`, which makes a second
+  engine. This is also the crash "after a failed test in the same process" noted above.
+- How often it happens depends on where the allocator puts the next device: the reference showed the errors in 2 of
+  3 runs of that test and did not crash; the hybrid build crashed in 7 of 9, with and without native passes.
+- On Metal nothing shows: every device is the system's one, and the buffers stay usable.
+- A game has one device for its life and is not exposed, except for the buffers left at exit. A device made anew
+  after a loss would be.
+- Not confirmed by a fix. The likely one: when a device is dropped, take its entries out of the pool and destroy
+  them.
