@@ -31,7 +31,8 @@ def build():
         "CFBundleIdentifier": BUNDLE, "CFBundleExecutable": "tier", "CFBundleName": "GpuTier",
         "CFBundleDisplayName": "Bloom GPU Tier Test", "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
         "CFBundleShortVersionString": "1.0", "MinimumOSVersion": "16.0", "UIDeviceFamily": [1, 2],
-        "CFBundleSupportedPlatforms": ["iPhoneOS"], "LSRequiresIPhoneOS": True, "UILaunchScreen": {}}))
+        "CFBundleSupportedPlatforms": ["iPhoneOS"], "LSRequiresIPhoneOS": True, "UILaunchScreen": {},
+        "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": False, "UISceneConfigurations": {}}}))
     shutil.copy(os.environ["PROFILE"], APP / "embedded.mobileprovision")
     team, entitlements = os.environ["TEAM"], APP.with_suffix(".entitlements")
     entitlements.write_bytes(plistlib.dumps({"application-identifier": f"{team}.{BUNDLE}",
@@ -53,6 +54,6 @@ else:
     run("xcrun", "devicectl", "device", "install", "app", "--device", device, APP)
     try:
         subprocess.run(["xcrun", "devicectl", "device", "process", "launch", "--console", "--terminate-existing",
-                        "--device", device, BUNDLE], timeout=180)
+                        "--device", device, BUNDLE], timeout=560)
     finally:
         remove(device)

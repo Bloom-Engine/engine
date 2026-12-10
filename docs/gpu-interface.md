@@ -311,7 +311,13 @@ itself and in the wgpu pass that reads it. Metal's API and GPU validation report
 
 That is about 4,000 instructions per draw against 1,400. The engine's draws bind more and were not measured.
 
-**Not tested:** A12 devices (tier 1). The M1 is tier 2, so nothing here shows that the structs work there.
+**Tier 1** (`tier`, run on an iPad Pro with A12Z by `device.py`, 10 December 2026). The device reports tier 1, family Apple5. The binding design holds there:
+- RCAS with an argument buffer against direct bindings: 0 of 1,048,576 channels differ.
+- One argument buffer, encoded once from the layout without a shader, read by two entry points that each use part of it and write to buffers through it: 0 of 4,096 channels differ.
+- That group of seven takes 280 bytes there and 56 on the M1 Max. So argument buffers are always written with an `MTLArgumentEncoder`, never as a struct from the CPU.
+- All 149 modules compile, both ways. Compute pipelines were also built: 71 of 94. The other 23 fail the same way with direct bindings: 5 need hardware ray tracing, 18 are
+  the path tracer's, which index an array of textures. Both already need a higher capability tier.
+- Not tested there: render pipelines other than RCAS, and speed.
 
 ## 6. What the graph hands over
 
