@@ -809,7 +809,11 @@ impl LocalLightShadows {
                         .take(self.budget)
                         .enumerate()
                         .filter_map(|(index, slot)| slot.as_ref().map(|slot| (index, slot)))
-                        .filter(|(_, slot)| slot.last_selected_frame != frame)
+                        // (one that lost its place this frame or a few
+                        // ago is still fading out: its cube is in use)
+                        .filter(|(_, slot)| {
+                            slot.last_selected_frame != frame && slot.strength <= 0.0
+                        })
                         .min_by_key(|(_, slot)| slot.last_selected_frame)
                         .map(|(index, _)| index)
                 });
@@ -867,6 +871,16 @@ impl LocalLightShadows {
             self.assign_slots(&selected, resolution);
             self.draw_faces(encoder, profiler, inputs);
             profiler.end("local_light_shadows");
+        }
+        // A light that lost its place (others came nearer) lets its shadow
+        // go as it came, over FADE_FRAMES, from the cube as it was last
+        // drawn: a shadow that is there one frame and gone the next is a pop
+        // in the light on the ground.
+        let frame = self.frame;
+        for slot in self.slots.iter_mut().flatten() {
+            if slot.last_selected_frame != frame {
+                slot.strength = (slot.strength - 1.0 / FADE_FRAMES).max(0.0);
+            }
         }
         self.upload_params(inputs.queue, resolution);
         if self.log {
@@ -1263,14 +1277,29 @@ impl LocalLightShadows {
             params.words[1] = self.portrait as u32;
             for (slot_index, slot) in self.slots.iter().enumerate() {
                 let Some(slot) = slot else { continue };
-                if slot.last_selected_frame != self.frame || !slot.in_view || slot.strength <= 0.0 {
+                if slot.strength <= 0.0 {
                     continue;
                 }
+                let held = if slot.moving { MOVING_HOLD * slot.source + 0.012 } else { 0.01 };
+                if slot.last_selected_frame != self.frame {
+                    // Fading out: only while the light itself is still
+                    // submitted where the cube was drawn (the indices are
+                    // this frame's).
+                    if !self.requests.iter().any(|request| {
+                        (0..3).all(|axis| {
+                            (request.position[axis] - slot.position[axis]).abs() < held
+                        })
+                    }) {
+                        continue;
+                    }
+                } else if !slot.in_view {
+                    continue;
+                } else {
+                    params.light_slot[slot.light_index as usize][0] = slot_index as u32 + 1;
+                }
                 params.words[0] += 1;
-                params.light_slot[slot.light_index as usize][0] = slot_index as u32 + 1;
                 // The other lights submitted at this place (`merge_co_located`).
                 // (a moving light's cube may be held a little behind it)
-                let held = if slot.moving { MOVING_HOLD * slot.source + 0.012 } else { 0.01 };
                 for request in &self.requests {
                     if (0..3).all(|axis| (request.position[axis] - slot.position[axis]).abs() < held)
                         && request.range <= slot.range
