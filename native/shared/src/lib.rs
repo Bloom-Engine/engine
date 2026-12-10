@@ -29,6 +29,7 @@ pub mod models_cooked_scene;
 pub mod renderer;
 pub mod string_header;
 pub mod text_renderer;
+pub mod text_shaping;
 pub mod textures;
 #[cfg(feature = "models3d")]
 pub mod virtual_geometry;
