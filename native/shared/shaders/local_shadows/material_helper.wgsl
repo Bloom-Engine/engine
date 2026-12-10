@@ -45,6 +45,11 @@ fn local_light_shadow_face(direction: vec3<f32>) -> u32 {
   return select(5u, 4u, direction.z >= 0.0);
 }
 
+// The last answer of this fragment (see local_light_shadow).
+var<private> local_shadow_memo_entry: u32 = 0u;
+var<private> local_shadow_memo_pos: vec3<f32>;
+var<private> local_shadow_memo_lit: f32 = 1.0;
+
 // 1 = lit, 0 = in shadow. `geo_n` is the surface normal (it need not be unit
 // length); the receiver is moved along it and toward the light by about a map
 // texel before the lookup, which is what keeps a wall from shadowing itself
@@ -57,7 +62,20 @@ fn local_light_shadow(light_index: u32, world_pos: vec3<f32>, geo_n: vec3<f32>) 
   if (entry == 0u) {
     return 1.0;
   }
-  let slot = entry - 1u;
+  // Lights at one place share a cube (a fire drawn as several lights of
+  // nested reach): the answer for one is the answer for all, so a fragment
+  // looks it up once.
+  if (entry == local_shadow_memo_entry && all(world_pos == local_shadow_memo_pos)) {
+    return local_shadow_memo_lit;
+  }
+  let lit = local_light_shadow_slot(entry - 1u, world_pos, geo_n);
+  local_shadow_memo_entry = entry;
+  local_shadow_memo_pos = world_pos;
+  local_shadow_memo_lit = lit;
+  return lit;
+}
+
+fn local_light_shadow_slot(slot: u32, world_pos: vec3<f32>, geo_n: vec3<f32>) -> f32 {
   let params = local_shadows.slots[slot].params;
   let light_pos = local_shadows.slots[slot].origin.xyz;
   let from_light = world_pos - light_pos;
