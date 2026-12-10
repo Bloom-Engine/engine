@@ -505,6 +505,11 @@ impl Native {
     }
 }
 
+/// The frame is over: what was dropped during it can go. The frame buffer calls this.
+pub fn frame_ended() {
+    super::halves::frame_ended();
+}
+
 /// The renderer's submit: wgpu's command buffers in runs, native passes between them.
 pub fn submit(
     queue: &::wgpu::Queue,
