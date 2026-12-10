@@ -232,12 +232,16 @@ impl Renderer {
     /// the shadowed point lights submitted from now on move (1) or stand
     /// still (0, the default); 4 night vision: how many cd/m2 one unit of
     /// scene radiance stands for (0 = off, the default: see
-    /// `set_night_vision`); 5 the strength of night vision's blue shift.
+    /// `set_night_vision`); 5 the strength of night vision's blue shift; 6 the
+    /// share of its colour that the darkest thing keeps under night vision
+    /// (0 = none, the default and what an eye does; a picture that must stay
+    /// a colour picture by moonlight sets a half or more).
     /// False for an unknown key.
     pub fn light_config(&mut self, key: u32, value: f32) -> bool {
         match key {
             4 => self.night_vision[0] = if value.is_finite() { value.clamp(0.0, 1.0e9) } else { 0.0 },
             5 => self.night_vision[1] = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 },
+            6 => self.night_vision[2] = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 },
             1 => self.set_sun_angular_diameter(value),
             2 => self.shadow_map.local_lights.source_radius = if value.is_finite() { value.clamp(0.0, 2.0) } else { 0.0 },
             3 => self.shadow_map.local_lights.moving = value > 0.5,

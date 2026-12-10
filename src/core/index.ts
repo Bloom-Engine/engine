@@ -972,10 +972,12 @@ export function setLocalLightMoving(on: boolean): boolean {
  * 0.003 cd/m2), what is left is a slightly blue grey, and blues and greens gain on reds. A fire's pool, a lamp-lit wall
  * and the moon's disc are bright enough to keep their colour against it. `nitsPerUnit`: how many cd/m2 one unit of the
  * scene's radiance stands for (a game that lights its scene with lux times k passes 1 / k); 0 = off, the default.
- * `blueShift` 0..1: the rods' grey from neutral to Jensen's full blue.
+ * `blueShift` 0..1: the rods' grey from neutral to Jensen's full blue. `colourKept` 0..1: the share of its colour the
+ * darkest thing keeps (0: none, as the eye; a screen is looked at by cones, and a picture with none reads as black and
+ * white, so a game that wants a colour picture by moonlight passes a half or more).
  */
-export function setNightVision(nitsPerUnit: number, blueShift: number = 0.35): boolean {
-  return bloom_light_config(4, nitsPerUnit) !== 0 && bloom_light_config(5, blueShift) !== 0;
+export function setNightVision(nitsPerUnit: number, blueShift: number = 0.35, colourKept: number = 0.0): boolean {
+  return bloom_light_config(4, nitsPerUnit) !== 0 && bloom_light_config(5, blueShift) !== 0 && bloom_light_config(6, colourKept) !== 0;
 }
 
 /**

@@ -1628,7 +1628,9 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 //     V' = Y (1.33 (1 + (Y + Z) / X) - 1.68), scaled so that white keeps
 //     its brightness: blues and greens gain, reds lose (Purkinje's shift).
 //   - Rods see no colour: chroma goes with the cones' share, from all of it
-//     at 0.3 cd/m2 to none at 0.003 (the threshold of colour).
+//     at 0.3 cd/m2 to none at 0.003 (the threshold of colour), or to
+//     u.night.z of it where a game keeps some (a picture is looked at by
+//     cones: with none it reads as black and white, not as night).
 //   - What the rods give is seen as a slightly blue grey (Jensen et al.,
 //     Night rendering, 2000: toward x = y = 0.25), by u.night.y.
 // A flame's pool, a lit window and the moon's disc are bright enough to
@@ -1645,10 +1647,13 @@ fn night_vision(c: vec3<f32>, exposure: f32) -> vec3<f32> {
     let z = max(dot(c, vec3<f32>(0.0193, 0.1192, 0.9505)), 0.0);
     let scot = clamp(y * (1.33 * (1.0 + (y + z) / x) - 1.68) / 2.573, 0.0, 4.0 * y);
     let bright = mix(scot, y, m);
-    let chroma = smoothstep(-2.5, -0.5, ll);
-    let rod_tint = mix(vec3<f32>(1.0), vec3<f32>(0.706, 0.990, 1.966), u.night.y);
-    let grey = rod_tint * (bright / dot(rod_tint, vec3<f32>(0.2126, 0.7152, 0.0722)));
-    return mix(grey, c * (bright / y), chroma);
+    let cones = smoothstep(-2.5, -0.5, ll);
+    let chroma = max(cones, u.night.z);
+    // (the rods' blue lies over what they see, the kept colour included: a
+    // pale warm stone by moonlight is a cooler pale stone, not a grey one)
+    var rod_tint = mix(vec3<f32>(1.0), vec3<f32>(0.706, 0.990, 1.966), u.night.y);
+    rod_tint = rod_tint / dot(rod_tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return mix(vec3<f32>(bright), c * (bright / y), chroma) * mix(rod_tint, vec3<f32>(1.0), cones);
 }
 
 fn tonemap_select(hdr: vec3<f32>) -> vec3<f32> {
