@@ -210,6 +210,8 @@ run_component() {
       node tools/validate-ffi.js
       hr "documentation and package contracts"
       node tools/validate-docs.js
+      hr "render backend layer: no direct wgpu use outside native/shared/src/gpu"
+      python3 tools/gpu_facade.py --check
       hr "file-size ratchet"
       node tools/check-file-lines.js
       ;;

@@ -52,6 +52,11 @@ src/                  TypeScript API (compiled by Perry)
 
 native/               Rust implementations (one crate per platform)
   shared/             Cross-platform core
+                      - gpu/: the render backend layer. The renderer
+                        names graphics types only as `gpu::X`; wgpu is
+                        the one backend so far (gpu/wgpu_backend.rs).
+                        `wgpu::` anywhere else fails CI; run
+                        `python3 tools/gpu_facade.py` to rewrite it
                       - renderer/: wgpu 29 renderer — deferred MRT
                         (hdr/material/velocity/albedo), TSR upscaling,
                         cascaded shadows, SSR, Lumen-class GI (screen
