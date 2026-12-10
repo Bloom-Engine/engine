@@ -448,7 +448,30 @@ fn render(
             px.swap(0, 2);
         }
     }
+    dump_frame(w, h, &data);
     (w, h, data)
+}
+
+/// With `BLOOM_FRAME_DUMP_DIR` set, every frame a golden test captures is also
+/// written there as `<test>-<n>.png`, so two builds can be compared byte for
+/// byte (`tools/compare_frames.py`); the goldens themselves have a tolerance.
+fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
+    thread_local!(static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    let Some(dir) = std::env::var_os("BLOOM_FRAME_DUMP_DIR") else {
+        return;
+    };
+    let index = NEXT.replace(NEXT.get() + 1);
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("unnamed").replace("::", "-");
+    std::fs::create_dir_all(&dir).expect("create frame dump directory");
+    image::save_buffer(
+        Path::new(&dir).join(format!("{test}-{index:03}.png")),
+        rgba,
+        width,
+        height,
+        image::ColorType::Rgba8,
+    )
+    .expect("write frame dump");
 }
 
 fn compare_or_update(name: &str, width: u32, height: u32, rgba: &[u8]) {
