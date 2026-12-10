@@ -84,6 +84,12 @@ pub struct FootSlot {
     /// let go by the game and planted again while it eases comes down where
     /// it is.
     pub gave: bool,
+    /// Radians (0: off, the default). A planted foot set to pivot does not give
+    /// way when the body turns past it: it turns on the spot where it stands,
+    /// never more than this far from the body's heading (a start or a turn on
+    /// the spot, the heel round on the ball of the foot). Its reach still lets
+    /// it go.
+    pub pivot: f32,
 }
 
 impl FootSlot {
@@ -102,6 +108,7 @@ impl FootSlot {
         rel_t: 0.0,
         off_on: false,
         gave: false,
+        pivot: 0.0,
     };
 }
 
@@ -596,7 +603,12 @@ pub fn apply_feet(
         if f.locked {
             let d = [f.lock[0] - wx, f.lock[1] - wz];
             let dist = (d[0] * d[0] + d[1] * d[1]).sqrt();
-            let turn = wrap_pi(f.lock_yaw - place.yaw);
+            let mut turn = wrap_pi(f.lock_yaw - place.yaw);
+            if f.pivot > 0.0 && f.planted && dist <= f.max_dist && turn.abs() > f.pivot {
+                // a pivot: the foot keeps its place and turns on it, the body's heading at most `pivot` away
+                turn = f.pivot.min(FOOT_MAX_TURN).copysign(turn);
+                f.lock_yaw = place.yaw + turn;
+            }
             let gave_way = dist > f.max_dist || turn.abs() > FOOT_MAX_TURN;
             if !f.planted || gave_way {
                 f.locked = false;
@@ -824,6 +836,16 @@ impl crate::models::ModelManager {
                 f.max_dist = max_dist.max(0.0);
                 f.blend = blend.max(0.0);
                 f.lift = lift;
+            }
+        }
+    }
+
+    /// Foot lock `slot` pivots (see `FootSlot::pivot`) by at most `twist`
+    /// radians from the body's heading; 0 (the default) gives way at a turn.
+    pub fn anim_set_foot_pivot(&mut self, handle: f64, slot: usize, twist: f32) {
+        if let Some(ma) = self.animations.get_mut(handle) {
+            if slot < FOOT_SLOTS {
+                ma.mixer.rig.feet[slot].pivot = twist.max(0.0);
             }
         }
     }
@@ -1249,6 +1271,35 @@ mod tests {
         apply_feet(&mut rig, &topo, &mut t, &mut r, &s, true);
         assert_eq!(r, orig);
         assert!(!rig.feet[0].locked);
+    }
+
+    #[test]
+    fn pivoting_foot_turns_on_its_spot_and_others_give_way() {
+        for pivot in [0.0f32, 0.3] {
+            let mut rig = AnimRig::default();
+            rig.feet[0].end = 3;
+            rig.feet[0].planted = true;
+            rig.feet[0].max_dist = 0.3;
+            rig.feet[0].pivot = pivot;
+            let first = step(&mut rig, at(1.0, 2.0, 0.0, 1.0));
+            // the body turns half round where it stands, in a third of a second
+            let mut gave = false;
+            let mut last = first;
+            for i in 1..=20 {
+                last = step(&mut rig, at(1.0, 2.0, 1.6 * i as f32 / 20.0, 1.0));
+                gave = gave || !rig.feet[0].locked;
+            }
+            if pivot > 0.0 {
+                assert!(!gave, "a pivoting foot holds");
+                let f = &rig.feet[0];
+                assert!(wrap_pi(f.lock_yaw - 1.6).abs() <= pivot + 1e-4, "and turns with the body");
+                // (the ankle stays where it stood, give or take the turn of the foot about it)
+                let d = ((last[0] - first[0]).powi(2) + (last[2] - first[2]).powi(2)).sqrt();
+                assert!(d < 2e-3, "on its spot: moved {}", d);
+            } else {
+                assert!(gave, "without a pivot the turn makes it step");
+            }
+        }
     }
 
     #[test]

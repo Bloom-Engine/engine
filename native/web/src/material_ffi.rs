@@ -766,6 +766,11 @@ pub fn bloom_anim_set_foot_lock(handle: f64, slot: f64, end_joint: f64, planted:
 }
 
 #[wasm_bindgen]
+pub fn bloom_anim_set_foot_pivot(handle: f64, slot: f64, twist: f64) {
+    engine().models.anim_set_foot_pivot(handle, slot as usize, twist as f32);
+}
+
+#[wasm_bindgen]
 pub fn bloom_anim_joint_info(handle: f64, joint: f64, which: f64) -> f64 {
     engine().models.anim_joint_info(handle, joint as i32, which as u32) as f64
 }
