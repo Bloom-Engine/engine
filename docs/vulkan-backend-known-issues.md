@@ -168,3 +168,13 @@ The crash at exit noted above ("A crash while the process exits") is fixed for a
 compile in flight cannot be interrupted; the wait is at most one pipeline per thread). That test: 40 of 40 launches
 exit 0 with no crash, where 16 to 21 of 40 crashed. **Not covered:** a process that exits without dropping its
 renderer, which is what a game does unless its shell drops the engine first.
+
+### Still open: a process that exits without dropping its renderer
+
+Seen only on MoltenVK, in a test. A game ends without dropping the engine unless its platform shell does so, and
+then a prewarm thread can still be in the driver's compiler at exit. Options, to be done when the platform crates
+are opened to select a native backend (decided 10 December):
+
+- (a) **recommended**: each platform crate drops the engine in its quit path;
+- (b) an FFI the game calls at shutdown;
+- (c) an `atexit` hook in the shared crate that stops and joins.
