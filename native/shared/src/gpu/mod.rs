@@ -2,12 +2,16 @@
 //!
 //! The backend is chosen at compile time and this module's types are that
 //! backend's types: no trait objects, no function tables, no id lookups, so
-//! the layer costs nothing. Today wgpu is the only backend and every name here
-//! is an alias of wgpu's.
+//! the layer costs nothing. Today wgpu is the only backend. `types.rs` holds the
+//! names that are Bloom's own, converted when an object is created; every other
+//! name is still an alias of wgpu's.
 //!
 //! No code outside this folder names a graphics API crate. CI runs
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
 //! `wgpu::` to `gpu::`, which is how later renderer work is brought over.
 
+mod types;
 mod wgpu_backend;
+mod wgpu_device;
+pub use types::*;
 pub use wgpu_backend::*;

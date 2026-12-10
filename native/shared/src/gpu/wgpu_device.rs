@@ -1,0 +1,152 @@
+//! The objects that create the others. Their creation methods take Bloom's
+//! descriptors and convert them here; everything else is wgpu's own method,
+//! reached through `Deref`. Creation is not a per-frame path.
+
+use super::{types, BufferDescriptor, BufferInitDescriptor, BufferUsages};
+use std::future::Future;
+use std::ops::Deref;
+
+macro_rules! wraps {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug)]
+        #[repr(transparent)]
+        pub struct $name(::wgpu::$name);
+
+        impl Deref for $name {
+            type Target = ::wgpu::$name;
+            #[inline(always)]
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+    };
+}
+
+wraps!(Instance);
+wraps!(Adapter);
+wraps!(Device);
+
+impl Instance {
+    pub fn new(desc: ::wgpu::InstanceDescriptor) -> Self {
+        Self(::wgpu::Instance::new(desc))
+    }
+
+    pub fn request_adapter(
+        &self,
+        options: &::wgpu::RequestAdapterOptions<'_, '_>,
+    ) -> impl Future<Output = Result<Adapter, ::wgpu::RequestAdapterError>> {
+        let adapter = self.0.request_adapter(options);
+        async move { adapter.await.map(Adapter) }
+    }
+
+    pub fn enumerate_adapters(
+        &self,
+        backends: ::wgpu::Backends,
+    ) -> impl Future<Output = Vec<Adapter>> {
+        let adapters = self.0.enumerate_adapters(backends);
+        async move { adapters.await.into_iter().map(Adapter).collect() }
+    }
+}
+
+impl Adapter {
+    pub fn request_device(
+        &self,
+        desc: &::wgpu::DeviceDescriptor<'_>,
+    ) -> impl Future<Output = Result<(Device, ::wgpu::Queue), ::wgpu::RequestDeviceError>> {
+        let device = self.0.request_device(desc);
+        async move { device.await.map(|(device, queue)| (Device(device), queue)) }
+    }
+}
+
+impl Device {
+    pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> ::wgpu::Buffer {
+        self.0.create_buffer(&::wgpu::BufferDescriptor {
+            label: desc.label,
+            size: desc.size,
+            usage: buffer_usages(desc.usage),
+            mapped_at_creation: desc.mapped_at_creation,
+        })
+    }
+}
+
+/// `device.create_buffer_init` and `device.create_texture_with_data`.
+pub trait DeviceExt {
+    fn create_buffer_init(&self, desc: &BufferInitDescriptor<'_>) -> ::wgpu::Buffer;
+
+    fn create_texture_with_data(
+        &self,
+        queue: &::wgpu::Queue,
+        desc: &::wgpu::TextureDescriptor<'_>,
+        order: ::wgpu::util::TextureDataOrder,
+        data: &[u8],
+    ) -> ::wgpu::Texture;
+}
+
+impl DeviceExt for Device {
+    fn create_buffer_init(&self, desc: &BufferInitDescriptor<'_>) -> ::wgpu::Buffer {
+        ::wgpu::util::DeviceExt::create_buffer_init(
+            &self.0,
+            &::wgpu::util::BufferInitDescriptor {
+                label: desc.label,
+                contents: desc.contents,
+                usage: buffer_usages(desc.usage),
+            },
+        )
+    }
+
+    fn create_texture_with_data(
+        &self,
+        queue: &::wgpu::Queue,
+        desc: &::wgpu::TextureDescriptor<'_>,
+        order: ::wgpu::util::TextureDataOrder,
+        data: &[u8],
+    ) -> ::wgpu::Texture {
+        ::wgpu::util::DeviceExt::create_texture_with_data(&self.0, queue, desc, order, data)
+    }
+}
+
+fn buffer_usages(usage: types::BufferUsages) -> ::wgpu::BufferUsages {
+    use ::wgpu::BufferUsages as W;
+    let mut out = W::empty();
+    for (flag, theirs) in [
+        (BufferUsages::MAP_READ, W::MAP_READ),
+        (BufferUsages::MAP_WRITE, W::MAP_WRITE),
+        (BufferUsages::COPY_SRC, W::COPY_SRC),
+        (BufferUsages::COPY_DST, W::COPY_DST),
+        (BufferUsages::INDEX, W::INDEX),
+        (BufferUsages::VERTEX, W::VERTEX),
+        (BufferUsages::UNIFORM, W::UNIFORM),
+        (BufferUsages::STORAGE, W::STORAGE),
+        (BufferUsages::INDIRECT, W::INDIRECT),
+        (BufferUsages::QUERY_RESOLVE, W::QUERY_RESOLVE),
+        (BufferUsages::BLAS_INPUT, W::BLAS_INPUT),
+    ] {
+        if usage.contains(flag) {
+            out |= theirs;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each of our flags arrives as wgpu's flag of the same name, and alone.
+    #[test]
+    fn buffer_usages_keep_their_names() {
+        for (name, flag) in BufferUsages::FLAGS {
+            assert_eq!(
+                Some(buffer_usages(*flag)),
+                ::wgpu::BufferUsages::from_name(name),
+                "{name}"
+            );
+        }
+        assert!(buffer_usages(BufferUsages::empty()).is_empty());
+        assert_eq!(
+            buffer_usages(BufferUsages::UNIFORM | BufferUsages::COPY_DST),
+            ::wgpu::BufferUsages::UNIFORM | ::wgpu::BufferUsages::COPY_DST
+        );
+    }
+}
