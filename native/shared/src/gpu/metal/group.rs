@@ -196,8 +196,8 @@ pub enum Resource {
 pub struct BindGroup {
     pub layout: Arc<GroupLayout>,
     entries: Vec<(u32, Resource)>,
-    /// Made when a native pass first uses the group, or at creation without wgpu.
-    /// The second is for an index that has too few slots to be direct.
+    /// Made when the group is created, and for an index that has too few slots to be
+    /// direct (the second) when the group is first set there.
     encoded: [OnceLock<Encoded>; 2],
     /// The last pass that was told of the group's resources.
     pass: AtomicU64,

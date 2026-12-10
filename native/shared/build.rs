@@ -24,13 +24,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_JOLT");
 
     // `bloom_hybrid`: a test build in which wgpu draws the frame and a backend of Bloom's own
-    // records chosen passes (src/gpu/hybrid.rs on Metal, src/gpu/vulkan/hybrid.rs on Vulkan).
+    // records chosen passes (src/gpu/vulkan/hybrid.rs).
     // One cfg for the places in src/gpu that give each object its second half.
     println!("cargo:rustc-check-cfg=cfg(bloom_hybrid)");
-    let hybrid = ["METAL", "VULKAN"]
-        .iter()
-        .any(|api| std::env::var_os(format!("CARGO_FEATURE_{api}_HYBRID")).is_some());
-    if hybrid {
+    if std::env::var_os("CARGO_FEATURE_VULKAN_HYBRID").is_some() {
         println!("cargo:rustc-cfg=bloom_hybrid");
     }
 

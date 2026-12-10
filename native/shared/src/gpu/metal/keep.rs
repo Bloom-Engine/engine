@@ -8,15 +8,11 @@ use std::sync::{Arc, Mutex};
 
 pub type Dropped = Vec<Box<dyn Any + Send + Sync>>;
 
-/// What was dropped and not yet given to a submission (or, in the hybrid, a frame).
+/// What was dropped and not yet given to a submission.
 #[derive(Default)]
 pub struct List(Mutex<Dropped>);
 
 impl List {
-    pub const fn new() -> Self {
-        Self(Mutex::new(Vec::new()))
-    }
-
     pub fn take(&self) -> Dropped {
         std::mem::take(&mut *self.lock())
     }

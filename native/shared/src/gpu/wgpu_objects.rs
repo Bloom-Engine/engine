@@ -13,7 +13,7 @@ use super::{
 };
 use std::ops::{Bound, Deref, RangeBounds};
 
-/// With `metal-hybrid`, each has a Metal half beside wgpu's object.
+/// With `vulkan-hybrid`, each has a Vulkan half beside wgpu's object.
 macro_rules! objects {
     ($($(#[$doc:meta])* $name:ident $(+ $metal:ty)?;)*) => {
         $($(#[$doc])*

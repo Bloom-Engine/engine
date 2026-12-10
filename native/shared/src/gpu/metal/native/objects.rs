@@ -314,8 +314,8 @@ impl Device {
                 )
             }),
         };
-        let mut pipeline = metal::RenderPipeline::new(self.0.raw.clone(), source);
-        check(desc.label, pipeline.build_now());
+        let (pipeline, built) = metal::RenderPipeline::new(&self.0.raw, &source);
+        check(desc.label, built);
         let with = self.0.count(|c| &c.render_pipelines, None);
         RenderPipeline(Kept::with(&self.0.list, pipeline, with))
     }
@@ -329,13 +329,13 @@ impl Device {
                     .into()
             }
         };
-        let mut pipeline = metal::ComputePipeline::new(
-            self.0.raw.clone(),
+        let (pipeline, built) = metal::ComputePipeline::new(
+            &self.0.raw,
             desc.label.unwrap_or("(unlabeled)"),
-            layouts.to_vec(),
-            stage(desc.module, desc.entry_point, &desc.compilation_options),
+            &layouts,
+            &stage(desc.module, desc.entry_point, &desc.compilation_options),
         );
-        check(desc.label, pipeline.build_now());
+        check(desc.label, built);
         let with = self.0.count(|c| &c.compute_pipelines, None);
         ComputePipeline(Kept::with(&self.0.list, pipeline, with), layouts)
     }

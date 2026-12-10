@@ -55,8 +55,6 @@ impl Queue {
     pub fn submit(&self, commands: impl IntoIterator<Item = Submitted>) -> ::wgpu::SubmissionIndex {
         #[cfg(not(bloom_hybrid))]
         let commands = commands.into_iter().map(|commands| commands.0);
-        #[cfg(feature = "metal-hybrid")]
-        let commands = commands.into_iter().flat_map(|c| c.0).map(|c| c.0);
         #[cfg(feature = "vulkan-hybrid")]
         return super::hybrid::submit(&self.0, commands);
         #[cfg(not(feature = "vulkan-hybrid"))]

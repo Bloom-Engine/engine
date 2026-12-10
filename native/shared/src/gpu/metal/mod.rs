@@ -1,18 +1,17 @@
-//! Metal. So far what draws are made with and what records them; resources,
-//! memory, submission and presentation are still wgpu's (`hybrid.rs`).
+//! Metal: what draws are made with and what records them. `native` has the
+//! device, resources, memory, submission and presentation.
 //!
-//! **Binding.** Each bind group is one argument buffer, encoded when the group
-//! is created and bound at the index of the group. What cannot be in one is
-//! bound directly, at a slot that depends only on the group: a buffer with a
-//! dynamic offset always, a writable texture because of argument buffers tier
-//! 1 (A12). No slot depends on the pipeline, so a binding is recorded when it
+//! **Binding.** A bind group sets each member itself, as `shader.rs` gives it
+//! slots. One with more members than its index has slots is an argument buffer,
+//! encoded when the group is created, and what that cannot hold is bound beside
+//! it: a buffer with a dynamic offset, a writable texture (argument buffers tier
+//! 1, A12). No slot depends on the pipeline, so a binding is recorded when it
 //! is set and stays when the pipeline changes.
 
 mod compute;
 mod convert;
 mod group;
 mod keep;
-#[cfg(feature = "metal-native")]
 pub mod native;
 mod pass;
 mod pipeline;
@@ -23,15 +22,10 @@ mod shader;
 pub use compute::{ComputePass, ComputePipeline};
 pub use group::{BindGroup, GroupLayout, Resource};
 pub use keep::{Dropped, Kept, List};
-#[cfg(feature = "metal-native")]
 pub use pass::Timestamps;
 pub use pass::{RenderPass, Target};
-#[cfg(feature = "metal-native")]
 pub use pipeline::BuildError;
 pub use pipeline::{RenderPipeline, RenderPipelineSource, Stage};
-#[cfg(feature = "metal-hybrid")]
-pub use resource::texture_type;
-#[cfg(feature = "metal-native")]
 pub use resource::zero_shared;
 pub use resource::{new_buffer, new_texture, zero_buffer, zero_texture, ZEROS};
 pub use scene::Scene;

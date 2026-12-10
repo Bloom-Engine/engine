@@ -257,139 +257,22 @@ one pipeline-overridable constant (`BLOOM_DETAILED_SURFACE`, 3 modules); no imme
 
 ## 5b. Bringing Metal up
 
-Two ways. **Hybrid**: one build where wgpu owns device, textures and frame, and single passes are drawn natively into its textures
-through `as_hal`. **Separate**: a full second backend, exercised only by tests of single passes until the whole frame runs.
+It went pass by pass in a hybrid: a test build in which wgpu owned the device, the textures and the frame, and passes chosen by their labels were recorded by Bloom's Metal code into wgpu's
+textures. The golden frames were compared after each pass. When every render and compute pass was native and no frame differed, the native device, resources, memory and presentation followed (5d).
+**The Metal hybrid was removed on 11 December 2026.** `bloom_hybrid` in `src/gpu` remains for Vulkan's. The last commit with Metal's is ebe21d8a.
 
-| | Hybrid | Separate |
-|---|---|---|
-| First comparison with a real frame | after one pass | after all passes |
-| Finding a wrong pass | swap one pass, compare goldens | compare whole frames |
-| Cost | wgpu does not see native use: its tracking and the command buffer's order have to be kept right by hand; interop code that is thrown away | test scaffolding per pass |
+What it taught:
 
-**Decided: hybrid, as a test-only build of the `gpu` module, never in a shipping one.** The renderer's passes are written against `gpu::`, so a native pass beside a wgpu
-one needs no second version of the pass if the module itself can be both. With a feature `metal-hybrid`:
-
-- wgpu creates textures and buffers; the Metal code takes their `MTLTexture` and `MTLBuffer`. Pipelines and bind groups are created twice.
-- `RenderPass` and `ComputePass` are either wgpu's or Metal's, chosen by the pass's label from a list in the environment. The calls are a closed list
-  already (`wgpu_commands.rs`), so this is one `match` per call, in this build only.
-- `CommandEncoder` starts a new wgpu encoder around each native pass; `finish` returns them all and they are submitted together, in order.
-- One pass at a time goes into the list, and the golden frames are compared after each.
-
-What it tests is the real Metal code: pipelines, argument buffers, encoders, residency. Scaffolding is the `match`, the split encoder and the borrowed textures.
-It does not test memory, synchronisation between passes, presentation or lifetimes: wgpu still does those.
-
-**Order.** One fullscreen post pass to settle the plumbing, then the draw-heavy passes: depth prepass, shadows, scene. That is where the gain per draw is and where
-argument buffers and residency are really tested.
-
-**When the hybrid ends.** When the scene, shadow and depth passes run natively, the next step is the native device, resources and frame: memory, synchronisation, presentation,
-lifetimes. Not more passes in the hybrid.
-
-**Costs that are the hybrid's only.** They stay inside the feature and change nothing in the interface:
-
-| Habit of wgpu | What the hybrid does |
-|---|---|
-| It panics when one encoder records both ways | `CommandEncoder` closes the wgpu encoder before a native pass and opens another after it. The renderer still sees one |
-| It clears what it has not seen written: over what a native pass wrote, or not at all when only a native pass reads it | `create_texture` and `create_buffer` make the resource with `metal` and clear it there. wgpu takes what it is handed as written. Its own passes store where the renderer asks for a discard, because a discard makes it forget |
-
-The second is more than a habit of the hybrid's: **the engine relies on it.** `scene_compose_pass` samples a texture that no pass has written. Without the
-zeros 85 of 89 test frames came out wrong. Hence the rule in section 1. Which textures are read before their first write is to be logged when the native
-device exists, and listed as a known issue. Found by reading, not confirmed by a run; each is read by a pass that always runs while its writer is off:
-
-| Texture | Read by | Not written when |
-|---|---|---|
-| SSR result or history, `ssgi_rt_views`, `bloom_mip_views[0]`, `aerial_perspective_view` | `scene_compose_pass` | SSR, SSGI, bloom, the procedural sky are off |
-| `ssao_rt_view` | `ssao_blur_pass` | SSAO is off |
-| `exposure_views[src]` | the composite | auto exposure is off |
-| the read side of the TAA, SSR, SSAO, probe and fog histories | their own passes | first frame |
-
-**State, 10 December 2026.** `src/gpu/hybrid.rs` and `src/gpu/metal/`. All render and compute passes can be recorded natively, ray queries included. Copies and timestamps are still wgpu's, and stay so until the native frame.
-
-```
-cargo test --release --features metal-hybrid --test golden_render      # in native/shared, with
-BLOOM_NATIVE_PASSES='bloom_depth_prepass,shadow_pass_*'                # labels to record natively, or '*'
-BLOOM_SPLIT_PASSES=...                                                 # recorded by wgpu, with the hybrid's costs around them
-BLOOM_PASS_STATS=file                                                  # passes, draws and GPU time per label
-BLOOM_PASS_ALONE=1                                                     # one command buffer at a time, for the GPU times
-```
-
-Pictures: the golden tests' 1,769 frames against the base build, bit for bit, no tolerance. "Unstable" are the frames that also differ between runs of one wgpu build.
-
-| Native | Passes in the test run | Draws | Counts against wgpu | Frames that differ |
-|---|---|---|---|---|
-| `bloom_depth_prepass` | 5,600 | 10,829 | equal | 0 (1 from the shared cache below) |
-| `shadow_pass_dynamic`, `shadow_pass_static` | 3,951 | 7,797 | equal | 0 |
-| `bloom_hdr_pass` (the scene) | 5,600 | 14,075 | equal | 0 |
-| every render pass, 40 labels | all | all | equal | 0 |
-| every render and compute pass, the compute-heavy ones below | all | all | equal, but for `occlusion_reduce_pass` | 0 |
-
-Metal's API validation reports nothing in the run with every pass native. The golden tests do not cover the GPU-driven path, whose materials use arrays of textures. For that the visibility buffer and virtual geometry tests give the same results
-both ways, and the last frames of render-perf's three workloads are identical.
-
-`occlusion_reduce_pass` is left out of a frame while its last readback is under way, so its count depends on timing, with wgpu as well.
-
-| Compute pass | Passes in the golden run | What it covers |
-|---|---|---|
-| `froxel_assign_pass` | 3,967 | buffers written by one pass, read by the next |
-| `probe_place`, `_trace`, `_temporal`, `_spatial`, `_resolve` | about 1,800 each | storage textures, histories |
-| `hiz_chain_pass` | 1,620 | 5 dispatches, each reading what the one before wrote |
-| `ssao_pass` | 1,522 | storage textures |
-| `pt_pass`, `pt_atrous2`, `probe_trace_hw_pass`, `wsrc_bake_hw_pass` | 1,371, 239, 530, 135 | ray queries, arrays of textures |
-| `virtual_geometry_*`, `gpu_driven_frustum_cull`, `vsm_gpu_receiver_mark` | in other tests | indirect dispatch, buffers for indirect draws |
-
-- Not natively recorded: five passes of tests that let wgpu make the layout from the shader. The engine does not do that.
-- Never run by any test here: `vfog_scatter`, `vfog_integrate`, `sdf_bake` (dead code).
-- **On the A12Z class**, 71 of the 94 compute pipelines of section 5c build. The 23 others are the passes that trace rays (`pt_pass`, `probe_trace_hw_pass`, `wsrc_bake_hw_pass` and the card light's
-  ray variant) and those that index arrays of textures (the path tracer). They fail with direct bindings too, and the capability tiers do not start them there.
-
-Instructions per frame of the render thread (`tools/render-perf/instructions.py`, 1280x720, M1 Max). "wgpu" is the split build, so both columns carry the hybrid's costs and the
-difference is the recording alone:
-
-| Workload | Native | wgpu | Native | Change | Saved per draw |
-|---|---|---|---|---|---|
-| 4,608 draws in each of two passes (`BLOOM_GPU_DRIVEN=0`) | depth prepass | 205.4 M | 141.0 M | -31% | 14,000 |
-| | scene pass | 205.5 M | 132.6 M | -35% | 15,800 |
-| | every render pass | 208.7 M | 75.4 M | -64% | |
-| 600 material draws | translucent pass | 9.05 M | 4.51 M | -50% | 7,600 |
-| | every render pass | 11.17 M | 6.14 M | -45% | |
-| The same 4,608, GPU-driven | depth prepass | 34.25 M | 33.06 M | -3% | |
-| | scene pass | 34.31 M | 32.83 M | -4% | |
-| | every render pass | 37.65 M | 33.67 M | -11% | |
-| Static scene, 6 shadow draws | shadow passes | 3.11 M | 3.02 M | -3% | |
-| | every render pass | 5.27 M | 4.68 M | -11% | |
-
-- GPU-driven draws cost wgpu little, so there is little to gain. What is left there is the engine's own preparation of the scene.
-- The native passes bind vertex buffers for Metal's own vertex fetch. wgpu lets the shader fetch, with bounds checks. The effect on the GPU was not measured.
-- Argument buffers are encoded when a native pass first uses the group. In these workloads that is before the measured frames.
-
-With compute passes native as well, and without the empty pass the hybrid used to record before each native one:
-
-| Workload | Every pass, wgpu | Every pass, Metal | Change |
-|---|---|---|---|
-| Static scene | 3.54 M | 2.68 M | -24% |
-| 600 material draws | 9.50 M | 4.32 M | -55% |
-| 4,608 draws in two passes, GPU-driven | 35.57 M | 30.33 M | -15% |
-
-**GPU time**, 4,608 draws in each of two passes, not GPU-driven, one command buffer at a time, 10th percentile of 230 frames, best of 6 alternating runs (other work on the Mac at the same time):
-
-| Pass | wgpu | Metal | Change |
-|---|---|---|---|
-| `bloom_hdr_pass` (the scene) | 501 us | 469 us | -6% |
-| `bloom_depth_prepass` | 355 us | 361 us | +2% |
-| `taa_pass` | 335 us | 339 us | +1% |
-| `hiz_chain_pass` | 20 us | 28 us | +40% |
-| Sum of the frame's passes | 1,893 us | 1,913 us | +1% |
-
-Most small passes took 1 to 3 us longer with Metal. **Explained and gone in the native backend, see 5d.** One suspect then is the measurement: wgpu commits a small command buffer of its own before each pass, so the GPU is awake when the pass starts.
-Others are the argument buffers and, in the Hi-Z chain, the resources named between dispatches. It was the argument buffers.
-
-**The goldens' one false alarm, fixed.** `gltf_blend_is_fractional_and_not_cutout_or_opaque`, frame 003, differed in some runs, in builds without any native pass too. Two caches of the scene's triangles were one per
-process and compared by scene version only, so two engines in one process baked from each other's triangles. They belong to the renderer now (`sdf_clipmap_soup`): 0 of 100 runs differ, against 11 of 100 for the
-build before, run in turns with it. A game has one engine and was not affected.
+- **The engine relies on zeros.** `scene_compose_pass` samples a texture that no pass has written. Without them 85 of 89 test frames came out wrong. Hence the rule in section 1.
+- wgpu panics when one encoder records both ways, clears what it has not seen written, and does not keep alive what only a native pass uses. A hybrid has to work around all three.
+- `occlusion_reduce_pass` is left out of a frame while its last readback is under way, so its count depends on timing, with wgpu as well.
+- Never run by any test: `vfog_scatter`, `vfog_integrate`, `sdf_bake` (dead code).
+- On the A12Z, 71 of the 94 compute pipelines of section 5c build. The 23 others trace rays or index arrays of textures. They fail with direct bindings too, and the capability tiers do not start them there.
 
 ## 5d. The native Metal backend
 
 Feature `metal-native`, `src/gpu/metal/native/`. No wgpu device is made. The `wgpu` crate is still linked: it lends plain data (formats, limits, descriptors without
-objects) and naga. It cannot be combined with `metal-hybrid`, `graph-check` or `frame-buffer-check`.
+objects) and naga. It cannot be combined with `vulkan-hybrid`, `graph-check` or `frame-buffer-check`.
 
 - **Lifetimes.** A dropped object goes on its device's list. A submission takes the list and frees it when its command buffers are done. Command buffers do not count references.
   While an encoder is open the list waits. When the GPU is idle and no encoder is open, what was dropped is freed at once.

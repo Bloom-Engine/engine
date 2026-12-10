@@ -1,5 +1,5 @@
 //! Acceleration structures for ray queries. Each is wgpu's and nothing else;
-//! with `metal-hybrid` a Metal half beside it.
+//! with `vulkan-hybrid` a Vulkan half beside it.
 
 use super::Device;
 #[cfg(bloom_hybrid)]

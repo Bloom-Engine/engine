@@ -5,7 +5,7 @@ use super::{convert, DepthState, Device, GroupLayout, PipelineState};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::*;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// A descriptor with nothing borrowed.
 #[derive(Debug)]
@@ -42,15 +42,9 @@ pub struct Stage {
     pub constants: Vec<(String, f64)>,
 }
 
-/// Built when a native pass first sets it, because in the hybrid most never
-/// are. A build without wgpu would do it at creation.
+/// Nothing if it could not be built, which `new` says too.
 #[derive(Debug)]
-pub struct RenderPipeline {
-    device: Device,
-    /// Until it is built now.
-    source: Option<RenderPipelineSource>,
-    built: OnceLock<Built>,
-}
+pub struct RenderPipeline(Option<Built>);
 
 #[derive(Debug)]
 pub struct Built {
@@ -67,42 +61,25 @@ pub struct Built {
 }
 
 impl RenderPipeline {
-    pub fn new(device: Device, source: RenderPipelineSource) -> Self {
-        Self {
-            device,
-            source: Some(source),
-            built: OnceLock::new(),
+    pub fn new(device: &Device, source: &RenderPipelineSource) -> (Self, Result<(), BuildError>) {
+        match objc2::rc::autoreleasepool(|_| Self::build(device, source)) {
+            Ok(built) => (Self(Some(built)), Ok(())),
+            Err(error) => (Self(None), Err(error)),
         }
     }
 
     #[inline(always)]
     pub fn built(&self) -> &Built {
-        self.built.get_or_init(|| {
-            objc2::rc::autoreleasepool(|_| self.build()).unwrap_or_else(|error| {
-                let label = self.source.as_ref().map(|source| &source.label);
-                panic!("gpu: Metal pipeline {label:?}: {error}")
-            })
-        })
+        let built = self.0.as_ref();
+        built.expect("gpu: a pipeline that could be built")
     }
 
-    /// Builds it now.
-    #[cfg(feature = "metal-native")]
-    pub fn build_now(&mut self) -> Result<(), BuildError> {
-        let built = objc2::rc::autoreleasepool(|_| self.build());
-        self.source = None;
-        let built = built?;
-        let _ = self.built.set(built);
-        Ok(())
-    }
-
-    fn build(&self) -> Result<Built, BuildError> {
-        let source = self.source.as_ref();
-        let source = source.ok_or_else(|| BuildError::Shader("could not be built".into()))?;
+    fn build(device: &Device, source: &RenderPipelineSource) -> Result<Built, BuildError> {
         let points = source.primitive.topology == wgpu::PrimitiveTopology::PointList;
         let out = MTLRenderPipelineDescriptor::new();
         out.setLabel(Some(&NSString::from_str(&source.label)));
 
-        let function = |stage, kind| function(&self.device, stage, kind, &source.layouts, points);
+        let function = |stage, kind| function(device, stage, kind, &source.layouts, points);
         let (vertex, translated) = function(&source.vertex, naga::ShaderStage::Vertex)?;
         let vertex_sizes = translated.sizes;
         set_constant(&out.vertexBuffers(), translated.constant);
@@ -177,13 +154,12 @@ impl RenderPipeline {
             state
                 .setDepthCompareFunction(convert::compare(depth.depth_compare.unwrap_or_default()));
             state.setDepthWriteEnabled(depth.depth_write_enabled.unwrap_or_default());
-            let state = self.device.newDepthStencilStateWithDescriptor(&state);
+            let state = device.newDepthStencilStateWithDescriptor(&state);
             (state.expect("gpu: a depth state").into(), depth.bias)
         });
 
         Ok(Built {
-            state: self
-                .device
+            state: device
                 .newRenderPipelineStateWithDescriptor_error(&out)
                 .map_err(|error| BuildError::Metal(error.localizedDescription().to_string()))?
                 .into(),

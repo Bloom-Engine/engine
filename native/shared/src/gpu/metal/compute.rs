@@ -10,18 +10,11 @@ use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::*;
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-/// Built when first set, as a render pipeline is.
+/// Nothing if it could not be built, which `new` says too.
 #[derive(Debug)]
-pub struct ComputePipeline {
-    device: Device,
-    label: String,
-    layouts: Vec<Option<Arc<GroupLayout>>>,
-    /// Until it is built now.
-    stage: Option<Stage>,
-    built: OnceLock<Built>,
-}
+pub struct ComputePipeline(Option<Built>);
 
 #[derive(Debug)]
 pub struct Built {
@@ -35,54 +28,36 @@ pub struct Built {
 
 impl ComputePipeline {
     pub fn new(
-        device: Device,
+        device: &Device,
         label: &str,
-        layouts: Vec<Option<Arc<GroupLayout>>>,
-        stage: Stage,
-    ) -> Self {
-        Self {
-            device,
-            label: label.to_owned(),
-            layouts,
-            stage: Some(stage),
-            built: OnceLock::new(),
+        layouts: &[Option<Arc<GroupLayout>>],
+        stage: &Stage,
+    ) -> (Self, Result<(), BuildError>) {
+        match objc2::rc::autoreleasepool(|_| Self::build(device, label, layouts, stage)) {
+            Ok(built) => (Self(Some(built)), Ok(())),
+            Err(error) => (Self(None), Err(error)),
         }
     }
 
     #[inline(always)]
     fn built(&self) -> &Built {
-        self.built.get_or_init(|| {
-            objc2::rc::autoreleasepool(|_| self.build())
-                .unwrap_or_else(|error| panic!("gpu: Metal pipeline {:?}: {error}", self.label))
-        })
+        let built = self.0.as_ref();
+        built.expect("gpu: a pipeline that could be built")
     }
 
-    /// Builds it now.
-    #[cfg(feature = "metal-native")]
-    pub fn build_now(&mut self) -> Result<(), BuildError> {
-        let built = objc2::rc::autoreleasepool(|_| self.build());
-        self.stage = None;
-        let built = built?;
-        let _ = self.built.set(built);
-        Ok(())
-    }
-
-    fn build(&self) -> Result<Built, BuildError> {
-        let stage = self.stage.as_ref();
-        let stage = stage.ok_or_else(|| BuildError::Shader("could not be built".into()))?;
-        let (function, translated) = function(
-            &self.device,
-            stage,
-            naga::ShaderStage::Compute,
-            &self.layouts,
-            false,
-        )?;
+    fn build(
+        device: &Device,
+        label: &str,
+        layouts: &[Option<Arc<GroupLayout>>],
+        stage: &Stage,
+    ) -> Result<Built, BuildError> {
+        let (function, translated) =
+            function(device, stage, naga::ShaderStage::Compute, layouts, false)?;
         let out = MTLComputePipelineDescriptor::new();
-        out.setLabel(Some(&NSString::from_str(&self.label)));
+        out.setLabel(Some(&NSString::from_str(label)));
         out.setComputeFunction(Some(&function));
         super::pipeline::set_constant(&out.buffers(), translated.constant);
-        let state = self
-            .device
+        let state = device
             .newComputePipelineStateWithDescriptor_options_reflection_error(
                 &out,
                 MTLPipelineOption::None,

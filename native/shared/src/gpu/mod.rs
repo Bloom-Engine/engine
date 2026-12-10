@@ -9,34 +9,25 @@
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
 //! `wgpu::` to `gpu::`, which is how later renderer work is brought over.
 
-#[cfg(all(feature = "metal-hybrid", not(target_vendor = "apple")))]
-compile_error!("metal-hybrid is for Apple's systems");
 #[cfg(all(feature = "metal-native", not(target_vendor = "apple")))]
 compile_error!("metal-native is for Apple's systems");
 #[cfg(all(
     feature = "metal-native",
     any(
-        feature = "metal-hybrid",
         feature = "vulkan-hybrid",
         feature = "graph-check",
         feature = "frame-buffer-check"
     )
 ))]
 compile_error!("metal-native has no wgpu for the checks and the hybrid to work on");
-#[cfg(all(feature = "metal-hybrid", feature = "graph-check"))]
-compile_error!("graph-check reads wgpu's tracking, which does not see metal-hybrid's passes");
-#[cfg(all(
-    feature = "vulkan-hybrid",
-    any(feature = "metal-hybrid", feature = "graph-check")
-))]
-compile_error!("vulkan-hybrid goes with neither metal-hybrid nor graph-check");
+#[cfg(all(feature = "vulkan-hybrid", feature = "graph-check"))]
+compile_error!("graph-check reads wgpu's tracking, which does not see vulkan-hybrid's passes");
 
 #[cfg(all(feature = "vulkan-backend", feature = "metal-native"))]
 compile_error!("one backend: vulkan-backend or metal-native");
 #[cfg(all(
     feature = "vulkan-backend",
     any(
-        feature = "metal-hybrid",
         feature = "vulkan-hybrid",
         feature = "graph-check",
         feature = "frame-buffer-check"
@@ -46,9 +37,7 @@ compile_error!("vulkan-backend has no wgpu for the checks and the hybrid to work
 
 mod descriptors;
 mod frame_buffer;
-#[cfg(feature = "metal-hybrid")]
-mod hybrid;
-#[cfg(any(feature = "metal-hybrid", feature = "metal-native"))]
+#[cfg(feature = "metal-native")]
 mod metal;
 mod targets;
 mod types;

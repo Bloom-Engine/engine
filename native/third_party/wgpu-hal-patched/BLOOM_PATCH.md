@@ -52,12 +52,6 @@ Tests: unit tests in `framebuffer_cache.rs` (`cargo test --lib --features vulkan
 made and are meant to be run under the validation layer too. The layer is silent unless a settings file gives it a
 log (`VK_LAYER_SETTINGS_PATH`; `debug_action = VK_DBG_LAYER_ACTION_LOG_MSG`, `log_filename`). Drop this copy when upstream keeps framebuffers across resets (30.0.1 does not).
 
-## Metal objects by reference (2026-12-10)
-
-`src/metal/mod.rs`: `raw_handle` on `Buffer`, `TextureView` and `AccelerationStructure`, as `Texture` has upstream, and `ON_SUBMIT`, a hook that sees command
-buffers before they are committed, to time them, and
-`ONE_AT_A_TIME`, which keeps those times apart. Only `bloom-shared`'s `metal-hybrid` test build calls them.
-
 ## Vulkan buffer by reference (2026-12-10)
 
 `src/vulkan/mod.rs`: `raw_handle` on `Buffer`, as `Texture` and `TextureView` have upstream. Only `bloom-shared`'s

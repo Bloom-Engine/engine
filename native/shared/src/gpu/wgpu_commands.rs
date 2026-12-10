@@ -93,22 +93,6 @@ impl CommandEncoder {
         Self(device.wgpu().create_command_encoder(desc))
     }
 
-    /// Metal's own command buffer. The encoder is then good for nothing else.
-    #[cfg(feature = "metal-hybrid")]
-    pub(super) fn raw_metal(
-        &mut self,
-    ) -> objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLCommandBuffer>>
-    {
-        use objc2::Message;
-        unsafe {
-            self.0
-                .as_hal_mut::<::wgpu::hal::api::Metal, _, _>(|encoder| {
-                    let encoder = encoder.expect("metal-hybrid: a Metal encoder");
-                    encoder.raw_command_buffer().expect("an open one").retain()
-                })
-        }
-    }
-
     /// Tells `graph_check` where a step begins.
     #[cfg(feature = "graph-check")]
     pub fn mark(&mut self, text: &str) {
