@@ -653,7 +653,7 @@ pub struct Renderer {
     pub composed_rt_view: gpu::TextureView,
     pub scene_compose_pipeline: LazyRenderPipeline,
     pub scene_compose_layout: gpu::BindGroupLayout,
-    pub scene_compose_uniform_buffer: gpu::FrameBuffer<SceneComposeParams>,
+    scene_compose_uniform_buffer: gpu::FrameBuffer<SceneComposeParams>,
     scene_compose_bind_group_cache:
         [Option<gpu::BindGroup>; postfx_chain::SsrCompositeSource::COUNT * 2],
     /// Composite-tonemap pipeline + bind group layout. Single full-
@@ -715,7 +715,7 @@ pub struct Renderer {
     exposure_history_written: bool,
     pub exposure_pipeline: LazyRenderPipeline,
     pub exposure_layout: gpu::BindGroupLayout,
-    pub exposure_uniform_buffer: gpu::FrameBuffer<ExposureParams>,
+    exposure_uniform_buffer: gpu::FrameBuffer<ExposureParams>,
     exposure_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::CompositeSource::COUNT * 2],
     /// Bloom mip-chain texture. Single texture with BLOOM_MIP_COUNT
     /// mips starting at surface/2 size — each mip is half the
@@ -744,7 +744,7 @@ pub struct Renderer {
     bloom_threshold_written: f32,
     /// Composite-shader uniform — bloom intensity etc. Written each
     /// frame from the renderer's `bloom_intensity` field.
-    pub composite_uniform_buffer: gpu::FrameBuffer<CompositeParams>,
+    composite_uniform_buffer: gpu::FrameBuffer<CompositeParams>,
     pub bloom_intensity: f32,
     /// Global wind field exposed to shaders via `frame.wind`. Layout:
     /// x = direction X, y = direction Z, z = amplitude (m), w =
@@ -758,7 +758,7 @@ pub struct Renderer {
     pub ssao_rt_view: gpu::TextureView,
     pub ssao_pipeline: LazyComputePipeline,
     pub ssao_layout: gpu::BindGroupLayout,
-    pub ssao_uniform_buffer: gpu::FrameBuffer<SsaoParams>,
+    ssao_uniform_buffer: gpu::FrameBuffer<SsaoParams>,
     pub ssao_depth_sampler: gpu::Sampler,
     /// Linear-depth Hi-Z pyramid (positive |view_z|). `HIZ_MIP_COUNT`
     /// separate textures so Metal multi-mip state tracking doesn't
@@ -771,10 +771,10 @@ pub struct Renderer {
     pub hiz_sampler: gpu::Sampler,
     pub hiz_linearize_pipeline: LazyComputePipeline,
     pub hiz_linearize_layout: gpu::BindGroupLayout,
-    pub hiz_linearize_uniform_buffer: gpu::FrameBuffer<HizLinearizeParams>,
+    hiz_linearize_uniform_buffer: gpu::FrameBuffer<HizLinearizeParams>,
     pub hiz_downsample_pipeline: LazyComputePipeline,
     pub hiz_downsample_layout: gpu::BindGroupLayout,
-    pub hiz_downsample_uniform_buffers: Vec<gpu::FrameBuffer<HizDownsampleParams>>,
+    hiz_downsample_uniform_buffers: Vec<gpu::FrameBuffer<HizDownsampleParams>>,
     hiz_linearize_bg_cache: Option<gpu::BindGroup>,
     /// Hi-Z occlusion culling (coarse max-depth grid + async readback);
     /// scene.prepare tests node AABBs against last frame's grid.
@@ -787,7 +787,7 @@ pub struct Renderer {
     pub ssao_blur_rt_view: gpu::TextureView,
     pub ssao_blur_pipeline: LazyRenderPipeline,
     pub ssao_blur_layout: gpu::BindGroupLayout,
-    pub ssao_blur_uniform_buffer: gpu::FrameBuffer<SsaoBlurParams>,
+    ssao_blur_uniform_buffer: gpu::FrameBuffer<SsaoBlurParams>,
     /// Strength multiplier for SSAO (0 = off, 1 = full). Default 1.0.
     pub ssao_strength: f32,
     /// Sample radius in WORLD-SPACE METERS (default 2.0; the shader
@@ -845,7 +845,7 @@ pub struct Renderer {
     pub taa_pipeline: LazyRenderPipeline,
     taa_pipeline_fast: LazyRenderPipeline,
     pub taa_layout: gpu::BindGroupLayout,
-    pub taa_uniform_buffer: gpu::FrameBuffer<TaaParams>,
+    taa_uniform_buffer: gpu::FrameBuffer<TaaParams>,
     taa_bind_group_cache: [Option<gpu::BindGroup>; 2],
     #[cfg(not(target_arch = "wasm32"))]
     temporal_diagnostics: Option<temporal_diagnostics::TaaDiagnosticResources>,
@@ -963,7 +963,7 @@ pub struct Renderer {
     pub ssr_rt_view: gpu::TextureView,
     pub ssr_pipeline: LazyRenderPipeline,
     pub ssr_layout: gpu::BindGroupLayout,
-    pub ssr_uniform_buffer: gpu::FrameBuffer<SsrParams>,
+    ssr_uniform_buffer: gpu::FrameBuffer<SsrParams>,
     /// SSR strength (0 = off, 1 = full). The conservative 0.5 default avoids
     /// making diffuse surfaces look wet and applies on top of prefiltered IBL.
     pub ssr_strength: f32,
@@ -986,7 +986,7 @@ pub struct Renderer {
     pub ssr_history_valid: bool,
     pub ssr_temporal_pipeline: LazyRenderPipeline,
     pub ssr_temporal_layout: gpu::BindGroupLayout,
-    pub ssr_temporal_uniform_buffer: gpu::FrameBuffer<SsrTemporalParams>,
+    ssr_temporal_uniform_buffer: gpu::FrameBuffer<SsrTemporalParams>,
     ssr_temporal_bind_group_cache: [Option<gpu::BindGroup>; 2],
     #[cfg(not(target_arch = "wasm32"))]
     ssr_temporal_diagnostics: Option<ssr_temporal_diagnostics::SsrTemporalDiagnosticResources>,
@@ -1086,12 +1086,12 @@ pub struct Renderer {
 
     pub probe_place_pipeline: LazyComputePipeline,
     pub probe_place_layout: gpu::BindGroupLayout,
-    pub probe_place_uniform: gpu::FrameBuffer<ProbePlaceParams>,
+    probe_place_uniform: gpu::FrameBuffer<ProbePlaceParams>,
     probe_place_bg_cache: Option<gpu::BindGroup>,
 
     pub probe_trace_pipeline: LazyComputePipeline,
     pub probe_trace_layout: gpu::BindGroupLayout,
-    pub probe_trace_uniform: gpu::FrameBuffer<ProbeTraceParams>,
+    probe_trace_uniform: gpu::FrameBuffer<ProbeTraceParams>,
     probe_trace_bg_cache: [Option<gpu::BindGroup>; 2],
 
     /// Ticket 007b — HW-path trace pipeline and its distinct layout
@@ -1241,7 +1241,7 @@ pub struct Renderer {
     /// RT-capable coherent relight; absent on adapters without ray queries.
     card_light_hw_pipeline: Option<LazyComputePipeline>,
     card_light_hw_layout: Option<gpu::BindGroupLayout>,
-    pub card_light_uniform: gpu::FrameBuffer<CardLightParams>,
+    card_light_uniform: gpu::FrameBuffer<CardLightParams>,
     card_light_bg_cache: Option<gpu::BindGroup>,
     card_light_hw_bg_cache: Option<gpu::BindGroup>,
     /// True only after the radiance atlas and cardless instance visibility
@@ -1263,7 +1263,7 @@ pub struct Renderer {
     // --- Ticket 014: per-mesh UDF bake ---
     pub sdf_bake_pipeline: LazyComputePipeline,
     pub sdf_bake_layout: gpu::BindGroupLayout,
-    pub sdf_bake_uniform: gpu::FrameBuffer<SdfBakeParams>,
+    pub sdf_bake_uniform: gpu::Buffer,
     /// Ticket 022 — staging buffers awaiting readback so freshly-baked
     /// per-mesh SDFs can be written to the disk cache. Populated by
     /// `bake_pending_sdfs` (one entry per dispatch); drained by
@@ -1309,7 +1309,7 @@ pub struct Renderer {
     pub wsrc_atlas_sampler: gpu::Sampler,
     pub wsrc_bake_pipeline: LazyComputePipeline,
     pub wsrc_bake_layout: gpu::BindGroupLayout,
-    pub wsrc_bake_uniform: gpu::FrameBuffer<WsrcBakeParams>,
+    wsrc_bake_uniform: gpu::FrameBuffer<WsrcBakeParams>,
     wsrc_bake_bg_cache: Option<gpu::BindGroup>,
     /// V14 — HW-ray-traced WSRC bake. Built only when
     /// `hw_rt_enabled`. Same `WsrcBakeParams` uniform as the SW
@@ -1340,12 +1340,12 @@ pub struct Renderer {
     pub probe_temporal_pipeline: LazyComputePipeline,
     pub probe_spatial_pipeline: LazyComputePipeline,
     pub probe_temporal_layout: gpu::BindGroupLayout,
-    pub probe_temporal_uniform: gpu::FrameBuffer<ProbeTemporalParams>,
+    probe_temporal_uniform: gpu::FrameBuffer<ProbeTemporalParams>,
     probe_temporal_bg_cache: [Option<gpu::BindGroup>; 2],
 
     pub probe_resolve_pipeline: LazyComputePipeline,
     pub probe_resolve_layout: gpu::BindGroupLayout,
-    pub probe_resolve_uniform: gpu::FrameBuffer<ProbeResolveParams>,
+    probe_resolve_uniform: gpu::FrameBuffer<ProbeResolveParams>,
     probe_resolve_bg_cache: [Option<gpu::BindGroup>; 2],
 
     /// Depth of field render target (full-res HDR). DoF pass reads
@@ -1355,7 +1355,7 @@ pub struct Renderer {
     pub dof_rt_view: gpu::TextureView,
     pub dof_pipeline: LazyRenderPipeline,
     pub dof_layout: gpu::BindGroupLayout,
-    pub dof_uniform_buffer: gpu::FrameBuffer<DofParams>,
+    dof_uniform_buffer: gpu::FrameBuffer<DofParams>,
     dof_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
     /// DoF master switch. Default false — no perf cost when off.
     pub dof_enabled: bool,
@@ -1386,7 +1386,7 @@ pub struct Renderer {
     pub motion_blur_rt_view: gpu::TextureView,
     pub motion_blur_pipeline: LazyRenderPipeline,
     pub motion_blur_layout: gpu::BindGroupLayout,
-    pub motion_blur_uniform_buffer: gpu::FrameBuffer<MotionBlurParams>,
+    motion_blur_uniform_buffer: gpu::FrameBuffer<MotionBlurParams>,
     motion_blur_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
     /// Motion blur master switch. Default false — no perf cost when off.
     pub motion_blur_enabled: bool,
@@ -1405,7 +1405,7 @@ pub struct Renderer {
     pub sss_rt_view: gpu::TextureView,
     pub sss_pipeline: LazyRenderPipeline,
     pub sss_layout: gpu::BindGroupLayout,
-    pub sss_uniform_buffer: gpu::FrameBuffer<SssParams>,
+    sss_uniform_buffer: gpu::FrameBuffer<SssParams>,
     sss_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
     /// SSS master switch. Default false — zero perf cost when off.
     pub sss_enabled: bool,
@@ -1424,7 +1424,7 @@ pub struct Renderer {
     pub upscale_rt_view: gpu::TextureView,
     pub upscale_pipeline: LazyRenderPipeline,
     pub upscale_layout: gpu::BindGroupLayout,
-    pub upscale_uniform_buffer: gpu::FrameBuffer<UpscaleParams>,
+    upscale_uniform_buffer: gpu::FrameBuffer<UpscaleParams>,
     upscale_bind_group_cache: [Option<gpu::BindGroup>; 3],
     /// 0 = bilinear (cheap), 1 = Catmull-Rom 5-tap (sharper edges).
     /// Default 1.
@@ -1439,7 +1439,7 @@ pub struct Renderer {
     pub cas_rt_view: gpu::TextureView,
     pub cas_pipeline: LazyRenderPipeline,
     pub cas_layout: gpu::BindGroupLayout,
-    pub cas_uniform_buffer: gpu::FrameBuffer<RcasParams>,
+    cas_uniform_buffer: gpu::FrameBuffer<RcasParams>,
     cas_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
     /// 0 = off (default), 0.3 subtle, 0.6 punchy, 1.0 max.
     pub cas_strength: f32,
@@ -7074,7 +7074,12 @@ impl Renderer {
                 cache: None,
             },
         );
-        let sdf_bake_uniform = device.create_frame_buffer::<SdfBakeParams>("sdf_bake_uniform");
+        let sdf_bake_uniform = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("sdf_bake_uniform"),
+            size: std::mem::size_of::<SdfBakeParams>() as u64,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         // Fullscreen-lag fix — binned + sliced clipmap bake pipeline.
         // Same first four bindings as sdf_bake_layout, plus the two

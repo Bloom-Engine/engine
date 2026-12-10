@@ -85,14 +85,24 @@ impl Encoder { fn update_buffer(&mut self, b: &Buffer, at: u64, data: &[u8]); } 
 ```
 
 - `FrameBuffer` is one `T`, written in every frame that reads it. Native: `FRAMES` copies in mapped memory, the write is a memcpy,
-  `frame_ended` moves to the next copy. wgpu: one copy, and the write is today's `write_buffer`. 34 uniform buffers use it.
+  `frame_ended` moves to the next copy. wgpu: one copy, and the write is today's `write_buffer`. 33 uniform buffers use it.
 - Not converted, because they break that rule or are not one whole value: `per_view_buffer` (its tail is written again), the lighting buffer (dirty
   ranges), the local light shadow parameters (written on change), the prefilter uniforms (several submits), and the pools of draw, joint, shadow and
   vertex data, which are for `alloc`.
 - **The check.** `cargo test --features frame-buffer-check` overwrites every `FrameBuffer` after each frame and reports a second write within one. It
   finds only what a test draws and a picture shows: leaving out every 7th write of the SSAO blur parameters changed one golden frame. So each
-  buffer was also checked by reading that its write comes before the pass that reads it, in the same frame. The golden tests do not write five of
-  them: the GPU culling parameters, the fog parameters, the virtual shadow receiver's, the virtual geometry frame and the mesh SDF bake's.
+  buffer was also checked by reading that its write comes before the pass that reads it, in the same frame.
+- The golden tests never write four of them. What the reading found:
+
+| Buffer | Write before use |
+|---|---|
+| `gpu_driven_cull_params` | `GpuDrivenRenderer::prepare` writes it and records the only pass that binds it, some lines later. Both are behind the same early return |
+| `vfog_params` | `record_volumetric_fog` writes it, then records the three passes that bind it (scatter, integrate, apply), without a branch between |
+| `vsm_gpu_receiver_params` | `record` writes it, then records the one pass that binds it, without a branch between |
+| `virtual_geometry_visibility_frame` | `record_producers` writes it as its last step and only then sets `prepared`; the raster and shading draws need `prepared`, which every frame's start clears |
+
+- **`sdf_bake_uniform` must not become a `FrameBuffer` as it stands.** `bake_pending_sdfs` writes it in a loop, once per mesh, and records a pass after
+  each write, all in one submit. See `known-issues-sdf-bake.md`.
 - `update_buffer` is for buffers written only on change (13 sites ran now and then). In a `FrameBuffer` the other
   copies would keep the old value; this is the mistake to expect when moving sites over.
 - `alloc` is for per-draw data: one slice for all draws, one write. It also replaces the per-draw `write_buffer`
@@ -248,7 +258,7 @@ through `as_hal`. **Separate**: a full second backend, exercised only by tests o
 | Finding a wrong pass | swap one pass, compare goldens | compare whole frames |
 | Cost | wgpu does not see native use: its tracking and the command buffer's order have to be kept right by hand; interop code that is thrown away | test scaffolding per pass |
 
-**Recommendation: hybrid, as a test-only build of the `gpu` module.** The renderer's passes are written against `gpu::`, so a native pass beside a wgpu
+**Decided: hybrid, as a test-only build of the `gpu` module, never in a shipping one.** The renderer's passes are written against `gpu::`, so a native pass beside a wgpu
 one needs no second version of the pass if the module itself can be both. With a feature `metal-hybrid`:
 
 - wgpu creates textures and buffers; the Metal code takes their `MTLTexture` and `MTLBuffer`. Pipelines and bind groups are created twice.
@@ -258,7 +268,20 @@ one needs no second version of the pass if the module itself can be both. With a
 - One pass at a time goes into the list, and the golden frames are compared after each.
 
 What it tests is the real Metal code: pipelines, argument buffers, encoders, residency. Scaffolding is the `match`, the split encoder and the borrowed textures.
-It does not test memory, synchronisation between passes, presentation or lifetimes: wgpu still does those. They come when the list holds every pass.
+It does not test memory, synchronisation between passes, presentation or lifetimes: wgpu still does those.
+
+**Order.** One fullscreen post pass to settle the plumbing, then the draw-heavy passes: depth prepass, shadows, scene. That is where the gain per draw is and where
+argument buffers and residency are really tested.
+
+**When the hybrid ends.** When the scene, shadow and depth passes run natively, the next step is the native device, resources and frame: memory, synchronisation, presentation,
+lifetimes. Not more passes in the hybrid.
+
+**Two costs that are the hybrid's only.** They stay inside the feature and change nothing in the interface:
+
+| Limit of wgpu | What the hybrid does |
+|---|---|
+| It panics when one encoder records both ways | `CommandEncoder` closes the wgpu encoder before a native pass and opens another after it. The renderer still sees one |
+| It clears a texture it has not seen written, over what the native pass wrote | Before the native pass, an empty wgpu pass loads and stores the targets once per texture, so wgpu counts them as written |
 
 ## 5c. The Metal prototype
 
@@ -380,7 +403,7 @@ when the Mac is busy), 0.5% for retained nodes, 1.5% for 600 material draws.
 | One per-draw bind group with a dynamic offset | 600 draws: `end_frame` +1.0%, about 150 per draw; others within noise |
 | Encoder and pass wrappers | within 0.11% |
 | Borrowed render targets | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws +0.4%: within noise |
-| `FrameBuffer` for 34 uniform buffers | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws -0.1%: within noise |
+| `FrameBuffer` for uniform buffers (34 then, 33 now) | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws -0.1%: within noise |
 
 ## How the audit was made, and its limits
 

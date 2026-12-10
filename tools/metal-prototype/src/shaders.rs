@@ -1,5 +1,6 @@
 use crate::{pass::compile, shader};
 use naga::ShaderStage;
+use objc2_metal::MTLDevice;
 use std::collections::BTreeMap;
 
 pub fn run(dir: &str) {
@@ -49,7 +50,19 @@ pub fn run(dir: &str) {
                                 })
                                 .or_insert(0) += 1;
                         }
-                        if let Err(e) = objc2::rc::autoreleasepool(|_| compile(&device, &entry)) {
+                        // A compute pipeline is also compiled for this GPU; a library is not.
+                        let built = objc2::rc::autoreleasepool(|_| {
+                            let function = compile(&device, &entry)?;
+                            if entry.stage == ShaderStage::Compute {
+                                device
+                                    .newComputePipelineStateWithFunction_error(&function)
+                                    .map_err(|e| {
+                                        format!("pipeline: {}", e.localizedDescription())
+                                    })?;
+                            }
+                            Ok::<_, String>(())
+                        });
+                        if let Err(e) = built {
                             let line = e.lines().find(|l| l.contains("error:")).unwrap_or(&e);
                             let line = line.split("error:").last().unwrap().trim().to_string();
                             failures

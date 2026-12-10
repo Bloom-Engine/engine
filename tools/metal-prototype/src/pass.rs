@@ -357,7 +357,7 @@ impl Native {
     }
 }
 
-fn compare(what: &str, a: &[u16], b: &[u16]) -> bool {
+pub fn compare(what: &str, a: &[u16], b: &[u16]) -> bool {
     let differ = a.iter().zip(b).filter(|(a, b)| a != b).count();
     let most = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
     println!(
