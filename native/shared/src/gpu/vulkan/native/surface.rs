@@ -196,6 +196,13 @@ unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::Sur
     }
 }
 
+impl Adapter {
+    /// The adapter's queue can show pictures on the surface.
+    pub fn is_surface_supported(&self, surface: &Surface<'_>) -> bool {
+        self.family().is_some_and(|family| surface.shown_by(self.physical, family))
+    }
+}
+
 impl Instance {
     /// # Safety
     /// The window must live, and outlive the surface.

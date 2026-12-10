@@ -3,7 +3,13 @@
 use super::Device;
 use ::wgpu::{Error, ErrorFilter};
 use std::cell::RefCell;
+use ::wgpu::UncapturedErrorHandler;
 use std::future::{ready, Ready};
+use std::sync::{Arc, Mutex};
+
+/// Told of an error no scope caught, in place of the end. One for the process: the engine
+/// has one device.
+static UNCAUGHT: Mutex<Option<Arc<dyn UncapturedErrorHandler>>> = Mutex::new(None);
 
 thread_local! {
     static SCOPES: RefCell<Vec<(ErrorFilter, Option<Error>)>> = const { RefCell::new(Vec::new()) };
@@ -26,6 +32,10 @@ impl Drop for ErrorScope {
 }
 
 impl Device {
+    pub fn on_uncaptured_error(&self, handler: Arc<dyn UncapturedErrorHandler>) {
+        *super::core::lock(&UNCAUGHT) = Some(handler);
+    }
+
     pub fn push_error_scope(&self, filter: ErrorFilter) -> ErrorScope {
         SCOPES.with_borrow_mut(|scopes| {
             scopes.push((filter, None));
@@ -67,6 +77,11 @@ fn report(kind: ErrorFilter, error: Error) {
         }
     });
     if let Some(error) = uncaught {
-        panic!("gpu: {error}");
+        // Not under the lock: the handler may make objects.
+        let handler = super::core::lock(&UNCAUGHT).clone();
+        match handler {
+            Some(handler) => handler(error),
+            None => panic!("gpu: {error}"),
+        }
     }
 }
