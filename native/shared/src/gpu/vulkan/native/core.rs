@@ -20,6 +20,8 @@ pub type Dropped = Vec<Box<dyn Any + Send>>;
 pub struct Loaded {
     pub entry: ash::Entry,
     pub raw: ash::Instance,
+    /// The instance has what a window's surface needs.
+    pub surfaces: bool,
     pub debug: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
 }
 

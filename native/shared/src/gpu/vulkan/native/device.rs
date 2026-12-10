@@ -142,6 +142,17 @@ impl Shared {
     /// Submits the writes so far, then `recorded` in order. `opened` are the encoders'
     /// counts, given up once their commands are with the queue.
     pub fn submit(&self, recorded: Vec<Recorded>, opened: Vec<Open>) -> SubmissionIndex {
+        self.submit_signalling(recorded, opened, None)
+    }
+
+    /// As `submit`; `signal` is a semaphore the commands signal when they are done, for the
+    /// presentation that waits for them.
+    pub fn submit_signalling(
+        &self,
+        recorded: Vec<Recorded>,
+        opened: Vec<Open>,
+        signal: Option<vk::Semaphore>,
+    ) -> SubmissionIndex {
         let core = &self.core;
         let mut state = self.state();
         state.zero_all(self);
@@ -156,7 +167,10 @@ impl Shared {
             let info = vk::FenceCreateInfo::default();
             unsafe { core.raw.create_fence(&info, None) }.expect("gpu: a fence")
         });
-        let info = [vk::SubmitInfo::default().command_buffers(&commands)];
+        let signals: Vec<_> = signal.into_iter().collect();
+        let info = [vk::SubmitInfo::default()
+            .command_buffers(&commands)
+            .signal_semaphores(&signals)];
         unsafe {
             let queue = lock(&core.queue);
             core.raw
@@ -293,6 +307,17 @@ impl Drop for Shared {
         }
         drop(state);
         core.close();
+    }
+}
+
+impl Shared {
+    /// Waits for everything submitted and frees what it held: before a swapchain goes.
+    pub fn settle(&self) {
+        if self.state().writes.is_some() {
+            self.submit(Vec::new(), Vec::new());
+        }
+        self.wait(None, None);
+        self.collect();
     }
 }
 

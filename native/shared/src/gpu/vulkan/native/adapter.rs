@@ -87,8 +87,13 @@ fn load(flags: InstanceFlags) -> Option<Loaded> {
         if debug {
             names.push(ash::ext::debug_utils::NAME.as_ptr());
         }
-        for name in super::surface::instance_extensions() {
-            if has(&extensions, name) {
+        // A surface needs the general extension and the one of the window system.
+        let wanted = super::surface::instance_extensions();
+        let surfaces = has(&extensions, ash::khr::surface::NAME)
+            && wanted.iter().any(|name| has(&extensions, name));
+        if surfaces {
+            names.push(ash::khr::surface::NAME.as_ptr());
+            for name in wanted.iter().filter(|name| has(&extensions, name)) {
                 names.push(name.as_ptr());
             }
         }
@@ -117,7 +122,12 @@ fn load(flags: InstanceFlags) -> Option<Loaded> {
             let messenger = debug.create_debug_utils_messenger(&info, None);
             (debug, messenger.expect("gpu: a debug messenger"))
         });
-        Some(Loaded { entry, raw, debug })
+        Some(Loaded {
+            entry,
+            raw,
+            surfaces,
+            debug,
+        })
     }
 }
 
@@ -336,7 +346,8 @@ impl Adapter {
         // The swapchain's extension comes with the surface (`surface.rs`).
         let arrays = desc.required_features.contains(Features::TEXTURE_BINDING_ARRAY);
         let indexing = ash::ext::descriptor_indexing::NAME;
-        for (name, wanted) in [(c"VK_KHR_portability_subset", true), (indexing, arrays)] {
+        let swapchain = (ash::khr::swapchain::NAME, self.loaded.surfaces);
+        for (name, wanted) in [(c"VK_KHR_portability_subset", true), (indexing, arrays), swapchain] {
             if wanted && available.iter().any(|e| e.extension_name_as_c_str() == Ok(name)) {
                 extensions.push(name.as_ptr());
             }
