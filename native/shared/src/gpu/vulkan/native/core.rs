@@ -23,8 +23,16 @@ pub struct Loaded {
     pub debug: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
 }
 
+/// Validation messages the callback did not show (`adapter.rs`), so they are not invisible.
+pub static HIDDEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Drop for Loaded {
     fn drop(&mut self) {
+        let hidden = HIDDEN.swap(0, SeqCst);
+        if hidden != 0 {
+            let kind = "VUID-StandaloneSpirv-None-10684";
+            eprintln!("gpu validation: {hidden} messages of {kind} were not shown (naga, wgpu issue 7696)");
+        }
         unsafe {
             if let Some((debug, messenger)) = self.debug.take() {
                 debug.destroy_debug_utils_messenger(messenger, None);

@@ -57,6 +57,7 @@ unsafe extern "system" fn heard(
     let text = unsafe { CStr::from_ptr((*data).p_message) }.to_string_lossy();
     // naga's stride on workgroup arrays (wgpu issue 7696). wgpu drops the message too.
     if text.contains("VUID-StandaloneSpirv-None-10684") {
+        super::core::HIDDEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return vk::FALSE;
     }
     eprintln!("gpu validation: {severity:?}: {text}");

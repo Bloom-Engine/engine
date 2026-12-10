@@ -215,8 +215,8 @@ shared files switch on, for this backend and for `metal-native`.
 - Integer colour targets are cleared with the float value's bits.
 - Counters of live objects (the leak tests): buffers, textures, views, bind groups, pipelines and the bytes of
   buffers and textures. Layouts, modules and samplers are not counted.
-- `VUID-StandaloneSpirv-None-10684` (naga's stride on workgroup arrays) is dropped in the message callback, as
-  wgpu-hal drops it.
+- `VUID-StandaloneSpirv-None-10684` (naga's stride on workgroup arrays) is not shown by the message callback, as
+  wgpu-hal does not show it. They are counted, and the count is printed when the instance goes.
 
 ### Barriers: all from the tracker, none from declarations yet
 
@@ -226,7 +226,8 @@ that). Every node of the graph uses it; no node's declared steps drive a barrier
 
 - It is conservative: every barrier names all stages and all accesses, and one barrier for all memory goes
   before every render pass, every dispatch and every copy. Correct, and MoltenVK does not care; a real driver may
-  wait more than it must. The declared steps are what removes this.
+  wait more than it must. **If GPU time is worse than wgpu's on a real driver, this is the first suspect.** Not to
+  be tuned before a real driver has run (decided 11 December). The declared steps are what removes it.
 - Its work is per bind group per pass (two loads and a compare for a texture used whole), not per draw of the
   same group. Before that was so, the overdraw workload cost 10 million instructions a frame more.
 - A depth texture is given the attachment usage whether asked or not: shaders read it in the read-only depth

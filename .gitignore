@@ -98,3 +98,7 @@ examples/bistro/.generated/
 native/shared/dxcompiler.dll
 native/shared/dxil.dll
 tools/render-perf/gputrace/gputrace.dylib
+
+# tools/vulkan_run.py
+/vulkan-results/
+/vulkan-results-*.zip
