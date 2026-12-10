@@ -56,7 +56,7 @@ impl GroupLayout {
         })
     }
 
-    fn entry(&self, binding: u32) -> &BindGroupLayoutEntry {
+    pub fn entry(&self, binding: u32) -> &BindGroupLayoutEntry {
         let at = self
             .entries
             .binary_search_by_key(&binding, |entry| entry.binding);

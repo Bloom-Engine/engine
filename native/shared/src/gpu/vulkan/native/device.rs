@@ -1,0 +1,362 @@
+//! The device and its queue: submitting, waiting, and freeing what is done.
+//!
+//! What is written to a buffer or a texture goes ahead of the commands submitted next, as with
+//! wgpu: writes are recorded into commands of their own, which a submission puts first
+//! (`uploads.rs`).
+
+use super::core::{lock, Core, Dropped};
+use super::recorder::{Pool, Recorded, Recorder};
+use super::uploads::{Staging, Zero};
+use ::wgpu::wgt::AdapterInfo;
+use ::wgpu::{Features, Limits};
+use ash::vk;
+use std::collections::VecDeque;
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub struct Device(pub(super) Arc<Shared>);
+
+/// The same thing as its device: there is one queue.
+#[derive(Clone, Debug)]
+pub struct Queue(pub(super) Arc<Shared>);
+
+pub struct Shared {
+    pub core: Arc<Core>,
+    pub features: Features,
+    pub limits: Limits,
+    pub info: AdapterInfo,
+    pub samplers: Mutex<Vec<(super::objects::SamplerKey, super::objects::Sampler)>>,
+    /// The layout of a group a pipeline layout leaves out.
+    empty: std::sync::OnceLock<Empty>,
+    state: Mutex<State>,
+}
+
+pub type Callback = Box<dyn FnOnce() + Send>;
+type Empty = super::core::Kept<Arc<crate::gpu::vulkan::group::GroupLayout>>;
+
+/// Guarded by one lock, so writes go out in the order of the submissions.
+#[derive(Default)]
+pub struct State {
+    /// What `Queue::write_buffer` and `write_texture` recorded since the last submission.
+    pub writes: Option<Recorder>,
+    pub zeros: Vec<Zero>,
+    pub staging: Staging,
+    pools: Vec<Pool>,
+    fences: Vec<vk::Fence>,
+    last: u64,
+    running: VecDeque<Submission>,
+    /// To be called by the next poll: nothing was running.
+    ready: Vec<Callback>,
+}
+
+/// Freed when its commands are done, in the order of submission.
+struct Submission {
+    index: u64,
+    fence: vk::Fence,
+    pools: Vec<Pool>,
+    dropped: Dropped,
+    staging: Vec<super::uploads::Block>,
+    callbacks: Vec<Callback>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SubmissionIndex(u64);
+
+pub type PollType = ::wgpu::wgt::PollType<SubmissionIndex>;
+
+/// Counts its encoder as open until it is dropped.
+#[derive(Debug)]
+pub struct Open(Arc<Core>);
+
+impl Open {
+    pub fn new(core: &Arc<Core>) -> Self {
+        core.open.fetch_add(1, SeqCst);
+        Self(core.clone())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, SeqCst);
+    }
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.info.name)
+    }
+}
+
+impl State {
+    /// A pool for a new recorder: one the GPU is done with, or a new one.
+    pub fn pool(&mut self, core: &Core) -> Pool {
+        self.pools.pop().unwrap_or_else(|| Pool::new(core))
+    }
+
+    /// The recorder of the writes since the last submission.
+    pub fn writes(&mut self, core: &Arc<Core>) -> &mut Recorder {
+        if self.writes.is_none() {
+            let pool = self.pool(core);
+            self.writes = Some(Recorder::new(core, pool));
+        }
+        self.writes.as_mut().expect("made above")
+    }
+}
+
+impl Shared {
+    pub fn new(core: Arc<Core>, features: Features, limits: Limits, info: AdapterInfo) -> Self {
+        Self {
+            core,
+            features,
+            limits,
+            info,
+            samplers: Default::default(),
+            empty: Default::default(),
+            state: Default::default(),
+        }
+    }
+
+    pub fn empty(&self, make: impl FnOnce() -> Empty) -> &Empty {
+        self.empty.get_or_init(make)
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    /// A recorder for an encoder.
+    pub fn recorder(&self) -> Recorder {
+        let pool = self.state().pool(&self.core);
+        Recorder::new(&self.core, pool)
+    }
+
+    /// An encoder that was dropped without being submitted: its pool is free again.
+    pub fn unused(&self, recorded: Recorded) {
+        let mut pool = recorded.pool;
+        pool.reset(&self.core.raw);
+        self.state().pools.push(pool);
+    }
+
+    /// Submits the writes so far, then `recorded` in order. `opened` are the encoders'
+    /// counts, given up once their commands are with the queue.
+    pub fn submit(&self, recorded: Vec<Recorded>, opened: Vec<Open>) -> SubmissionIndex {
+        let core = &self.core;
+        let mut state = self.state();
+        state.zero_all(self);
+        let mut all = Vec::with_capacity(recorded.len() + 1);
+        all.extend(state.writes.take().map(Recorder::finish));
+        all.extend(recorded);
+        let mut commands = Vec::new();
+        for recorded in &mut all {
+            recorded.prelude(core, &mut commands);
+        }
+        let fence = state.fences.pop().unwrap_or_else(|| {
+            let info = vk::FenceCreateInfo::default();
+            unsafe { core.raw.create_fence(&info, None) }.expect("gpu: a fence")
+        });
+        let info = [vk::SubmitInfo::default().command_buffers(&commands)];
+        unsafe {
+            let queue = lock(&core.queue);
+            core.raw
+                .queue_submit(*queue, &info, fence)
+                .expect("gpu: commands submitted");
+        }
+        drop(opened);
+        // What is dropped after `take` waits for the next submission. An encoder that names
+        // something already dropped is open by now.
+        let mut dropped = core.take();
+        if core.open.load(SeqCst) != 0 {
+            core.put_back(std::mem::take(&mut dropped));
+        }
+        state.last += 1;
+        let index = state.last;
+        let staging = state.staging.submitted();
+        state.running.push_back(Submission {
+            index,
+            fence,
+            pools: all.into_iter().map(|recorded| recorded.pool).collect(),
+            dropped,
+            staging,
+            callbacks: Vec::new(),
+        });
+        drop(state);
+        self.collect();
+        SubmissionIndex(index)
+    }
+
+    fn done(&self, submission: &Submission) -> bool {
+        unsafe { self.core.raw.get_fence_status(submission.fence) }.unwrap_or(true)
+    }
+
+    /// Frees what finished submissions held and calls who waited for them. Returns whether
+    /// nothing is running any more.
+    pub fn collect(&self) -> bool {
+        let core = &self.core;
+        let mut done = Vec::new();
+        let unused;
+        let (ready, idle) = {
+            let mut state = self.state();
+            while state.running.front().is_some_and(|s| self.done(s)) {
+                let mut submission = state.running.pop_front().expect("looked at above");
+                state.staging.returned(&mut submission.staging);
+                for mut pool in submission.pools.drain(..) {
+                    pool.reset(&core.raw);
+                    state.pools.push(pool);
+                }
+                unsafe { core.raw.reset_fences(&[submission.fence]) }.expect("gpu: a fence reset");
+                state.fences.push(submission.fence);
+                done.push(submission);
+            }
+            let idle = state.running.is_empty();
+            unused = self.unused_now(&state);
+            (std::mem::take(&mut state.ready), idle)
+        };
+        // Without the lock: callbacks may submit, and an object may hold others of the list.
+        for callback in ready
+            .into_iter()
+            .chain(done.iter_mut().flat_map(|s| s.callbacks.drain(..)))
+        {
+            callback();
+        }
+        drop((done, unused));
+        idle
+    }
+
+    /// What was dropped, if the GPU is idle and no encoder is open: it need not wait for a
+    /// submission.
+    fn unused_now(&self, state: &State) -> Dropped {
+        if !state.running.is_empty() || state.writes.is_some() {
+            return Dropped::new();
+        }
+        let dropped = self.core.take();
+        if self.core.open.load(SeqCst) == 0 {
+            return dropped;
+        }
+        self.core.put_back(dropped);
+        Dropped::new()
+    }
+
+    /// Frees what it can without calling anyone.
+    pub fn sweep(&self) {
+        let unused = self.unused_now(&self.state());
+        // Not under the lock.
+        drop(unused);
+    }
+
+    /// Calls `callback` in the first poll or submit after all that is submitted now is done.
+    pub fn when_done(&self, callback: Callback) {
+        let mut state = self.state();
+        match state.running.back_mut() {
+            Some(submission) => submission.callbacks.push(callback),
+            None => state.ready.push(callback),
+        }
+    }
+
+    /// False if `timeout` passed before.
+    fn wait(&self, index: Option<u64>, timeout: Option<Duration>) -> bool {
+        let fences: Vec<_> = {
+            let state = self.state();
+            let until = index.unwrap_or(state.last);
+            let submissions = state.running.iter().take_while(|s| s.index <= until);
+            submissions.map(|s| s.fence).collect()
+        };
+        if fences.is_empty() {
+            return true;
+        }
+        let nanoseconds = timeout.map_or(u64::MAX, |t| t.as_nanos().min(u64::MAX as u128) as u64);
+        unsafe { self.core.raw.wait_for_fences(&fences, true, nanoseconds) }.is_ok()
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let core = self.core.clone();
+        // Writes nobody submitted are not needed any more; what was submitted is waited for.
+        let writes = self.state().writes.take();
+        if let Some(writes) = writes {
+            self.unused(writes.finish());
+        }
+        self.state().zeros.clear();
+        self.wait(None, None);
+        self.collect();
+        lock(&self.samplers).clear();
+        self.empty.take();
+        let mut state = self.state();
+        state.staging.destroy();
+        for pool in state.pools.drain(..) {
+            pool.destroy(&core.raw);
+        }
+        for fence in state.fences.drain(..) {
+            unsafe { core.raw.destroy_fence(fence, None) };
+        }
+        drop(state);
+        core.close();
+    }
+}
+
+impl Device {
+    pub fn features(&self) -> Features {
+        self.0.features
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.0.limits.clone()
+    }
+
+    pub fn poll(&self, until: PollType) -> Result<::wgpu::wgt::PollStatus, ::wgpu::wgt::PollError> {
+        use ::wgpu::wgt::{PollError, PollStatus};
+        let waited = match until {
+            PollType::Poll => false,
+            PollType::Wait {
+                submission_index,
+                timeout,
+            } => {
+                // Writes nothing was submitted after hold what they write to.
+                if submission_index.is_none() && self.0.state().writes.is_some() {
+                    self.0.submit(Vec::new(), Vec::new());
+                }
+                if !self.0.wait(submission_index.map(|i| i.0), timeout) {
+                    return Err(PollError::Timeout);
+                }
+                true
+            }
+        };
+        Ok(match (self.0.collect(), waited) {
+            (true, _) => PollStatus::QueueEmpty,
+            (false, true) => PollStatus::WaitSucceeded,
+            (false, false) => PollStatus::Poll,
+        })
+    }
+}
+
+impl Queue {
+    pub fn submit(
+        &self,
+        commands: impl IntoIterator<Item = super::CommandBuffer>,
+    ) -> SubmissionIndex {
+        let (mut recorded, mut open) = (Vec::with_capacity(1), Vec::new());
+        for commands in commands {
+            let (commands, opened) = commands.into_parts();
+            recorded.push(commands);
+            open.push(opened);
+        }
+        self.0.submit(recorded, open)
+    }
+
+    pub fn on_submitted_work_done(&self, callback: impl FnOnce() + Send + 'static) {
+        self.0.when_done(Box::new(callback));
+    }
+
+    /// Nanoseconds per tick of a timestamp. No timestamps yet.
+    pub fn get_timestamp_period(&self) -> f32 {
+        1.0
+    }
+}
+
+/// After the last submit of a frame.
+#[inline(always)]
+pub fn frame_ended(device: &Device, _queue: &Queue) {
+    device.0.collect();
+}

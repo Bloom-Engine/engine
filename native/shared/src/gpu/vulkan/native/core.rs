@@ -1,0 +1,180 @@
+//! The Vulkan device every object of the backend holds, and how objects are freed.
+//!
+//! Vulkan does not count the objects a command buffer names. An object that is dropped goes on
+//! the core's list instead of being destroyed; a submission takes the list with it and frees it
+//! when the GPU is done (`device.rs`). So recording keeps nothing alive and counts nothing.
+
+use super::memory::Allocator;
+use crate::gpu::vulkan::pass::Passes;
+use ash::vk;
+use std::any::Any;
+use std::mem::ManuallyDrop;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// What was dropped and may still be named by commands.
+pub type Dropped = Vec<Box<dyn Any + Send>>;
+
+/// The loader and the instance, and the validation layer's messenger if it was asked for.
+pub struct Loaded {
+    pub entry: ash::Entry,
+    pub raw: ash::Instance,
+    pub debug: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
+}
+
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some((debug, messenger)) = self.debug.take() {
+                debug.destroy_debug_utils_messenger(messenger, None);
+            }
+            self.raw.destroy_instance(None);
+        }
+    }
+}
+
+pub struct Core {
+    pub loaded: Arc<Loaded>,
+    pub physical: vk::PhysicalDevice,
+    pub raw: ash::Device,
+    pub family: u32,
+    /// Vulkan wants one thread at a time on a queue.
+    pub queue: Mutex<vk::Queue>,
+    pub memory: Mutex<Allocator>,
+    pub passes: Mutex<Passes>,
+    pub counters: ::wgpu::wgt::InternalCounters,
+    list: Mutex<Dropped>,
+    /// The device's owner is gone: what is dropped from now on is destroyed at once.
+    closed: AtomicBool,
+    /// Encoders and command buffers not submitted. They may name what is on the list.
+    pub open: AtomicUsize,
+}
+
+impl std::fmt::Debug for Core {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Core({:?})", self.raw.handle())
+    }
+}
+
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Core {
+    pub fn new(loaded: Arc<Loaded>, physical: vk::PhysicalDevice, raw: ash::Device, family: u32) -> Self {
+        let queue = unsafe { raw.get_device_queue(family, 0) };
+        Self {
+            memory: Mutex::new(Allocator::new(&loaded.raw, physical)),
+            passes: Mutex::new(Passes::new(raw.clone())),
+            counters: Default::default(),
+            loaded,
+            physical,
+            raw,
+            family,
+            queue: Mutex::new(queue),
+            list: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+            open: AtomicUsize::new(0),
+        }
+    }
+
+    /// Everything dropped so far, for a submission to hold until it is done.
+    pub fn take(&self) -> Dropped {
+        std::mem::take(&mut *lock(&self.list))
+    }
+
+    pub fn put_back(&self, mut dropped: Dropped) {
+        let mut list = lock(&self.list);
+        dropped.append(&mut list);
+        *list = dropped;
+    }
+
+    /// The GPU is idle and the owner is going: frees the list until nothing new lands on it.
+    pub fn close(&self) {
+        // Under the list's lock, as `Kept` reads it: nothing lands on the list after this.
+        {
+            let _list = lock(&self.list);
+            self.closed.store(true, SeqCst);
+        }
+        loop {
+            let dropped = self.take();
+            if dropped.is_empty() {
+                break;
+            }
+            drop(dropped);
+        }
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.raw.device_wait_idle();
+            drop(self.take());
+            lock(&self.passes).destroy();
+            lock(&self.memory).destroy(&self.raw);
+            self.raw.destroy_device(None);
+        }
+    }
+}
+
+/// An object of the backend. Clones are the same object; when the last is dropped it goes on the
+/// core's list.
+pub struct Kept<T: Send + Sync + 'static>(ManuallyDrop<Arc<T>>, Arc<Core>);
+
+impl<T: Send + Sync + 'static> Kept<T> {
+    pub fn new(core: &Arc<Core>, object: T) -> Self {
+        Self(ManuallyDrop::new(Arc::new(object)), core.clone())
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn core(&self) -> &Arc<Core> {
+        &self.1
+    }
+
+    /// The object itself, for what must outlive a lock or a borrow.
+    pub fn shared(&self) -> Arc<T> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl<T: Send + Sync + 'static> Clone for Kept<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), self.1.clone())
+    }
+}
+
+impl<T: Send + Sync + 'static> Deref for Kept<T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Send + Sync + std::fmt::Debug + 'static> std::fmt::Debug for Kept<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<T: Send + Sync + 'static> Drop for Kept<T> {
+    fn drop(&mut self) {
+        // SAFETY: taken once, here.
+        // The last clone only, whichever thread drops it.
+        let Some(object) = Arc::into_inner(unsafe { ManuallyDrop::take(&mut self.0) }) else {
+            return;
+        };
+        let mut list = lock(&self.1.list);
+        if self.1.closed.load(SeqCst) {
+            drop(list);
+            drop(object);
+        } else {
+            list.push(Box::new(object));
+        }
+    }
+}

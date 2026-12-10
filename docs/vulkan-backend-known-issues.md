@@ -192,3 +192,54 @@ off for measurements; `BLOOM_GRAPH_CHECK_REPORT=<file>` writes the differences i
   two features exclude each other, so no single run checks both kinds of pass.
 - No pass outside the seven bloom steps runs natively yet: the composite and the depth prepass stop earlier, on
   textures wgpu never wrote (`exposure_a`, `morph_prev_displacement`). That is the next node's first problem.
+
+## The native backend (`vulkan-backend`, `src/gpu/vulkan/native`), first whole frame, 10 December
+
+Vulkan with no wgpu device. Selected at compile time by the feature; the cfg `bloom_native` (build.rs) is what the
+shared files switch on, for this backend and for `metal-native`.
+
+### What it does not do yet
+
+- **No texture binding arrays, so the engine picks its "modern" tier, not "high-end"**: CPU direct draws and paged
+  texture arrays, where wgpu on the same GPU runs GPU indirect draws and descriptor-indexed tables. Any comparison
+  with wgpu must force wgpu to the same tier (`BLOOM_FORCE_RENDER_TIER=modern`), or it compares different work:
+  the overdraw workload is 9,450 draws a frame on one tier and 237 on the other. The golden frames are the same
+  on both tiers, but the high-end paths have not run on this backend.
+- No surface (frames are drawn to textures and read back), no ray queries, no timestamps, no draw count from the
+  GPU. The adapter reports none of these, and the entry points panic by name.
+- **Shaders are cooked in the process, by naga, when a pipeline is made**, and each module is parsed once more
+  when it is created (for the errors a scope catches). For bring-up only: the gate for Windows and Linux includes
+  loading what `bloom-cook` made.
+- `mapped_at_creation` is refused, as on native Metal. A custom border colour panics.
+- A compressed texture is not zeroed when made (Vulkan cannot clear one); the engine writes all of each.
+- Integer colour targets are cleared with the float value's bits.
+- Counters of live objects (the leak tests): buffers, textures, views, bind groups, pipelines and the bytes of
+  buffers and textures. Layouts, modules and samplers are not counted.
+- `VUID-StandaloneSpirv-None-10684` (naga's stride on workgroup arrays) is dropped in the message callback, as
+  wgpu-hal drops it.
+
+### Barriers: all from the tracker, none from declarations yet
+
+`recorder.rs` follows image layouts per recorder, from what each pass attaches and binds, and writes the barrier
+between two passes into the commands before the later one (a render pass has a command buffer of its own for
+that). Every node of the graph uses it; no node's declared steps drive a barrier yet.
+
+- It is conservative: every barrier names all stages and all accesses, and one barrier for all memory goes
+  before every render pass, every dispatch and every copy. Correct, and MoltenVK does not care; a real driver may
+  wait more than it must. The declared steps are what removes this.
+- Its work is per bind group per pass (two loads and a compare for a texture used whole), not per draw of the
+  same group. Before that was so, the overdraw workload cost 10 million instructions a frame more.
+- A depth texture is given the attachment usage whether asked or not: shaders read it in the read-only depth
+  layout, which Vulkan allows only then. wgpu does the same.
+
+### The allocator (`memory.rs`), no dependency
+
+- 64 MiB blocks per memory type, first fit, freed ranges merge with their neighbours; 16 MiB and more gets memory
+  of its own. Host-visible blocks stay mapped.
+- **No defragmentation.** A block goes back to the driver only when nothing is left in it, so one long-lived
+  small object keeps 64 MiB. Not measured under a game's churn (level changes, resizes).
+- Block and dedicated sizes are constants, not scaled to the device's heap: too large for a phone with little
+  memory. To be set from the heap sizes before Android.
+- First fit walks a block's free list: fine for the counts seen here (hundreds), not measured at thousands.
+- Staging for the queue's writes: 4 MiB blocks, at most 4 kept free; a larger write gets a block of its size that
+  is not kept.

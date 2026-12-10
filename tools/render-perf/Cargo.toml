@@ -18,6 +18,8 @@ wgpu = { version = "29", features = ["trace"] }
 [features]
 # wgpu's Vulkan backend with passes recorded by Bloom's (BLOOM_NATIVE_PASSES); run with WGPU_BACKEND=vulkan.
 vulkan-hybrid = ["bloom-shared/vulkan-hybrid"]
+# Bloom's own Vulkan backend, no wgpu device.
+vulkan-backend = ["bloom-shared/vulkan-backend"]
 # wgpu's Vulkan backend on a Mac, over MoltenVK.
 vulkan-reference = ["bloom-shared/vulkan-reference"]
 
