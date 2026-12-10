@@ -3,7 +3,7 @@
 Upstream crates.io `wgpu-hal` 29.0.1 (without its examples) with one change, in the Vulkan backend (search for
 "Bloom patch"). Used through `[patch.crates-io]` by the platform crates that can run on Vulkan (android, linux,
 windows) and by `bloom-shared`'s own tests. The version is the one their lock files already had. The Apple crates
-keep the upstream crate: they only use its Metal backend, which is unchanged here.
+keep the upstream crate: they only use its Metal backend, which behaves the same here.
 
 ## Framebuffers kept across frames (2026-12-10)
 
@@ -51,3 +51,7 @@ Tests: unit tests in `framebuffer_cache.rs` (`cargo test --lib --features vulkan
 `native/shared/tests/framebuffer_lifetimes.rs` and `framebuffer_surface.rs`, which on Vulkan count the framebuffers
 made and are meant to be run under the validation layer too. The layer is silent unless a settings file gives it a
 log (`VK_LAYER_SETTINGS_PATH`; `debug_action = VK_DBG_LAYER_ACTION_LOG_MSG`, `log_filename`). Drop this copy when upstream keeps framebuffers across resets (30.0.1 does not).
+
+## Metal objects by reference (2026-12-10)
+
+`src/metal/mod.rs`: `raw_handle` on `Buffer` and `TextureView`, as `Texture` has upstream. Only `bloom-shared`'s `metal-hybrid` test build calls them.

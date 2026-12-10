@@ -432,7 +432,7 @@ impl Renderer {
                 },
                 gpu::BindGroupEntry {
                     binding: 1,
-                    resource: tlas.as_binding(),
+                    resource: gpu::BindingResource::AccelerationStructure(tlas),
                 },
                 gpu::BindGroupEntry {
                     binding: 2,

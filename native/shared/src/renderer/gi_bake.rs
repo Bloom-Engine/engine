@@ -639,7 +639,7 @@ impl Renderer {
                             },
                             gpu::BindGroupEntry {
                                 binding: 6,
-                                resource: tlas.as_binding(),
+                                resource: gpu::BindingResource::AccelerationStructure(tlas),
                             },
                             gpu::BindGroupEntry {
                                 binding: 7,

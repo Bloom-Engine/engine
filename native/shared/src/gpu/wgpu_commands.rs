@@ -2,16 +2,22 @@
 //! else, each method is wgpu's call and nothing else. There is no `Deref`:
 //! what is listed here is all a native backend has to record.
 
+#![cfg_attr(feature = "metal-hybrid", allow(dead_code))]
+
 use super::targets::MAX_COLOR_TARGETS;
 use super::{
     BindGroup, Buffer, BufferSlice, ColorTarget, ComputePipeline, Device, LoadOp, RenderPipeline,
     RenderTargets, StoreOp,
 };
 use ::wgpu::{
-    BlasBuildEntry, CommandBuffer, CommandEncoderDescriptor, ComputePassDescriptor, Extent3d,
-    IndexFormat, QuerySet, TexelCopyBufferInfo, TexelCopyTextureInfo, Tlas,
+    BlasBuildEntry, CommandEncoderDescriptor, ComputePassDescriptor, Extent3d, IndexFormat,
+    QuerySet, TexelCopyBufferInfo, TexelCopyTextureInfo, Tlas,
 };
 use std::ops::Range;
+
+#[derive(Debug)]
+#[repr(transparent)]
+pub struct CommandBuffer(pub(super) ::wgpu::CommandBuffer);
 
 #[derive(Debug)]
 #[repr(transparent)]
@@ -37,10 +43,11 @@ const _: () = {
     movable::<ComputePass<'static>>();
 };
 
+#[cfg(not(feature = "metal-hybrid"))]
 impl Device {
     #[inline(always)]
     pub fn create_command_encoder(&self, desc: &CommandEncoderDescriptor<'_>) -> CommandEncoder {
-        CommandEncoder(self.wgpu().create_command_encoder(desc))
+        CommandEncoder::new(self, desc)
     }
 }
 
@@ -81,8 +88,29 @@ fn color_attachment<'a>(target: &ColorTarget<'a>) -> ::wgpu::RenderPassColorAtta
 
 impl CommandEncoder {
     #[inline(always)]
+    pub(super) fn new(device: &Device, desc: &CommandEncoderDescriptor<'_>) -> Self {
+        Self(device.wgpu().create_command_encoder(desc))
+    }
+
+    /// Metal's own command buffer. The encoder is then good for nothing else.
+    #[cfg(feature = "metal-hybrid")]
+    pub(super) fn raw_metal(
+        &mut self,
+    ) -> objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLCommandBuffer>>
+    {
+        use objc2::Message;
+        unsafe {
+            self.0
+                .as_hal_mut::<::wgpu::hal::api::Metal, _, _>(|encoder| {
+                    let encoder = encoder.expect("metal-hybrid: a Metal encoder");
+                    encoder.raw_command_buffer().expect("an open one").retain()
+                })
+        }
+    }
+
+    #[inline(always)]
     pub fn finish(self) -> CommandBuffer {
-        self.0.finish()
+        CommandBuffer(self.0.finish())
     }
 
     #[inline]

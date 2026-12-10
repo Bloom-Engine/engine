@@ -63,6 +63,8 @@ struct Config {
     workload: Workload,
     trace_dir: Option<PathBuf>,
     output: PathBuf,
+    /// Gets one more frame after the measured ones, as raw pixels.
+    capture: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -144,6 +146,7 @@ fn config() -> Result<Config, String> {
     let mut workload = Workload::StaticUltra;
     let mut trace_dir = None;
     let mut output = None;
+    let mut capture: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -172,6 +175,12 @@ fn config() -> Result<Config, String> {
                         .ok_or_else(|| "missing value for --trace-dir".to_owned())?,
                 ));
             }
+            "--capture" => {
+                capture = Some(PathBuf::from(
+                    args.next()
+                        .ok_or_else(|| "missing value for --capture".to_owned())?,
+                ));
+            }
             "--out" => {
                 output = Some(PathBuf::from(
                     args.next()
@@ -196,6 +205,7 @@ fn config() -> Result<Config, String> {
         workload,
         trace_dir,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
+        capture,
     })
 }
 
@@ -764,6 +774,16 @@ fn run() -> Result<(), String> {
     let mut timing_samples = Vec::with_capacity(config.measured_frames as usize);
     for _ in 0..config.measured_frames {
         timing_samples.push(render_frame(&mut engine, config.workload, material));
+    }
+    if let Some(file) = &config.capture {
+        engine.renderer.screenshot_requested = true;
+        render_frame(&mut engine, config.workload, material);
+        let (_, _, pixels) = engine
+            .renderer
+            .screenshot_data
+            .take()
+            .ok_or_else(|| "no captured frame".to_owned())?;
+        std::fs::write(file, pixels).map_err(|error| error.to_string())?;
     }
     let measurement_wall_ms = measurement_start.elapsed().as_secs_f64() * 1000.0;
     let _ = engine.renderer.device.poll(gpu::PollType::Wait {

@@ -25,6 +25,7 @@ macro_rules! wraps {
 
 wraps!(Instance);
 wraps!(Adapter);
+wraps!(Queue);
 
 #[derive(Clone, Debug)]
 #[cfg_attr(not(feature = "frame-buffer-check"), repr(transparent))]
@@ -38,6 +39,23 @@ impl Deref for Device {
     #[inline(always)]
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+/// What is submitted: wgpu's own, or in the hybrid a list.
+#[cfg(not(feature = "metal-hybrid"))]
+type Submitted = super::CommandBuffer;
+#[cfg(feature = "metal-hybrid")]
+type Submitted = super::hybrid::CommandBuffer;
+
+impl Queue {
+    #[inline(always)]
+    pub fn submit(&self, commands: impl IntoIterator<Item = Submitted>) -> ::wgpu::SubmissionIndex {
+        #[cfg(not(feature = "metal-hybrid"))]
+        let commands = commands.into_iter().map(|commands| commands.0);
+        #[cfg(feature = "metal-hybrid")]
+        let commands = commands.into_iter().flat_map(|c| c.0).map(|c| c.0);
+        self.0.submit(commands)
     }
 }
 
@@ -67,7 +85,7 @@ impl Adapter {
     pub fn request_device(
         &self,
         desc: &::wgpu::DeviceDescriptor<'_>,
-    ) -> impl Future<Output = Result<(Device, ::wgpu::Queue), ::wgpu::RequestDeviceError>> {
+    ) -> impl Future<Output = Result<(Device, Queue), ::wgpu::RequestDeviceError>> {
         let device = self.0.request_device(desc);
         async move {
             device.await.map(|(device, queue)| {
@@ -76,7 +94,7 @@ impl Adapter {
                     #[cfg(feature = "frame-buffer-check")]
                     Default::default(),
                 );
-                (device, queue)
+                (device, Queue(queue))
             })
         }
     }
@@ -89,7 +107,7 @@ impl Device {
     }
 
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
-        Buffer(self.0.create_buffer(&::wgpu::BufferDescriptor {
+        Buffer::new(self.0.create_buffer(&::wgpu::BufferDescriptor {
             label: desc.label,
             size: desc.size,
             usage: buffer_usages(desc.usage),
@@ -104,7 +122,7 @@ pub trait DeviceExt {
 
     fn create_texture_with_data(
         &self,
-        queue: &::wgpu::Queue,
+        queue: &Queue,
         desc: &::wgpu::TextureDescriptor<'_>,
         order: ::wgpu::util::TextureDataOrder,
         data: &[u8],
@@ -113,7 +131,7 @@ pub trait DeviceExt {
 
 impl DeviceExt for Device {
     fn create_buffer_init(&self, desc: &BufferInitDescriptor<'_>) -> Buffer {
-        Buffer(::wgpu::util::DeviceExt::create_buffer_init(
+        Buffer::new(::wgpu::util::DeviceExt::create_buffer_init(
             &self.0,
             &::wgpu::util::BufferInitDescriptor {
                 label: desc.label,
@@ -125,12 +143,12 @@ impl DeviceExt for Device {
 
     fn create_texture_with_data(
         &self,
-        queue: &::wgpu::Queue,
+        queue: &Queue,
         desc: &::wgpu::TextureDescriptor<'_>,
         order: ::wgpu::util::TextureDataOrder,
         data: &[u8],
     ) -> ::wgpu::Texture {
-        ::wgpu::util::DeviceExt::create_texture_with_data(&self.0, queue, desc, order, data)
+        ::wgpu::util::DeviceExt::create_texture_with_data(&self.0, &queue.0, desc, order, data)
     }
 }
 

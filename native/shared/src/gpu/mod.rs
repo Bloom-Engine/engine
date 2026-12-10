@@ -10,7 +10,14 @@
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
 //! `wgpu::` to `gpu::`, which is how later renderer work is brought over.
 
+#[cfg(all(feature = "metal-hybrid", not(target_vendor = "apple")))]
+compile_error!("metal-hybrid is for Apple's systems");
+
 mod frame_buffer;
+#[cfg(feature = "metal-hybrid")]
+mod hybrid;
+#[cfg(feature = "metal-hybrid")]
+mod metal;
 mod targets;
 mod types;
 mod wgpu_backend;

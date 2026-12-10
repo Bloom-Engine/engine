@@ -9869,7 +9869,7 @@ impl Renderer {
                         },
                         gpu::BindGroupEntry {
                             binding: 6,
-                            resource: self.tlas.as_ref().unwrap().as_binding(),
+                            resource: gpu::BindingResource::AccelerationStructure(self.tlas.as_ref().unwrap()),
                         },
                         gpu::BindGroupEntry {
                             binding: 7,

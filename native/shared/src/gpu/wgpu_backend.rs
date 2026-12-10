@@ -8,26 +8,24 @@
 pub use ::wgpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureUpdateMode, AddressMode, AstcBlock, AstcChannel, Backend, BackendOptions,
-    Backends, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource,
-    BindingType, Blas, BlasBuildEntry, BlasGeometries, BlasGeometrySizeDescriptors,
-    BlasTriangleGeometry, BlasTriangleGeometrySizeDescriptor, BlendComponent, BlendFactor,
-    BlendOperation, BlendState, BufferAddress, BufferAsyncError, BufferBinding, BufferBindingType,
-    BufferSize, Color, ColorTargetState, ColorWrites, CommandBuffer, CommandEncoderDescriptor,
-    CompareFunction, CompositeAlphaMode, ComputePassDescriptor, ComputePassTimestampWrites,
-    CreateBlasDescriptor, CreateTlasDescriptor, CurrentSurfaceTexture, DepthBiasState,
-    DepthStencilState, DeviceDescriptor, DeviceType, Dx12Compiler, Error, ErrorFilter,
-    ExperimentalFeatures, Extent3d, Face, Features, FilterMode, FrontFace, IndexFormat,
-    InstanceDescriptor, InstanceFlags, Limits, MapMode, MipmapFilterMode, MultisampleState,
-    Origin3d, PipelineCompilationOptions, PollType, PolygonMode, PowerPreference, PresentMode,
-    PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType, Queue,
-    RenderPassTimestampWrites, RequestAdapterOptions, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, StencilState,
-    StorageTextureAccess, SubmissionIndex, Surface, SurfaceConfiguration, SurfaceTarget,
-    SurfaceTargetUnsafe, SurfaceTexture, TexelCopyBufferInfo, TexelCopyBufferLayout,
-    TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor, TextureDimension,
-    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, Tlas, TlasInstance, Trace, VertexAttribute, VertexBufferLayout,
-    VertexFormat, VertexStepMode,
+    Backends, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, Blas, BlasBuildEntry,
+    BlasGeometries, BlasGeometrySizeDescriptors, BlasTriangleGeometry,
+    BlasTriangleGeometrySizeDescriptor, BlendComponent, BlendFactor, BlendOperation, BlendState,
+    BufferAddress, BufferAsyncError, BufferBindingType, BufferSize, Color, ColorTargetState,
+    ColorWrites, CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode,
+    ComputePassDescriptor, ComputePassTimestampWrites, CreateBlasDescriptor, CreateTlasDescriptor,
+    CurrentSurfaceTexture, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType,
+    Dx12Compiler, Error, ErrorFilter, ExperimentalFeatures, Extent3d, Face, Features, FilterMode,
+    FrontFace, IndexFormat, InstanceDescriptor, InstanceFlags, Limits, MapMode, MipmapFilterMode,
+    MultisampleState, Origin3d, PipelineCompilationOptions, PollType, PolygonMode, PowerPreference,
+    PresentMode, PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType,
+    RenderPassTimestampWrites, RequestAdapterOptions, SamplerBindingType, SamplerDescriptor,
+    ShaderModuleDescriptor, ShaderSource, ShaderStages, StencilState, StorageTextureAccess,
+    SubmissionIndex, Surface, SurfaceConfiguration, SurfaceTarget, SurfaceTargetUnsafe,
+    SurfaceTexture, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
+    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, Tlas, TlasInstance,
+    Trace, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 // Constants, the vertex attribute macro and window handles.
@@ -38,17 +36,21 @@ pub use ::wgpu::{rwh, vertex_attr_array, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_R
 pub use ::naga;
 
 // Created from Bloom's descriptors (`types.rs`).
-pub use super::wgpu_device::{Adapter, Device, Instance};
+pub use super::wgpu_device::{Adapter, Device, Instance, Queue};
 
 // What draws are made with.
 pub use super::wgpu_objects::{
-    BindGroup, BindGroupDescriptor, BindGroupLayout, Buffer, BufferSlice, ComputePipeline,
-    ComputePipelineDescriptor, FragmentState, PipelineLayout, PipelineLayoutDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, ShaderModule, VertexState,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
+    BufferBinding, BufferSlice, ComputePipeline, ComputePipelineDescriptor, FragmentState,
+    PipelineLayout, PipelineLayoutDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
+    ShaderModule, VertexState,
 };
 
 // What commands are recorded with.
-pub use super::wgpu_commands::{CommandEncoder, ComputePass, RenderPass};
+#[cfg(feature = "metal-hybrid")]
+pub use super::hybrid::{CommandBuffer, CommandEncoder, ComputePass, RenderPass};
+#[cfg(not(feature = "metal-hybrid"))]
+pub use super::wgpu_commands::{CommandBuffer, CommandEncoder, ComputePass, RenderPass};
 
 pub mod util {
     pub use super::super::types::BufferInitDescriptor;

@@ -639,6 +639,11 @@ unsafe impl Sync for Buffer {}
 impl crate::DynBuffer for Buffer {}
 
 impl Buffer {
+    // Bloom patch: for the `metal-hybrid` test build.
+    pub fn raw_handle(&self) -> &Retained<ProtocolObject<dyn MTLBuffer>> {
+        &self.raw
+    }
+
     fn as_raw(&self) -> NonNull<ProtocolObject<dyn MTLBuffer>> {
         unsafe { NonNull::new_unchecked(Retained::as_ptr(&self.raw) as *mut _) }
     }
@@ -686,6 +691,11 @@ unsafe impl Send for TextureView {}
 unsafe impl Sync for TextureView {}
 
 impl TextureView {
+    // Bloom patch: for the `metal-hybrid` test build.
+    pub fn raw_handle(&self) -> &Retained<ProtocolObject<dyn MTLTexture>> {
+        &self.raw
+    }
+
     fn as_raw(&self) -> NonNull<ProtocolObject<dyn MTLTexture>> {
         unsafe { NonNull::new_unchecked(Retained::as_ptr(&self.raw) as *mut _) }
     }

@@ -276,12 +276,62 @@ argument buffers and residency are really tested.
 **When the hybrid ends.** When the scene, shadow and depth passes run natively, the next step is the native device, resources and frame: memory, synchronisation, presentation,
 lifetimes. Not more passes in the hybrid.
 
-**Two costs that are the hybrid's only.** They stay inside the feature and change nothing in the interface:
+**Costs that are the hybrid's only.** They stay inside the feature and change nothing in the interface:
 
-| Limit of wgpu | What the hybrid does |
+| Habit of wgpu | What the hybrid does |
 |---|---|
 | It panics when one encoder records both ways | `CommandEncoder` closes the wgpu encoder before a native pass and opens another after it. The renderer still sees one |
-| It clears a texture it has not seen written, over what the native pass wrote | Before the native pass, an empty wgpu pass loads and stores the targets once per texture, so wgpu counts them as written |
+| It clears a texture it has not seen written, over what the native pass wrote | Before every native pass an empty wgpu pass loads and stores the targets, so wgpu counts them as written. Every time, because a discard makes wgpu forget |
+| It clears a texture nobody wrote when a pass first reads it, and does not see native reads | Textures that passes write are filled with zeros when they are created |
+
+The third is more than a habit of the hybrid's: **the engine relies on it.** `scene_compose_pass` samples a texture that no pass has written. Without the
+zeros 85 of 89 test frames came out wrong (mean difference about 42 of 255). A native backend has to clear at creation, or the renderer has to stop reading such textures. Which ones they are is not
+listed yet.
+
+**State, 10 December 2026.** `src/gpu/hybrid.rs` and `src/gpu/metal/`. All render passes can be recorded natively. Compute passes, copies and timestamps are still wgpu's.
+
+```
+cargo test --release --features metal-hybrid --test golden_render      # in native/shared, with
+BLOOM_NATIVE_PASSES='bloom_depth_prepass,shadow_pass_*'                # labels to record natively, or '*'
+BLOOM_SPLIT_PASSES=...                                                 # recorded by wgpu, with the hybrid's costs around them
+BLOOM_PASS_STATS=file                                                  # passes and draws per label
+```
+
+Pictures: the golden tests' 1,769 frames against the base build, bit for bit, no tolerance. "Unstable" are the frames that also differ between runs of one wgpu build.
+
+| Native | Passes in the test run | Draws | Counts against wgpu | Frames that differ |
+|---|---|---|---|---|
+| `bloom_depth_prepass` | 5,600 | 10,829 | equal | 0 (1 from the shared cache below) |
+| `shadow_pass_dynamic`, `shadow_pass_static` | 3,951 | 7,797 | equal | 0 |
+| `bloom_hdr_pass` (the scene) | 5,600 | 14,075 | equal | 0 |
+| every render pass, 40 labels | all | all | equal | 0 |
+
+Metal's API validation reports nothing in the run with every pass native. The golden tests do not cover the GPU-driven path, whose materials use arrays of textures. For that the visibility buffer and virtual geometry tests give the same results
+both ways, and the last frames of render-perf's three workloads are identical.
+
+Instructions per frame of the render thread (`tools/render-perf/instructions.py`, 1280x720, M1 Max). "wgpu" is the split build, so both columns carry the hybrid's costs and the
+difference is the recording alone:
+
+| Workload | Native | wgpu | Native | Change | Saved per draw |
+|---|---|---|---|---|---|
+| 4,608 draws in each of two passes (`BLOOM_GPU_DRIVEN=0`) | depth prepass | 205.4 M | 141.0 M | -31% | 14,000 |
+| | scene pass | 205.5 M | 132.6 M | -35% | 15,800 |
+| | every render pass | 208.7 M | 75.4 M | -64% | |
+| 600 material draws | translucent pass | 9.05 M | 4.51 M | -50% | 7,600 |
+| | every render pass | 11.17 M | 6.14 M | -45% | |
+| The same 4,608, GPU-driven | depth prepass | 34.25 M | 33.06 M | -3% | |
+| | scene pass | 34.31 M | 32.83 M | -4% | |
+| | every render pass | 37.65 M | 33.67 M | -11% | |
+| Static scene, 6 shadow draws | shadow passes | 3.11 M | 3.02 M | -3% | |
+| | every render pass | 5.27 M | 4.68 M | -11% | |
+
+- GPU-driven draws cost wgpu little, so there is little to gain. What is left there is the engine's own preparation of the scene.
+- The native passes bind vertex buffers for Metal's own vertex fetch. wgpu lets the shader fetch, with bounds checks. The effect on the GPU was not measured.
+- Argument buffers are encoded when a native pass first uses the group. In these workloads that is before the measured frames.
+
+**The goldens' one false alarm.** `gltf_blend_is_fractional_and_not_cutout_or_opaque`, frame 003, differs in some runs (7 of 100), in builds without any native pass too. The caches of the scene's
+triangles (`clipmap_prep`, `sdf_tri_cache`) are one per process and compared by scene version only, so two engines in one process can bake from each other's triangles. The tests added on this
+branch moved two tests together that do. With a cache per thread it was 0 of 80. A game has one engine and is not affected. Not fixed here.
 
 ## 5c. The Metal prototype
 
@@ -298,7 +348,7 @@ stay direct, because they hold a writable texture, an acceleration structure or 
 **One pass** (`pass`). The engine's RCAS pass, native, between two wgpu passes, all in one submit: 0 of 1,048,576 channels differ from wgpu's, in the pass
 itself and in the wgpu pass that reads it. Metal's API and GPU validation report nothing.
 - wgpu panics when one encoder is used both ways, so a native pass gets its own encoder. The order inside one submit holds.
-- wgpu clears a texture it has not seen written, and it does not see native writes: with such a target the native result was lost. The hybrid has to let wgpu clear each target once.
+- wgpu clears a texture it has not seen written, and it does not see native writes: with such a target the native result was lost. The hybrid has to make wgpu count each target as written.
 - wgpu does not keep alive what only the native pass uses. The hybrid has to, until the submit is done.
 
 **Cost** (`cost`). Instructions on the recording thread to record and submit, every draw changing a bind group of three; three runs within 2%:
@@ -410,6 +460,8 @@ when the Mac is busy), 0.5% for retained nodes, 1.5% for 600 material draws.
 | Encoder and pass wrappers | within 0.11% |
 | Borrowed render targets | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws +0.4%: within noise |
 | `FrameBuffer` for uniform buffers (34 then, 33 now) | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws -0.1%: within noise |
+| Own types for pipelines, layouts, bind groups, buffers | `end_frame` static +0.5%, retained nodes -0.1%, 600 draws -0.1%: within noise |
+| Own types for queue, command buffer, sampler, bindings | `end_frame` static -0.1%, retained nodes 0.0%, 600 draws -0.2%: within noise |
 
 ## How the audit was made, and its limits
 

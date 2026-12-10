@@ -1,7 +1,6 @@
 //! Uniforms that are written in every frame that reads them.
 
-use super::Device;
-use ::wgpu::{BindingResource, Buffer, BufferDescriptor, BufferUsages, Queue};
+use super::{BindingResource, Buffer, BufferDescriptor, BufferUsages, Device, Queue};
 use bytemuck::Pod;
 use std::marker::PhantomData;
 
@@ -20,7 +19,7 @@ pub struct FrameBuffer<T> {
 
 impl Device {
     pub fn create_frame_buffer<T: Pod>(&self, label: &str) -> FrameBuffer<T> {
-        let buffer = self.wgpu().create_buffer(&BufferDescriptor {
+        let buffer = self.create_buffer(&BufferDescriptor {
             label: Some(label),
             size: size_of::<T>() as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
@@ -55,6 +54,8 @@ impl<T: Pod> FrameBuffer<T> {
 pub fn frame_ended(_device: &Device, _queue: &Queue) {
     #[cfg(feature = "frame-buffer-check")]
     _device.1.frame_ended(_queue);
+    #[cfg(feature = "metal-hybrid")]
+    super::metal::frame_ended();
 }
 
 #[cfg(feature = "frame-buffer-check")]
