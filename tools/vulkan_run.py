@@ -59,6 +59,24 @@ def goldens(name, features, env=None, threads="2"):
     return frames
 
 
+def bytes_compare(a, n, b):
+    """Without numpy and Pillow: frames compared as files. The same picture is the same file, since one encoder
+    wrote both; a frame that differs is only named, not measured."""
+    def files(folder):
+        return {frame.name: frame.read_bytes() for frame in folder.glob("*.png")}
+    a, n, b = files(a), files(n), files(b)
+    noisy = sorted(k for k in a if k in n and a[k] != n[k] and k in b and a[k] != b[k])
+    bad = sorted(k for k in a if k in n and a[k] != n[k] and k not in noisy)
+    missing = sorted(set(a) ^ set(n))
+    same = sum(1 for k in a if k in n and a[k] == n[k])
+    lines = [f"{len(a)} frames before, {len(n)} after; {same} bit-identical, {len(noisy)} differ but also differ "
+             f"between runs of the same build, {len(bad)} differ, {len(missing)} missing on one side"
+             " (compared as files: numpy or Pillow is not installed)"]
+    lines += [f"  unstable  {k}" for k in noisy] + [f"  DIFFERS   {k}" for k in bad]
+    lines += [f"  MISSING   {k}" for k in missing]
+    return "\n".join(lines) + "\n"
+
+
 def messages(name):
     """How many validation messages of each kind a log has."""
     log = (OUT / f"golden-{name}.log").read_text(errors="replace")
@@ -90,8 +108,10 @@ def main():
     n = goldens("native", NATIVE)
     print("     ", tail("golden-native.log", r"golden adapter"))
     compare = text([sys.executable, str(ROOT / "tools" / "compare_frames.py"), str(a), str(n), "--noise", str(b)])
-    (OUT / "compare.txt").write_text(compare or "compare_frames.py printed nothing: are numpy and Pillow installed?\n")
-    print("     ", (compare.splitlines() or ["compare_frames.py failed"])[0])
+    if not re.match(r"\d+ frames before", compare):
+        compare = bytes_compare(a, n, b)
+    (OUT / "compare.txt").write_text(compare)
+    print("     ", compare.splitlines()[0])
 
     print("2. the same with the validation layer")
     goldens("wgpu-validation", WGPU, VALIDATION, "1")

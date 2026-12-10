@@ -11,7 +11,8 @@ driver is the only thing that can show whether Bloom's are right.
 
 - A checkout of this branch (`vulkan-backend`), with `git submodule update --init native/third_party/JoltPhysics`.
 - Rust stable (the Mac ran 1.97.1), git, a C++ compiler and cmake (Jolt is built from source).
-- Python 3 with `numpy` and `Pillow` (`pip install numpy Pillow`), for the frame comparison.
+- Python 3. With `numpy` and `Pillow` (`pip install numpy Pillow`) a frame that differs is also measured;
+  without them the frames are compared as files and the output says so. Either is enough.
 - The Vulkan SDK, for the validation layer: <https://vulkan.lunarg.com>. `vulkaninfo --summary` must list the GPU
   and `VK_LAYER_KHRONOS_validation`.
 - About 8 GB of free disk. Nothing else using the GPU while it runs.
@@ -66,7 +67,9 @@ written from knowledge, not from a run. If it stops with a Python error, send th
 ## What the answers settle
 
 - Whether Bloom's layouts and barriers are right: any validation message about a layout, a barrier, an access or
-  a usage on `native-validation` is a bug of the backend, and so is any frame that differs.
+  a usage on `native-validation` is a bug of the backend, and so is any frame that differs. Second suspect after
+  the barriers: arrays of textures (update-after-bind descriptor pools and the descriptor indexing features),
+  which only MoltenVK has seen.
 - Whether Bloom's backend is slower on a real driver. If its GPU time is worse, the first suspect is the barrier
   for all memory before every render pass, dispatch and copy (`docs/vulkan-backend-known-issues.md`).
 - Which frames differ between two runs of wgpu on a real driver (on the Mac: 10).
