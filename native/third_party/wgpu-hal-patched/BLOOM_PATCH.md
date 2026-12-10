@@ -8,7 +8,8 @@ keep the upstream crate: they only use its Metal backend, which is unchanged her
 ## Framebuffers kept across frames (2026-12-10)
 
 `src/vulkan/framebuffer_cache.rs` (new), used in `command.rs` (`make_framebuffer`, `make_temp_texture_view`),
-`device.rs` (`destroy_texture_view`, `destroy_texture`) and `mod.rs` (`DeviceShared`).
+`device.rs` (`create_texture_view`, `destroy_texture_view`, `destroy_texture`), `swapchain/native.rs` and `mod.rs`
+(`DeviceShared`, `TextureView`).
 
 Upstream caches framebuffers in the command encoder and destroys them all in `reset_all`, which wgpu-core calls for
 every encoder once its submission has finished. So every render pass of every frame creates a framebuffer and
@@ -27,9 +28,26 @@ removed; that is what this patch implements.
 - A failure of `vkCreateFramebuffer` is mapped to a `DeviceError` (upstream unwraps it in place; its caller still
   unwraps).
 
-A view made anew every frame still costs a framebuffer every frame: the swapchain's view, and any view the engine
-creates per frame. Keep views of render targets.
+### Swapchain images
+
+wgpu's callers make a new view of the surface's texture every frame, and wgpu-core makes one of its own, so the
+passes that draw to the screen (two per frame in Bloom) still cost a framebuffer each. Upstream also gives the image
+a new identity with every acquisition. Now each image has one identity for the life of its swapchain
+(`swapchain/native.rs`), and `create_texture_view` hands out one `VkImageView` per image and description, from the
+device's cache. `destroy_texture_view` leaves those alone; `Swapchain::release_resources` destroys them, framebuffers
+first, after the `vkDeviceWaitIdle` upstream already does there. That runs whenever the surface is configured anew
+(resize, rotation) or goes away. A caller may still hold a `wgpu::TextureView` then: wgpu-core refuses to use one
+whose surface texture was presented, and dropping it destroys nothing.
+
+### How many are held
+
+One framebuffer per combination of views, render pass and size drawn with, as long as all its views live, plus the
+same per swapchain image. Replacing a target gives its framebuffers back. Nothing is evicted by age: a pass that is no
+longer drawn keeps its framebuffers until its targets go.
+
+Any other view the engine creates per frame still costs a framebuffer per frame. Keep views of render targets.
 
 Tests: unit tests in `framebuffer_cache.rs` (`cargo test --lib --features vulkan` here), and
-`native/shared/tests/framebuffer_lifetimes.rs`, which on Vulkan counts the framebuffers made and is meant to be run
-under the validation layer too. Drop this copy when upstream keeps framebuffers across resets (30.0.1 does not).
+`native/shared/tests/framebuffer_lifetimes.rs` and `framebuffer_surface.rs`, which on Vulkan count the framebuffers
+made and are meant to be run under the validation layer too. The layer is silent unless a settings file gives it a
+log (`VK_LAYER_SETTINGS_PATH`; `debug_action = VK_DBG_LAYER_ACTION_LOG_MSG`, `log_filename`). Drop this copy when upstream keeps framebuffers across resets (30.0.1 does not).

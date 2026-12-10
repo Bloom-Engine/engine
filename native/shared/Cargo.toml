@@ -99,6 +99,11 @@ notify = { version = "6", optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["console"] }
 
+# AppKit wants the main thread, which the test harness keeps
+[[test]]
+name = "framebuffer_surface"
+harness = false
+
 [dev-dependencies]
 pollster = "0.4"
 # Live GPU-object counters are enabled only while compiling tests. Production

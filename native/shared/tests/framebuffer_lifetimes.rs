@@ -7,7 +7,7 @@
 //! reports a framebuffer or view destroyed while in use, or never destroyed:
 //!
 //! `WGPU_BACKEND=vulkan VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation cargo test --test framebuffer_lifetimes`
-//! (on a Mac with MoltenVK, add `--features wgpu/vulkan-portability`).
+//! (on a Mac with MoltenVK, add `--features wgpu/vulkan-portability`). BLOOM_PATCH.md says how to make the layer speak.
 
 use bloom_shared::gpu;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -32,13 +32,16 @@ impl log::Log for CountFramebuffers {
     fn flush(&self) {}
 }
 
-fn device() -> Option<(gpu::Backend, gpu::Device, gpu::Queue)> {
-    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+fn instance() -> gpu::Instance {
+    gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         ..gpu::InstanceDescriptor::new_without_display_handle()
-    });
+    })
+}
+
+fn device() -> Option<(gpu::Backend, gpu::Device, gpu::Queue)> {
     let adapter =
-        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance().request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
     let (device, queue) =
         pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor::default())).ok()?;

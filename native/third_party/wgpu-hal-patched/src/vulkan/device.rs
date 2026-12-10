@@ -1174,14 +1174,38 @@ impl crate::Device for super::Device {
             vk_info = vk_info.push_next(&mut image_view_info);
         }
 
-        let raw = unsafe { self.shared.raw.create_image_view(&vk_info, None) }
-            .map_err(super::map_host_device_oom_and_ioca_err)?;
+        let create = || {
+            let raw = unsafe { self.shared.raw.create_image_view(&vk_info, None) }
+                .map_err(super::map_host_device_oom_and_ioca_err)?;
 
-        if let Some(label) = desc.label {
-            unsafe { self.shared.set_object_name(raw, label) };
-        }
+            if let Some(label) = desc.label {
+                unsafe { self.shared.set_object_name(raw, label) };
+            }
 
-        let identity = self.shared.texture_view_identity_factory.next();
+            let identity = self.shared.texture_view_identity_factory.next();
+            Ok::<_, crate::DeviceError>(super::IdentifiedTextureView { raw, identity })
+        };
+
+        // Bloom patch: views of swapchain images are kept, for their framebuffers' sake.
+        let kept = self.shared.framebuffers.lock().swapchain_view(
+            texture.identity,
+            super::framebuffer_cache::SwapchainViewKey {
+                format: raw_format,
+                view_type: vk_info.view_type,
+                usage: desc.usage,
+                base_mip_level: subresource_range.base_mip_level,
+                level_count: subresource_range.level_count,
+                base_array_layer: subresource_range.base_array_layer,
+                layer_count: subresource_range.layer_count,
+                aspect_mask: subresource_range.aspect_mask,
+            },
+            create,
+        );
+        let of_swapchain = kept.is_some();
+        let super::IdentifiedTextureView { raw, identity } = match kept {
+            Some(view) => view?,
+            None => create()?,
+        };
 
         self.counters.texture_views.add(1);
 
@@ -1195,10 +1219,16 @@ impl crate::Device for super::Device {
             dimension: desc.dimension,
             texture_identity: texture.identity,
             view_identity: identity,
+            of_swapchain,
         })
     }
     unsafe fn destroy_texture_view(&self, view: super::TextureView) {
-        // Bloom patch: the framebuffers it is in go first.
+        // Bloom patch: those of swapchain images go with the swapchain (`release_resources`).
+        if view.of_swapchain {
+            self.counters.texture_views.sub(1);
+            return;
+        }
+        // The framebuffers it is in go first.
         let framebuffers = self
             .shared
             .framebuffers

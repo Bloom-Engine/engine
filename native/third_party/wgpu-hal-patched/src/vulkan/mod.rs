@@ -770,6 +770,8 @@ pub struct TextureView {
     dimension: wgt::TextureViewDimension,
     texture_identity: ResourceIdentity<vk::Image>,
     view_identity: ResourceIdentity<vk::ImageView>,
+    /// Bloom patch: of a swapchain's image. It belongs to the device's cache, not to this.
+    of_swapchain: bool,
 }
 
 impl crate::DynTextureView for TextureView {}

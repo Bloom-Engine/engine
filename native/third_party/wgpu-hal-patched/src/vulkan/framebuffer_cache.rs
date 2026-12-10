@@ -31,6 +31,23 @@ pub(super) struct FramebufferCache {
         ResourceIdentity<vk::Image>,
         FastHashMap<TempTextureViewKey, IdentifiedTextureView>,
     >,
+    /// The views made of each image of the live swapchains, few per image. wgpu's callers make them anew every
+    /// frame; here they, and so their framebuffers, are kept until the swapchain goes.
+    swapchain_views:
+        FastHashMap<ResourceIdentity<vk::Image>, Vec<(SwapchainViewKey, IdentifiedTextureView)>>,
+}
+
+/// What tells the views of one swapchain image apart.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct SwapchainViewKey {
+    pub(super) format: vk::Format,
+    pub(super) view_type: vk::ImageViewType,
+    pub(super) usage: wgt::TextureUses,
+    pub(super) base_mip_level: u32,
+    pub(super) level_count: u32,
+    pub(super) base_array_layer: u32,
+    pub(super) layer_count: u32,
+    pub(super) aspect_mask: vk::ImageAspectFlags,
 }
 
 impl FramebufferCache {
@@ -72,6 +89,25 @@ impl FramebufferCache {
         }
     }
 
+    /// From now until `remove_texture`, views of this image are kept.
+    pub(super) fn add_swapchain_image(&mut self, image: ResourceIdentity<vk::Image>) {
+        self.swapchain_views.insert(image, Vec::new());
+    }
+
+    /// The view of a swapchain's image, or `None` for any other texture, whose views belong to the caller.
+    pub(super) fn swapchain_view<E>(
+        &mut self,
+        image: ResourceIdentity<vk::Image>,
+        key: SwapchainViewKey,
+        create: impl FnOnce() -> Result<IdentifiedTextureView, E>,
+    ) -> Option<Result<IdentifiedTextureView, E>> {
+        let views = self.swapchain_views.get_mut(&image)?;
+        if let Some((_, view)) = views.iter().find(|(k, _)| *k == key) {
+            return Some(Ok(*view));
+        }
+        Some(create().inspect(|view| views.push((key, *view))))
+    }
+
     /// Forgets every framebuffer `view` is in. The caller destroys them, before the view.
     #[must_use]
     pub(super) fn remove_view(
@@ -96,7 +132,7 @@ impl FramebufferCache {
         removed
     }
 
-    /// Forgets the slice views of `texture` and the framebuffers they are in. The caller destroys the framebuffers,
+    /// Forgets the views kept for `texture` (slices, or a swapchain image's) and the framebuffers they are in. The caller destroys the framebuffers,
     /// then the views, then the texture.
     #[must_use]
     pub(super) fn remove_texture(
@@ -105,7 +141,13 @@ impl FramebufferCache {
     ) -> (Vec<vk::Framebuffer>, Vec<vk::ImageView>) {
         let mut framebuffers = Vec::new();
         let mut views = Vec::new();
-        for (_, view) in self.slice_views.remove(&texture).into_iter().flatten() {
+        let slices = self.slice_views.remove(&texture).into_iter().flatten();
+        let whole = self.swapchain_views.remove(&texture).into_iter().flatten();
+        let kept: Vec<_> = slices
+            .map(|(_, view)| view)
+            .chain(whole.map(|(_, view)| view))
+            .collect();
+        for view in kept {
             framebuffers.extend(self.remove_view(view.identity));
             views.push(view.raw);
         }
@@ -122,6 +164,12 @@ impl FramebufferCache {
             .drain()
             .flat_map(|(_, of_texture)| of_texture)
             .map(|(_, view)| view.raw)
+            .chain(
+                self.swapchain_views
+                    .drain()
+                    .flat_map(|(_, of_image)| of_image)
+                    .map(|(_, view)| view.raw),
+            )
             .collect();
         (framebuffers, views)
     }
@@ -214,6 +262,59 @@ mod tests {
             [vk::Framebuffer::from_raw(10)]
         );
         assert!(cache.framebuffers.is_empty() && cache.by_view.is_empty());
+    }
+
+    #[test]
+    fn a_swapchain_image_keeps_its_views_until_it_goes() {
+        let views = Views(ResourceIdentityFactory::new());
+        let images = ResourceIdentityFactory::<vk::Image>::new();
+        let (image, other) = (images.next(), images.next());
+        let view_key = |format| SwapchainViewKey {
+            format,
+            view_type: vk::ImageViewType::TYPE_2D,
+            usage: wgt::TextureUses::COLOR_TARGET,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+        };
+        let (unorm, srgb) = (
+            view_key(vk::Format::R8G8B8A8_UNORM),
+            view_key(vk::Format::R8G8B8A8_SRGB),
+        );
+        let mut cache = FramebufferCache::default();
+        cache.add_swapchain_image(image);
+        assert!(cache
+            .swapchain_view(other, unorm, || -> Result<_, ()> {
+                panic!("not a swapchain's")
+            })
+            .is_none());
+        let mut view = |key, raw| {
+            cache
+                .swapchain_view(image, key, || Ok::<_, ()>(views.next(raw)))
+                .unwrap()
+                .unwrap()
+        };
+        let first = view(unorm, 1);
+        assert!(view(unorm, 2).identity == first.identity, "kept");
+        assert!(
+            view(srgb, 3).identity != first.identity,
+            "another format, another view"
+        );
+        get(&mut cache, key(&[first]), 10);
+        assert!(cache
+            .swapchain_view(image, view_key(vk::Format::UNDEFINED), || Err(()))
+            .unwrap()
+            .is_err());
+
+        let (framebuffers, gone) = cache.remove_texture(image);
+        assert_eq!(framebuffers, [vk::Framebuffer::from_raw(10)]);
+        assert_eq!(
+            gone,
+            [vk::ImageView::from_raw(1), vk::ImageView::from_raw(3)]
+        );
+        assert!(cache.swapchain_views.is_empty() && cache.by_view.is_empty());
     }
 
     #[test]
