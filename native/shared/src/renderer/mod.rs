@@ -109,6 +109,7 @@ mod pt_pass;
 mod pt_temporal_diagnostics;
 #[cfg(not(target_arch = "wasm32"))]
 mod quality_capture;
+mod recent_bind_groups;
 mod quality_preset;
 mod quality_readback;
 mod queries;
@@ -1153,6 +1154,7 @@ pub struct Renderer {
     pt_skin_layout: Option<gpu::BindGroupLayout>,
     /// Per-slot uniform buffers for the pre-skin params (grow-only).
     pt_skin_params: Vec<gpu::Buffer>,
+    pt_skin_bgs: Vec<Option<pt_dynamic_skin::PtSkinBindGroup>>,
     /// Grow-only concatenated geometry for interpolated hit shading.
     pt_geo_vertex_buffer: Option<gpu::Buffer>,
     pt_geo_index_buffer: Option<gpu::Buffer>,
@@ -1741,6 +1743,8 @@ pub struct Renderer {
     scene_refractive_inputs_layout: Option<gpu::BindGroupLayout>,
     #[cfg(not(fold_scene_inputs))]
     scene_refractive_inputs_bg: Option<gpu::BindGroup>,
+    #[cfg(not(fold_scene_inputs))]
+    scene_refractive_inputs_cache: recent_bind_groups::RecentBindGroups<3>,
     #[cfg(not(fold_scene_inputs))]
     scene_refractive_reflection_params_buffer: Option<gpu::Buffer>,
     refractive_reflections_active: bool,
@@ -8489,6 +8493,7 @@ impl Renderer {
             pt_skin_pipeline: None,
             pt_skin_layout: None,
             pt_skin_params: Vec::new(),
+            pt_skin_bgs: Vec::new(),
             pt_geo_vertex_buffer: None,
             pt_geo_index_buffer: None,
             pt_texture_arrays_enabled,
@@ -8793,6 +8798,8 @@ impl Renderer {
             scene_refractive_inputs_layout: None,
             #[cfg(not(fold_scene_inputs))]
             scene_refractive_inputs_bg: None,
+            #[cfg(not(fold_scene_inputs))]
+            scene_refractive_inputs_cache: Default::default(),
             #[cfg(not(fold_scene_inputs))]
             scene_refractive_reflection_params_buffer: None,
             refractive_reflections_active: false,
@@ -12965,9 +12972,7 @@ impl Renderer {
                     format: Some(self.output_format),
                     ..Default::default()
                 });
-            owned_depth_view = self
-                .depth_texture
-                .create_view(&gpu::TextureViewDescriptor::default());
+            owned_depth_view = self.depth_view.clone();
         }
 
         // Restore RT views so they persist across frames.

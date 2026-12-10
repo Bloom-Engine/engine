@@ -58,7 +58,8 @@ struct InfoUniforms {
 
 pub struct ImpulseField {
     pipeline: LazyComputePipeline,
-    bg_layout: gpu::BindGroupLayout,
+    a_to_b: gpu::BindGroup,
+    b_to_a: gpu::BindGroup,
     info_buf: gpu::Buffer,
     /// Backing textures for view_a/view_b — kept alive so the views
     /// don't dangle. Sampling and binding go through the views; these
@@ -181,9 +182,33 @@ impl ImpulseField {
             ..Default::default()
         });
 
+        let make_bg = |src: &gpu::TextureView, dst: &gpu::TextureView| {
+            device.create_bind_group(&gpu::BindGroupDescriptor {
+                label: Some("impulse_field_bg"),
+                layout: &bg_layout,
+                entries: &[
+                    gpu::BindGroupEntry {
+                        binding: 0,
+                        resource: gpu::BindingResource::TextureView(src),
+                    },
+                    gpu::BindGroupEntry {
+                        binding: 1,
+                        resource: gpu::BindingResource::TextureView(dst),
+                    },
+                    gpu::BindGroupEntry {
+                        binding: 2,
+                        resource: info_buf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let a_to_b = make_bg(&view_a, &view_b);
+        let b_to_a = make_bg(&view_b, &view_a);
+
         Self {
             pipeline,
-            bg_layout,
+            a_to_b,
+            b_to_a,
             info_buf,
             _tex_a: tex_a,
             _tex_b: tex_b,
@@ -213,18 +238,13 @@ impl ImpulseField {
     /// After this, `front_view()` returns the view containing the new
     /// field and `update_scene_inputs` should bind it at group 4
     /// binding 4.
-    pub fn update(
-        &mut self,
-        device: &gpu::Device,
-        queue: &gpu::Queue,
-        encoder: &mut gpu::CommandEncoder,
-    ) {
+    pub fn update(&mut self, queue: &gpu::Queue, encoder: &mut gpu::CommandEncoder) {
         // Ping-pong: read from the CURRENT front (last frame's output),
         // write into the other side, then flip `front_is_a`.
-        let (src_view, dst_view) = if self.front_is_a {
-            (&self.view_a, &self.view_b)
+        let bg = if self.front_is_a {
+            &self.a_to_b
         } else {
-            (&self.view_b, &self.view_a)
+            &self.b_to_a
         };
 
         // Build info UBO from the queued splats.
@@ -250,32 +270,13 @@ impl ImpulseField {
         queue.write_buffer(&self.info_buf, 0, bytemuck::bytes_of(&info));
         self.splats.clear();
 
-        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("impulse_field_bg"),
-            layout: &self.bg_layout,
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(src_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::TextureView(dst_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.info_buf.as_entire_binding(),
-                },
-            ],
-        });
-
         {
             let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("impulse_field_pass"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_bind_group(0, bg, &[]);
             let groups = IMPULSE_SIZE / 8;
             pass.dispatch_workgroups(groups, groups, 1);
         }
@@ -451,7 +452,7 @@ mod tests {
         let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("impulse_test_frame_1"),
         });
-        field.update(&device, &queue, &mut encoder);
+        field.update(&queue, &mut encoder);
         queue.submit(std::iter::once(encoder.finish()));
 
         let pixels = read_front_texture(&device, &queue, &field);
@@ -483,7 +484,7 @@ mod tests {
             let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("impulse_test_decay"),
             });
-            field.update(&device, &queue, &mut encoder);
+            field.update(&queue, &mut encoder);
             queue.submit(std::iter::once(encoder.finish()));
             let pixels = read_front_texture(&device, &queue, &field);
             let v = pixels[center_idx];

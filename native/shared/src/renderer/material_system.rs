@@ -19,6 +19,7 @@ use super::material_pipeline::{
     compile_material, Bucket, FragmentProfile, MaterialAbiLayouts, MaterialCompileDesc,
     MaterialCompileError, MaterialPipeline,
 };
+use super::recent_bind_groups::RecentBindGroups;
 use super::types::Vertex3D;
 
 mod texture_arrays;
@@ -139,6 +140,15 @@ pub struct PerDrawUniforms {
     pub prev_mvp: [[f32; 4]; 4],
     pub model_tint: [f32; 4],
     pub skin_info: [u32; 4],
+}
+
+/// What `update_scene_inputs` makes for one set of views.
+#[derive(Clone)]
+struct SceneInputs {
+    group: gpu::BindGroup,
+    /// The per-frame group with the same inputs folded in.
+    #[cfg(fold_scene_inputs)]
+    per_frame: gpu::BindGroup,
 }
 
 /// A draw's uniforms at the offset alignment every backend accepts (256).
@@ -360,6 +370,7 @@ pub struct MaterialSystem {
     // group this frame" — translucent dispatch skips group 4
     // binding entirely.
     pub scene_inputs_bg: Option<gpu::BindGroup>,
+    scene_inputs_cache: RecentBindGroups<3, SceneInputs>,
     /// Linear sampler for scene-colour sampling (group 4 binding 1).
     _scene_color_sampler: gpu::Sampler,
     /// Non-filtering sampler for scene-depth sampling (binding 3).
@@ -895,6 +906,7 @@ impl MaterialSystem {
             per_draw_scratch: Vec::new(),
             per_draw_bgs: Vec::new(),
             scene_inputs_bg: None,
+            scene_inputs_cache: Default::default(),
             _scene_color_sampler: scene_color_sampler,
             _scene_depth_sampler: scene_depth_sampler,
             _scene_stub_tex: scene_stub_tex,
@@ -2235,62 +2247,68 @@ impl MaterialSystem {
         // already held here; `Renderer::end_frame_with_scene` acquires
         // a transient depth texture when any translucent material
         // declares a depth read.
-        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("scene_inputs_bg"),
-            layout: &self.layouts.scene_inputs,
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(scene_color_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::Sampler(&self._scene_color_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 2,
-                    resource: gpu::BindingResource::TextureView(depth_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 3,
-                    resource: gpu::BindingResource::Sampler(&self._scene_depth_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 4,
-                    resource: gpu::BindingResource::TextureView(imp_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 5,
-                    resource: gpu::BindingResource::Sampler(imp_samp),
-                },
-                gpu::BindGroupEntry {
-                    binding: 6,
-                    resource: gpu::BindingResource::TextureView(&self._scene_stub_view),
-                },
-            ],
-        });
-        self.scene_inputs_bg = Some(bg);
-
-        // EN-063 — on wasm32 the scene inputs are folded into the
-        // per_frame group (group 0), so the real snapshot views have
-        // to land there: rebuild per_frame_bg with the same seven
-        // resources bound above, at WASM_SCENE_INPUTS_BASE..+6. The
-        // opaque pass re-binds this group too, which is harmless —
-        // opaque materials never statically use the scene-input slots.
+        // The sampler goes with its view: the field has one, the stub another.
+        let inputs = self
+            .scene_inputs_cache
+            .get([scene_color_view, depth_view, imp_view], || SceneInputs {
+                group: device.create_bind_group(&gpu::BindGroupDescriptor {
+                    label: Some("scene_inputs_bg"),
+                    layout: &self.layouts.scene_inputs,
+                    entries: &[
+                        gpu::BindGroupEntry {
+                            binding: 0,
+                            resource: gpu::BindingResource::TextureView(scene_color_view),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 1,
+                            resource: gpu::BindingResource::Sampler(&self._scene_color_sampler),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 2,
+                            resource: gpu::BindingResource::TextureView(depth_view),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 3,
+                            resource: gpu::BindingResource::Sampler(&self._scene_depth_sampler),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 4,
+                            resource: gpu::BindingResource::TextureView(imp_view),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 5,
+                            resource: gpu::BindingResource::Sampler(imp_samp),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 6,
+                            resource: gpu::BindingResource::TextureView(&self._scene_stub_view),
+                        },
+                    ],
+                }),
+                // EN-063 — on wasm32 the scene inputs are folded into the
+                // per_frame group (group 0), so the real snapshot views have
+                // to land there: rebuild per_frame_bg with the same seven
+                // resources bound above, at WASM_SCENE_INPUTS_BASE..+6. The
+                // opaque pass re-binds this group too, which is harmless —
+                // opaque materials never statically use the scene-input slots.
+                #[cfg(fold_scene_inputs)]
+                per_frame: super::material_system_wasm::build_per_frame_bg_wasm(
+                    device,
+                    &self.layouts.per_frame,
+                    &self.per_frame_buffer,
+                    scene_color_view,
+                    &self._scene_color_sampler,
+                    depth_view,
+                    &self._scene_depth_sampler,
+                    imp_view,
+                    imp_samp,
+                    &self._scene_stub_view, // motion_vectors stub
+                ),
+            });
+        self.scene_inputs_bg = Some(inputs.group);
         #[cfg(fold_scene_inputs)]
         {
-            self.per_frame_bg = super::material_system_wasm::build_per_frame_bg_wasm(
-                device,
-                &self.layouts.per_frame,
-                &self.per_frame_buffer,
-                scene_color_view,
-                &self._scene_color_sampler,
-                depth_view,
-                &self._scene_depth_sampler,
-                imp_view,
-                imp_samp,
-                &self._scene_stub_view, // motion_vectors stub
-            );
+            self.per_frame_bg = inputs.per_frame;
         }
     }
 

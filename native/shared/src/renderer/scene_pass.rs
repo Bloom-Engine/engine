@@ -1280,8 +1280,7 @@ impl Renderer {
             // Phase 7 — run the impulse decay + splat compute BEFORE
             // we build scene_inputs so the front view reflects this
             // frame's submissions.
-            self.impulse_field
-                .update(&self.device, &self.queue, &mut *encoder);
+            self.impulse_field.update(&self.queue, &mut *encoder);
 
             // Does any queued translucent material need the scene
             // colour snapshot?
@@ -1448,6 +1447,7 @@ impl Renderer {
                         let planar_plane = planar_probe.map(|probe| (probe.normal, probe.plane_y));
                         self.scene_refractive_inputs_bg =
                             Some(refractive_reflections::materialize_inputs(
+                                &mut self.scene_refractive_inputs_cache,
                                 &self.device,
                                 &self.queue,
                                 refractive_reflections::RefractiveInputs {

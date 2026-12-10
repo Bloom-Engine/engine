@@ -8,6 +8,8 @@
 
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+#[cfg(not(fold_scene_inputs))]
+use super::recent_bind_groups::RecentBindGroups;
 use super::Renderer;
 use crate::gpu;
 
@@ -134,6 +136,7 @@ pub(super) struct RefractiveInputs<'a> {
 
 #[cfg(not(fold_scene_inputs))]
 pub(super) fn materialize_inputs(
+    cache: &mut RecentBindGroups<3>,
     device: &gpu::Device,
     queue: &gpu::Queue,
     inputs: RefractiveInputs<'_>,
@@ -157,31 +160,38 @@ pub(super) fn materialize_inputs(
         planar_plane,
     };
     queue.write_buffer(inputs.params_buffer, 0, bytemuck::bytes_of(&params));
-    device.create_bind_group(&gpu::BindGroupDescriptor {
-        label: Some("scene_refractive_inputs_bg"),
-        layout: inputs.layout,
-        entries: &[
-            gpu::BindGroupEntry {
-                binding: 0,
-                resource: gpu::BindingResource::TextureView(inputs.scene_color),
-            },
-            gpu::BindGroupEntry {
-                binding: 1,
-                resource: gpu::BindingResource::Sampler(inputs.scene_color_sampler),
-            },
-            gpu::BindGroupEntry {
-                binding: 2,
-                resource: gpu::BindingResource::TextureView(inputs.scene_depth),
-            },
-            gpu::BindGroupEntry {
-                binding: 3,
-                resource: inputs.params_buffer.as_entire_binding(),
-            },
-            gpu::BindGroupEntry {
-                binding: 4,
-                resource: gpu::BindingResource::TextureView(inputs.planar_reflection),
-            },
-        ],
+    let views = [
+        inputs.scene_color,
+        inputs.scene_depth,
+        inputs.planar_reflection,
+    ];
+    cache.get(views, || {
+        device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("scene_refractive_inputs_bg"),
+            layout: inputs.layout,
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: gpu::BindingResource::TextureView(inputs.scene_color),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::Sampler(inputs.scene_color_sampler),
+                },
+                gpu::BindGroupEntry {
+                    binding: 2,
+                    resource: gpu::BindingResource::TextureView(inputs.scene_depth),
+                },
+                gpu::BindGroupEntry {
+                    binding: 3,
+                    resource: inputs.params_buffer.as_entire_binding(),
+                },
+                gpu::BindGroupEntry {
+                    binding: 4,
+                    resource: gpu::BindingResource::TextureView(inputs.planar_reflection),
+                },
+            ],
+        })
     })
 }
 

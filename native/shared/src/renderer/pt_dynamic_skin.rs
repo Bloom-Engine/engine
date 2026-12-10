@@ -4,6 +4,16 @@
 use super::{gpu_driven, shaders, Renderer};
 use crate::gpu;
 
+/// A dynamic slot's bind group for the pre-skin, kept while the slot skins the
+/// same vertices into the same window.
+pub(super) struct PtSkinBindGroup {
+    source: gpu::Buffer,
+    geometry: gpu::Buffer,
+    window: (u64, u64),
+    joints: gpu::Buffer,
+    bind_group: gpu::BindGroup,
+}
+
 /// One pooled BLAS for a skinned mesh in the ray scene, and the mesh it
 /// was sized (and, with refit, first built) for.
 pub(super) struct PtDynBlas {
@@ -125,8 +135,8 @@ impl Renderer {
 
         self.pt_dyn_blas_frame = self.pt_dyn_blas_frame.wrapping_add(1);
         // Per-slot: params upload, BLAS pool upkeep, bind group.
-        let mut bind_groups: Vec<gpu::BindGroup> = Vec::with_capacity(dyn_count);
-        let mut dispatch_counts: Vec<u32> = Vec::with_capacity(dyn_count);
+        self.pt_skin_bgs.resize_with(dyn_count, || None);
+        let mut dispatches: Vec<(usize, u32)> = Vec::with_capacity(dyn_count);
         let geo_budget = self.pt_geometry_budget(false);
         for i in 0..dyn_count {
             let w = &self.pt_dyn_windows[i];
@@ -238,8 +248,17 @@ impl Renderer {
                 .morph
                 .vertex_buffer(w.joint_offset, w.mesh_idx)
                 .unwrap_or(src_vb);
-            bind_groups.push(
-                self.device.create_bind_group(&gpu::BindGroupDescriptor {
+            let joints = self.joint_page_buffer(super::joint_pages::joint_page_of(w.joint_offset));
+            let geometry = self.pt_geo_vertex_buffer.as_ref().unwrap();
+            let window = (window_offset, window_bytes);
+            let kept = self.pt_skin_bgs[i].as_ref().is_some_and(|b| {
+                b.source == *src_vb
+                    && b.geometry == *geometry
+                    && b.window == window
+                    && b.joints == *joints
+            });
+            if !kept {
+                let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("pt_skin_bg"),
                     layout: self.pt_skin_layout.as_ref().unwrap(),
                     entries: &[
@@ -254,23 +273,26 @@ impl Renderer {
                         gpu::BindGroupEntry {
                             binding: 2,
                             resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
-                                buffer: self.pt_geo_vertex_buffer.as_ref().unwrap(),
+                                buffer: geometry,
                                 offset: window_offset,
                                 size: std::num::NonZeroU64::new(window_bytes),
                             }),
                         },
                         gpu::BindGroupEntry {
                             binding: 3,
-                            resource: self
-                                .joint_page_buffer(super::joint_pages::joint_page_of(
-                                    w.joint_offset,
-                                ))
-                                .as_entire_binding(),
+                            resource: joints.as_entire_binding(),
                         },
                     ],
-                }),
-            );
-            dispatch_counts.push(w.v_count);
+                });
+                self.pt_skin_bgs[i] = Some(PtSkinBindGroup {
+                    source: src_vb.clone(),
+                    geometry: geometry.clone(),
+                    window,
+                    joints: joints.clone(),
+                    bind_group,
+                });
+            }
+            dispatches.push((i, w.v_count));
         }
 
         let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
@@ -278,7 +300,8 @@ impl Renderer {
             timestamp_writes: None,
         });
         pass.set_pipeline(self.pt_skin_pipeline.as_ref().unwrap());
-        for (bg, vc) in bind_groups.iter().zip(dispatch_counts.iter()) {
+        for (slot, vc) in dispatches {
+            let bg = &self.pt_skin_bgs[slot].as_ref().unwrap().bind_group;
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(vc.div_ceil(64), 1, 1);
         }
