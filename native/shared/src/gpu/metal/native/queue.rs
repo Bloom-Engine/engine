@@ -4,7 +4,7 @@
 //! next, as with wgpu: writes are recorded into commands of their own, which a
 //! submission commits first (`uploads.rs`).
 
-use super::uploads::{Staging, Uploads};
+use super::uploads::{Staging, Uploads, Zero};
 use crate::gpu::metal::{self, Dropped, List};
 use ::wgpu::{Features, Limits};
 use objc2_metal::*;
@@ -41,6 +41,9 @@ pub type Callback = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
 pub struct State {
     pub uploads: Option<Uploads>,
+    pub zeros: Vec<Zero>,
+    /// Bytes of new memory since unused memory was last looked for.
+    pub made: usize,
     pub staging: Staging,
     last: u64,
     running: VecDeque<Submission>,
@@ -124,6 +127,18 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Commands for writes. These count what they name, so it can be dropped at any time.
+    pub fn new_writes(&self) -> metal::CommandBuffer {
+        objc2::rc::autoreleasepool(|_| {
+            let commands = self
+                .commands
+                .commandBuffer()
+                .expect("gpu: a command buffer");
+            commands.setLabel(Some(objc2_foundation::ns_string!("writes")));
+            commands.into()
+        })
+    }
+
     /// New commands. Metal does not count the objects in them: the list keeps those.
     pub fn new_commands(&self, label: Option<&str>) -> metal::CommandBuffer {
         objc2::rc::autoreleasepool(|_| {
@@ -145,6 +160,7 @@ impl Shared {
     ) -> SubmissionIndex {
         let mut state = self.state();
         let mut list = Vec::with_capacity(2);
+        state.zero_all(self);
         if let Some(uploads) = state.uploads.take() {
             list.push(uploads.finish());
         }
@@ -178,7 +194,8 @@ impl Shared {
     /// Frees what finished submissions held and calls who waited for them. Returns
     /// whether nothing is running any more.
     pub fn collect(&self) -> bool {
-        let (mut done, mut unused) = (Vec::new(), Dropped::new());
+        let mut done = Vec::new();
+        let unused;
         let (ready, idle) = {
             let mut state = self.state();
             while state.running.front().is_some_and(Submission::done) {
@@ -187,15 +204,7 @@ impl Shared {
                 done.push(submission);
             }
             let idle = state.running.is_empty();
-            if idle && state.uploads.is_none() {
-                // No commands at all, so what was dropped needs no submission to wait for.
-                let dropped = self.list.take();
-                if self.open.load(SeqCst) == 0 {
-                    unused = dropped;
-                } else {
-                    self.list.put_back(dropped);
-                }
-            }
+            unused = self.unused(&state);
             (std::mem::take(&mut state.ready), idle)
         };
         for submission in &done {
@@ -216,6 +225,27 @@ impl Shared {
         }
         drop((done, unused));
         idle
+    }
+
+    /// What was dropped, if no commands are left but the writes. Those count their
+    /// objects, so it need not wait for a submission.
+    fn unused(&self, state: &State) -> Dropped {
+        if !state.running.iter().all(Submission::done) {
+            return Dropped::new();
+        }
+        let dropped = self.list.take();
+        if self.open.load(SeqCst) == 0 {
+            return dropped;
+        }
+        self.list.put_back(dropped);
+        Dropped::new()
+    }
+
+    /// Frees what it can without calling anyone.
+    pub fn sweep(&self) {
+        let unused = self.unused(&self.state());
+        // Not under the lock.
+        drop(unused);
     }
 
     /// Calls `callback` in the first poll or submit after all that is submitted now is done.
@@ -256,6 +286,7 @@ impl Shared {
 impl Drop for Shared {
     fn drop(&mut self) {
         // Its commands do not count their objects, and those are freed after this.
+        self.state().zeros.clear();
         self.state().uploads = None;
         self.wait(None, None);
         self.collect();

@@ -118,7 +118,7 @@ fn git_commit() -> String {
 }
 
 fn golden_artifact_dir(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    root()
         .join("target/golden-artifacts")
         .join(name)
 }
@@ -455,6 +455,15 @@ fn render(
     (w, h, data)
 }
 
+/// Where `tests/` is. On a device (`tools/device_goldens.py`) in the app itself.
+fn root() -> std::path::PathBuf {
+    if cfg!(target_os = "ios") {
+        let app = std::env::current_exe().expect("the app");
+        return app.parent().expect("its folder").to_owned();
+    }
+    env!("CARGO_MANIFEST_DIR").into()
+}
+
 /// With `BLOOM_FRAME_DUMP_DIR` set, every frame a golden test captures is also
 /// written there as `<test>-<n>.png`, so two builds can be compared byte for
 /// byte (`tools/compare_frames.py`); the goldens themselves have a tolerance.
@@ -463,6 +472,9 @@ fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
     let Some(dir) = std::env::var_os("BLOOM_FRAME_DUMP_DIR") else {
         return;
     };
+    // An app learns only at run time where it may write.
+    let home = if cfg!(target_os = "ios") { std::env::var_os("HOME") } else { None };
+    let dir = Path::new(&home.unwrap_or_default()).join(dir);
     let index = NEXT.replace(NEXT.get() + 1);
     let thread = std::thread::current();
     let test = thread.name().unwrap_or("unnamed").replace("::", "-");
@@ -516,7 +528,7 @@ fn compare_or_update_tol_with_metadata(
     outlier_tol: f64,
     run: Option<&GoldenRunMetadata>,
 ) {
-    let golden_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let golden_dir = root().join("tests/golden");
     let path = golden_dir.join(format!("{name}.png"));
     let update = std::env::var("BLOOM_UPDATE_GOLDEN")
         .map(|v| v == "1")
@@ -1640,7 +1652,7 @@ fn cooked_bc7_texture_matches_raw() {
         eprintln!("skip: no GPU adapter");
         return;
     };
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixtures = root().join("tests/fixtures");
     let png = std::fs::read(fixtures.join("quadrants.png")).unwrap();
     let dds = std::fs::read(fixtures.join("quadrants_bc7.dds")).unwrap();
 

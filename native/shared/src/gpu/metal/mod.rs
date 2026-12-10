@@ -31,6 +31,8 @@ pub use pipeline::BuildError;
 pub use pipeline::{RenderPipeline, RenderPipelineSource, Stage};
 #[cfg(feature = "metal-hybrid")]
 pub use resource::texture_type;
+#[cfg(feature = "metal-native")]
+pub use resource::zero_shared;
 pub use resource::{new_buffer, new_texture, zero_buffer, zero_texture, ZEROS};
 pub use scene::Scene;
 pub use shader::ShaderSource;
@@ -61,6 +63,11 @@ macro_rules! objects {
             #[allow(dead_code)]
             pub fn retained(&self) -> Retained<ProtocolObject<dyn $protocol>> {
                 self.0.clone()
+            }
+
+            #[allow(dead_code)]
+            pub fn as_object(&self) -> &objc2::runtime::AnyObject {
+                (*self.0).as_ref()
             }
         }
 

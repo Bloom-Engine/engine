@@ -35,10 +35,12 @@ pub fn zero_buffer(commands: &CommandBuffer, blit: &mut Option<Blit>, buffer: &B
         let blit = blit.get_or_insert_with(|| Blit::new(commands));
         blit.fillBuffer_range_value(buffer, NSRange::new(0, buffer.length()), 0);
     } else {
-        unsafe {
-            std::ptr::write_bytes(buffer.contents().as_ptr().cast::<u8>(), 0, buffer.length())
-        };
+        zero_shared(buffer);
     }
+}
+
+pub fn zero_shared(buffer: &Buffer) {
+    unsafe { std::ptr::write_bytes(buffer.contents().as_ptr().cast::<u8>(), 0, buffer.length()) };
 }
 
 pub fn texture_type(desc: &TextureDescriptor<'_>) -> MTLTextureType {

@@ -8,7 +8,21 @@ use crate::gpu::metal::{self, Blit};
 use crate::gpu::types::{BufferDescriptor, BufferInitDescriptor};
 use crate::gpu::BufferUsages;
 use ::wgpu::{util::TextureDataOrder, Extent3d, TexelCopyBufferLayout, TextureDescriptor};
+use objc2::rc::{Retained, Weak};
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_metal::*;
+
+/// Something new that must read as zero. Zeroed only when it is first written to or
+/// something is submitted: what is gone by then costs nothing, and is not kept.
+pub struct Zero {
+    object: Weak<AnyObject>,
+    /// What it points to, to be found by.
+    at: *const AnyObject,
+    /// None for a buffer.
+    texture: Option<::wgpu::wgt::TextureDescriptor<(), Vec<::wgpu::TextureFormat>>>,
+}
+// Metal's objects may be used from any thread.
+unsafe impl Send for Zero {}
 
 #[derive(Debug)]
 pub struct Uploads {
@@ -28,8 +42,46 @@ impl State {
     pub fn uploads(&mut self, shared: &Shared) -> &mut Uploads {
         self.uploads.get_or_insert_with(|| Uploads {
             blit: None,
-            commands: shared.new_commands(Some("writes")),
+            commands: shared.new_writes(),
         })
+    }
+
+    /// All that is new and was not written to reads as zero from here on.
+    pub fn zero_all(&mut self, shared: &Shared) {
+        for zero in std::mem::take(&mut self.zeros) {
+            self.zero(shared, zero);
+        }
+    }
+
+    /// Before something is written to `object`.
+    fn zero_first(&mut self, shared: &Shared, object: *const AnyObject) {
+        // What is written to at once was made last.
+        if let Some(found) = self.zeros.iter().rposition(|zero| zero.at == object) {
+            let zero = self.zeros.remove(found);
+            self.zero(shared, zero);
+        }
+    }
+
+    fn zero(&mut self, shared: &Shared, zero: Zero) {
+        let Some(object) = zero.object.load() else {
+            return;
+        };
+        let uploads = self.uploads(shared);
+        let (commands, blit) = (&uploads.commands, &mut uploads.blit);
+        // It is what it was made as.
+        match &zero.texture {
+            None => {
+                let buffer: Retained<ProtocolObject<dyn MTLBuffer>> =
+                    unsafe { Retained::cast_unchecked(object) };
+                metal::zero_buffer(commands, blit, &buffer.into());
+            }
+            Some(desc) => {
+                let texture: Retained<ProtocolObject<dyn MTLTexture>> =
+                    unsafe { Retained::cast_unchecked(object) };
+                let desc = desc.map_label_and_view_formats(|_| None, |_| &[][..]);
+                metal::zero_texture(commands, blit, &shared.zeros, &texture.into(), &desc);
+            }
+        }
     }
 
     pub fn blit(&mut self, shared: &Shared) -> &Blit {
@@ -116,6 +168,7 @@ impl Queue {
             buffer.size()
         );
         let mut state = self.0.state();
+        state.zero_first(&self.0, buffer.raw().as_object());
         let (block, at) = state.staging.filled(&self.0.raw, data);
         let blit = state.blit(&self.0);
         unsafe {
@@ -140,6 +193,7 @@ impl Queue {
             return;
         }
         let mut state = self.0.state();
+        state.zero_first(&self.0, to.texture.raw().as_object());
         let data = &data[layout.offset as usize..];
         let (block, at) = state.staging.filled(&self.0.raw, data);
         let image = Image::new(to.texture, layout, size);
@@ -149,22 +203,51 @@ impl Queue {
     }
 }
 
+/// Bytes of new memory after which what was dropped meanwhile is freed if it can be.
+const SWEEP: usize = 16 << 20;
+
+impl Shared {
+    fn zero_later(
+        &self,
+        object: &AnyObject,
+        bytes: usize,
+        texture: Option<::wgpu::wgt::TextureDescriptor<(), Vec<::wgpu::TextureFormat>>>,
+    ) {
+        let mut state = self.state();
+        state.zeros.push(Zero {
+            object: Weak::new(object),
+            at: object,
+            texture,
+        });
+        state.made += bytes;
+        // A renderer that replaces its targets before it draws should not hold both.
+        if state.made > SWEEP {
+            state.made = 0;
+            drop(state);
+            self.sweep();
+        }
+    }
+}
+
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         assert!(!desc.mapped_at_creation, "gpu: nothing maps a new buffer");
         let buffer = Buffer::new(&self.0, desc);
-        let mut state = self.0.state();
-        let uploads = state.uploads(&self.0);
-        metal::zero_buffer(&uploads.commands, &mut uploads.blit, buffer.raw());
+        if buffer.raw().storageMode() == MTLStorageMode::Private {
+            self.0
+                .zero_later(buffer.raw().as_object(), desc.size as usize, None);
+        } else {
+            metal::zero_shared(buffer.raw());
+        }
         buffer
     }
 
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
         let texture = Texture::new(&self.0, desc);
-        let mut state = self.0.state();
-        let uploads = state.uploads(&self.0);
-        let (commands, blit) = (&uploads.commands, &mut uploads.blit);
-        metal::zero_texture(commands, blit, &self.0.zeros, texture.raw(), desc);
+        let bytes = MTLAllocation::allocatedSize(&**texture.raw());
+        let desc = desc.map_label_and_view_formats(|_| (), |_| Vec::new());
+        self.0
+            .zero_later(texture.raw().as_object(), bytes, Some(desc));
         texture
     }
 }
