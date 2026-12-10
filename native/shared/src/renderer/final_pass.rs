@@ -139,25 +139,19 @@ impl Renderer {
         };
         {
             let timestamp_writes = profiler.pass_timestamp_writes("final_composite_pass");
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_composite_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: composite_target_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: if self.post_passes.is_empty() {
-                            self.split_output_load()
-                        } else {
-                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
-                        },
-                        store: gpu::StoreOp::Store,
+                color: &[Some(gpu::ColorTarget::new(
+                    composite_target_view,
+                    if self.post_passes.is_empty() {
+                        self.split_output_load()
+                    } else {
+                        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
                     },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: timestamp_writes,
             });
             if self.post_passes.is_empty() {
                 self.split_output_viewport(&mut pass);
@@ -238,25 +232,19 @@ impl Renderer {
             self.queue
                 .write_buffer(&post_pass.frame_buffer, 0, bytemuck::bytes_of(&post_frame));
             let timestamp_writes = profiler.pass_timestamp_writes("post_pass");
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_post_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: target_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: if is_last {
-                            self.split_output_load()
-                        } else {
-                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
-                        },
-                        store: gpu::StoreOp::Store,
+                color: &[Some(gpu::ColorTarget::new(
+                    target_view,
+                    if is_last {
+                        self.split_output_load()
+                    } else {
+                        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
                     },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: timestamp_writes,
             });
             if is_last {
                 self.split_output_viewport(&mut pass);
@@ -289,21 +277,15 @@ impl Renderer {
             return;
         }
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_2d_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: output_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("overlay_2d_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    output_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("overlay_2d_pass"),
             });
             self.draw_overlay_2d(&mut pass);
         }

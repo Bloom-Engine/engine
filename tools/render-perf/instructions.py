@@ -1,4 +1,4 @@
-"""Instructions per frame of several render-perf builds: instructions.py [-r ROUNDS] <binary>...
+"""Instructions per frame of several render-perf builds: instructions.py [-r ROUNDS] [-w WORKLOAD] <binary>...
 
 Runs them in turn, every workload ROUNDS times, and prints the median over the rounds of each run's p10 frame,
 its change against the first binary, and how far apart the rounds of one binary are (the noise)."""
@@ -6,6 +6,7 @@ import re,statistics,subprocess,sys,tempfile,os
 a=sys.argv[1:]; rounds=5
 if a[0]=='-r': rounds=int(a[1]); a=a[2:]
 W=['static-ultra','visibility-layered-overdraw','material-draws']; got={}
+if a[0]=='-w': W=[a[1]]; a=a[2:]
 out=os.path.join(tempfile.mkdtemp(),'r.json')
 for r in range(rounds):
     for w in W:

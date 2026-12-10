@@ -9,12 +9,11 @@
 //! `WGPU_BACKEND=vulkan VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation cargo test --test framebuffer_lifetimes`
 //! (on a Mac with MoltenVK, add `--features wgpu/vulkan-portability`). BLOOM_PATCH.md says how to make the layer speak.
 
-use bloom_shared::gpu;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const SIZE: u32 = 64;
 const SLICES: u32 = 4;
-const COLOR: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 static FRAMEBUFFERS: AtomicU32 = AtomicU32::new(0);
 
@@ -32,37 +31,37 @@ impl log::Log for CountFramebuffers {
     fn flush(&self) {}
 }
 
-fn instance() -> gpu::Instance {
-    gpu::Instance::new(gpu::InstanceDescriptor {
-        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+fn instance() -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()),
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
     })
 }
 
-fn device() -> Option<(gpu::Backend, gpu::Device, gpu::Queue)> {
+fn device() -> Option<(wgpu::Backend, wgpu::Device, wgpu::Queue)> {
     let adapter =
-        pollster::block_on(instance().request_adapter(&gpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance().request_adapter(&wgpu::RequestAdapterOptions::default()))
             .ok()?;
     let (device, queue) =
-        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor::default())).ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
     Some((adapter.get_info().backend, device, queue))
 }
 
 fn texture(
-    device: &gpu::Device,
-    format: gpu::TextureFormat,
-    dimension: gpu::TextureDimension,
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    dimension: wgpu::TextureDimension,
     depth_or_array_layers: u32,
     sample_count: u32,
-) -> gpu::Texture {
+) -> wgpu::Texture {
     let copy = if sample_count == 1 && format == COLOR {
-        gpu::TextureUsages::COPY_SRC
+        wgpu::TextureUsages::COPY_SRC
     } else {
-        gpu::TextureUsages::empty()
+        wgpu::TextureUsages::empty()
     };
-    device.create_texture(&gpu::TextureDescriptor {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: None,
-        size: gpu::Extent3d {
+        size: wgpu::Extent3d {
             width: SIZE,
             height: SIZE,
             depth_or_array_layers,
@@ -71,25 +70,25 @@ fn texture(
         sample_count,
         dimension,
         format,
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT | copy,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | copy,
         view_formats: &[],
     })
 }
 
 /// The views of one set of targets, kept from frame to frame.
 struct Targets {
-    resolved: gpu::Texture,
-    resolved_view: gpu::TextureView,
-    multisampled_view: gpu::TextureView,
-    depth_view: gpu::TextureView,
+    resolved: wgpu::Texture,
+    resolved_view: wgpu::TextureView,
+    multisampled_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
 }
 
 impl Targets {
-    fn new(device: &gpu::Device) -> Self {
-        let d2 = gpu::TextureDimension::D2;
+    fn new(device: &wgpu::Device) -> Self {
+        let d2 = wgpu::TextureDimension::D2;
         let resolved = texture(device, COLOR, d2, 1, 1);
         let multisampled = texture(device, COLOR, d2, 1, 4);
-        let depth = texture(device, gpu::TextureFormat::Depth32Float, d2, 1, 4);
+        let depth = texture(device, wgpu::TextureFormat::Depth32Float, d2, 1, 4);
         Self {
             resolved_view: resolved.create_view(&Default::default()),
             multisampled_view: multisampled.create_view(&Default::default()),
@@ -104,34 +103,34 @@ fn shade(frame: u32, what: u32) -> u8 {
 }
 
 fn clear(
-    encoder: &mut gpu::CommandEncoder,
-    view: &gpu::TextureView,
-    resolve_target: Option<&gpu::TextureView>,
-    depth: Option<&gpu::TextureView>,
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    resolve_target: Option<&wgpu::TextureView>,
+    depth: Option<&wgpu::TextureView>,
     depth_slice: Option<u32>,
     value: u8,
 ) {
     let value = f64::from(value) / 255.0;
-    encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-        color_attachments: &[Some(gpu::RenderPassColorAttachment {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view,
             depth_slice,
             resolve_target,
-            ops: gpu::Operations {
-                load: gpu::LoadOp::Clear(gpu::Color {
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
                     r: value,
                     g: value,
                     b: value,
                     a: 1.0,
                 }),
-                store: gpu::StoreOp::Store,
+                store: wgpu::StoreOp::Store,
             },
         })],
-        depth_stencil_attachment: depth.map(|view| gpu::RenderPassDepthStencilAttachment {
+        depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
             view,
-            depth_ops: Some(gpu::Operations {
-                load: gpu::LoadOp::Clear(1.0),
-                store: gpu::StoreOp::Discard,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Discard,
             }),
             stencil_ops: None,
         }),
@@ -140,22 +139,22 @@ fn clear(
 }
 
 /// The red channel of every slice, which must be one value each.
-fn read(device: &gpu::Device, queue: &gpu::Queue, texture: &gpu::Texture) -> Vec<u8> {
+fn read(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
     let layers = texture.depth_or_array_layers();
     let row = SIZE * 4;
-    assert_eq!(row % gpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
-    let buffer = device.create_buffer(&gpu::BufferDescriptor {
+    assert_eq!(row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: u64::from(row * SIZE * layers),
-        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
-        gpu::TexelCopyBufferInfo {
+        wgpu::TexelCopyBufferInfo {
             buffer: &buffer,
-            layout: gpu::TexelCopyBufferLayout {
+            layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(row),
                 rows_per_image: Some(SIZE),
@@ -166,8 +165,8 @@ fn read(device: &gpu::Device, queue: &gpu::Queue, texture: &gpu::Texture) -> Vec
     queue.submit([encoder.finish()]);
     buffer
         .slice(..)
-        .map_async(gpu::MapMode::Read, |r| r.unwrap());
-    device.poll(gpu::PollType::wait_indefinitely()).unwrap();
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let bytes = buffer.slice(..).get_mapped_range();
     bytes
         .chunks_exact((row * SIZE) as usize)
@@ -190,14 +189,14 @@ fn framebuffers_follow_their_views() {
         return;
     };
     let mut targets = Targets::new(&device);
-    let volume = || texture(&device, COLOR, gpu::TextureDimension::D3, SLICES, 1);
+    let volume = || texture(&device, COLOR, wgpu::TextureDimension::D3, SLICES, 1);
     let mut slices = volume();
     let mut slices_view = slices.create_view(&Default::default());
-    let scratch = texture(&device, COLOR, gpu::TextureDimension::D2, 1, 1);
+    let scratch = texture(&device, COLOR, wgpu::TextureDimension::D2, 1, 1);
 
     // Frames are submitted without waiting, so what is dropped below is
     // usually still in use by the GPU.
-    let draw = |frame: u32, targets: &Targets, slices_view: &gpu::TextureView| {
+    let draw = |frame: u32, targets: &Targets, slices_view: &wgpu::TextureView| {
         let mut encoder = device.create_command_encoder(&Default::default());
         clear(
             &mut encoder,
@@ -227,7 +226,10 @@ fn framebuffers_follow_their_views() {
             let first = FRAMEBUFFERS.load(Ordering::Relaxed);
             eprintln!("{backend:?}: {first} framebuffers made in the first frame");
             // 1 set of targets and the slices; wgpu clears new targets in passes of its own
-            assert!(backend != gpu::Backend::Vulkan || first > SLICES, "{first}");
+            assert!(
+                backend != wgpu::Backend::Vulkan || first > SLICES,
+                "{first}"
+            );
         }
         if frame == 1 {
             FRAMEBUFFERS.store(0, Ordering::Relaxed);
@@ -268,7 +270,7 @@ fn framebuffers_follow_their_views() {
             queue.submit([encoder.finish()]);
             last = frame;
         }
-        device.poll(gpu::PollType::Poll).unwrap();
+        device.poll(wgpu::PollType::Poll).unwrap();
     }
     assert_eq!(read(&device, &queue, &targets.resolved), [shade(last, 0)]);
     assert_eq!(read(&device, &queue, &scratch), [shade(last, 5)]);

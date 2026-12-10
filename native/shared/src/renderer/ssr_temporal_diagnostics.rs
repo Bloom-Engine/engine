@@ -207,24 +207,18 @@ impl Renderer {
             .views
             .iter()
             .map(|view| {
-                Some(gpu::RenderPassColorAttachment {
+                Some(gpu::ColorTarget::new(
                     view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))
             })
             .collect::<Vec<_>>();
-        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("ssr_temporal_diagnostic_pass"),
-            color_attachments: &attachments,
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &attachments,
+            depth: None,
+            timestamps: None,
         });
         pass.set_pipeline(&resources.pipeline);
         pass.set_bind_group(0, bind_group, &[]);

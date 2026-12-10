@@ -1185,21 +1185,15 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<u32> {
         .unwrap();
     emitter.record(&queue, &mut encoder, &selector).unwrap();
     {
-        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("virtual_geometry_indirect_draw_oracle_pass"),
-            color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                view: &target_view,
-                resolve_target: None,
-                ops: gpu::Operations {
-                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                    store: gpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(gpu::ColorTarget::new(
+                &target_view,
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                gpu::StoreOp::Store,
+            ))],
+            depth: None,
+            timestamps: None,
         });
         pass.set_pipeline(&pipeline);
         if device

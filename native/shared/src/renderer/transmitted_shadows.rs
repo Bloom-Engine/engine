@@ -1296,28 +1296,19 @@ impl Renderer {
                 );
             }
             let timestamp_writes = profiler.pass_timestamp_writes("transmitted_shadow_maps");
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("transmitted_shadow_map"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &resources.color_views[cascade],
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::WHITE),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: &resources.depth_views[cascade],
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Clear(1.0),
-                        store: gpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &resources.color_views[cascade],
+                    gpu::LoadOp::Clear(gpu::Color::WHITE),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: Some(gpu::DepthTarget::new(
+                    &resources.depth_views[cascade],
+                    gpu::LoadOp::Clear(1.0),
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: timestamp_writes,
             });
             pass.set_bind_group(2, &resources.blocker_bind_groups[cascade], &[]);
             pass.set_bind_group(3, &self.joint_bind_group, &[]);
@@ -1457,21 +1448,15 @@ impl Renderer {
 
         profiler.begin("transmitted_shadow_resolve");
         let timestamp_writes = profiler.pass_timestamp_writes("transmitted_shadow_resolve");
-        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("transmitted_shadow_resolve"),
-            color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                view: &self.hdr_rt_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: gpu::Operations {
-                    load: gpu::LoadOp::Load,
-                    store: gpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(gpu::ColorTarget::new(
+                &self.hdr_rt_view,
+                gpu::LoadOp::Load,
+                gpu::StoreOp::Store,
+            ))],
+            depth: None,
+            timestamps: timestamp_writes,
         });
         pass.set_pipeline(&resources.resolve_pipeline);
         pass.set_bind_group(

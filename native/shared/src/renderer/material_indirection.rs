@@ -1663,21 +1663,15 @@ mod tests {
             label: Some("material_indirection_tier_a_encoder"),
         });
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("material_indirection_tier_a_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &target_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::BLACK),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &target_view,
+                    gpu::LoadOp::Clear(gpu::Color::BLACK),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(

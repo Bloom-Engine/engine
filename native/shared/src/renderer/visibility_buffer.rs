@@ -731,22 +731,18 @@ impl VisibilityBufferRuntime {
         self.compatibility_draws = compatibility;
     }
 
-    pub(crate) fn raster_attachment(&self) -> Option<gpu::RenderPassColorAttachment<'_>> {
+    pub(crate) fn raster_attachment(&self) -> Option<gpu::ColorTarget<'_>> {
         let resources = self.resources.as_ref()?;
-        Some(gpu::RenderPassColorAttachment {
-            view: &resources.visibility_view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: gpu::Operations {
-                load: gpu::LoadOp::Clear(gpu::Color {
-                    r: u32::MAX as f64,
-                    g: u32::MAX as f64,
-                    b: 0.0,
-                    a: 0.0,
-                }),
-                store: gpu::StoreOp::Store,
-            },
-        })
+        Some(gpu::ColorTarget::new(
+            &resources.visibility_view,
+            gpu::LoadOp::Clear(gpu::Color {
+                r: u32::MAX as f64,
+                g: u32::MAX as f64,
+                b: 0.0,
+                a: 0.0,
+            }),
+            gpu::StoreOp::Store,
+        ))
     }
 
     #[cfg(feature = "models3d")]
@@ -820,20 +816,15 @@ impl VisibilityBufferRuntime {
         let Some(attachment) = self.raster_attachment() else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("visibility_buffer_runtime_raster_pass"),
-            color_attachments: &[Some(attachment)],
-            depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                view: depth_view,
-                depth_ops: Some(gpu::Operations {
-                    load: gpu::LoadOp::Load,
-                    store: gpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(attachment)],
+            depth: Some(gpu::DepthTarget::new(
+                depth_view,
+                gpu::LoadOp::Load,
+                gpu::StoreOp::Store,
+            )),
+            timestamps: timestamp_writes,
         });
         self.draw_raster(
             &mut pass,
@@ -900,21 +891,15 @@ impl VisibilityBufferRuntime {
         let Some(resources) = self.resources.as_ref() else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("visibility_buffer_debug_overlay_pass"),
-            color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                view: hdr_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: gpu::Operations {
-                    load: gpu::LoadOp::Load,
-                    store: gpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(gpu::ColorTarget::new(
+                hdr_view,
+                gpu::LoadOp::Load,
+                gpu::StoreOp::Store,
+            ))],
+            depth: None,
+            timestamps: timestamp_writes,
         });
         pass.set_pipeline(
             self.overlay_pipeline

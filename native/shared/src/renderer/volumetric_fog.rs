@@ -930,21 +930,15 @@ impl Renderer {
             pass.dispatch_workgroups(GRID_X.div_ceil(8), GRID_Y.div_ceil(8), 1);
         }
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("vfog_apply"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.composed_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("vfog_apply"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.composed_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("vfog_apply"),
             });
             pass.set_pipeline(&gpu.apply);
             pass.set_bind_group(0, gpu.apply_bg.as_ref().expect("built above"), &[]);

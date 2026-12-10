@@ -508,28 +508,19 @@ impl Renderer {
             .scene_iridescence_ssr_resources
             .as_ref()
             .expect("visible iridescence initialized SSR resources");
-        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("iridescence_ssr_metadata_pass"),
-            color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                view: &resources.metadata_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: gpu::Operations {
-                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                    store: gpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                view: &self.depth_view,
-                depth_ops: Some(gpu::Operations {
-                    load: gpu::LoadOp::Load,
-                    store: gpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(gpu::ColorTarget::new(
+                &resources.metadata_view,
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                gpu::StoreOp::Store,
+            ))],
+            depth: Some(gpu::DepthTarget::new(
+                &self.depth_view,
+                gpu::LoadOp::Load,
+                gpu::StoreOp::Store,
+            )),
+            timestamps: timestamp_writes,
         });
         pass.set_bind_group(1, &self.lighting_bind_group, &[]);
         pass.set_bind_group(3, &self.joint_bind_group, &[]);

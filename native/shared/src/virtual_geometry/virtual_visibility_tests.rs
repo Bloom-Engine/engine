@@ -191,33 +191,24 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
         .unwrap();
     emitter.record(&queue, &mut encoder, &selector).unwrap();
     {
-        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("virtual_visibility_oracle_pass"),
-            color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                view: &visibility_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: gpu::Operations {
-                    load: gpu::LoadOp::Clear(gpu::Color {
-                        r: f64::from(u32::MAX),
-                        g: f64::from(u32::MAX),
-                        b: 0.0,
-                        a: 0.0,
-                    }),
-                    store: gpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                view: &depth_view,
-                depth_ops: Some(gpu::Operations {
-                    load: gpu::LoadOp::Clear(1.0),
-                    store: gpu::StoreOp::Store,
+            color: &[Some(gpu::ColorTarget::new(
+                &visibility_view,
+                gpu::LoadOp::Clear(gpu::Color {
+                    r: f64::from(u32::MAX),
+                    g: f64::from(u32::MAX),
+                    b: 0.0,
+                    a: 0.0,
                 }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+                gpu::StoreOp::Store,
+            ))],
+            depth: Some(gpu::DepthTarget::new(
+                &depth_view,
+                gpu::LoadOp::Clear(1.0),
+                gpu::StoreOp::Store,
+            )),
+            timestamps: None,
         });
         raster.draw(&mut pass, &emitter).unwrap();
     }

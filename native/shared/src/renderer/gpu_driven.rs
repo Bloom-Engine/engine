@@ -740,9 +740,7 @@ impl GpuDrivenRenderer {
         )
     }
 
-    pub(crate) fn visibility_raster_attachment(
-        &self,
-    ) -> Option<gpu::RenderPassColorAttachment<'_>> {
+    pub(crate) fn visibility_raster_attachment(&self) -> Option<gpu::ColorTarget<'_>> {
         self.visibility
             .shading_requested()
             .then(|| self.visibility.raster_attachment())

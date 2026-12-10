@@ -972,24 +972,19 @@ impl LocalLightShadows {
                     .queue
                     .write_buffer(&gpu.draw_buffer, base as u64, &uniform_data);
             }
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("local_light_shadow_face"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                color: &[],
+                depth: Some(gpu::DepthTarget::new(
                     view,
-                    depth_ops: Some(gpu::Operations {
-                        load: if clear {
-                            gpu::LoadOp::Clear(1.0)
-                        } else {
-                            gpu::LoadOp::Load
-                        },
-                        store: gpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: profiler.pass_timestamp_writes("local_light_shadows"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                    if clear {
+                        gpu::LoadOp::Clear(1.0)
+                    } else {
+                        gpu::LoadOp::Load
+                    },
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: profiler.pass_timestamp_writes("local_light_shadows"),
             });
             let mut current_kind = None;
             for (slot, &entry_index) in entries.iter().enumerate() {

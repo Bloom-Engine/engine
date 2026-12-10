@@ -28,39 +28,26 @@ impl Renderer {
             return;
         }
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("card_capture_pass"),
-                color_attachments: &[
-                    Some(gpu::RenderPassColorAttachment {
-                        view: &self.card_capture_albedo_scratch_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                            store: gpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(gpu::RenderPassColorAttachment {
-                        view: &self.card_capture_emissive_scratch_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                            store: gpu::StoreOp::Store,
-                        },
-                    }),
+                color: &[
+                    Some(gpu::ColorTarget::new(
+                        &self.card_capture_albedo_scratch_view,
+                        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        gpu::StoreOp::Store,
+                    )),
+                    Some(gpu::ColorTarget::new(
+                        &self.card_capture_emissive_scratch_view,
+                        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        gpu::StoreOp::Store,
+                    )),
                 ],
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: &self.card_capture_depth_scratch_view,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Clear(1.0),
-                        store: gpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                depth: Some(gpu::DepthTarget::new(
+                    &self.card_capture_depth_scratch_view,
+                    gpu::LoadOp::Clear(1.0),
+                    gpu::StoreOp::Discard,
+                )),
+                timestamps: None,
             });
             let mut current_layout = None;
             for draw in draws {

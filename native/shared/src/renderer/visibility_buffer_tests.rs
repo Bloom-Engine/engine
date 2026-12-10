@@ -356,37 +356,27 @@ fn gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle() {
         label: Some("visibility_buffer_oracle_encoder"),
     });
     {
-        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("visibility_buffer_oracle_pass"),
-            color_attachments: &[
-                Some(gpu::RenderPassColorAttachment {
-                    view: &visibility_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color {
-                            r: u32::MAX as f64,
-                            g: u32::MAX as f64,
-                            b: 0.0,
-                            a: 0.0,
-                        }),
-                        store: gpu::StoreOp::Store,
-                    },
-                }),
-                Some(gpu::RenderPassColorAttachment {
-                    view: &barycentric_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::BLACK),
-                        store: gpu::StoreOp::Store,
-                    },
-                }),
+            color: &[
+                Some(gpu::ColorTarget::new(
+                    &visibility_view,
+                    gpu::LoadOp::Clear(gpu::Color {
+                        r: u32::MAX as f64,
+                        g: u32::MAX as f64,
+                        b: 0.0,
+                        a: 0.0,
+                    }),
+                    gpu::StoreOp::Store,
+                )),
+                Some(gpu::ColorTarget::new(
+                    &barycentric_view,
+                    gpu::LoadOp::Clear(gpu::Color::BLACK),
+                    gpu::StoreOp::Store,
+                )),
             ],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            depth: None,
+            timestamps: None,
         });
         pass.set_pipeline(&pipeline);
         pass.draw(0..6, 0..1);

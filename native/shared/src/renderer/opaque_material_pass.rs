@@ -18,81 +18,52 @@ impl Renderer {
         {
             let timestamp_writes = profiler.pass_timestamp_writes("material_pass");
             #[cfg(lean_mrt)]
-            let attachments: &[Option<gpu::RenderPassColorAttachment<'_>>] = &[
-                Some(gpu::RenderPassColorAttachment {
-                    view: &self.hdr_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                }),
+            let attachments: &[Option<gpu::ColorTarget<'_>>] = &[
+                Some(gpu::ColorTarget::new(
+                    &self.hdr_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
                 None,
-                Some(gpu::RenderPassColorAttachment {
-                    view: &self.velocity_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                }),
+                Some(gpu::ColorTarget::new(
+                    &self.velocity_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
                 None,
             ];
             #[cfg(not(lean_mrt))]
-            let attachments: &[Option<gpu::RenderPassColorAttachment<'_>>] = &[
-                Some(gpu::RenderPassColorAttachment {
-                    view: &self.hdr_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                }),
-                Some(gpu::RenderPassColorAttachment {
-                    view: &self.material_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                }),
-                Some(gpu::RenderPassColorAttachment {
-                    view: &self.velocity_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                }),
-                Some(gpu::RenderPassColorAttachment {
-                    view: &self.albedo_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                }),
+            let attachments: &[Option<gpu::ColorTarget<'_>>] = &[
+                Some(gpu::ColorTarget::new(
+                    &self.hdr_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
+                Some(gpu::ColorTarget::new(
+                    &self.material_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
+                Some(gpu::ColorTarget::new(
+                    &self.velocity_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
+                Some(gpu::ColorTarget::new(
+                    &self.albedo_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
             ];
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_material_pass"),
-                color_attachments: attachments,
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: attachments,
+                depth: Some(gpu::DepthTarget::new(
+                    &self.depth_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: timestamp_writes,
             });
             self.dispatch_opaque_materials(&mut pass);
         }

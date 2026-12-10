@@ -249,21 +249,15 @@ impl Renderer {
                 )
             };
             let ssr_ts = profiler.pass_timestamp_writes("ssr_pass");
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("ssr_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.ssr_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: ssr_ts,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.ssr_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: ssr_ts,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bg, &[]);
@@ -272,21 +266,15 @@ impl Renderer {
             // SSR disabled — clear the RT so TAA's read returns 0
             // (transparent black). One-time clear is cheaper than a
             // full clear+pipeline switch every frame.
-            let pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("ssr_clear"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.ssr_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("ssr_temporal_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.ssr_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("ssr_temporal_pass"),
             });
             drop(pass);
         }
@@ -382,21 +370,15 @@ impl Renderer {
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("ssr_temporal_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.ssr_history_views[cur_idx],
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("ssr_resolve_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.ssr_history_views[cur_idx],
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("ssr_resolve_pass"),
             });
             pass.set_pipeline(&self.ssr_temporal_pipeline);
             pass.set_bind_group(

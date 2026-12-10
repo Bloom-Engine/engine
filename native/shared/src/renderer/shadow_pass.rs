@@ -1052,24 +1052,16 @@ impl Renderer {
                     }
                     {
                         let shadow_ts = profiler.pass_timestamp_writes("shadow_pass");
-                        let mut shadow_pass =
-                            encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                                label: Some("shadow_pass_static"),
-                                color_attachments: &[],
-                                depth_stencil_attachment: Some(
-                                    gpu::RenderPassDepthStencilAttachment {
-                                        view: &self.shadow_map.static_depth_views[cascade],
-                                        depth_ops: Some(gpu::Operations {
-                                            load: gpu::LoadOp::Clear(1.0),
-                                            store: gpu::StoreOp::Store,
-                                        }),
-                                        stencil_ops: None,
-                                    },
-                                ),
-                                timestamp_writes: shadow_ts,
-                                occlusion_query_set: None,
-                                multiview_mask: None,
-                            });
+                        let mut shadow_pass = encoder.begin_render(&gpu::RenderTargets {
+                            label: Some("shadow_pass_static"),
+                            color: &[],
+                            depth: Some(gpu::DepthTarget::new(
+                                &self.shadow_map.static_depth_views[cascade],
+                                gpu::LoadOp::Clear(1.0),
+                                gpu::StoreOp::Store,
+                            )),
+                            timestamps: shadow_ts,
+                        });
 
                         // Pipeline kind per caster: 0 opaque, 1 cutout, 2 skinned.
                         // Only switch when the kind changes.
@@ -1213,30 +1205,22 @@ impl Renderer {
                     );
                     {
                         let shadow_ts = profiler.pass_timestamp_writes("shadow_pass");
-                        let mut shadow_pass =
-                            encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                                label: Some("shadow_pass_dynamic"),
-                                color_attachments: &[],
-                                depth_stencil_attachment: Some(
-                                    gpu::RenderPassDepthStencilAttachment {
-                                        view: &self.shadow_map.depth_views[cascade],
-                                        depth_ops: Some(gpu::Operations {
-                                            // The restore draw below writes
-                                            // every texel: nothing to load.
-                                            load: if restore_in_pass {
-                                                gpu::LoadOp::Clear(1.0)
-                                            } else {
-                                                gpu::LoadOp::Load
-                                            },
-                                            store: gpu::StoreOp::Store,
-                                        }),
-                                        stencil_ops: None,
-                                    },
-                                ),
-                                timestamp_writes: shadow_ts,
-                                occlusion_query_set: None,
-                                multiview_mask: None,
-                            });
+                        let mut shadow_pass = encoder.begin_render(&gpu::RenderTargets {
+                            label: Some("shadow_pass_dynamic"),
+                            color: &[],
+                            depth: Some(gpu::DepthTarget::new(
+                                &self.shadow_map.depth_views[cascade],
+                                // The restore draw below writes
+                                // every texel: nothing to load.
+                                if restore_in_pass {
+                                    gpu::LoadOp::Clear(1.0)
+                                } else {
+                                    gpu::LoadOp::Load
+                                },
+                                gpu::StoreOp::Store,
+                            )),
+                            timestamps: shadow_ts,
+                        });
                         // The static depth is the base the casters draw on.
                         if restore_in_pass {
                             shadow_pass.set_pipeline(&self.shadow_map.restore_pipeline);
@@ -1574,24 +1558,16 @@ impl Renderer {
                             .render_uniform_bind_group()
                             .expect("pending VSM pages require render uniforms");
                         let shadow_ts = profiler.pass_timestamp_writes("virtual_shadow_pages");
-                        let mut page_pass =
-                            encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                                label: Some("virtual_shadow_page"),
-                                color_attachments: &[],
-                                depth_stencil_attachment: Some(
-                                    gpu::RenderPassDepthStencilAttachment {
-                                        view: page_view,
-                                        depth_ops: Some(gpu::Operations {
-                                            load: gpu::LoadOp::Clear(1.0),
-                                            store: gpu::StoreOp::Store,
-                                        }),
-                                        stencil_ops: None,
-                                    },
-                                ),
-                                timestamp_writes: shadow_ts,
-                                occlusion_query_set: None,
-                                multiview_mask: None,
-                            });
+                        let mut page_pass = encoder.begin_render(&gpu::RenderTargets {
+                            label: Some("virtual_shadow_page"),
+                            color: &[],
+                            depth: Some(gpu::DepthTarget::new(
+                                page_view,
+                                gpu::LoadOp::Clear(1.0),
+                                gpu::StoreOp::Store,
+                            )),
+                            timestamps: shadow_ts,
+                        });
                         if gpu_active && !work.gpu_range.is_empty() {
                             let (vertex, index) = self.gpu_driven.shared_geometry();
                             self.vsm_gpu_casters.draw_page(

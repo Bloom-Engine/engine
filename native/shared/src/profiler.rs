@@ -425,7 +425,7 @@ impl Profiler {
 
     /// Convenience: build a `RenderPassTimestampWrites` for a pass in one call.
     /// Returns None when GPU queries are disabled — the caller should plug
-    /// the returned `Option` straight into `RenderPassDescriptor.timestamp_writes`.
+    /// the returned `Option` straight into `RenderTargets.timestamps`.
     pub fn pass_timestamp_writes(
         &mut self,
         label: &'static str,

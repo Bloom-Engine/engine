@@ -10,9 +10,11 @@
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
 //! `wgpu::` to `gpu::`, which is how later renderer work is brought over.
 
+mod targets;
 mod types;
 mod wgpu_backend;
 mod wgpu_commands;
 mod wgpu_device;
+pub use targets::*;
 pub use types::*;
 pub use wgpu_backend::*;

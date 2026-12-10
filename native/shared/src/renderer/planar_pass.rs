@@ -754,52 +754,36 @@ impl Renderer {
             // dummies cleared here and discarded at store. Only the hdr
             // attachment (and depth, which pass B tests against) is kept.
             {
-                let aux_ops = gpu::Operations {
-                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                    store: gpu::StoreOp::Discard,
-                };
-                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_render(&gpu::RenderTargets {
                     label: Some("bloom_planar_reflection_materials"),
-                    color_attachments: &[
-                        Some(gpu::RenderPassColorAttachment {
-                            view: &color_view,
-                            resolve_target: None,
-                            depth_slice: None,
-                            ops: gpu::Operations {
-                                load: gpu::LoadOp::Clear(clear_color),
-                                store: gpu::StoreOp::Store,
-                            },
-                        }),
-                        Some(gpu::RenderPassColorAttachment {
-                            view: &aux_material_view,
-                            resolve_target: None,
-                            depth_slice: None,
-                            ops: aux_ops,
-                        }),
-                        Some(gpu::RenderPassColorAttachment {
-                            view: &aux_velocity_view,
-                            resolve_target: None,
-                            depth_slice: None,
-                            ops: aux_ops,
-                        }),
-                        Some(gpu::RenderPassColorAttachment {
-                            view: &aux_albedo_view,
-                            resolve_target: None,
-                            depth_slice: None,
-                            ops: aux_ops,
-                        }),
+                    color: &[
+                        Some(gpu::ColorTarget::new(
+                            &color_view,
+                            gpu::LoadOp::Clear(clear_color),
+                            gpu::StoreOp::Store,
+                        )),
+                        Some(gpu::ColorTarget::new(
+                            &aux_material_view,
+                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                            gpu::StoreOp::Discard,
+                        )),
+                        Some(gpu::ColorTarget::new(
+                            &aux_velocity_view,
+                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                            gpu::StoreOp::Discard,
+                        )),
+                        Some(gpu::ColorTarget::new(
+                            &aux_albedo_view,
+                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                            gpu::StoreOp::Discard,
+                        )),
                     ],
-                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                        view: &depth_view,
-                        depth_ops: Some(gpu::Operations {
-                            load: gpu::LoadOp::Clear(1.0),
-                            store: gpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: profiler.pass_timestamp_writes("planar_probe_materials"),
-                    occlusion_query_set: None,
-                    multiview_mask: None,
+                    depth: Some(gpu::DepthTarget::new(
+                        &depth_view,
+                        gpu::LoadOp::Clear(1.0),
+                        gpu::StoreOp::Store,
+                    )),
+                    timestamps: profiler.pass_timestamp_writes("planar_probe_materials"),
                 });
                 // Outside the read rectangle the clear stays: nothing samples it.
                 pass.set_scissor_rect(sc_x, sc_y, sc_w, sc_h);
@@ -849,28 +833,19 @@ impl Renderer {
             // pass A's color + depth so the two batches depth-test
             // against each other.
             {
-                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_render(&gpu::RenderTargets {
                     label: Some("bloom_planar_reflection_models"),
-                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                        view: &color_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            load: gpu::LoadOp::Load,
-                            store: gpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                        view: &depth_view,
-                        depth_ops: Some(gpu::Operations {
-                            load: gpu::LoadOp::Load,
-                            store: gpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: profiler.pass_timestamp_writes("planar_probe_models"),
-                    occlusion_query_set: None,
-                    multiview_mask: None,
+                    color: &[Some(gpu::ColorTarget::new(
+                        &color_view,
+                        gpu::LoadOp::Load,
+                        gpu::StoreOp::Store,
+                    ))],
+                    depth: Some(gpu::DepthTarget::new(
+                        &depth_view,
+                        gpu::LoadOp::Load,
+                        gpu::StoreOp::Store,
+                    )),
+                    timestamps: profiler.pass_timestamp_writes("planar_probe_models"),
                 });
                 let zero = self.gpu_driven.skin_zero();
                 pass.set_scissor_rect(sc_x, sc_y, sc_w, sc_h);

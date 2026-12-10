@@ -297,21 +297,15 @@ impl Renderer {
                 let threshold_pass = i == 0;
 
                 let bloom_ts = profiler.pass_timestamp_writes(BLOOM_DOWNSAMPLE_PROFILE_LABELS[i]);
-                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_render(&gpu::RenderTargets {
                     label: Some("bloom_downsample_pass"),
-                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                        view: &self.bloom_mip_views[i],
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                            store: gpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: bloom_ts,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
+                    color: &[Some(gpu::ColorTarget::new(
+                        &self.bloom_mip_views[i],
+                        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        gpu::StoreOp::Store,
+                    ))],
+                    depth: None,
+                    timestamps: bloom_ts,
                 });
                 let pl = if threshold_pass {
                     &self.bloom_pipeline_threshold_downsample
@@ -334,23 +328,17 @@ impl Renderer {
             // i = N-2..0. Final mip 0 ends up with the full bloom result.
             for i in (0..(BLOOM_MIP_COUNT as usize - 1)).rev() {
                 let bloom_up_ts = profiler.pass_timestamp_writes(BLOOM_UPSAMPLE_PROFILE_LABELS[i]);
-                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_render(&gpu::RenderTargets {
                     label: Some("bloom_upsample_pass"),
-                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                        view: &self.bloom_mip_views[i],
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            // Load — additive blend on top of what
-                            // downsample wrote.
-                            load: gpu::LoadOp::Load,
-                            store: gpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: bloom_up_ts,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
+                    color: &[Some(gpu::ColorTarget::new(
+                        &self.bloom_mip_views[i],
+                        // Load — additive blend on top of what
+                        // downsample wrote.
+                        gpu::LoadOp::Load,
+                        gpu::StoreOp::Store,
+                    ))],
+                    depth: None,
+                    timestamps: bloom_up_ts,
                 });
                 pass.set_pipeline(&self.bloom_pipeline_upsample);
                 // Same viewport fix as the downsample loop above — without
@@ -722,21 +710,15 @@ impl Renderer {
             // the end-of-pass write is synchronized to a later barrier
             // and includes idle time. CPU-side timing via the enclosing
             // `post_fx` phase captures the cost adequately.
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("scene_compose_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.composed_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("scene_compose_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.composed_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("scene_compose_pass"),
             });
             pass.set_pipeline(&self.scene_compose_pipeline);
             pass.set_bind_group(
@@ -1031,37 +1013,27 @@ impl Renderer {
                     .clone()
             };
             let taa_ts = profiler.pass_timestamp_writes("taa_pass");
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("taa_pass"),
-                color_attachments: &[
-                    Some(gpu::RenderPassColorAttachment {
-                        view: &self.taa_views[taa_dst_idx],
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                            store: gpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(gpu::RenderPassColorAttachment {
-                        view: &self.taa_depth_history_views[taa_dst_idx],
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            load: gpu::LoadOp::Clear(gpu::Color {
-                                r: 10_000.0,
-                                g: 0.0,
-                                b: 0.0,
-                                a: 0.0,
-                            }),
-                            store: gpu::StoreOp::Store,
-                        },
-                    }),
+                color: &[
+                    Some(gpu::ColorTarget::new(
+                        &self.taa_views[taa_dst_idx],
+                        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        gpu::StoreOp::Store,
+                    )),
+                    Some(gpu::ColorTarget::new(
+                        &self.taa_depth_history_views[taa_dst_idx],
+                        gpu::LoadOp::Clear(gpu::Color {
+                            r: 10_000.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }),
+                        gpu::StoreOp::Store,
+                    )),
                 ],
-                depth_stencil_attachment: None,
-                timestamp_writes: taa_ts,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                depth: None,
+                timestamps: taa_ts,
             });
             if self.temporal_reactive_active {
                 pass.set_pipeline(
@@ -1152,21 +1124,15 @@ impl Renderer {
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("dof_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.dof_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("dof_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.dof_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("dof_pass"),
             });
             pass.set_pipeline(&self.dof_pipeline);
             pass.set_bind_group(
@@ -1239,21 +1205,15 @@ impl Renderer {
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("motion_blur_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.motion_blur_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("motion_blur_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.motion_blur_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("motion_blur_pass"),
             });
             pass.set_pipeline(&self.motion_blur_pipeline);
             pass.set_bind_group(
@@ -1321,21 +1281,15 @@ impl Renderer {
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("sss_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.sss_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("sss_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.sss_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("sss_pass"),
             });
             pass.set_pipeline(&self.sss_pipeline);
             pass.set_bind_group(
@@ -1396,21 +1350,15 @@ impl Renderer {
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("cas_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.cas_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("cas_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.cas_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("cas_pass"),
             });
             pass.set_pipeline(&self.cas_pipeline);
             pass.set_bind_group(
@@ -1551,21 +1499,15 @@ impl Renderer {
             self.upscale_bind_group_cache[slot] = Some(bind_group);
         }
         let upscale_ts = profiler.pass_timestamp_writes("upscale_pass");
-        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("upscale_pass"),
-            color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                view: &self.upscale_rt_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: gpu::Operations {
-                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                    store: gpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: upscale_ts,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(gpu::ColorTarget::new(
+                &self.upscale_rt_view,
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                gpu::StoreOp::Store,
+            ))],
+            depth: None,
+            timestamps: upscale_ts,
         });
         pass.set_pipeline(&self.upscale_pipeline);
         pass.set_bind_group(
@@ -1699,21 +1641,15 @@ impl Renderer {
                         ],
                     }));
             }
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("exposure_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.exposure_views[exposure_dst_idx],
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("exposure_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.exposure_views[exposure_dst_idx],
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("exposure_pass"),
             });
             pass.set_pipeline(&self.exposure_pipeline);
             pass.set_bind_group(

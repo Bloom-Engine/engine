@@ -779,20 +779,15 @@ mod tests {
         });
         {
             // Empty render pass — only the clear matters.
-            let _pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let _pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("depth_clear_pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: &src_view,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Clear(cleared_value),
-                        store: gpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[],
+                depth: Some(gpu::DepthTarget::new(
+                    &src_view,
+                    gpu::LoadOp::Clear(cleared_value),
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: None,
             });
         }
         // The exact code path under test: copy from a live depth

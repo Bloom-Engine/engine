@@ -11281,21 +11281,15 @@ impl Renderer {
                 ..Default::default()
             });
 
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("prefilter_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &mip_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &mip_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
             pass.set_pipeline(&self.prefilter_pipeline);
             pass.set_bind_group(0, &prefilter_bg, &[]);
@@ -11330,21 +11324,15 @@ impl Renderer {
         );
         let diffuse_view_rt = diffuse_texture.create_view(&gpu::TextureViewDescriptor::default());
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("prefilter_diffuse_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &diffuse_view_rt,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &diffuse_view_rt,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
             pass.set_pipeline(&self.prefilter_diffuse_pipeline);
             pass.set_bind_group(0, &prefilter_bg, &[]);
@@ -11620,21 +11608,15 @@ impl Renderer {
 
         // --- Step 1: render sky-view LUT → mip 0 of equirect ---
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("procedural_ibl_bake_mip0"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.procedural_sky_equirect_mip0_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.procedural_sky_equirect_mip0_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
             pass.set_pipeline(&self.procedural_ibl_pipeline);
             pass.set_bind_group(0, &self.procedural_ibl_bind_group, &[]);
@@ -11665,21 +11647,15 @@ impl Renderer {
                         ..Default::default()
                     });
 
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("procedural_ibl_prefilter_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &mip_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &mip_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
             pass.set_pipeline(&self.prefilter_pipeline);
             pass.set_bind_group(0, &self.procedural_prefilter_bind_group, &[]);
@@ -11698,21 +11674,15 @@ impl Renderer {
             bytemuck::bytes_of(&diffuse_uniforms),
         );
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("procedural_ibl_diffuse_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.procedural_env_diffuse_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.procedural_env_diffuse_view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
             pass.set_pipeline(&self.prefilter_diffuse_pipeline);
             pass.set_bind_group(0, &self.procedural_prefilter_bind_group, &[]);
@@ -13029,32 +12999,23 @@ impl Renderer {
             // discards all draws silently. Matches the overlay_2d pass in
             // end_frame_with_scene, which also omits depth.
             let depth_attachment = if has_3d {
-                Some(gpu::RenderPassDepthStencilAttachment {
-                    view: &owned_depth_view,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Clear(1.0),
-                        store: gpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                })
+                Some(gpu::DepthTarget::new(
+                    &owned_depth_view,
+                    gpu::LoadOp::Clear(1.0),
+                    gpu::StoreOp::Store,
+                ))
             } else {
                 None
             };
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(self.clear_color),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: depth_attachment,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &view,
+                    gpu::LoadOp::Clear(self.clear_color),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: depth_attachment,
+                timestamps: None,
             });
 
             // Draw 3D geometry first (with depth testing), batched by texture

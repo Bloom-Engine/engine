@@ -2,11 +2,12 @@
 //! else, each method is wgpu's call and nothing else. There is no `Deref`:
 //! what is listed here is all a native backend has to record.
 
-use super::Device;
+use super::targets::MAX_COLOR_TARGETS;
+use super::{ColorTarget, Device, LoadOp, RenderTargets, StoreOp};
 use ::wgpu::{
     BindGroup, BlasBuildEntry, Buffer, CommandBuffer, CommandEncoderDescriptor,
-    ComputePassDescriptor, ComputePipeline, Extent3d, IndexFormat, QuerySet, RenderPassDescriptor,
-    RenderPipeline, TexelCopyBufferInfo, TexelCopyTextureInfo, Tlas,
+    ComputePassDescriptor, ComputePipeline, Extent3d, IndexFormat, QuerySet, RenderPipeline,
+    TexelCopyBufferInfo, TexelCopyTextureInfo, Tlas,
 };
 use std::ops::Range;
 
@@ -52,15 +53,56 @@ macro_rules! forward {
     };
 }
 
+#[inline(always)]
+fn operations<V>(load: LoadOp<V>, store: StoreOp) -> ::wgpu::Operations<V> {
+    ::wgpu::Operations {
+        load: match load {
+            LoadOp::Clear(value) => ::wgpu::LoadOp::Clear(value),
+            LoadOp::Load => ::wgpu::LoadOp::Load,
+        },
+        store: match store {
+            StoreOp::Store => ::wgpu::StoreOp::Store,
+            StoreOp::Discard => ::wgpu::StoreOp::Discard,
+        },
+    }
+}
+
+#[inline(always)]
+fn color_attachment<'a>(target: &ColorTarget<'a>) -> ::wgpu::RenderPassColorAttachment<'a> {
+    ::wgpu::RenderPassColorAttachment {
+        view: target.view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: operations(target.load, target.store),
+    }
+}
+
 impl CommandEncoder {
     #[inline(always)]
     pub fn finish(self) -> CommandBuffer {
         self.0.finish()
     }
 
-    #[inline(always)]
-    pub fn begin_render_pass(&mut self, desc: &RenderPassDescriptor<'_>) -> RenderPass<'_> {
-        RenderPass(self.0.begin_render_pass(desc))
+    #[inline]
+    pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
+        let mut color = [const { None }; MAX_COLOR_TARGETS];
+        for (slot, target) in color.iter_mut().zip(targets.color) {
+            *slot = target.as_ref().map(color_attachment);
+        }
+        RenderPass(self.0.begin_render_pass(&::wgpu::RenderPassDescriptor {
+            label: targets.label,
+            color_attachments: &color[..targets.color.len()],
+            depth_stencil_attachment: targets.depth.as_ref().map(|depth| {
+                ::wgpu::RenderPassDepthStencilAttachment {
+                    view: depth.view,
+                    depth_ops: Some(operations(depth.load, depth.store)),
+                    stencil_ops: None,
+                }
+            }),
+            timestamp_writes: targets.timestamps.clone(),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }))
     }
 
     #[inline(always)]

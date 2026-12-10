@@ -217,21 +217,15 @@ impl Renderer {
             }
             let bg = self.ssao_blur_bg_cache.as_ref().unwrap();
 
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("ssao_blur_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.ssao_blur_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::WHITE),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.ssao_blur_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::WHITE),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
             pass.set_pipeline(&self.ssao_blur_pipeline);
             pass.set_bind_group(0, bg, &[]);
@@ -243,21 +237,15 @@ impl Renderer {
             // SSAO disabled — clear the blur RT to WHITE so the
             // composite pass samples "no occlusion". Cheaper than a
             // full blur pass; the clear is the only GPU work.
-            encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            encoder.begin_render(&gpu::RenderTargets {
                 label: Some("ssao_blur_disabled_clear"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.ssao_blur_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::WHITE),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.ssao_blur_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::WHITE),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
         }
     }

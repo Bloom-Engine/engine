@@ -931,21 +931,15 @@ impl Renderer {
             self.probe_history_valid = false;
             // SSGI disabled — clear the resolve target so downstream
             // composite reads contribute zero.
-            let pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("ssgi_clear"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &self.ssgi_rt_views[write_idx],
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("ssgi_apply_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.ssgi_rt_views[write_idx],
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("ssgi_apply_pass"),
             });
             drop(pass);
         }

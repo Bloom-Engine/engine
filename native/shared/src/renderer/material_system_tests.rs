@@ -265,28 +265,19 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
             let hdr_view = hdr.create_view(&Default::default());
             let depth_view = depth.create_view(&Default::default());
             {
-                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                let mut pass = encoder.begin_render(&gpu::RenderTargets {
                     label: Some("per_draw_pool_pass"),
-                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                        view: &hdr_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            load: gpu::LoadOp::Clear(gpu::Color::BLACK),
-                            store: gpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                        view: &depth_view,
-                        depth_ops: Some(gpu::Operations {
-                            load: gpu::LoadOp::Clear(1.0),
-                            store: gpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
+                    color: &[Some(gpu::ColorTarget::new(
+                        &hdr_view,
+                        gpu::LoadOp::Clear(gpu::Color::BLACK),
+                        gpu::StoreOp::Store,
+                    ))],
+                    depth: Some(gpu::DepthTarget::new(
+                        &depth_view,
+                        gpu::LoadOp::Clear(1.0),
+                        gpu::StoreOp::Store,
+                    )),
+                    timestamps: None,
                 });
                 sys.dispatch_translucent(&mut pass, |_, _| {
                     Some(crate::renderer::MeshDrawRef {
@@ -463,54 +454,36 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         });
         {
             // Clear HDR + depth in one pass.
-            let _clear = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let _clear = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("test_clear_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &hdr_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(bg_color),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Clear(1.0),
-                        store: gpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &hdr_view,
+                    gpu::LoadOp::Clear(bg_color),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: Some(gpu::DepthTarget::new(
+                    &depth_view,
+                    gpu::LoadOp::Clear(1.0),
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: None,
             });
         }
         // Translucent dispatch — Load (don't clear) HDR; depth read-only.
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("test_translucent_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &hdr_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &hdr_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                ))],
+                depth: Some(gpu::DepthTarget::new(
+                    &depth_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: None,
             });
             sys.dispatch_translucent(&mut pass, |mh, _idx| {
                 if mh == 1 {
@@ -742,44 +715,31 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         let depth_view = depth.create_view(&Default::default());
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("reactive_custom_two_attachment_pass"),
-                color_attachments: &[
-                    Some(gpu::RenderPassColorAttachment {
-                        view: &hdr_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            load: gpu::LoadOp::Clear(gpu::Color::BLACK),
-                            store: gpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(gpu::RenderPassColorAttachment {
-                        view: &coverage_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            load: gpu::LoadOp::Clear(gpu::Color {
-                                r: 0.25,
-                                g: 0.0,
-                                b: 0.0,
-                                a: 0.0,
-                            }),
-                            store: gpu::StoreOp::Store,
-                        },
-                    }),
+                color: &[
+                    Some(gpu::ColorTarget::new(
+                        &hdr_view,
+                        gpu::LoadOp::Clear(gpu::Color::BLACK),
+                        gpu::StoreOp::Store,
+                    )),
+                    Some(gpu::ColorTarget::new(
+                        &coverage_view,
+                        gpu::LoadOp::Clear(gpu::Color {
+                            r: 0.25,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }),
+                        gpu::StoreOp::Store,
+                    )),
                 ],
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Clear(1.0),
-                        store: gpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                depth: Some(gpu::DepthTarget::new(
+                    &depth_view,
+                    gpu::LoadOp::Clear(1.0),
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: None,
             });
             for command in &sys.translucent_commands {
                 assert!(sys.dispatch_translucent_command(
@@ -1015,36 +975,27 @@ fn fs_main(_in: VsOut) -> TranslucentOut {
 
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("test_arr_pass"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &hdr_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        // Clear to RED: if the draw never lands, or the stub
-                        // (white/black) is sampled, the assert below fails loudly
-                        // instead of accidentally passing.
-                        load: gpu::LoadOp::Clear(gpu::Color {
-                            r: 1.0,
-                            g: 0.0,
-                            b: 0.0,
-                            a: 1.0,
-                        }),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Clear(1.0),
-                        store: gpu::StoreOp::Store,
+                color: &[Some(gpu::ColorTarget::new(
+                    &hdr_view,
+                    // Clear to RED: if the draw never lands, or the stub
+                    // (white/black) is sampled, the assert below fails loudly
+                    // instead of accidentally passing.
+                    gpu::LoadOp::Clear(gpu::Color {
+                        r: 1.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 1.0,
                     }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                    gpu::StoreOp::Store,
+                ))],
+                depth: Some(gpu::DepthTarget::new(
+                    &depth_view,
+                    gpu::LoadOp::Clear(1.0),
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: None,
             });
             sys.dispatch_translucent(&mut pass, |mh, _idx| {
                 if mh == 1 {

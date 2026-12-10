@@ -1,10 +1,11 @@
 # The `gpu` interface
 
 What the renderer programs against once the wgpu aliases in `native/shared/src/gpu` are replaced. So far only the buffer
-types and the device wrappers exist. The audit below describes `gpu-layer` at 6c358f68; what changed since is under "Done". The audit's per-site lists are in `gpu-interface-audit.md`.
+types, the device and recording wrappers, and the render targets exist. The audit below describes `gpu-layer` at 6c358f68; what changed since is under "Done". The audit's per-site lists are in `gpu-interface-audit.md`.
 
 Rules: the backend is a compile-time choice; the wgpu backend must do per frame what the renderer does today and no
-more; a native backend never has to find out something the render graph already knows.
+more; explicit, not tracked: a native backend never has to find out something the render graph already knows. One
+exception, the objects Vulkan needs for a pass, is in section 4.
 
 Words used below: a **plan** is a `CompiledGraph`; a **node** is one of its passes (`hdr_scene`, `ssgi`); a **GPU pass**
 is one render or compute pass. A node can hold several GPU passes.
@@ -143,27 +144,56 @@ limit, 1M, 128). And from Apple's argument buffer guide: in tier 1 the layout is
 - 16 samplers per stage counts all groups together, and `constexpr` samplers too. Not yet checked against every pipeline.
 - Dynamic offsets: an argument buffer cannot hold them. The per-draw slot is a plain `setBuffer` offset beside the argument buffers.
 
-## 4. Target sets and passes
+## 4. Targets and passes
 
 ```rust
-let set = device.create_target_set(&TargetSetDesc { color: &[&hdr, &material], depth: Some(&depth), ops });  // with the plan
-let mut pass = enc.begin_render(&set, &PassArgs { label, clear, timestamps });
+let mut pass = enc.begin_render(&gpu::RenderTargets {
+    label,
+    color: &[Some(gpu::ColorTarget::new(&hdr, gpu::LoadOp::Load, gpu::StoreOp::Store))],
+    depth: Some(gpu::DepthTarget::new(&depth, gpu::LoadOp::Clear(1.0), gpu::StoreOp::Discard)),
+    timestamps,
+});
 pass.set_pipeline(&p); pass.set_bind_group(..); pass.set_vertex_buffer(..); pass.draw_indexed(..);   // drop ends it
 ```
 
-- A `TargetSet` is created with the plan's allocation and rebuilt on resize. Ping-pong targets need one per side.
-- `ops` (load and store) are part of the set, because `VkRenderPass` depends on them. `hdr_scene` picks clear or load for
-  depth per frame (`main_pass_clears_depth`): that is two sets, chosen by a `bool`, not a converted parameter.
-- 109 uses of `StoreOp::Store`, 2 of `Discard`. On tile GPUs the interface should make `Discard` the easy choice: the
-  graph knows the last use, so the store op can be **derived**. That changes wgpu's output nowhere but its work, so it is a separate step.
-- The surface returns `SurfaceFrame { view, index }`; its target sets are indexed by `index`.
+- The targets are borrowed and described on the stack where the pass begins. The renderer keeps no object for them. The
+  first version had a kept `TargetSet` beside each of about 50 passes; one missed rebuild after a resize would have drawn into a
+  texture no longer used, without an error, and only Vulkan without dynamic rendering needs such an object.
+- The load op is an argument. The 8 passes that choose it per frame pass the one they want.
+- The store op has no default: `Store` and `Discard` are the same amount of typing, and a pass has to say one. Most passes
+  say `Store` today. The graph knows the last use, so the op can later be **derived**; that changes a backend's work, not the picture, and is a separate step.
+- No resolve targets, stencil or depth slices: the renderer uses none. They are added with their first user.
+- The surface returns `SurfaceFrame { view, index }`.
 
-| | `TargetSet` | `begin_render` |
+| | `begin_render` |
+|---|---|
+| Metal | fills an `MTLRenderPassDescriptor` |
+| Vulkan | `vkCmdBeginRendering`; or a kept `VkRenderPass` and `VkFramebuffer` (below) |
+| D3D12 | `OMSetRenderTargets`, or a D3D12 render pass on tile GPUs |
+| WebGPU, wgpu | fills the descriptor on the stack |
+
+**What a backend may keep by itself.** This is the exception to "explicit, not tracked". It covers these objects and no others:
+
+| | Key | Dropped |
 |---|---|---|
-| Metal | `MTLRenderPassDescriptor`, kept | new encoder; clear and timestamps set on a kept descriptor |
-| Vulkan | `VkRenderPass` + `VkFramebuffer`; or only views with dynamic rendering | begin |
-| D3D12 | RTV/DSV descriptors | `OMSetRenderTargets`, or a D3D12 render pass on tile GPUs |
-| WebGPU, wgpu | the views and ops | builds the descriptor on the stack, as each pass does today |
+| Vulkan without dynamic rendering: `VkRenderPass` | formats, samples, load and store ops | with the device; bounded by the passes in the code |
+| the same: `VkFramebuffer` | the render pass, the identity of each view, the size | before any view in it is destroyed, which the drop list already delays until the GPU is done with it; a swapchain image's with the swapchain |
+| Metal: a pool of `MTLRenderPassDescriptor` | none: any free one is refilled completely | with the device. **Only if** making one per pass shows up in a profile |
+
+The renderer cannot see these objects, and a stale one cannot be picked: a replaced target is a new view with a new identity.
+The cost is one lookup per render pass, some tens per frame. Our wgpu-hal fork keeps framebuffers this way
+(`third_party/wgpu-hal-patched/BLOOM_PATCH.md`): on a Pixel, none made in steady frames and at most 20 alive. A view made
+every frame defeats it, so views of render targets are kept.
+
+**The identity of a view** is given when the view is made and is never used again while the program runs. A backend never
+hashes what a view describes, and never uses the API's own handle or address, which may be given out again after the view is destroyed:
+
+| | Identity |
+|---|---|
+| wgpu | wgpu's own: `TextureView` is `Eq` and `Hash` by its inner object, valid as a key while the key holds the view. `RecentBindGroups` relies on this. In our wgpu-hal fork, a 64-bit counter |
+| Vulkan | a 64-bit counter on the device, stored in the `TextureView`. Not the `VkImageView`, whose value can return |
+| Metal | none needed for passes. Where Bloom's own caches compare views: the same counter, not the `MTLTexture` address |
+| D3D12 | none needed for passes; the same counter for Bloom's caches. Not the descriptor slot, which is reused |
 
 **Recording contexts.** `Encoder`, `RenderPass` and `ComputePass` are `#[repr(transparent)]` over the backend's object, are `Send`,
 and borrow nothing from the renderer. To record in parallel, each GPU pass gets its own `Encoder` from the `Frame`, submitted in plan
@@ -177,7 +207,7 @@ perspective); `geometry_arena.rs:227` does when the arena grows. They must becom
 
 ## 5. Pipelines
 
-`RenderPipelineDesc` is Bloom's, with the target formats taken from a `TargetLayout` (formats, samples), never from a set.
+`RenderPipelineDesc` is Bloom's, with the target formats taken from a `TargetLayout` (formats, samples), never from a pass.
 Shaders enter as `ShaderId` of a cooked module: WGSL for wgpu and WebGPU; metallib, SPIR-V, DXIL or the
 console's own format otherwise. `LazyPipeline` (compile on worker threads, wait only for the one needed) stays above the interface.
 Vulkan needs a compatible `VkRenderPass` from the `TargetLayout` unless it uses dynamic rendering. D3D12 and Metal need
@@ -258,16 +288,12 @@ Open: how tile or compression metadata is tied to load and store ops.
 | Record, then replay | parallel recording through a Bloom command list | contexts write into the native command buffer |
 | Staging copy | `update_buffer` used for per-frame data | `FrameBuffer`, and `update_buffer` living on the encoder, where it is visible |
 | Dynamic dispatch | backend traits as objects | concrete types, one backend compiled in |
-| Per-call conversion | load/store ops, index formats, clear colours, bind entries in a pass | ops in the set; enums with the backend's values |
+| Per-call conversion | load/store ops, index formats, clear colours, bind entries in a pass | two-value enums converted in `begin_render`, checked with instruction counts |
 
 **These stay in the wgpu backend** and cannot be removed by this interface: wgpu's replay of passes at `finish`, its usage tracking, and its
 staging copies. The interface only avoids adding to them.
 
-Two points where "compiles to what we have today" needs care:
-
-- Load and store ops are per-frame today, inside `begin_render_pass`. In step B they are therefore only defined, not
-  swapped in; they move with the target sets in C.
-- `TargetSet` on wgpu clones the views it holds (a reference count, when the set is built). Per pass it borrows them.
+Load and store ops are converted inside `begin_render`. That this costs nothing measurable is checked with instruction counts, not assumed.
 
 ## Decisions
 
@@ -279,7 +305,8 @@ From the review of the first version:
 4. Pooled per-draw write: done.
 5. Metal floor: tier 1 argument buffers work; tier 2 only where the capability tier already asks for newer hardware (section 3).
 6. Direct3D 12 scope: later.
-7. Console SDK access: with the owner. **Section 7 stays unconfirmed until then.**
+7. Targets are borrowed per pass; what Vulkan has to keep, its backend keeps (section 4).
+8. Console SDK access: with the owner. **Section 7 stays unconfirmed until then.**
 
 ## Done since the first version
 

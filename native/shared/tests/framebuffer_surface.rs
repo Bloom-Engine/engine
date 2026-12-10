@@ -37,22 +37,20 @@ mod surface {
     }
 
     fn clear(encoder: &mut gpu::CommandEncoder, view: &gpu::TextureView, value: f64) {
-        encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-            color_attachments: &[Some(gpu::RenderPassColorAttachment {
+        encoder.begin_render(&gpu::RenderTargets {
+            label: None,
+            color: &[Some(gpu::ColorTarget::new(
                 view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: gpu::Operations {
-                    load: gpu::LoadOp::Clear(gpu::Color {
-                        r: value,
-                        g: value,
-                        b: value,
-                        a: 1.0,
-                    }),
-                    store: gpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
+                gpu::LoadOp::Clear(gpu::Color {
+                    r: value,
+                    g: value,
+                    b: value,
+                    a: 1.0,
+                }),
+                gpu::StoreOp::Store,
+            ))],
+            depth: None,
+            timestamps: None,
         });
     }
 
