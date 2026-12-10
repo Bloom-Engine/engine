@@ -12929,6 +12929,7 @@ impl Renderer {
         self.flush_joint_matrices();
         // One pooled upload for every cached-model draw's uniforms.
         self.flush_model_uniforms();
+        self.material_system.flush_per_draw(&self.queue);
 
         // Q1: If rendering to a texture, use the RT view. Otherwise use the surface.
         // We take ownership of the RT views (via Option::take) to avoid holding a
@@ -13205,6 +13206,7 @@ impl Renderer {
         self.flush_joint_matrices();
         // One pooled upload for every cached-model draw's uniforms.
         self.flush_model_uniforms();
+        self.material_system.flush_per_draw(&self.queue);
         profiler.end("joint_flush");
 
         // Q1-RT: the deferred path honors the render-target override too.

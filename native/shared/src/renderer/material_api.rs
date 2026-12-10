@@ -364,7 +364,6 @@ impl Renderer {
         let mvp = mat4_multiply(self.current_vp_matrix, model);
         self.material_system.submit_draw(
             &self.device,
-            &self.queue,
             &self.joint_buffer,
             material,
             mesh_handle,
@@ -390,7 +389,6 @@ impl Renderer {
         let mvp = self.current_vp_matrix;
         self.material_system.submit_draw(
             &self.device,
-            &self.queue,
             &self.joint_buffer,
             material,
             mesh_handle,
@@ -437,7 +435,6 @@ impl Renderer {
         let mvp = self.current_vp_matrix;
         self.material_system.submit_draw_instanced(
             &self.device,
-            &self.queue,
             &self.joint_buffer,
             material,
             mesh_handle,

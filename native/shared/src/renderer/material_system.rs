@@ -141,6 +141,26 @@ pub struct PerDrawUniforms {
     pub skin_info: [u32; 4],
 }
 
+/// A draw's uniforms at the offset alignment every backend accepts (256).
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PerDrawSlot {
+    pub uniforms: PerDrawUniforms,
+    _pad: [u32; 8],
+}
+
+impl PerDrawSlot {
+    const STRIDE_IS_256: () = assert!(std::mem::size_of::<Self>() == 256);
+
+    fn new(uniforms: PerDrawUniforms) -> Self {
+        let () = Self::STRIDE_IS_256;
+        Self {
+            uniforms,
+            _pad: [0; 8],
+        }
+    }
+}
+
 // =====================================================================
 // Handles + draw commands
 // =====================================================================
@@ -151,7 +171,7 @@ pub struct MaterialDrawCommand {
     pub material: MaterialHandle,
     pub mesh_handle: u64, // matches model_gpu_cache keys
     pub mesh_idx: usize,  // sub-mesh index within that cached model
-    pub draw_slot: usize, // which slot in per_draw_buffers to bind
+    pub draw_slot: usize, // which slot of the per-draw pool to bind
     /// Clip-space w of the object pivot at submit time (= view-space
     /// depth for a standard projection). Drives the back-to-front sort
     /// of the translucent bucket; opaque draws ignore it.
@@ -325,10 +345,13 @@ pub struct MaterialSystem {
     /// texture each frame (the wgpu Texture identity stays stable).
     pub material_reflection_probe: Vec<Option<u32>>,
 
-    // Per-draw UBO pool. Buffers grow 1-by-1 as draws pile up.
-    // Each entry is `(PerDraw UBO, bind group binding it + the global
-    // joint buffer at binding 1)`.
-    pub per_draw_buffers: Vec<gpu::Buffer>,
+    // Per-draw uniforms: one pooled buffer with a 256-byte slot per draw.
+    // `submit_draw*` fills `per_draw_scratch`; `flush_per_draw` uploads the
+    // used part in one write (wgpu takes a staging buffer and records a copy
+    // for every write). One bind group per slot, with the global joint buffer
+    // at binding 1.
+    pub per_draw_pool: Option<gpu::Buffer>,
+    pub per_draw_scratch: Vec<PerDrawSlot>,
     pub per_draw_bgs: Vec<gpu::BindGroup>,
 
     // Phase 4b — group 4 (SceneInputs) bind group. Rebuilt per-frame
@@ -868,7 +891,8 @@ impl MaterialSystem {
             material_params_buffers: Vec::new(),
             material_per_material_bgs: Vec::new(),
             material_reflection_probe: Vec::new(),
-            per_draw_buffers: Vec::new(),
+            per_draw_pool: None,
+            per_draw_scratch: Vec::new(),
             per_draw_bgs: Vec::new(),
             scene_inputs_bg: None,
             _scene_color_sampler: scene_color_sampler,
@@ -1029,6 +1053,7 @@ impl MaterialSystem {
     /// VP that was current when those models were submitted.
     pub fn reset_draw_slot(&mut self, prev_vp: [[f32; 4]; 4]) {
         self.next_draw_slot = 0;
+        self.per_draw_scratch.clear();
         std::mem::swap(&mut self.prev_models, &mut self.cur_models);
         self.cur_models.clear();
         self.prev_vp = prev_vp;
@@ -1830,7 +1855,6 @@ impl MaterialSystem {
     pub fn submit_draw(
         &mut self,
         device: &gpu::Device,
-        queue: &gpu::Queue,
         joint_buffer: &gpu::Buffer,
         material: MaterialHandle,
         mesh_handle: u64,
@@ -1875,11 +1899,7 @@ impl MaterialSystem {
             model_tint: tint,
             skin_info,
         };
-        queue.write_buffer(
-            &self.per_draw_buffers[slot],
-            0,
-            bytemuck::bytes_of(&per_draw),
-        );
+        self.per_draw_scratch.push(PerDrawSlot::new(per_draw));
 
         let cmd = MaterialDrawCommand {
             material,
@@ -1912,7 +1932,6 @@ impl MaterialSystem {
     pub fn submit_draw_instanced(
         &mut self,
         device: &gpu::Device,
-        queue: &gpu::Queue,
         joint_buffer: &gpu::Buffer,
         material: MaterialHandle,
         mesh_handle: u64,
@@ -1959,11 +1978,7 @@ impl MaterialSystem {
             model_tint: tint,
             skin_info,
         };
-        queue.write_buffer(
-            &self.per_draw_buffers[slot],
-            0,
-            bytemuck::bytes_of(&per_draw),
-        );
+        self.per_draw_scratch.push(PerDrawSlot::new(per_draw));
 
         let cmd = MaterialDrawCommand {
             material,
@@ -1993,30 +2008,54 @@ impl MaterialSystem {
         }
     }
 
+    /// Make room for `slot`: a pool twice the size, with new bind groups. Only
+    /// when a frame has more draws than any before it, and before anything is
+    /// recorded: commands name their slot, not its bind group.
     fn ensure_draw_slot(&mut self, device: &gpu::Device, joint_buffer: &gpu::Buffer, slot: usize) {
-        while self.per_draw_buffers.len() <= slot {
-            let buf = device.create_buffer(&gpu::BufferDescriptor {
-                label: Some("material_per_draw"),
-                size: std::mem::size_of::<PerDrawUniforms>() as u64,
-                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
-                label: Some("material_per_draw_bg"),
-                layout: &self.layouts.per_draw,
-                entries: &[
-                    gpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buf.as_entire_binding(),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 1,
-                        resource: joint_buffer.as_entire_binding(),
-                    },
-                ],
-            });
-            self.per_draw_buffers.push(buf);
-            self.per_draw_bgs.push(bg);
+        if slot < self.per_draw_bgs.len() {
+            return;
+        }
+        let capacity = (slot + 1).next_power_of_two().max(64);
+        let stride = std::mem::size_of::<PerDrawSlot>() as u64;
+        let pool = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("material_per_draw_pool"),
+            size: capacity as u64 * stride,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.per_draw_bgs = (0..capacity as u64)
+            .map(|slot| {
+                device.create_bind_group(&gpu::BindGroupDescriptor {
+                    label: Some("material_per_draw_bg"),
+                    layout: &self.layouts.per_draw,
+                    entries: &[
+                        gpu::BindGroupEntry {
+                            binding: 0,
+                            resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
+                                buffer: &pool,
+                                offset: slot * stride,
+                                size: std::num::NonZeroU64::new(
+                                    std::mem::size_of::<PerDrawUniforms>() as u64,
+                                ),
+                            }),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 1,
+                            resource: joint_buffer.as_entire_binding(),
+                        },
+                    ],
+                })
+            })
+            .collect();
+        self.per_draw_pool = Some(pool);
+    }
+
+    /// Upload this frame's per-draw uniforms. Once per frame (per view when
+    /// the screen is split), after the last `submit_draw*` and before the
+    /// commands that use them are submitted.
+    pub fn flush_per_draw(&self, queue: &gpu::Queue) {
+        if let (Some(pool), false) = (&self.per_draw_pool, self.per_draw_scratch.is_empty()) {
+            queue.write_buffer(pool, 0, bytemuck::cast_slice(&self.per_draw_scratch));
         }
     }
 

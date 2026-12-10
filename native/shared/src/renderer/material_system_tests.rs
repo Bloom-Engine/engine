@@ -180,6 +180,156 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         (vb, ib, 3)
     }
 
+    /// More draws than the per-draw pool starts with: every draw still reads
+    /// its own uniforms. Draw `i` covers the pixels from column `i` on in its
+    /// own tint, so column `i` ends up in the tint of draw `i`.
+    #[test]
+    fn every_draw_reads_its_own_slot_of_the_pool() {
+        const DRAWS: u32 = 100;
+        let Some((device, queue)) = try_create_device() else {
+            return;
+        };
+        let joint_buf = make_joint_buffer(&device);
+        let mut sys = MaterialSystem::new(&device, &queue, &joint_buf);
+        let handle = sys
+            .compile(
+                &device,
+                &TRANSLUCENT_WGSL.replace("vec4<f32>(1.0, 0.0, 0.0, 0.5)", "draw.model_tint"),
+                FragmentProfile::Translucent,
+                Bucket::Transparent,
+                false,
+                false,
+                gpu::TextureFormat::Rgba16Float,
+                gpu::TextureFormat::Rg8Unorm,
+                gpu::TextureFormat::Rg16Float,
+                gpu::TextureFormat::Rgba8Unorm,
+                formats::DEPTH_FORMAT,
+            )
+            .expect("material compiles");
+        sys.update_frame_uniforms(
+            &device,
+            &queue,
+            &bytemuck::Zeroable::zeroed(),
+            &bytemuck::Zeroable::zeroed(),
+        );
+        let (vb, ib, icount) = make_fullscreen_tri(&device, &queue);
+
+        let size = gpu::Extent3d {
+            width: DRAWS,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let target = |format, usage| {
+            device.create_texture(&gpu::TextureDescriptor {
+                label: Some("per_draw_pool_target"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                view_formats: &[],
+            })
+        };
+        let hdr = target(
+            gpu::TextureFormat::Rgba16Float,
+            gpu::TextureUsages::COPY_SRC,
+        );
+        let depth = target(formats::DEPTH_FORMAT, gpu::TextureUsages::empty());
+
+        // The second frame reuses the slots with other values.
+        for frame in 0..2u32 {
+            sys.reset_draw_slot(crate::renderer::IDENTITY_MAT4);
+            sys.commands.clear();
+            sys.translucent_commands.clear();
+            let tint = |i: u32| (1 + i + frame * DRAWS) as f32 / 256.0;
+            for i in 0..DRAWS {
+                let mut mvp = crate::renderer::IDENTITY_MAT4;
+                mvp[3][0] = 2.0 * i as f32 / DRAWS as f32;
+                sys.submit_draw(
+                    &device,
+                    &joint_buf,
+                    handle,
+                    1,
+                    0,
+                    mvp,
+                    mvp,
+                    mvp,
+                    [tint(i), 0.0, 0.0, 1.0],
+                    [0; 4],
+                );
+            }
+            sys.flush_per_draw(&queue);
+
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let hdr_view = hdr.create_view(&Default::default());
+            let depth_view = depth.create_view(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some("per_draw_pool_pass"),
+                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                        view: &hdr_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: gpu::Operations {
+                            load: gpu::LoadOp::Clear(gpu::Color::BLACK),
+                            store: gpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(gpu::Operations {
+                            load: gpu::LoadOp::Clear(1.0),
+                            store: gpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                sys.dispatch_translucent(&mut pass, |_, _| {
+                    Some(crate::renderer::MeshDrawRef {
+                        vertex: &vb,
+                        index: &ib,
+                        first_index: 0,
+                        index_count: icount,
+                        base_vertex: 0,
+                        layout: crate::renderer::VertexLayout::Full96,
+                    })
+                });
+            }
+            let staging = device.create_buffer(&gpu::BufferDescriptor {
+                label: Some("per_draw_pool_readback"),
+                size: 1024,
+                usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                hdr.as_image_copy(),
+                gpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: gpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(1024),
+                        rows_per_image: Some(1),
+                    },
+                },
+                size,
+            );
+            queue.submit(std::iter::once(encoder.finish()));
+            staging.slice(..).map_async(gpu::MapMode::Read, |_| {});
+            let _ = device.poll(gpu::PollType::wait_indefinitely());
+            let data = staging.slice(..).get_mapped_range();
+            let texels: &[u16] = bytemuck::cast_slice(&data);
+            for i in 0..DRAWS {
+                let red = f16_to_f32(texels[i as usize * 4]);
+                assert_eq!(red, tint(i), "frame {frame}, draw {i}");
+            }
+        }
+        assert_eq!(sys.per_draw_bgs.len(), 128, "the pool grew once, from 64");
+    }
+
     /// EN-006 — translucent dispatch path. Compiles a refractive
     /// material via `MaterialSystem::compile`, submits one draw,
     /// dispatches into a 64×64 Rgba16Float HDR render target via
@@ -256,9 +406,10 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         let (vb, ib, icount) = make_fullscreen_tri(&device, &queue);
 
         sys.submit_draw(
-            &device, &queue, &joint_buf, handle, /* mesh_handle */ 1, /* mesh_idx */ 0,
-            identity, identity, identity, [1.0; 4], [0; 4],
+            &device, &joint_buf, handle, /* mesh_handle */ 1, /* mesh_idx */ 0, identity,
+            identity, identity, [1.0; 4], [0; 4],
         );
+        sys.flush_per_draw(&queue);
         assert_eq!(
             sys.translucent_commands.len(),
             1,
@@ -523,12 +674,10 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         let identity = crate::renderer::IDENTITY_MAT4;
         let (vertex, index, index_count) = make_fullscreen_tri(&device, &queue);
         sys.submit_draw(
-            &device, &queue, &joint_buf, handle, 1, 0, identity, identity, identity, [1.0; 4],
-            [0; 4],
+            &device, &joint_buf, handle, 1, 0, identity, identity, identity, [1.0; 4], [0; 4],
         );
         sys.submit_draw(
             &device,
-            &queue,
             &joint_buf,
             reactive_handle,
             1,
@@ -539,6 +688,7 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
             [1.0; 4],
             [0; 4],
         );
+        sys.flush_per_draw(&queue);
         assert!(sys.has_temporal_reactive_commands());
 
         let validation_scope = device.push_error_scope(gpu::ErrorFilter::Validation);
@@ -826,9 +976,9 @@ fn fs_main(_in: VsOut) -> TranslucentOut {
         let identity = crate::renderer::IDENTITY_MAT4;
         let (vb, ib, icount) = make_fullscreen_tri(&device, &queue);
         sys.submit_draw(
-            &device, &queue, &joint_buf, handle, 1, 0, identity, identity, identity, [1.0; 4],
-            [0; 4],
+            &device, &joint_buf, handle, 1, 0, identity, identity, identity, [1.0; 4], [0; 4],
         );
+        sys.flush_per_draw(&queue);
 
         let (rt_w, rt_h) = (64u32, 64u32);
         let hdr_rt = device.create_texture(&gpu::TextureDescriptor {

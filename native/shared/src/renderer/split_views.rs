@@ -235,8 +235,8 @@ impl Renderer {
     }
 
     /// Recompute the camera-dependent words of every staged draw uniform for
-    /// the current view: cached models (pool scratch, flushed in
-    /// end_frame_with_scene) and material draws (one buffer per slot).
+    /// the current view: cached models and material draws (pool scratches,
+    /// flushed in end_frame_with_scene).
     fn split_rebake_draws(&mut self) {
         let vp = self.current_vp_matrix;
         let size = std::mem::size_of::<Uniforms3D>();
@@ -258,7 +258,7 @@ impl Renderer {
             self.model_uniform_scratch[off..off + size].copy_from_slice(bytemuck::bytes_of(&u));
         }
         // immediate 3D batch: written by begin_mode_3d above with this view's vp
-        self.material_system.split_rebake(&self.queue, vp);
+        self.material_system.split_rebake(vp);
     }
 }
 
