@@ -138,3 +138,33 @@ by the evening.
   `WGPU_BACKEND=vulkan` on a Mac 14 tests ran on Metal and their frames were Metal's. It honours the variable now;
   where the named backend has no ray queries, the 14 fail and say so ("that backend has no adapter with ray
   queries"). Without the variable nothing changes. `draw_controls` and `render_targets` honour it too.
+
+## Expected on MoltenVK: 15 tests (so the gate line reads "N passed, 15 expected, 0 other")
+
+`golden_many_point_lights_clustered_scene` fails on every backend here (known, in "Tests" above). The other 14
+need ray queries, which MoltenVK does not have; with `WGPU_BACKEND=vulkan` they fail with "that backend has no
+adapter with ray queries" (before 10 December they ran on Metal in silence):
+
+- `frame_objects::a_dynamic_slot_traces_the_model_it_holds_now`
+- `golden_many_point_lights_clustered_scene`
+- `golden_pt_progressive`
+- `golden_pt_realtime_motion`
+- `layered_pbr_parity::layered_forward_and_path_responses_track_the_angular_reference`
+- `local_light_shadows::a_wall_shadows_a_scene_node_from_a_local_light`
+- `physical_transmission_gi_specializations_run_on_hardware_ray_query`
+- `temporal_history::path_tracing_mode_transitions_reset_incompatible_history`
+- `temporal_history::realtime_path_tracing_capture_exposes_svgf_history_without_normal_frame_resources`
+- `temporal_history::realtime_path_tracing_lighting_changes_converge_without_reset_or_lag`
+- `temporal_history::realtime_path_tracing_resets_are_byte_exact_fresh_seeds`
+- `temporal_history::realtime_path_tracing_rigid_motion_bounds_trails_and_keeps_history`
+- `temporal_history::ssr_quality::ssgi_quality::hardware_ssgi_skips_single_sided_hidden_faces_but_keeps_two_sided_materials`
+- `temporal_history::ssr_quality::ssgi_quality::two_sided_mesh_cards_do_not_light_the_hidden_face_with_the_front_normal`
+- `transparency::layered_path_tracing_scalar_lobes_are_isolated_and_energy_bounded`
+
+## The prewarm threads end with their renderer (fixed 10 December)
+
+The crash at exit noted above ("A crash while the process exits") is fixed for a renderer that is dropped:
+`lazy_pipeline::Prewarming` owns the threads, and dropping it tells them to start nothing more and joins them (a
+compile in flight cannot be interrupted; the wait is at most one pipeline per thread). That test: 40 of 40 launches
+exit 0 with no crash, where 16 to 21 of 40 crashed. **Not covered:** a process that exits without dropping its
+renderer, which is what a game does unless its shell drops the engine first.
