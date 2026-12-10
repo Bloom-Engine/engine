@@ -249,7 +249,15 @@ fn create_per_draw_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
     device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("abi_per_draw"),
         entries: &[
-            entry_ubo(0, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT),
+            // The draw's slot of one pooled buffer, by its offset.
+            gpu::BindGroupLayoutEntry {
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+                ..entry_ubo(0, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT)
+            },
             entry_ubo(1, gpu::ShaderStages::VERTEX), // JointMatrices (1024 × mat4)
         ],
     })

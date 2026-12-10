@@ -890,7 +890,6 @@ impl Renderer {
             bytes(&self.material_system.commands),
             bytes(&self.material_system.translucent_commands),
             bytes(&self.material_system.per_draw_scratch),
-            bytes(&self.material_system.per_draw_bgs),
         ] {
             total = total.saturating_add(value);
         }

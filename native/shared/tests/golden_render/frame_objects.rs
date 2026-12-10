@@ -119,21 +119,9 @@ fn a_dynamic_slot_traces_the_model_it_holds_now() {
     assert!(alone < shadow / 20, "stale slot after a leave: {alone} px");
 }
 
-/// CPU time of a frame with many material draws. Prints; run it alone.
-#[test]
-#[ignore = "a measurement"]
-fn measure_many_material_draws() {
-    const HANDLE: u64 = 0x7AA5_5003;
-    let Some(mut eng) = try_engine() else {
-        return;
-    };
-    let mut mesh = skinned_box([0.04; 3]);
-    let mut vertices = mesh.vertices.to_vertices();
-    vertices.iter_mut().for_each(|v| v.weights = [0.0; 4]);
-    mesh.vertices = vertices.into();
-    assert!(eng.renderer.cache_model_if_static(HANDLE, &[mesh]));
-    let material = eng
-        .renderer
+/// A see-through material in its draw's own tint.
+fn compile_tint_material(eng: &mut EngineState) -> u32 {
+    eng.renderer
         .compile_material_with_options(
             r#"
 #include "material_abi.wgsl"
@@ -153,7 +141,23 @@ fn fs_main() -> TranslucentOut {
             false,
             false,
         )
-        .expect("material compiles");
+        .expect("material compiles")
+}
+
+/// CPU time of a frame with many material draws. Prints; run it alone.
+#[test]
+#[ignore = "a measurement"]
+fn measure_many_material_draws() {
+    const HANDLE: u64 = 0x7AA5_5003;
+    let Some(mut eng) = try_engine() else {
+        return;
+    };
+    let mut mesh = skinned_box([0.04; 3]);
+    let mut vertices = mesh.vertices.to_vertices();
+    vertices.iter_mut().for_each(|v| v.weights = [0.0; 4]);
+    mesh.vertices = vertices.into();
+    assert!(eng.renderer.cache_model_if_static(HANDLE, &[mesh]));
+    let material = compile_tint_material(&mut eng);
     for draws in [0u32, 200, 1000] {
         let mut times = Vec::new();
         let mut last = Instant::now();
@@ -180,5 +184,71 @@ fn fs_main() -> TranslucentOut {
             times[times.len() / 2],
             times[times.len() / 10]
         );
+    }
+}
+
+/// Split screen draws the frame's material draws once per view with the clip
+/// matrices derived again for each: every view shows its own draws in their
+/// own places, over several frames.
+#[test]
+fn split_views_draw_every_material_draw_from_its_own_slot() {
+    use bloom_shared::renderer::split_views::SplitCamera;
+    const HANDLE: u64 = 0x7AA5_5004;
+    // x of the draw and its tint; the top view stands at -20, the bottom at 20
+    const DRAWS: [(f32, [f32; 4]); 4] = [
+        (-21.0, [1.0, 0.0, 0.0, 1.0]),
+        (-19.0, [0.0, 1.0, 0.0, 1.0]),
+        (19.0, [0.0, 0.0, 1.0, 1.0]),
+        (21.0, [1.0, 1.0, 0.0, 1.0]),
+    ];
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let mut mesh = skinned_box([0.6, 0.6, 0.05]);
+    let mut vertices = mesh.vertices.to_vertices();
+    vertices.iter_mut().for_each(|v| v.weights = [0.0; 4]);
+    mesh.vertices = vertices.into();
+    assert!(eng.renderer.cache_model_if_static(HANDLE, &[mesh]));
+    let material = compile_tint_material(&mut eng);
+    eng.renderer.set_manual_exposure(1.0);
+    eng.renderer.set_split_view_count(2);
+    for (view, x) in [(0, -20.0), (1, 20.0)] {
+        eng.renderer.set_split_view_camera(
+            view,
+            SplitCamera {
+                pos: [x, 0.0, 6.0],
+                target: [x, 0.0, 0.0],
+                ..Default::default()
+            },
+        );
+    }
+    for frames in [1, 3] {
+        let (width, height, rgba) = render(&mut eng, frames, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            r.begin_mode_3d(0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 45.0, 0.0);
+            for (x, tint) in DRAWS {
+                r.submit_material_draw(material, HANDLE, 0, [x, 0.0, 0.0], 1.0, tint);
+            }
+        });
+        // A draw one unit beside the axis, seen from 6 units at 45 degrees
+        // into a view twice as wide as high.
+        let half = height as f32 / 4.0;
+        let beside = half / (6.0 * 22.5f32.to_radians().tan());
+        for (index, (_, tint)) in DRAWS.into_iter().enumerate() {
+            let side = if index % 2 == 0 { -1.0 } else { 1.0 };
+            let x = (width as f32 / 2.0 + side * beside) as u32;
+            let y = (half * (1.0 + 2.0 * (index / 2) as f32)) as u32;
+            let at = ((y * width + x) * 4) as usize;
+            let pixel = &rgba[at..at + 3];
+            for channel in 0..3 {
+                assert_eq!(
+                    pixel[channel] > 100,
+                    tint[channel] > 0.5,
+                    "draw {index} at {x},{y}: {pixel:?}, tint {tint:?}, {frames} frames"
+                );
+            }
+        }
     }
 }

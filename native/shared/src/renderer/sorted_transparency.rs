@@ -127,7 +127,7 @@ impl material_system::MaterialSystem {
                 }
             }
         }
-        pass.set_bind_group(3, &self.per_draw_bgs[command.draw_slot], &[]);
+        self.bind_per_draw(pass, command.draw_slot);
         pass.set_vertex_buffer(0, mesh.vertex.slice(..));
         super::vertex_formats::bind_skin_zero(
             pass,

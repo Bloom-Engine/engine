@@ -327,7 +327,8 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
                 assert_eq!(red, tint(i), "frame {frame}, draw {i}");
             }
         }
-        assert_eq!(sys.per_draw_bgs.len(), 128, "the pool grew once, from 64");
+        let pool = sys.per_draw_pool.as_ref().unwrap().size();
+        assert_eq!(pool, 128 * 256, "the pool grew once, from 64 slots");
     }
 
     /// EN-006 — translucent dispatch path. Compiles a refractive
