@@ -200,11 +200,13 @@ shared files switch on, for this backend and for `metal-native`.
 
 ### What it does not do yet
 
-- **No texture binding arrays, so the engine picks its "modern" tier, not "high-end"**: CPU direct draws and paged
-  texture arrays, where wgpu on the same GPU runs GPU indirect draws and descriptor-indexed tables. Any comparison
-  with wgpu must force wgpu to the same tier (`BLOOM_FORCE_RENDER_TIER=modern`), or it compares different work:
-  the overdraw workload is 9,450 draws a frame on one tier and 237 on the other. The golden frames are the same
-  on both tiers, but the high-end paths have not run on this backend.
+- **Arrays of textures and samplers need `VK_EXT_descriptor_indexing`**, with the same conditions wgpu-hal sets
+  (non-uniform indexing and update-after-bind for sampled images, storage images and storage buffers, all or
+  none). With them the engine picks its "high-end" tier, as with wgpu; without them (a Pixel 4a) "modern", with
+  arrays of a fixed length. `BLOOM_VULKAN_NO_ARRAYS=1` makes a desktop report none, to run that path.
+  **A comparison with wgpu must be on one tier** (`BLOOM_FORCE_RENDER_TIER=modern` on the wgpu side when the
+  native side has no arrays): the overdraw workload is 9,450 draws a frame on "modern" and 237 on "high-end".
+  A set with an array comes from a descriptor pool of its own (one set per pool).
 - No surface (frames are drawn to textures and read back), no ray queries, no timestamps, no draw count from the
   GPU. The adapter reports none of these, and the entry points panic by name.
 - **Shaders are cooked in the process, by naga, when a pipeline is made**, and each module is parsed once more

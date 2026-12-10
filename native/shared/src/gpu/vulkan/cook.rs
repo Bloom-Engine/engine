@@ -68,7 +68,7 @@ pub fn cook(wgsl: &str, array_size: Option<u32>) -> Result<Vec<Cooked>, String> 
     .validate(&module)
     .map_err(|error| error.emit_to_string(wgsl))?;
 
-    let binding_map = binding_map(&module, array_size);
+    let binding_map = binding_map(&module, &|_, _| array_size);
 
     let switches: Vec<String> = module
         .overrides
@@ -119,7 +119,10 @@ pub fn cook(wgsl: &str, array_size: Option<u32>) -> Result<Vec<Cooked>, String> 
 }
 
 /// Where each binding goes: where the WGSL says.
-fn binding_map(module: &naga::Module, array_size: Option<u32>) -> spv::BindingMap {
+fn binding_map(
+    module: &naga::Module,
+    array_size: &dyn Fn(u32, u32) -> Option<u32>,
+) -> spv::BindingMap {
     let mut binding_map = spv::BindingMap::default();
     for (_, global) in module.global_variables.iter() {
         if let Some(binding) = global.binding {
@@ -135,7 +138,10 @@ fn binding_map(module: &naga::Module, array_size: Option<u32>) -> spv::BindingMa
                 spv::BindingInfo {
                     descriptor_set: binding.group,
                     binding: binding.binding,
-                    binding_array_size: if unsized_array { array_size } else { None },
+                    binding_array_size: match unsized_array {
+                        true => array_size(binding.group, binding.binding),
+                        false => None,
+                    },
                 },
             );
         }
@@ -182,6 +188,8 @@ fn options(
 /// program runs needs. Only the hybrid of tests makes pipelines so; a game loads what `cook`
 /// made. `entry_point` may be left out if the stage has one. `zero_workgroup_memory` off is for
 /// MoltenVK, which cannot translate the zeroing (`docs/vulkan-backend-known-issues.md`).
+/// `array_size` says, by group and binding, how long an array without a length is: what the
+/// pipeline's layout has there.
 pub fn cook_entry(
     wgsl: &str,
     stage: naga::ShaderStage,
@@ -189,6 +197,7 @@ pub fn cook_entry(
     constants: &[(String, f64)],
     checks: Checks,
     zero_workgroup_memory: bool,
+    array_size: &dyn Fn(u32, u32) -> Option<u32>,
 ) -> Result<(String, Vec<u32>), String> {
     let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
     let info = naga::valid::Validator::new(
@@ -209,7 +218,11 @@ pub fn cook_entry(
             .name
             .clone(),
     };
-    let options = options(binding_map(&module, None), checks, zero_workgroup_memory);
+    let options = options(
+        binding_map(&module, array_size),
+        checks,
+        zero_workgroup_memory,
+    );
     let pipeline = spv::PipelineOptions {
         shader_stage: stage,
         entry_point: name.clone(),

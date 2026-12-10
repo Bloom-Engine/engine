@@ -112,7 +112,7 @@ def main():
     times = {}
     for round in range(rounds):
         for workload in WORKLOADS:
-            # wgpu on the tier Bloom's backend runs (it has no texture binding arrays yet), then as it picks.
+            # wgpu held to the lower tier, Bloom's backend, wgpu as it picks: the report names each one's tier.
             for name, binary, env in (("wgpu-modern", "wgpu", {"BLOOM_FORCE_RENDER_TIER": "modern"}),
                                       ("native", "native", {}), ("wgpu-as-picked", "wgpu", {})):
                 if binary not in binaries:

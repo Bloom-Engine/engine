@@ -25,6 +25,8 @@ pub struct GroupLayout {
 
 struct Pool {
     raw: vk::DescriptorPool,
+    /// How many sets it holds.
+    sets: u32,
     live: u32,
     /// Sets handed out and not yet returned to the pool as free.
     free: Vec<vk::DescriptorSet>,
@@ -45,7 +47,25 @@ impl GroupLayout {
                     .stage_flags(convert::stages(entry.visibility))
             })
             .collect();
-        let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+        // An array of textures or samplers is declared as wgpu-hal declares it: its count is
+        // then held to the device's larger limits for such bindings. Needs descriptor indexing,
+        // which the device has if the adapter offered arrays.
+        let arrays = entries.iter().any(|entry| entry.count.is_some());
+        let flags: Vec<_> = entries
+            .iter()
+            .map(|entry| match entry.count {
+                Some(_) => vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
+                None => vk::DescriptorBindingFlags::empty(),
+            })
+            .collect();
+        let mut binding_flags =
+            vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
+        let mut info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+        if arrays {
+            info = info
+                .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
+                .push_next(&mut binding_flags);
+        }
         let raw = unsafe { device.create_descriptor_set_layout(&info, None) }
             .expect("gpu: a descriptor set layout");
         Arc::new(Self {
@@ -71,7 +91,7 @@ impl GroupLayout {
                 pool.live += 1;
                 return (set, index);
             }
-            if pool.made < SETS_PER_POOL {
+            if pool.made < pool.sets {
                 return (self.make(pool), index);
             }
         }
@@ -88,13 +108,24 @@ impl GroupLayout {
                 ),
             }
         }
+        let arrays = self.entries.iter().any(|entry| entry.count.is_some());
+        // Few sets hold arrays, and each is large.
+        let sets = if arrays { 1 } else { SETS_PER_POOL };
+        for size in &mut sizes {
+            size.descriptor_count = size.descriptor_count / SETS_PER_POOL * sets;
+        }
         let info = vk::DescriptorPoolCreateInfo::default()
-            .max_sets(SETS_PER_POOL)
-            .pool_sizes(&sizes);
+            .max_sets(sets)
+            .pool_sizes(&sizes)
+            .flags(match arrays {
+                true => vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND,
+                false => vk::DescriptorPoolCreateFlags::empty(),
+            });
         let raw = unsafe { self.device.create_descriptor_pool(&info, None) }
             .expect("gpu: a descriptor pool");
         pools.push(Pool {
             raw,
+            sets,
             live: 0,
             free: Vec::new(),
             made: 0,
@@ -190,7 +221,12 @@ impl BindGroup {
         }
         let (mut buffer_at, mut image_at) = (0, 0);
         let mut writes = Vec::with_capacity(entries.len());
-        for (binding, resource) in entries {
+        let mut at = 0;
+        while at < entries.len() {
+            // Entries of one binding that follow each other are the elements of its array.
+            let (binding, resource) = &entries[at];
+            let run = entries[at..].iter().take_while(|(b, _)| b == binding).count();
+            at += run;
             let ty = convert::descriptor_type(&layout.entry(*binding).ty);
             let write = vk::WriteDescriptorSet::default()
                 .dst_set(raw)
@@ -198,12 +234,12 @@ impl BindGroup {
                 .descriptor_type(ty);
             writes.push(match resource {
                 Resource::Buffer { .. } => {
-                    buffer_at += 1;
-                    write.buffer_info(&buffers[buffer_at - 1..buffer_at])
+                    buffer_at += run;
+                    write.buffer_info(&buffers[buffer_at - run..buffer_at])
                 }
                 Resource::Texture(..) | Resource::Sampler(_) => {
-                    image_at += 1;
-                    write.image_info(&images[image_at - 1..image_at])
+                    image_at += run;
+                    write.image_info(&images[image_at - run..image_at])
                 }
             });
         }

@@ -133,13 +133,20 @@ fn stage_of(stage: naga::ShaderStage) -> ::wgpu::ShaderStages {
     }
 }
 
-/// One entry point as SPIR-V, and its name there.
+/// One entry point as SPIR-V, and its name there. `layout` gives arrays without a length
+/// theirs.
 fn cooked(
     module: &ShaderModule,
     stage: naga::ShaderStage,
     entry: Option<&str>,
     options: &::wgpu::PipelineCompilationOptions<'_>,
+    layout: &pipeline::PipelineLayout,
 ) -> Result<(String, Vec<u32>), String> {
+    let array_size = |group: u32, binding: u32| {
+        let entries = &layout.groups.get(group as usize)?.entries;
+        let entry = entries.iter().find(|entry| entry.binding == binding)?;
+        entry.count.map(|count| count.get())
+    };
     let constants = options.constants.iter();
     let constants: Vec<_> = constants.map(|(name, value)| (name.to_string(), *value)).collect();
     // wgpu decides by the device's features; the pictures are the same either way.
@@ -149,7 +156,7 @@ fn cooked(
     };
     // MoltenVK cannot translate the zeroing (docs/vulkan-backend-known-issues.md).
     let zero = !cfg!(target_vendor = "apple");
-    cook::cook_entry(&module.0.text, stage, entry, &constants, checks, zero)
+    cook::cook_entry(&module.0.text, stage, entry, &constants, checks, zero, &array_size)
 }
 
 impl Device {
@@ -208,7 +215,29 @@ impl Device {
         let layout: &Arc<GroupLayout> = &desc.layout.0;
         let mut named: Vec<Box<dyn Any + Send + Sync>> = Vec::with_capacity(desc.entries.len());
         let mut shown = Vec::new();
-        let entries = desc.entries.iter().map(|entry| {
+        let mut entries = Vec::with_capacity(desc.entries.len());
+        let mut texture = |binding: u32, view: &super::TextureView| {
+            let raw = view.raw();
+            let storage = matches!(
+                layout.entry(binding).ty,
+                ::wgpu::BindingType::StorageTexture { .. }
+            );
+            let image_layout = match (storage, raw.format.is_depth_stencil_format()) {
+                (true, _) => vk::ImageLayout::GENERAL,
+                (false, true) => vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                (false, false) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            };
+            let image = view.state();
+            shown.push(Shown {
+                whole: raw.mips == (0..image.mips) && raw.layers == (0..image.layers),
+                image: image.clone(),
+                mips: raw.mips.clone(),
+                layers: raw.layers.clone(),
+                layout: image_layout,
+            });
+            Resource::Texture(raw.raw, image_layout)
+        };
+        for entry in desc.entries {
             let resource = match &entry.resource {
                 R::Buffer(binding) => {
                     named.push(Box::new(binding.buffer.raw().clone()));
@@ -223,35 +252,28 @@ impl Device {
                     Resource::Sampler(sampler.0 .1)
                 }
                 R::TextureView(view) => {
-                    let raw = view.raw();
-                    let storage = matches!(
-                        layout.entry(entry.binding).ty,
-                        ::wgpu::BindingType::StorageTexture { .. }
-                    );
-                    let image_layout = match (storage, raw.format.is_depth_stencil_format()) {
-                        (true, _) => vk::ImageLayout::GENERAL,
-                        (false, true) => vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-                        (false, false) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    };
-                    let image = view.state();
-                    shown.push(Shown {
-                        whole: raw.mips == (0..image.mips) && raw.layers == (0..image.layers),
-                        image: image.clone(),
-                        mips: raw.mips.clone(),
-                        layers: raw.layers.clone(),
-                        layout: image_layout,
-                    });
                     named.push(Box::new((*view).clone()));
-                    Resource::Texture(raw.raw, image_layout)
+                    texture(entry.binding, view)
                 }
-                R::TextureViewArray(_) | R::SamplerArray(_) => {
-                    panic!("gpu: no arrays of textures on Vulkan yet")
+                // The elements of an array follow each other under one binding.
+                R::TextureViewArray(views) => {
+                    for view in views.iter() {
+                        named.push(Box::new((*view).clone()));
+                        entries.push((entry.binding, texture(entry.binding, view)));
+                    }
+                    continue;
+                }
+                R::SamplerArray(samplers) => {
+                    for sampler in samplers.iter() {
+                        named.push(Box::new(sampler.0.clone()));
+                        entries.push((entry.binding, Resource::Sampler(sampler.0 .1)));
+                    }
+                    continue;
                 }
                 R::AccelerationStructure(_) => panic!("gpu: no ray queries on Vulkan yet"),
             };
-            (entry.binding, resource)
-        });
-        let entries: Vec<_> = entries.collect();
+            entries.push((entry.binding, resource));
+        }
         let group = Group {
             raw: group::BindGroup::new(layout.clone(), &entries),
             shown: shown.into(),
@@ -298,12 +320,13 @@ impl Device {
         let cook = || -> Result<_, String> {
             let stage = naga::ShaderStage::Vertex;
             let options = &vertex.compilation_options;
-            let vertex = cooked(vertex.module, stage, vertex.entry_point, options)?;
+            let vertex = cooked(vertex.module, stage, vertex.entry_point, options, &layout)?;
             let fragment = match &desc.fragment {
                 Some(fragment) => {
                     let stage = naga::ShaderStage::Fragment;
                     let options = &fragment.compilation_options;
-                    Some(cooked(fragment.module, stage, fragment.entry_point, options)?)
+                    let entry = fragment.entry_point;
+                    Some(cooked(fragment.module, stage, entry, options, &layout)?)
                 }
                 None => None,
             };
@@ -351,7 +374,8 @@ impl Device {
             }
         };
         let core = &self.0.core;
-        let made = match cooked(desc.module, stage, desc.entry_point, &desc.compilation_options) {
+        let options = &desc.compilation_options;
+        let made = match cooked(desc.module, stage, desc.entry_point, options, &layout) {
             Err(error) => {
                 errors::invalid(format!("{label}: {error}"));
                 None

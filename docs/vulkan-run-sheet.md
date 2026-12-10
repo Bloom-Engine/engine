@@ -58,9 +58,10 @@ written from knowledge, not from a run. If it stops with a Python error, send th
   real driver the count for `native-validation` should be empty**, but for `VUID-StandaloneSpirv-None-10684`,
   which is naga's (wgpu hides the same message) and is counted on its own line.
 - Frame times: milliseconds, which mean something only between the builds on one computer in one sitting. The
-  Mac's gates count instructions instead, which only macOS offers here. `wgpu-as-picked` runs a higher tier than
-  Bloom's backend can yet (GPU indirect draws; Bloom's has no texture binding arrays), so it is faster on the
-  overdraw workload: that line is there to show the gap, not as a like-for-like comparison.
+  Mac's gates count instructions instead, which only macOS offers here. Each line names the tier the engine
+  picked. Bloom's backend and `wgpu-as-picked` should name the same one (on a desktop GPU, `high-end`): compare
+  those two. `wgpu-modern` is wgpu held to the lower tier, to compare with if Bloom's backend names `modern`
+  (a GPU without `VK_EXT_descriptor_indexing`).
 
 ## What the answers settle
 
@@ -78,4 +79,3 @@ written from knowledge, not from a run. If it stops with a Python error, send th
 - No window: the backend has no surface yet.
 - Shaders are translated by naga while the program runs. Loading what `bloom-cook` made offline comes later and
   will need this sheet run again.
-- The engine's high-end tier on Bloom's backend.

@@ -187,6 +187,36 @@ impl Adapter {
         unsafe { self.loaded.raw.get_physical_device_features(self.physical) }
     }
 
+    /// What the device can do with arrays of textures, if it has the extension for them.
+    fn indexing(&self) -> Option<vk::PhysicalDeviceDescriptorIndexingFeatures<'static>> {
+        let name = ash::ext::descriptor_indexing::NAME;
+        let extensions = self.extensions();
+        if !extensions.iter().any(|e| e.extension_name_as_c_str() == Ok(name)) {
+            return None;
+        }
+        let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
+        let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut indexing);
+        unsafe { self.loaded.raw.get_physical_device_features2(self.physical, &mut all) };
+        Some(vk::PhysicalDeviceDescriptorIndexingFeatures {
+            p_next: std::ptr::null_mut(),
+            ..indexing
+        })
+    }
+
+    /// Arrays of textures and samplers indexed by any value, as wgpu-hal asks: every kind of
+    /// binding at once, or none.
+    fn arrays(&self) -> bool {
+        self.supported().shader_sampled_image_array_dynamic_indexing == vk::TRUE
+            && self.indexing().is_some_and(|has| {
+                has.shader_sampled_image_array_non_uniform_indexing == vk::TRUE
+                    && has.descriptor_binding_sampled_image_update_after_bind == vk::TRUE
+                    && has.shader_storage_image_array_non_uniform_indexing == vk::TRUE
+                    && has.descriptor_binding_storage_image_update_after_bind == vk::TRUE
+                    && has.shader_storage_buffer_array_non_uniform_indexing == vk::TRUE
+                    && has.descriptor_binding_storage_buffer_update_after_bind == vk::TRUE
+            })
+    }
+
     pub(super) fn extensions(&self) -> Vec<vk::ExtensionProperties> {
         unsafe { self.loaded.raw.enumerate_device_extension_properties(self.physical) }
             .unwrap_or_default()
@@ -196,10 +226,15 @@ impl Adapter {
         info(&self.loaded, self.physical)
     }
 
-    /// No ray queries, texture binding arrays or timestamps yet: the backend does not do them.
+    /// No ray queries or timestamps yet: the backend does not do them.
     pub fn features(&self) -> Features {
         let supported = self.supported();
         let mut out = Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let arrays = Features::TEXTURE_BINDING_ARRAY
+            | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        // BLOOM_VULKAN_NO_ARRAYS=1 is a device without them, a Pixel 4a, on a desktop.
+        let wanted = std::env::var_os("BLOOM_VULKAN_NO_ARRAYS").is_none();
+        out.set(arrays, wanted && self.arrays());
         out.set(
             Features::INDIRECT_FIRST_INSTANCE,
             supported.draw_indirect_first_instance == vk::TRUE,
@@ -217,7 +252,26 @@ impl Adapter {
 
     pub fn limits(&self) -> Limits {
         let has = self.properties().limits;
+        // As wgpu-hal counts them.
+        let (mut array_elements, mut array_samplers) = (0, 0);
+        if self.features().contains(Features::TEXTURE_BINDING_ARRAY) {
+            let mut indexing = vk::PhysicalDeviceDescriptorIndexingProperties::default();
+            let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut indexing);
+            unsafe { self.loaded.raw.get_physical_device_properties2(self.physical, &mut all) };
+            array_elements = indexing
+                .max_descriptor_set_update_after_bind_sampled_images
+                .min(indexing.max_descriptor_set_update_after_bind_storage_images)
+                .min(indexing.max_descriptor_set_update_after_bind_storage_buffers)
+                .min(indexing.max_per_stage_descriptor_update_after_bind_sampled_images)
+                .min(indexing.max_per_stage_descriptor_update_after_bind_storage_images)
+                .min(indexing.max_per_stage_descriptor_update_after_bind_storage_buffers);
+            array_samplers = indexing
+                .max_descriptor_set_update_after_bind_samplers
+                .min(indexing.max_per_stage_descriptor_update_after_bind_samplers);
+        }
         Limits {
+            max_binding_array_elements_per_shader_stage: array_elements,
+            max_binding_array_sampler_elements_per_shader_stage: array_samplers,
             max_texture_dimension_1d: has.max_image_dimension1_d,
             max_texture_dimension_2d: has.max_image_dimension2_d,
             max_texture_dimension_3d: has.max_image_dimension3_d,
@@ -280,11 +334,14 @@ impl Adapter {
         let available = self.extensions();
         let mut extensions = Vec::new();
         // The swapchain's extension comes with the surface (`surface.rs`).
-        for name in [c"VK_KHR_portability_subset"] {
-            if available.iter().any(|e| e.extension_name_as_c_str() == Ok(name)) {
+        let arrays = desc.required_features.contains(Features::TEXTURE_BINDING_ARRAY);
+        let indexing = ash::ext::descriptor_indexing::NAME;
+        for (name, wanted) in [(c"VK_KHR_portability_subset", true), (indexing, arrays)] {
+            if wanted && available.iter().any(|e| e.extension_name_as_c_str() == Ok(name)) {
                 extensions.push(name.as_ptr());
             }
         }
+        let mut indexing = self.indexing().filter(|_| arrays).unwrap_or_default();
         // Everything the GPU has, but the checks the shaders make for themselves.
         let mut features = self.supported();
         features.robust_buffer_access = vk::FALSE;
@@ -292,10 +349,13 @@ impl Adapter {
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family as u32)
             .queue_priorities(&priorities)];
-        let info = vk::DeviceCreateInfo::default()
+        let mut info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
             .enabled_features(&features);
+        if arrays {
+            info = info.push_next(&mut indexing);
+        }
         let raw = match unsafe { instance.create_device(self.physical, &info, None) } {
             Ok(raw) => raw,
             Err(error) => return ready(Err(RequestDeviceError(format!("no device: {error}")))),
