@@ -313,6 +313,7 @@ impl Drop for ComputePipeline {
 mod tests {
     use super::super::group::{BindGroup, Resource};
     use super::super::pass::FramebufferShape;
+    use super::super::record::{RenderPass, Target};
     use super::super::testing::Rig;
     use super::*;
 
@@ -431,9 +432,8 @@ mod tests {
             })
         };
         let fill = framebuffer_of(&mut passes, source_view);
-        let draw = framebuffer_of(&mut passes, target_view);
         // one pass object made for the pipeline (load), one for the passes here (clear)
-        assert_eq!(passes.counts(), (2, 2));
+        assert_eq!(passes.counts(), (2, 1));
 
         let color = vk::ImageAspectFlags::COLOR;
         let area = vk::Rect2D::default().extent(vk::Extent2D {
@@ -479,27 +479,27 @@ mod tests {
                 L::COLOR_ATTACHMENT_OPTIMAL,
                 sampled,
             );
-            begin(draw, [0.0; 4]);
-            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, pipeline.raw);
-            let sets = [group.raw];
-            device.cmd_bind_descriptor_sets(
-                commands,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.layout.raw,
-                0,
-                &sets,
-                &[],
-            );
-            // y up, as wgpu sets it
-            let viewport = [vk::Viewport::default()
-                .y(size as f32)
-                .width(size as f32)
-                .height(-(size as f32))
-                .max_depth(1.0)];
-            device.cmd_set_viewport(commands, 0, &viewport);
-            device.cmd_set_scissor(commands, 0, &[area]);
-            device.cmd_draw(commands, 3, 1, 0, 0);
-            device.cmd_end_render_pass(commands);
+            {
+                // the group before the pipeline, as the renderer may
+                let colors = [Some(Target {
+                    view: target_view,
+                    format,
+                    clear: Some([0.0; 4]),
+                    store: true,
+                })];
+                let mut recorded = RenderPass::begin(
+                    device,
+                    commands,
+                    &mut passes,
+                    &colors,
+                    None,
+                    (size, size, 1),
+                    1,
+                );
+                recorded.set_bind_group(0, &group, &[]);
+                recorded.set_pipeline(&pipeline);
+                recorded.draw(0..3, 0..1);
+            }
             rig.turn(
                 commands,
                 target,

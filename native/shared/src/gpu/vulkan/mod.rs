@@ -11,5 +11,6 @@ pub mod group;
 mod hybrid_probe;
 pub mod pass;
 pub mod pipeline;
+pub mod record;
 #[cfg(test)]
 mod testing;
