@@ -102,7 +102,7 @@ impl Encoder { fn update_buffer(&mut self, b: &Buffer, at: u64, data: &[u8]); } 
 | `virtual_geometry_visibility_frame` | `record_producers` writes it as its last step and only then sets `prepared`; the raster and shading draws need `prepared`, which every frame's start clears |
 
 - **`sdf_bake_uniform` must not become a `FrameBuffer` as it stands.** `bake_pending_sdfs` writes it in a loop, once per mesh, and records a pass after
-  each write, all in one submit. See `known-issues-sdf-bake.md`.
+  each write, all in one submit. The bake is switched off today. See `known-issues-sdf-bake.md`.
 - `update_buffer` is for buffers written only on change (13 sites ran now and then). In a `FrameBuffer` the other
   copies would keep the old value; this is the mistake to expect when moving sites over.
 - `alloc` is for per-draw data: one slice for all draws, one write. It also replaces the per-draw `write_buffer`
