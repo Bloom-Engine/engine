@@ -15,11 +15,15 @@
 // below. The original scheduler remains as a compatibility/test surface; the
 // live retained renderer binds directly to `ExecutableGraph`.
 
+#[cfg(feature = "graph-check")]
+pub mod check;
 mod compiler;
 mod diagnostics;
 mod frame_plan;
+pub mod frame_steps;
 mod model;
 mod runtime;
+mod steps;
 
 pub use compiler::{
     CompileError, CompileOptions, CompiledAccess, CompiledAccessKind, CompiledGraph, CompiledPass,
@@ -40,6 +44,10 @@ pub use runtime::{
     FRAME_FEATURE_SCENE_SNAPSHOTS, FRAME_FEATURE_SSAO, FRAME_FEATURE_SSGI, FRAME_FEATURE_SSR,
     FRAME_FEATURE_TEMPORAL_REACTIVE, FRAME_FEATURE_TRANSMITTED_SHADOWS, FRAME_FEATURE_VIRTUAL_HIZ,
     FRAME_FEATURE_WEIGHTED_TRANSPARENCY,
+};
+
+pub use steps::{
+    AccessState, Barrier, CompiledStep, Layers, Mips, Stages, StepAccess, StepError, StepId, StepKind,
 };
 
 use std::collections::{HashMap, HashSet};

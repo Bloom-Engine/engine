@@ -52,6 +52,7 @@ pub enum CompileError {
         version: ResourceVersion,
     },
     Cycle(Vec<String>),
+    Step(super::StepError),
 }
 
 impl fmt::Display for CompileError {
@@ -105,6 +106,7 @@ impl fmt::Display for CompileError {
                 version.0
             ),
             Self::Cycle(names) => write!(f, "render graph cycle: {}", names.join(" -> ")),
+            Self::Step(error) => write!(f, "{error}"),
         }
     }
 }
@@ -177,6 +179,8 @@ pub struct CompiledGraph {
     pub resources: Vec<CompiledResource>,
     pub allocations: Vec<PhysicalAllocation>,
     pub transitions: Vec<UsageTransition>,
+    /// What each pass records, with the barriers before each part (`steps.rs`).
+    pub steps: Vec<super::CompiledStep>,
     pub aliasing_enabled: bool,
     pub plan_id: u64,
     pass_by_name: HashMap<String, PassId>,
@@ -450,6 +454,7 @@ fn compile(builder: GraphBuilder, options: CompileOptions) -> Result<CompiledGra
 
     let allocations = plan_allocations(&mut compiled_resources, options.aliasing);
     let transitions = plan_transitions(&builder, &order);
+    let steps = super::steps::plan_steps(&builder, &order).map_err(CompileError::Step)?;
 
     let mut compiled_passes = Vec::with_capacity(pass_count);
     let mut pass_position = HashMap::with_capacity(pass_count);
@@ -506,6 +511,7 @@ fn compile(builder: GraphBuilder, options: CompileOptions) -> Result<CompiledGra
         resources: compiled_resources,
         allocations,
         transitions,
+        steps,
         aliasing_enabled: options.aliasing,
         plan_id,
         pass_by_name,

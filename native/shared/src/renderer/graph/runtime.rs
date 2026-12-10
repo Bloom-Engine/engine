@@ -260,6 +260,24 @@ impl<'a, Ctx> ExecutableGraph<'a, Ctx> {
         Ok(())
     }
 
+    /// As `execute`, telling `mark` the name of each node before it runs.
+    #[cfg(feature = "graph-check")]
+    pub fn execute_checked(
+        mut self,
+        context: &mut Ctx,
+        mark: impl Fn(&mut Ctx, &str),
+    ) -> Result<(), ExecutionError> {
+        for (position, pass) in self.plan.passes.iter().enumerate() {
+            let run = self.runs[position]
+                .take()
+                .ok_or_else(|| ExecutionError::MissingBinding(pass.name.clone()))?;
+            mark(context, &pass.name);
+            run(context);
+        }
+        mark(context, "");
+        Ok(())
+    }
+
     pub fn execute_marked(mut self, context: &mut Ctx) -> Result<(), ExecutionError>
     where
         Ctx: GraphDebugMarkerContext,

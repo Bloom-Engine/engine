@@ -688,6 +688,7 @@ pub fn build_renderer_frame_plan(
         }
     }
 
+    super::frame_steps::declare(&mut graph, key);
     graph
 }
 

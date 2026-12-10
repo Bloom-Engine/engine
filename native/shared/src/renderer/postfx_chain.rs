@@ -297,6 +297,7 @@ impl Renderer {
                 let threshold_pass = i == 0;
 
                 let bloom_ts = profiler.pass_timestamp_writes(BLOOM_DOWNSAMPLE_PROFILE_LABELS[i]);
+                crate::graph_step!(encoder, super::graph::frame_steps::BLOOM_DOWN[i]);
                 let mut pass = encoder.begin_render(&gpu::RenderTargets {
                     label: Some("bloom_downsample_pass"),
                     color: &[Some(gpu::ColorTarget::new(
@@ -328,6 +329,7 @@ impl Renderer {
             // i = N-2..0. Final mip 0 ends up with the full bloom result.
             for i in (0..(BLOOM_MIP_COUNT as usize - 1)).rev() {
                 let bloom_up_ts = profiler.pass_timestamp_writes(BLOOM_UPSAMPLE_PROFILE_LABELS[i]);
+                crate::graph_step!(encoder, super::graph::frame_steps::BLOOM_UP[i]);
                 let mut pass = encoder.begin_render(&gpu::RenderTargets {
                     label: Some("bloom_upsample_pass"),
                     color: &[Some(gpu::ColorTarget::new(
@@ -706,6 +708,7 @@ impl Renderer {
             // the end-of-pass write is synchronized to a later barrier
             // and includes idle time. CPU-side timing via the enclosing
             // `post_fx` phase captures the cost adequately.
+            crate::graph_step!(encoder, "scene_compose_pass");
             let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("scene_compose_pass"),
                 color: &[Some(gpu::ColorTarget::new(
@@ -740,6 +743,12 @@ impl Renderer {
         } else {
             SsrCompositeSource::Fallback
         }
+    }
+
+    /// What compose reads as the reflections this frame.
+    #[cfg(feature = "graph-check")]
+    pub(super) fn graph_check_ssr_resolved(&self) -> &gpu::TextureView {
+        self.ssr_composite_view_for(self.ssr_composite_source())
     }
 
     fn ssr_composite_view_for(&self, source: SsrCompositeSource) -> &gpu::TextureView {

@@ -27,13 +27,18 @@ impl ChainSteps<'_> {
         step: impl FnOnce(&mut gpu::ComputePass<'_>),
     ) {
         match self {
-            Self::OnePass(pass) => step(pass),
-            Self::PassEach(encoder) => step(&mut encoder.begin_compute_pass(
+            Self::OnePass(pass) => {
+                crate::graph_step!(pass, label);
+                step(pass)
+            }
+            Self::PassEach(encoder) => {
+                crate::graph_step!(encoder, label);
+                step(&mut encoder.begin_compute_pass(
                 &gpu::ComputePassDescriptor {
                     label: Some(label),
                     timestamp_writes: profiler.compute_pass_timestamp_writes(label),
-                },
-            )),
+                }))
+            }
         }
     }
 }

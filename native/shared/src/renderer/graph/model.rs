@@ -462,6 +462,8 @@ pub struct GraphBuilder {
     pub(crate) label: String,
     pub(crate) passes: Vec<PassDeclaration>,
     pub(crate) resources: Vec<ResourceDeclaration>,
+    /// What each pass records, in order (`steps.rs`). Empty for a pass not yet described.
+    pub(crate) steps: Vec<super::steps::StepDeclaration>,
 }
 
 impl GraphBuilder {
@@ -470,6 +472,7 @@ impl GraphBuilder {
             label: label.into(),
             passes: Vec::new(),
             resources: Vec::new(),
+            steps: Vec::new(),
         }
     }
 
@@ -639,6 +642,10 @@ impl GraphBuilder {
     ) -> BufferHandle {
         self.read_buffer(pass, previous, read_usage);
         self.write_buffer(pass, previous, write_usage)
+    }
+
+    pub fn pass_id(&self, name: &str) -> Option<PassId> {
+        self.passes.iter().find(|pass| pass.name == name).map(|pass| pass.id)
     }
 
     pub fn pass_name(&self, pass: PassId) -> Option<&str> {
