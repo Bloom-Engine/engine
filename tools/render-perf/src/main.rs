@@ -516,7 +516,8 @@ fn render_frame(engine: &mut EngineState, workload: Workload, material: u32) -> 
 
 fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-        backends: gpu::Backends::PRIMARY,
+        // WGPU_BACKEND=vulkan|dx12|metal narrows the pick, as in the golden tests.
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::PRIMARY),
         ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =

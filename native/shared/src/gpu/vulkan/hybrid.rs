@@ -9,7 +9,9 @@
 //!   label may end in `*`, and with `-` before it is left out.
 //! - `BLOOM_SPLIT_PASSES`: the same, but recorded by wgpu, with everything else the hybrid does
 //!   around a native pass. The two compared give the cost of the recording alone.
-//! - `BLOOM_PASS_STATS`: a file that gets passes and draws per label when the process ends.
+//! - `BLOOM_PASS_STATS`: a file that gets passes and draws per label when the process ends, and on
+//!   macOS the instructions the recording thread spent from the pass's begin to its end: the
+//!   10th percentile and the median. That is the recording alone, without the submit.
 //!
 //! How a native pass fits between wgpu's:
 //!
@@ -53,9 +55,10 @@ pub fn device(device: &::wgpu::Device) -> halves::Device {
 }
 
 pub fn buffer(buffer: &::wgpu::Buffer) -> Kept<halves::Buffer> {
+    // Null on a device that is not Vulkan's, where no pass is native.
     let hal = unsafe { buffer.as_hal::<::wgpu::hal::api::Vulkan>() };
-    let hal = hal.expect("vulkan-hybrid: a Vulkan buffer (WGPU_BACKEND=vulkan)");
-    Kept::plain(halves::Buffer(unsafe { hal.raw_handle() }))
+    let raw = hal.map_or(vk::Buffer::null(), |hal| unsafe { hal.raw_handle() });
+    Kept::plain(halves::Buffer(raw))
 }
 
 pub fn shader(desc: &::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
@@ -83,6 +86,9 @@ pub fn bind_group(
     entries: &[super::super::BindGroupEntry<'_>],
 ) -> Kept<halves::BindGroup> {
     use super::super::BindingResource as R;
+    if !layout.is_native() {
+        return halves::BindGroup::new(layout, Vec::new());
+    }
     let entries = entries.iter().map(|entry| {
         let resource = match &entry.resource {
             R::Buffer(binding) => halves::Entry::Buffer {
@@ -222,6 +228,26 @@ struct Count {
     passes: u64,
     draws: u64,
     compute: bool,
+    /// Of each pass, from before its begin to after its end, and of that the part from the
+    /// backend's own begin on: without what only the hybrid does before a pass.
+    instructions: Vec<u64>,
+    recording: Vec<u64>,
+}
+
+/// Instructions this thread has retired, where the system tells (macOS).
+fn thread_instructions() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn thread_selfcounts(kind: u32, buffer: *mut [u64; 2], size: usize) -> i32;
+        }
+        const THSC_CPI: u32 = 1; // instructions, cycles
+        let mut counts = [0u64; 2];
+        if unsafe { thread_selfcounts(THSC_CPI, &mut counts, 16) } == 0 {
+            return counts[0];
+        }
+    }
+    0
 }
 
 static COUNTS: Mutex<BTreeMap<String, Count>> = Mutex::new(BTreeMap::new());
@@ -236,9 +262,16 @@ fn stats_file() -> Option<&'static str> {
                     true => ("compute", "dispatches"),
                     false => ("render", "draws"),
                 };
+                let parts = |all: &[u64]| {
+                    let mut all = all.to_vec();
+                    all.sort_unstable();
+                    let part = |tenths: usize| *all.get(all.len() * tenths / 10).unwrap_or(&0);
+                    (part(1), part(5))
+                };
+                let (whole, recording) = (parts(&count.instructions), parts(&count.recording));
                 format!(
-                    "{label}\tpasses {}\tnative {}\t{each} {}\t{kind}\n",
-                    count.passes, count.native, count.draws
+                    "{label}\tpasses {}\tnative {}\t{each} {}\t{kind}\tinstructions {} {}\trecording {} {}\n",
+                    count.passes, count.native, count.draws, whole.0, whole.1, recording.0, recording.1
                 )
             });
             if let Some(file) = stats_file() {
@@ -261,6 +294,8 @@ struct Counted {
     native: bool,
     compute: bool,
     draws: u64,
+    began: u64,
+    recording_from: u64,
 }
 
 impl Counted {
@@ -270,14 +305,28 @@ impl Counted {
             native: way == Way::Native,
             compute,
             draws: 0,
+            began: thread_instructions(),
+            recording_from: 0,
         })
+    }
+}
+
+/// Called where the backend's own begin of the pass starts.
+fn recording(counted: &mut Option<Counted>) {
+    if let Some(counted) = counted {
+        counted.recording_from = thread_instructions();
     }
 }
 
 impl Drop for Counted {
     fn drop(&mut self) {
+        let now = thread_instructions();
+        let spent = now - self.began;
+        let recording = now - self.recording_from;
         let mut counts = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
         let count = counts.entry(std::mem::take(&mut self.label)).or_default();
+        count.instructions.push(spent);
+        count.recording.push(recording);
         count.passes += 1;
         count.native += u64::from(self.native);
         count.draws += self.draws;
@@ -290,7 +339,7 @@ impl Drop for Counted {
 /// A native pass, recorded and not yet submitted.
 #[derive(Debug)]
 pub struct Native {
-    shared: halves::Device,
+    shared: Arc<Shared>,
     commands: vk::CommandBuffer,
     uses: Vec<ImageUse>,
     /// Told apart from every other native pass.
@@ -470,7 +519,13 @@ pub fn submit(
         match item {
             Item::Wgpu(commands) => run.push(commands.0),
             Item::Apart(commands) => {
+                // As for a native pass, the tracker's states read and all, so that the two
+                // differ by the recording alone.
+                if !WATCHING.replace(true) {
+                    wgpu_core::bloom_dump::watch_states();
+                }
                 queue.submit(run.drain(..));
+                std::hint::black_box(wgpu_core::bloom_dump::last_states());
                 last = Some(queue.submit([commands.0]));
             }
             Item::Native(native) => {
@@ -557,6 +612,15 @@ fn begin_stored<'a>(
 static NATIVE_PASSES: AtomicU64 = AtomicU64::new(0);
 
 impl CommandEncoder {
+    /// wgpu's on a device that is not Vulkan's.
+    fn way(&self, label: &str) -> Way {
+        match way(label) {
+            Way::Wgpu => Way::Wgpu,
+            chosen if Shared::of(self.device.wgpu()).is_some() => chosen,
+            _ => Way::Wgpu,
+        }
+    }
+
     /// The encoder for what wgpu records.
     fn wgpu(&mut self) -> &mut wgpu_commands::CommandEncoder {
         if self.apart {
@@ -596,7 +660,7 @@ impl CommandEncoder {
     /// A command buffer of this backend's for one pass, after everything recorded so far.
     fn begin_native(&mut self) -> &mut Native {
         self.close();
-        let shared = Shared::of(self.device.wgpu());
+        let shared = Shared::of(self.device.wgpu()).expect("asked in `way`");
         let commands = unsafe {
             let pool = shared.pool.lock().unwrap();
             let info = vk::CommandBufferAllocateInfo::default()
@@ -630,7 +694,7 @@ impl CommandEncoder {
     /// What every pass that is not wgpu's own way has before it: wgpu sees the targets
     /// written, once per view, so it will not clear them later.
     fn touch(&mut self, targets: &RenderTargets<'_>, viewed: &[Viewed]) {
-        let shared = Shared::of(self.device.wgpu());
+        let shared = Shared::of(self.device.wgpu()).expect("asked in `way`");
         let new = {
             let mut touched = shared.touched.lock().unwrap();
             viewed
@@ -656,9 +720,11 @@ impl CommandEncoder {
 
     pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
         let label = targets.label.unwrap_or("");
-        let way = way(label);
-        let counted = Counted::new(label, way, false);
+        let way = self.way(label);
+        let mut counted = Counted::new(label, way, false);
         if way == Way::Wgpu {
+            self.wgpu();
+            recording(&mut counted);
             let kind = Kind::Wgpu(begin_stored(self.wgpu(), targets));
             return RenderPass { kind, counted };
         }
@@ -672,6 +738,7 @@ impl CommandEncoder {
         self.touch(targets, &all);
         if way == Way::Split {
             self.begin_apart();
+            recording(&mut counted);
             let kind = Kind::Wgpu(begin_stored(self.opened(), targets));
             return RenderPass { kind, counted };
         }
@@ -727,6 +794,7 @@ impl CommandEncoder {
                 }
             }
         }
+        recording(&mut counted);
         let pass = record::RenderPass::begin(
             &shared.device,
             *commands,
@@ -746,12 +814,17 @@ impl CommandEncoder {
 
     pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
         let label = desc.label.unwrap_or("");
-        let way = way(label);
-        let counted = Counted::new(label, way, true);
+        let way = self.way(label);
+        let mut counted = Counted::new(label, way, true);
         let kind = match way {
-            Way::Wgpu => ComputeKind::Wgpu(self.wgpu().begin_compute_pass(desc)),
+            Way::Wgpu => {
+                self.wgpu();
+                recording(&mut counted);
+                ComputeKind::Wgpu(self.wgpu().begin_compute_pass(desc))
+            }
             Way::Split => {
                 self.begin_apart();
+                recording(&mut counted);
                 ComputeKind::Wgpu(self.opened().begin_compute_pass(desc))
             }
             Way::Native => {
@@ -761,6 +834,7 @@ impl CommandEncoder {
                     uses,
                     serial,
                 } = self.begin_native();
+                recording(&mut counted);
                 let pass = record::ComputePass::begin(&shared.device, *commands);
                 ComputeKind::Native(NativeCompute {
                     pass,

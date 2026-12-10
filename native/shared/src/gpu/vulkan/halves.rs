@@ -41,7 +41,8 @@ pub struct Shared {
     _wgpu: ::wgpu::Device,
 }
 
-pub type Device = Arc<Shared>;
+/// None on a device that is not Vulkan's: there every pass is wgpu's.
+pub type Device = Option<Arc<Shared>>;
 
 impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,15 +52,18 @@ impl std::fmt::Debug for Shared {
 
 impl Shared {
     pub fn of(device: &::wgpu::Device) -> Device {
+        Self::found(device)
+    }
+
+    fn found(device: &::wgpu::Device) -> Option<Arc<Shared>> {
         use ash::vk::Handle;
         static ALL: Mutex<Option<HashMap<u64, Weak<Shared>>>> = Mutex::new(None);
-        let hal = unsafe { device.as_hal::<::wgpu::hal::api::Vulkan>() }
-            .expect("vulkan-hybrid: a Vulkan device (WGPU_BACKEND=vulkan)");
+        let hal = unsafe { device.as_hal::<::wgpu::hal::api::Vulkan>() }?;
         let raw = hal.raw_device().clone();
         let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
         let all = all.get_or_insert_with(HashMap::new);
         if let Some(shared) = all.get(&raw.handle().as_raw()).and_then(Weak::upgrade) {
-            return shared;
+            return Some(shared);
         }
         let info = vk::CommandPoolCreateInfo::default()
             .queue_family_index(hal.queue_family_index())
@@ -78,7 +82,7 @@ impl Shared {
             _wgpu: device.clone(),
         });
         all.insert(raw.handle().as_raw(), Arc::downgrade(&shared));
-        shared
+        Some(shared)
     }
 
     /// Waits for what was submitted natively and frees its command buffers.
@@ -112,6 +116,12 @@ impl Drop for Shared {
     }
 }
 
+fn native(shared: &Device) -> &Arc<Shared> {
+    shared
+        .as_ref()
+        .expect("vulkan-hybrid: a Vulkan device (WGPU_BACKEND=vulkan)")
+}
+
 // ------------------------------------------------------------ dropped after the frame
 
 thread_local! {
@@ -119,7 +129,7 @@ thread_local! {
     static DROPPED: RefCell<Dropped> = const { RefCell::new(Dropped(Vec::new())) };
 }
 
-struct Dropped(Vec<(Device, Box<dyn Any>)>);
+struct Dropped(Vec<(Arc<Shared>, Box<dyn Any>)>);
 
 impl Dropped {
     fn free(&mut self) {
@@ -156,10 +166,10 @@ pub fn frame_ended() {
 
 thread_local! {
     /// The devices this thread submitted natively to in this frame.
-    static ACTIVE: RefCell<Vec<Device>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE: RefCell<Vec<Arc<Shared>>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn submitted(shared: &Device) {
+pub fn submitted(shared: &Arc<Shared>) {
     shared.pending.store(true, Ordering::Relaxed);
     ACTIVE.with(|active| {
         let mut active = active.borrow_mut();
@@ -175,10 +185,13 @@ pub fn submitted(shared: &Device) {
 pub struct Kept<T: 'static>(Arc<Held<T>>);
 
 #[derive(Debug)]
-struct Held<T: 'static>(Option<(Device, Box<T>)>, Option<Box<T>>);
+struct Held<T: 'static>(Option<(Arc<Shared>, Box<T>)>, Option<Box<T>>);
 
 impl<T> Kept<T> {
     pub fn new(shared: &Device, value: T) -> Self {
+        let Some(shared) = shared else {
+            return Self::plain(value);
+        };
         Self(Arc::new(Held(
             Some((shared.clone(), Box::new(value))),
             None,
@@ -390,7 +403,8 @@ pub fn create_sampler(shared: &Device, desc: &::wgpu::SamplerDescriptor<'_>) -> 
 impl SamplerHalf {
     fn raw(&self) -> vk::Sampler {
         *self.made.get_or_init(|| {
-            unsafe { self.shared.device.create_sampler(&self.info, None) }.expect("a sampler")
+            unsafe { native(&self.shared).device.create_sampler(&self.info, None) }
+                .expect("a sampler")
         })
     }
 }
@@ -398,7 +412,7 @@ impl SamplerHalf {
 impl Drop for SamplerHalf {
     fn drop(&mut self) {
         if let Some(raw) = self.made.take() {
-            unsafe { self.shared.device.destroy_sampler(raw, None) };
+            unsafe { native(&self.shared).device.destroy_sampler(raw, None) };
         }
     }
 }
@@ -406,7 +420,7 @@ impl Drop for SamplerHalf {
 #[derive(Debug)]
 pub struct GroupLayout {
     /// None for a layout only wgpu knows.
-    shared: Option<Device>,
+    shared: Device,
     entries: Vec<::wgpu::BindGroupLayoutEntry>,
     made: OnceLock<Arc<group::GroupLayout>>,
 }
@@ -417,9 +431,14 @@ impl GroupLayout {
         let layout = GroupLayout {
             entries: entries.to_vec(),
             made: OnceLock::new(),
-            shared: Some(shared.clone()),
+            shared: shared.clone(),
         };
         Kept::new(&shared, layout)
+    }
+
+    /// Whether a native pass can use groups of it.
+    pub fn is_native(&self) -> bool {
+        self.shared.is_some()
     }
 
     pub fn unknown() -> Kept<GroupLayout> {
@@ -482,10 +501,7 @@ impl BindGroup {
             entries,
             made: OnceLock::new(),
         };
-        match &layout.shared {
-            Some(shared) => Kept::new(shared, group),
-            None => Kept::plain(group),
-        }
+        Kept::new(&layout.shared, group)
     }
 
     pub fn made(&self) -> &MadeGroup {
@@ -564,7 +580,10 @@ impl Stage {
         if let Some(dir) = std::env::var_os("BLOOM_COOKED_DUMP_DIR") {
             let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
             let label = label.replace(|c: char| !c.is_alphanumeric(), "_");
-            let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{label}.{name}.spv")), bytes);
+            let _ = std::fs::write(
+                std::path::Path::new(&dir).join(format!("{label}.{name}.spv")),
+                bytes,
+            );
         }
         (
             std::ffi::CString::new(name).expect("an entry point's name"),
@@ -574,7 +593,7 @@ impl Stage {
 }
 
 fn pipeline_layout(
-    shared: &Device,
+    shared: &Arc<Shared>,
     layouts: &[Option<Kept<GroupLayout>>],
 ) -> Arc<pipeline::PipelineLayout> {
     let groups: Vec<_> = layouts
@@ -628,7 +647,7 @@ impl RenderPipeline {
             let layouts = source.layouts.as_ref();
             let layouts =
                 layouts.unwrap_or_else(|| panic!("vulkan-hybrid: {label} has wgpu's own layout"));
-            let layout = pipeline_layout(&self.shared, layouts);
+            let layout = pipeline_layout(native(&self.shared), layouts);
             let (vertex_name, vertex_words) = source.vertex.cook(naga::ShaderStage::Vertex, label);
             let fragment = source.fragment.as_ref();
             let cooked = fragment.map(|(stage, _)| stage.cook(naga::ShaderStage::Fragment, label));
@@ -644,8 +663,8 @@ impl RenderPipeline {
                 )
                 .collect();
             let made = pipeline::RenderPipeline::new(
-                self.shared.device.clone(),
-                &mut self.shared.passes.lock().unwrap(),
+                native(&self.shared).device.clone(),
+                &mut native(&self.shared).passes.lock().unwrap(),
                 &pipeline::RenderPipelineSource {
                     label: Some(label),
                     layout: &layout,
@@ -706,13 +725,18 @@ impl ComputePipeline {
             let layouts = self.layouts.as_ref();
             let layouts =
                 layouts.unwrap_or_else(|| panic!("vulkan-hybrid: {label} has wgpu's own layout"));
-            let layout = pipeline_layout(&self.shared, layouts);
+            let layout = pipeline_layout(native(&self.shared), layouts);
             let (name, words) = self.stage.cook(naga::ShaderStage::Compute, label);
             let stage = pipeline::Stage {
                 words: &words,
                 entry_point: name.to_str().unwrap(),
             };
-            pipeline::ComputePipeline::new(self.shared.device.clone(), Some(label), &layout, &stage)
+            pipeline::ComputePipeline::new(
+                native(&self.shared).device.clone(),
+                Some(label),
+                &layout,
+                &stage,
+            )
         })
     }
 }

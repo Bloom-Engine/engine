@@ -29,6 +29,8 @@ mod metrics;
 #[path = "golden_render/skin_profile.rs"]
 mod skin_profile;
 use metrics::{calculate_diff_metrics, select_outlier_gate};
+#[path = "golden_render/bloom.rs"]
+mod bloom;
 #[path = "golden_render/fractional_dynamic.rs"]
 mod fractional_dynamic;
 #[path = "golden_render/frame_objects.rs"]
