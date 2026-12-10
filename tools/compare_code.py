@@ -46,6 +46,8 @@ def target(word, pc):
 def clean(name):
     name = re.sub(r"17h[0-9a-f]{16}E", "", name)                # legacy mangling
     name = re.sub(r"Cs[0-9A-Za-z]{10,12}_(?=\d)", "Cs_", name)      # v0 crate disambiguators
+    if name.startswith("__R"):                                      # v0 back references are offsets into the name:
+        name = re.sub(r"B[0-9A-Za-z]{0,2}_", "B_", name)            # they move with the length of a disambiguator
     return re.sub(r"\.llvm\.\d+$", "", name)
 
 
