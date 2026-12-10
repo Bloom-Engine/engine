@@ -12710,6 +12710,7 @@ impl Renderer {
         self.immediate_cast_shadows = true;
         self.immediate_dissolve = 0.0;
         self.immediate_local_cast = true;
+        self.material_system.draw_local_cast = true;
         self.immediate_motion.begin_frame();
         #[cfg(feature = "models3d")]
         if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {

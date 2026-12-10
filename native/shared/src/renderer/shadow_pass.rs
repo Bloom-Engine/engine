@@ -694,7 +694,7 @@ impl Renderer {
                             gpu_index_start: draw.first_index,
                             gpu_base_vertex: draw.base_vertex,
                             key: caster_id(2, cmd.mesh_handle, cmd.mesh_idx as u64, &cmd.model),
-                            local_cast: true,
+                            local_cast: cmd.local_cast,
                         });
                     }
                 }

@@ -36,9 +36,12 @@ impl Renderer {
     /// lights' shadow cubes (`add_point_light_with_shadow`). Off keeps a draw
     /// in the sun's shadows but out of the lamps': a driver inside a car, the
     /// small parts of a car whose body already shades them. A change starts a
-    /// new draw segment; reset to on every frame.
+    /// new draw segment; reset to on every frame. Draws through a compiled
+    /// material carry it too (a terrain drawn tile by tile, whose tiles at
+    /// two levels of detail must not shadow one another from a lamp).
     pub fn set_immediate_local_cast(&mut self, on: bool) {
         self.immediate_local_cast = on;
+        self.material_system.draw_local_cast = on;
     }
 
     fn add_line_3d(&mut self, start: [f32; 3], end: [f32; 3], color: [f32; 4], thickness: f32) {
