@@ -957,6 +957,20 @@ export function setLocalLightSourceRadius(metres: number): boolean {
 }
 
 /**
+ * The widest penumbra a flame's shadow may have (setLocalLightSourceRadius), in texels of its shadow map: 12 is the
+ * default and the filter as it was, 12 to 64 here. A fire 18 cm in radius with a man sitting 1.3 m from it leaves a
+ * penumbra half a metre wide three metres off; held to 12 texels (14 cm there on a 512 map) that shadow's edge is
+ * three times too sharp, and it jumps when the flame's wandering light has its cube drawn again. More than 12 also
+ * changes how the filter looks things up: its taps lie on the receiver's own surface (no surface shadows itself
+ * however wide the filter, and a tap past a cube face's edge is read from the face it falls in: no seam), and they
+ * are turned by a fine pattern in world space instead of one that follows the map's texels (grain that anti-aliasing
+ * in time takes out, where the old pattern would stand as blocks). Same number of reads.
+ */
+export function setLocalLightPenumbraLimit(texels: number): boolean {
+  return bloom_light_config(7, texels) !== 0;
+}
+
+/**
  * Whether the shadowed point lights submitted after this call move (a carried torch, a flame whose light dances):
  * a moving light keeps its shadow cube as it goes and the cube is redrawn from its new place each frame it has moved,
  * with no fade. false (the default): a light is one that stands still, and one submitted somewhere else is another

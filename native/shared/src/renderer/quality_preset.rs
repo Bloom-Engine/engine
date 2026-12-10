@@ -236,6 +236,8 @@ impl Renderer {
     /// share of its colour that the darkest thing keeps under night vision
     /// (0 = none, the default and what an eye does; a picture that must stay
     /// a colour picture by moonlight sets a half or more).
+    /// 7: the widest penumbra of a local light's source, in shadow-map texels
+    /// (12, the default, is the filter as it was; more is the wide filter).
     /// False for an unknown key.
     pub fn light_config(&mut self, key: u32, value: f32) -> bool {
         match key {
@@ -245,6 +247,7 @@ impl Renderer {
             1 => self.set_sun_angular_diameter(value),
             2 => self.shadow_map.local_lights.source_radius = if value.is_finite() { value.clamp(0.0, 2.0) } else { 0.0 },
             3 => self.shadow_map.local_lights.moving = value > 0.5,
+            7 => self.shadow_map.local_lights.penumbra_limit = if value.is_finite() { value.clamp(12.0, 64.0) as u32 } else { 12 },
             _ => return false,
         }
         true
