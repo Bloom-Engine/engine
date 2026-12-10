@@ -21,6 +21,13 @@ BLAS updates.
 of destroying it; at most 64 MiB and 64 buffers per class are kept. Upstream creates a GPU buffer for every
 `queue.write_buffer`, which on Metal was about 5% of the main thread in Bloom games.
 
+Since 2026-12-10 the pool is a field of its device (`Device::staging_pool`, `src/device/resource.rs`), and
+`Device::drop` destroys what is in it. Before, it was one pool for the process, keyed by the device's address and
+never emptied: the buffers were still alive at `vkDestroyDevice`, and a later device that the allocator put at the
+same address was handed buffers of the dead one (an invalid `VkBuffer` on Vulkan, a crash in MoltenVK; nothing to see
+on Metal). The limits (64 MiB, 64 buffers per class) are now per device. Test: `native/shared/tests/second_device.rs`,
+meant to be run on Vulkan under the validation layer (`WGPU_BACKEND=vulkan WGPU_VALIDATION=1 WGPU_DEBUG=1`).
+
 ## No empty "Pre Pass" command buffer on Metal (2026-12-08)
 
 `src/command/mod.rs` (`CommandEncoder::pre_pass_is_empty`, search "Bloom patch"), used in `src/command/render.rs` and

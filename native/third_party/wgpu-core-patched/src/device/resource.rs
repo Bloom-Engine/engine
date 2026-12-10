@@ -210,6 +210,8 @@ pub struct Device {
     pub(crate) adapter: Arc<Adapter>,
     pub(crate) queue: OnceCellOrLock<Weak<Queue>>,
     pub(crate) zero_buffer: ManuallyDrop<Box<dyn hal::DynBuffer>>,
+    /// Bloom: staging buffers kept for the next write (`resource.rs`, "Bloom: a pool").
+    pub(crate) staging_pool: crate::resource::StagingPool,
     pub(crate) empty_bgl: ManuallyDrop<Box<dyn hal::DynBindGroupLayout>>,
     /// The `label` from the descriptor used to create the resource.
     label: String,
@@ -324,6 +326,10 @@ impl Drop for Device {
         }
         if let Some(timestamp_normalizer) = self.timestamp_normalizer.take() {
             timestamp_normalizer.dispose(self.raw.as_ref());
+        }
+        // Bloom: the pooled staging buffers go with their device.
+        for staging in self.staging_pool.drain() {
+            unsafe { self.raw.destroy_buffer(staging) };
         }
         unsafe {
             self.raw.destroy_buffer(zero_buffer);
@@ -523,6 +529,7 @@ impl Device {
             adapter: adapter.clone(),
             queue: OnceCellOrLock::new(),
             zero_buffer: ManuallyDrop::new(zero_buffer),
+            staging_pool: crate::resource::StagingPool::new(),
             empty_bgl: ManuallyDrop::new(empty_bgl),
             default_external_texture_params_buffer: ManuallyDrop::new(
                 default_external_texture_params_buffer,
