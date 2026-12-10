@@ -10,6 +10,32 @@ use super::Renderer;
 use super::{HizDownsampleParams, HizLinearizeParams, SsaoBlurParams, SsaoParams};
 use crate::gpu;
 
+/// Where the steps of the Hi-Z chain are recorded.
+enum ChainSteps<'a> {
+    OnePass(gpu::ComputePass<'a>),
+    PassEach(&'a mut gpu::CommandEncoder),
+}
+
+impl ChainSteps<'_> {
+    /// One step, timed under `label` if it has a pass of its own.
+    fn record(
+        &mut self,
+        profiler: &mut crate::profiler::Profiler,
+        label: &'static str,
+        step: impl FnOnce(&mut gpu::ComputePass<'_>),
+    ) {
+        match self {
+            Self::OnePass(pass) => step(pass),
+            Self::PassEach(encoder) => step(&mut encoder.begin_compute_pass(
+                &gpu::ComputePassDescriptor {
+                    label: Some(label),
+                    timestamp_writes: profiler.compute_pass_timestamp_writes(label),
+                },
+            )),
+        }
+    }
+}
+
 impl Renderer {
     pub(super) fn record_hiz_chain(
         &mut self,
@@ -23,15 +49,14 @@ impl Renderer {
     ) {
         // The chain's steps share one compute pass (each pass is a command
         // buffer of its own in wgpu), unless the profiler times them apart.
-        let mut chain_pass =
-            (!profiler.is_enabled() && super::perf_ab::enabled("hiz_merge")).then(|| {
-                encoder
-                    .begin_compute_pass(&gpu::ComputePassDescriptor {
-                        label: Some("hiz_chain_pass"),
-                        timestamp_writes: None,
-                    })
-                    .forget_lifetime()
-            });
+        let mut steps = if !profiler.is_enabled() && super::perf_ab::enabled("hiz_merge") {
+            ChainSteps::OnePass(encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
+                label: Some("hiz_chain_pass"),
+                timestamp_writes: None,
+            }))
+        } else {
+            ChainSteps::PassEach(encoder)
+        };
 
         // --- Hi-Z build: linearize depth into mip 0 -----------------
         let lin_params = HizLinearizeParams {
@@ -70,23 +95,11 @@ impl Renderer {
         }
         {
             let bg = self.hiz_linearize_bg_cache.as_ref().unwrap();
-            let mut own_pass;
-            let pass = match chain_pass.as_mut() {
-                Some(pass) => pass,
-                None => {
-                    let ts = profiler.compute_pass_timestamp_writes("hiz_linearize_pass");
-                    own_pass = encoder
-                        .begin_compute_pass(&gpu::ComputePassDescriptor {
-                            label: Some("hiz_linearize_pass"),
-                            timestamp_writes: ts,
-                        })
-                        .forget_lifetime();
-                    &mut own_pass
-                }
-            };
-            pass.set_pipeline(&self.hiz_linearize_pipeline);
-            pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups((half_w + 7) / 8, (half_h + 7) / 8, 1);
+            steps.record(profiler, "hiz_linearize_pass", |pass| {
+                pass.set_pipeline(&self.hiz_linearize_pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups((half_w + 7) / 8, (half_h + 7) / 8, 1);
+            });
         }
 
         if !build_downsamples {
@@ -134,23 +147,11 @@ impl Renderer {
                 2 => "hiz_downsample_pass_3",
                 _ => "hiz_downsample_pass_4",
             };
-            let mut own_pass;
-            let pass = match chain_pass.as_mut() {
-                Some(pass) => pass,
-                None => {
-                    let ts = profiler.compute_pass_timestamp_writes(ts_label);
-                    own_pass = encoder
-                        .begin_compute_pass(&gpu::ComputePassDescriptor {
-                            label: Some(ts_label),
-                            timestamp_writes: ts,
-                        })
-                        .forget_lifetime();
-                    &mut own_pass
-                }
-            };
-            pass.set_pipeline(&self.hiz_downsample_pipeline);
-            pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups((dst_w + 7) / 8, (dst_h + 7) / 8, 1);
+            steps.record(profiler, ts_label, |pass| {
+                pass.set_pipeline(&self.hiz_downsample_pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups((dst_w + 7) / 8, (dst_h + 7) / 8, 1);
+            });
         }
     }
 }

@@ -13,15 +13,15 @@ pub use ::wgpu::{
     BlasBuildEntry, BlasGeometries, BlasGeometrySizeDescriptors, BlasTriangleGeometry,
     BlasTriangleGeometrySizeDescriptor, BlendComponent, BlendFactor, BlendOperation, BlendState,
     Buffer, BufferAddress, BufferAsyncError, BufferBinding, BufferBindingType, BufferSize, Color,
-    ColorTargetState, ColorWrites, CommandBuffer, CommandEncoder, CommandEncoderDescriptor,
-    CompareFunction, CompositeAlphaMode, ComputePassDescriptor, ComputePassTimestampWrites,
-    ComputePipeline, ComputePipelineDescriptor, CreateBlasDescriptor, CreateTlasDescriptor,
-    CurrentSurfaceTexture, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType,
-    Dx12Compiler, Error, ErrorFilter, ExperimentalFeatures, Extent3d, Face, Features, FilterMode,
-    FragmentState, FrontFace, IndexFormat, InstanceDescriptor, InstanceFlags, Limits, LoadOp,
-    MapMode, MipmapFilterMode, MultisampleState, Operations, Origin3d, PipelineCompilationOptions,
+    ColorTargetState, ColorWrites, CommandBuffer, CommandEncoderDescriptor, CompareFunction,
+    CompositeAlphaMode, ComputePassDescriptor, ComputePassTimestampWrites, ComputePipeline,
+    ComputePipelineDescriptor, CreateBlasDescriptor, CreateTlasDescriptor, CurrentSurfaceTexture,
+    DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType, Dx12Compiler, Error,
+    ErrorFilter, ExperimentalFeatures, Extent3d, Face, Features, FilterMode, FragmentState,
+    FrontFace, IndexFormat, InstanceDescriptor, InstanceFlags, Limits, LoadOp, MapMode,
+    MipmapFilterMode, MultisampleState, Operations, Origin3d, PipelineCompilationOptions,
     PipelineLayout, PipelineLayoutDescriptor, PollType, PolygonMode, PowerPreference, PresentMode,
-    PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType, Queue, RenderPass,
+    PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType, Queue,
     RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
     RenderPassTimestampWrites, RenderPipeline, RenderPipelineDescriptor, RequestAdapterOptions,
     Sampler, SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderModuleDescriptor,
@@ -42,6 +42,9 @@ pub use ::naga;
 
 // Created from Bloom's descriptors (`types.rs`).
 pub use super::wgpu_device::{Adapter, Device, Instance};
+
+// What commands are recorded with.
+pub use super::wgpu_commands::{CommandEncoder, ComputePass, RenderPass};
 
 pub mod util {
     pub use super::super::types::BufferInitDescriptor;

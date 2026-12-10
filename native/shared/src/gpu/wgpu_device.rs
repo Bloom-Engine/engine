@@ -60,6 +60,11 @@ impl Adapter {
 }
 
 impl Device {
+    #[inline(always)]
+    pub(super) fn wgpu(&self) -> &::wgpu::Device {
+        &self.0
+    }
+
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> ::wgpu::Buffer {
         self.0.create_buffer(&::wgpu::BufferDescriptor {
             label: desc.label,

@@ -12,6 +12,7 @@
 
 mod types;
 mod wgpu_backend;
+mod wgpu_commands;
 mod wgpu_device;
 pub use types::*;
 pub use wgpu_backend::*;

@@ -97,10 +97,13 @@ impl Encoder { fn update_buffer(&mut self, b: &Buffer, at: u64, data: &[u8]); } 
 | `morph_pass.rs:937` | `params_buffer`; the instances' morph weights (`weights_buffer`) | not found in the code; the check must prove it |
 | `mod.rs` aerial perspective | `aerial_perspective_uniform_buffer` | not found in the code; the check must prove it |
 | `geometry_arena.rs:227` | none, it copies GPU buffers | - |
-| **split screen**, one submit per view | **every per-view one**: camera, lights, shadow cascades, node and per-draw uniforms | **yes, by design**, for the next view |
+| **split screen**, one submit per view | **every per-view one**: camera, lights, shadow cascades, node and per-draw uniforms | yes, for the next view, until the change below |
 
-- Split screen therefore needs a copy per view, not only per frame: the arena counts *submissions* (`FRAMES` x views), and a `FrameBuffer`
-  moves to its next copy when a view begins. The same holds for a render to texture followed by the window's frame.
+- **Split screen becomes one submission.** Per-view data is small and its cameras are known when the frame starts, so each view gets its own
+  slice of the frame arena (camera, lights, shadow matrices, node and per-draw uniforms) and all views are recorded into the frame's encoder.
+  Then one copy per frame in flight holds everywhere. The work is in the buffers that are written per view today with `write_buffer`; on wgpu
+  all of them would take the last view's values if the submits were merged without it. Nothing found so far needs a submit between views: the
+  occlusion readback is already off while split. Fallback if something does: copies per frame and view.
 
 Metal: shared `MTLBuffer`. Vulkan: host-visible, coherent, device-local where the device has it. D3D12: upload heap, constant buffers on
 256 bytes. WebGPU: no mapped path, stays on `writeBuffer`.
