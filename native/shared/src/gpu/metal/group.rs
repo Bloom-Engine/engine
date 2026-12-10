@@ -1,5 +1,6 @@
 //! Bind groups as argument buffers.
 
+use super::shader::{DIRECT_BUFFERS, DIRECT_SAMPLERS, DIRECT_TEXTURES, GROUPS};
 use super::{convert, Buffer, Device, Sampler, Scene, Texture};
 use objc2::{rc::Retained, runtime::ProtocolObject, AnyThread};
 use objc2_foundation::NSArray;
@@ -14,6 +15,8 @@ pub struct GroupLayout {
     device: Device,
     /// By binding.
     pub entries: Vec<BindGroupLayoutEntry>,
+    /// By the group's index: no argument buffer, each member has a slot.
+    direct: [bool; GROUPS],
     /// Writes argument buffers of this layout, one at a time.
     encoder: Mutex<Option<ArgumentEncoder>>,
 }
@@ -28,6 +31,10 @@ unsafe impl Send for ArgumentEncoder {}
 pub enum Place {
     /// Member of the group's argument buffer.
     Member,
+    /// Its own slot, in a direct group.
+    Buffer,
+    Sampled,
+    Sampler,
     /// Its own buffer slot, for the offset.
     Dynamic,
     /// Its own texture slot: tier 1 argument buffers hold no writable textures.
@@ -41,7 +48,7 @@ pub enum Place {
     Missing,
 }
 
-pub fn place(entry: &BindGroupLayoutEntry) -> Place {
+fn place(entry: &BindGroupLayoutEntry) -> Place {
     match entry.ty {
         BindingType::Texture { .. } | BindingType::Sampler(_) if entry.count.is_some() => {
             Place::Array
@@ -73,14 +80,45 @@ fn writes(entry: &BindGroupLayoutEntry) -> bool {
     }
 }
 
+/// Whether a group with this index has few enough members to set each one. A
+/// shader then starts without fetching an argument buffer, about a microsecond of
+/// the GPU's for each dispatch and each pass over the screen.
+fn direct(entries: &[BindGroupLayoutEntry], index: usize) -> bool {
+    let count = |is: fn(&BindingType) -> bool| {
+        let members = entries.iter().filter(|e| place(e) == Place::Member);
+        members.filter(|e| is(&e.ty)).count()
+    };
+    let compute = entries
+        .iter()
+        .all(|e| e.visibility == ShaderStages::COMPUTE);
+    !entries.iter().any(|entry| place(entry) == Place::Array)
+        && count(|ty| matches!(ty, BindingType::Buffer { .. }))
+            <= DIRECT_BUFFERS + usize::from(compute)
+        && count(|ty| matches!(ty, BindingType::Texture { .. })) <= DIRECT_TEXTURES
+        && count(|ty| matches!(ty, BindingType::Sampler(_)))
+            <= DIRECT_SAMPLERS[index + 1] - DIRECT_SAMPLERS[index]
+}
+
 impl GroupLayout {
     pub fn new(device: Device, entries: &[BindGroupLayoutEntry]) -> Self {
         let mut entries = entries.to_vec();
         entries.sort_by_key(|entry| entry.binding);
         Self {
             device,
+            direct: std::array::from_fn(|index| direct(&entries, index)),
             entries,
             encoder: Mutex::new(None),
+        }
+    }
+
+    /// How a binding reaches the shader when the group has this index.
+    pub fn place(&self, entry: &BindGroupLayoutEntry, index: usize) -> Place {
+        match (place(entry), entry.ty) {
+            (Place::Member, _) if !self.direct[index] => Place::Member,
+            (Place::Member, BindingType::Buffer { .. }) => Place::Buffer,
+            (Place::Member, BindingType::Sampler(_)) => Place::Sampler,
+            (Place::Member, _) => Place::Sampled,
+            (place, _) => place,
         }
     }
 
@@ -152,9 +190,9 @@ pub enum Resource {
 pub struct BindGroup {
     pub layout: Arc<GroupLayout>,
     entries: Vec<(u32, Resource)>,
-    /// Made when a native pass first uses the group. A build without wgpu
-    /// would make it at creation.
-    encoded: OnceLock<Encoded>,
+    /// Made when a native pass first uses the group, or at creation without wgpu.
+    /// The second is for an index that has too few slots to be direct.
+    encoded: [OnceLock<Encoded>; 2],
     /// The last pass that was told of the group's resources.
     pass: AtomicU64,
 }
@@ -165,6 +203,10 @@ pub struct Encoded {
     pub dynamic: Option<(Buffer, usize)>,
     pub textures: Vec<Texture>,
     pub arrays: Vec<Buffer>,
+    /// In the order of their slots, with the stages that see each.
+    pub buffers: Vec<(Buffer, usize, ShaderStages)>,
+    pub sampled: Vec<(Texture, ShaderStages)>,
+    pub samplers: Vec<(Sampler, ShaderStages)>,
     pub scene: Option<Arc<Scene>>,
     pub vertex: bool,
     pub fragment: bool,
@@ -190,14 +232,14 @@ impl BindGroup {
         Self {
             layout,
             entries,
-            encoded: OnceLock::new(),
+            encoded: Default::default(),
             pass: AtomicU64::new(0),
         }
     }
 
     #[inline(always)]
-    pub fn encoded(&self) -> &Encoded {
-        self.encoded.get_or_init(|| self.encode())
+    pub fn encoded(&self, index: usize) -> &Encoded {
+        self.encoded[usize::from(!self.layout.direct[index])].get_or_init(|| self.encode(index))
     }
 
     /// The size of a buffer binding, for `arrayLength` and bounds checks.
@@ -211,7 +253,7 @@ impl BindGroup {
             .map_or(0, |size| size.try_into().unwrap_or(u32::MAX))
     }
 
-    fn encode(&self) -> Encoded {
+    fn encode(&self, index: usize) -> Encoded {
         let mut kept = self
             .layout
             .encoder
@@ -220,7 +262,10 @@ impl BindGroup {
         if kept.is_none() {
             *kept = self.layout.make_encoder();
         }
-        let encoder = kept.as_ref().map(|encoder| &encoder.0);
+        let encoder = kept
+            .as_ref()
+            .filter(|_| !self.layout.direct[index])
+            .map(|encoder| &encoder.0);
         let arguments = encoder.map(|encoder| {
             let buffer = self
                 .layout
@@ -238,6 +283,9 @@ impl BindGroup {
             dynamic: None,
             textures: Vec::new(),
             arrays: Vec::new(),
+            buffers: Vec::new(),
+            sampled: Vec::new(),
+            samplers: Vec::new(),
             scene: None,
             vertex: self.layout.visible(ShaderStages::VERTEX),
             fragment: self.layout.visible(ShaderStages::FRAGMENT),
@@ -251,7 +299,7 @@ impl BindGroup {
                 continue;
             };
             let at = entry.binding as usize;
-            match (place(entry), resource) {
+            match (self.layout.place(entry, index), resource) {
                 (Place::Member, Resource::Buffer { buffer, offset, .. }) => {
                     let encoder = encoder.expect("a layout with members");
                     unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), *offset as usize, at) };
@@ -265,6 +313,16 @@ impl BindGroup {
                 (Place::Member, Resource::Sampler(sampler)) => {
                     let encoder = encoder.expect("a layout with members");
                     unsafe { encoder.setSamplerState_atIndex(Some(sampler), at) };
+                }
+                (Place::Buffer, Resource::Buffer { buffer, offset, .. }) => {
+                    let to = &mut out.buffers;
+                    to.push((buffer.clone(), *offset as usize, entry.visibility));
+                }
+                (Place::Sampled, Resource::Texture(texture)) => {
+                    out.sampled.push((texture.clone(), entry.visibility));
+                }
+                (Place::Sampler, Resource::Sampler(sampler)) => {
+                    out.samplers.push((sampler.clone(), entry.visibility));
                 }
                 (Place::Dynamic, Resource::Buffer { buffer, offset, .. }) => {
                     assert!(out.dynamic.is_none(), "gpu: one dynamic offset per group");
@@ -316,13 +374,14 @@ impl BindGroup {
     #[inline(always)]
     pub fn reside_compute(
         &self,
+        encoded: &Encoded,
         pass: u64,
         encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     ) {
-        if !self.first_in(pass) {
+        if encoded.resident_compute.is_empty() || !self.first_in(pass) {
             return;
         }
-        for resident in &self.encoded().resident_compute {
+        for resident in &encoded.resident_compute {
             unsafe {
                 encoder.useResources_count_usage(
                     NonNull::new_unchecked(resident.list.as_ptr().cast_mut()),
@@ -335,11 +394,16 @@ impl BindGroup {
 
     /// Names the group's resources to the pass, once per pass.
     #[inline(always)]
-    pub fn reside(&self, pass: u64, encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>) {
-        if !self.first_in(pass) {
+    pub fn reside(
+        &self,
+        encoded: &Encoded,
+        pass: u64,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    ) {
+        if encoded.resident.is_empty() || !self.first_in(pass) {
             return;
         }
-        for resident in &self.encoded().resident {
+        for resident in &encoded.resident {
             unsafe {
                 encoder.useResources_count_usage_stages(
                     NonNull::new_unchecked(resident.list.as_ptr().cast_mut()),

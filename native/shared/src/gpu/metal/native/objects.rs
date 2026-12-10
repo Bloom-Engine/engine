@@ -1,0 +1,466 @@
+//! What draws and dispatches are made with.
+
+use super::queue::Shared;
+use super::{errors, Device};
+use crate::gpu::descriptors::*;
+use crate::gpu::metal::{self, GroupLayout, Kept, Resource, ShaderSource};
+use crate::gpu::types::{BufferDescriptor, BufferUsages};
+use ::wgpu::wgt::HalCounters;
+use ::wgpu::{BindGroupLayoutDescriptor, BindGroupLayoutEntry, MapMode, SamplerDescriptor};
+use objc2_metal::*;
+use std::ops::{Bound, Deref, RangeBounds};
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub struct Buffer(Kept<metal::Buffer>, Arc<Info>);
+
+#[derive(Debug)]
+struct Info {
+    shared: Arc<Shared>,
+    size: u64,
+    usage: BufferUsages,
+}
+
+/// The same buffer, not the same contents.
+impl PartialEq for Buffer {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same(&other.0)
+    }
+}
+impl Eq for Buffer {}
+
+impl Buffer {
+    /// Not zeroed: that is the caller's.
+    pub(super) fn new(shared: &Arc<Shared>, desc: &BufferDescriptor<'_>) -> Self {
+        let raw = metal::new_buffer(&shared.raw, desc);
+        let memory = (|c: &HalCounters| &c.buffer_memory) as fn(&HalCounters) -> &_;
+        let with = shared.count(|c| &c.buffers, Some((memory, raw.length())));
+        Self(
+            Kept::with(&shared.list, raw, with),
+            Arc::new(Info {
+                shared: shared.clone(),
+                size: desc.size,
+                usage: desc.usage,
+            }),
+        )
+    }
+
+    #[inline(always)]
+    pub(super) fn raw(&self) -> &Kept<metal::Buffer> {
+        &self.0
+    }
+
+    #[inline(always)]
+    pub fn size(&self) -> u64 {
+        self.1.size
+    }
+
+    pub fn usage(&self) -> BufferUsages {
+        self.1.usage
+    }
+
+    #[inline(always)]
+    pub fn as_entire_binding(&self) -> BindingResource<'_> {
+        BindingResource::Buffer(BufferBinding {
+            buffer: self,
+            offset: 0,
+            size: None,
+        })
+    }
+
+    #[inline(always)]
+    pub fn slice(&self, range: impl RangeBounds<u64>) -> BufferSlice<'_> {
+        let from = match range.start_bound() {
+            Bound::Included(at) => *at,
+            Bound::Excluded(at) => at + 1,
+            Bound::Unbounded => 0,
+        };
+        let to = match range.end_bound() {
+            Bound::Included(to) => to + 1,
+            Bound::Excluded(to) => *to,
+            Bound::Unbounded => self.1.size,
+        };
+        assert!(
+            from <= to && to <= self.1.size,
+            "gpu: {from}..{to} of {self:?}"
+        );
+        BufferSlice {
+            buffer: self,
+            offset: from,
+            size: to - from,
+        }
+    }
+
+    /// The GPU sees the same memory, so there is nothing to do.
+    pub fn unmap(&self) {}
+}
+
+/// Part of a buffer, to draw from or to map.
+#[derive(Clone, Copy, Debug)]
+pub struct BufferSlice<'a> {
+    pub(super) buffer: &'a Buffer,
+    pub(super) offset: u64,
+    size: u64,
+}
+
+impl<'a> BufferSlice<'a> {
+    /// Calls back in the first poll after all that is submitted now is done.
+    pub fn map_async(
+        &self,
+        _mode: MapMode,
+        callback: impl FnOnce(Result<(), ::wgpu::BufferAsyncError>) + Send + 'static,
+    ) {
+        let shared = &self.buffer.1.shared;
+        shared.when_done(Box::new(move || callback(Ok(()))));
+    }
+
+    /// After `map_async` has called back.
+    pub fn get_mapped_range(&self) -> Mapped<'a> {
+        let usage = self.buffer.1.usage;
+        assert!(
+            usage.contains(BufferUsages::MAP_READ),
+            "gpu: {usage:?} cannot be read"
+        );
+        let start = self.buffer.0.contents().as_ptr().cast::<u8>();
+        Mapped(unsafe {
+            std::slice::from_raw_parts(start.add(self.offset as usize), self.size as usize)
+        })
+    }
+}
+
+/// Bytes of a buffer the GPU is done with.
+#[derive(Debug)]
+pub struct Mapped<'a>(&'a [u8]);
+
+impl Deref for Mapped<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ShaderModule(Arc<ShaderSource>);
+
+#[derive(Clone, Debug)]
+pub struct BindGroupLayout(Arc<GroupLayout>);
+
+#[derive(Clone, Debug)]
+pub struct BindGroup(pub(super) Kept<metal::BindGroup>);
+
+#[derive(Clone, Debug)]
+pub struct PipelineLayout(Arc<[Option<Arc<GroupLayout>>]>);
+
+#[derive(Clone, Debug)]
+pub struct RenderPipeline(pub(super) Kept<metal::RenderPipeline>);
+
+#[derive(Clone, Debug)]
+pub struct ComputePipeline(
+    pub(super) Kept<metal::ComputePipeline>,
+    Arc<[Option<Arc<GroupLayout>>]>,
+);
+
+#[derive(Clone, Debug)]
+pub struct Sampler(metal::Sampler);
+
+/// What a sampler is made from, without its label.
+pub type SamplerKey = SamplerDescriptor<'static>;
+
+impl ComputePipeline {
+    pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
+        let layout = self.1[index as usize].clone();
+        BindGroupLayout(layout.expect("gpu: a group of the layout"))
+    }
+}
+
+fn stage(
+    module: &ShaderModule,
+    entry: Option<&str>,
+    options: &::wgpu::PipelineCompilationOptions<'_>,
+) -> metal::Stage {
+    let constants = options.constants.iter();
+    metal::Stage {
+        shader: module.0.clone(),
+        entry: entry.map(str::to_owned),
+        constants: constants
+            .map(|(name, value)| (name.to_string(), *value))
+            .collect(),
+    }
+}
+
+fn check(label: ::wgpu::Label<'_>, built: Result<(), metal::BuildError>) {
+    let label = label.unwrap_or("(unlabeled)");
+    match built {
+        Ok(()) => {}
+        Err(metal::BuildError::Shader(error)) => errors::invalid(format!("{label}: {error}")),
+        Err(metal::BuildError::Metal(error)) => errors::failed(format!("{label}: {error}")),
+    }
+}
+
+impl Device {
+    pub fn create_shader_module(&self, desc: ::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
+        let source = match &desc.source {
+            ::wgpu::ShaderSource::Wgsl(text) => ShaderSource::new(text),
+            _ => panic!("gpu: shaders are WGSL"),
+        };
+        if let Err(error) = source.parsed() {
+            errors::invalid(format!("shader {:?}: {error}", desc.label));
+        }
+        ShaderModule(source.into())
+    }
+
+    /// The same one for the same description: Metal has a limit on samplers.
+    pub fn create_sampler(&self, desc: &SamplerDescriptor<'_>) -> Sampler {
+        let key = SamplerDescriptor {
+            label: None,
+            ..desc.clone()
+        };
+        let mut samplers = self.0.samplers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, sampler)) = samplers.iter().find(|(before, _)| *before == key) {
+            return Sampler(sampler.clone());
+        }
+        let sampler = metal::create_sampler(&self.0.raw, desc);
+        samplers.push((key, sampler.clone()));
+        Sampler(sampler)
+    }
+
+    pub fn create_bind_group_layout(
+        &self,
+        desc: &BindGroupLayoutDescriptor<'_>,
+    ) -> BindGroupLayout {
+        BindGroupLayout(GroupLayout::new(self.0.raw.clone(), desc.entries).into())
+    }
+
+    pub fn create_bind_group(&self, desc: &BindGroupDescriptor<'_>) -> BindGroup {
+        use BindingResource as R;
+        let entries = desc.entries.iter().map(|entry| {
+            let resource = match &entry.resource {
+                R::Buffer(binding) => Resource::Buffer {
+                    buffer: (**binding.buffer.raw()).clone(),
+                    offset: binding.offset,
+                    size: binding
+                        .size
+                        .map_or(binding.buffer.size() - binding.offset, |size| size.get()),
+                },
+                R::Sampler(sampler) => Resource::Sampler(sampler.0.clone()),
+                R::TextureView(view) => Resource::Texture(view.raw().clone()),
+                R::TextureViewArray(views) => {
+                    Resource::TextureArray(views.iter().map(|view| view.raw().clone()).collect())
+                }
+                R::SamplerArray(samplers) => {
+                    Resource::SamplerArray(samplers.iter().map(|s| s.0.clone()).collect())
+                }
+                R::AccelerationStructure(scene) => Resource::Scene(scene.scene().clone()),
+            };
+            (entry.binding, resource)
+        });
+        let group = metal::BindGroup::new(desc.layout.0.clone(), entries.collect());
+        // For another index with fewer slots it may be made again, when first set there.
+        objc2::rc::autoreleasepool(|_| group.encoded(0));
+        let with = self.0.count(|c| &c.bind_groups, None);
+        BindGroup(Kept::with(&self.0.list, group, with))
+    }
+
+    pub fn create_pipeline_layout(&self, desc: &PipelineLayoutDescriptor<'_>) -> PipelineLayout {
+        assert_eq!(desc.immediate_size, 0, "gpu: nothing has immediates");
+        let layouts = desc.bind_group_layouts.iter();
+        PipelineLayout(
+            layouts
+                .map(|layout| layout.map(|layout| layout.0.clone()))
+                .collect(),
+        )
+    }
+
+    pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
+        let vertex = &desc.vertex;
+        let source = metal::RenderPipelineSource {
+            label: desc.label.unwrap_or("(unlabeled)").to_owned(),
+            layouts: match desc.layout {
+                Some(layout) => layout.0.to_vec(),
+                None => {
+                    let mut used = used_by(
+                        vertex.module,
+                        ::wgpu::ShaderStages::VERTEX,
+                        vertex.entry_point,
+                    );
+                    if let Some(fragment) = &desc.fragment {
+                        let stage = ::wgpu::ShaderStages::FRAGMENT;
+                        merge(
+                            &mut used,
+                            used_by(fragment.module, stage, fragment.entry_point),
+                        );
+                    }
+                    self.layouts_of(used)
+                }
+            },
+            vertex: stage(
+                vertex.module,
+                vertex.entry_point,
+                &vertex.compilation_options,
+            ),
+            buffers: vertex
+                .buffers
+                .iter()
+                .map(|b| (b.array_stride, b.step_mode, b.attributes.to_vec()))
+                .collect(),
+            primitive: desc.primitive,
+            depth: desc.depth_stencil.clone(),
+            samples: desc.multisample.count,
+            fragment: desc.fragment.as_ref().map(|fragment| {
+                let options = &fragment.compilation_options;
+                (
+                    stage(fragment.module, fragment.entry_point, options),
+                    fragment.targets.to_vec(),
+                )
+            }),
+        };
+        let mut pipeline = metal::RenderPipeline::new(self.0.raw.clone(), source);
+        check(desc.label, pipeline.build_now());
+        let with = self.0.count(|c| &c.render_pipelines, None);
+        RenderPipeline(Kept::with(&self.0.list, pipeline, with))
+    }
+
+    pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {
+        let layouts = match desc.layout {
+            Some(layout) => layout.0.clone(),
+            None => {
+                let stage = ::wgpu::ShaderStages::COMPUTE;
+                self.layouts_of(used_by(desc.module, stage, desc.entry_point))
+                    .into()
+            }
+        };
+        let mut pipeline = metal::ComputePipeline::new(
+            self.0.raw.clone(),
+            desc.label.unwrap_or("(unlabeled)"),
+            layouts.to_vec(),
+            stage(desc.module, desc.entry_point, &desc.compilation_options),
+        );
+        check(desc.label, pipeline.build_now());
+        let with = self.0.count(|c| &c.compute_pipelines, None);
+        ComputePipeline(Kept::with(&self.0.list, pipeline, with), layouts)
+    }
+
+    fn layouts_of(&self, used: Vec<(u32, BindGroupLayoutEntry)>) -> Vec<Option<Arc<GroupLayout>>> {
+        let groups = used.iter().map(|(group, _)| group + 1).max().unwrap_or(0);
+        let of = |group| {
+            let entries = used.iter().filter(|(of, _)| *of == group);
+            let entries: Vec<_> = entries.map(|(_, entry)| *entry).collect();
+            Some(GroupLayout::new(self.0.raw.clone(), &entries).into())
+        };
+        (0..groups).map(of).collect()
+    }
+}
+
+// ------------------------------------------------------------ layouts from shaders
+
+/// The bindings an entry point uses, for a pipeline without a layout.
+fn used_by(
+    module: &ShaderModule,
+    stage: ::wgpu::ShaderStages,
+    entry: Option<&str>,
+) -> Vec<(u32, BindGroupLayoutEntry)> {
+    let Ok((module, info)) = module.0.parsed() else {
+        return Vec::new();
+    };
+    let kind = match stage {
+        ::wgpu::ShaderStages::VERTEX => naga::ShaderStage::Vertex,
+        ::wgpu::ShaderStages::FRAGMENT => naga::ShaderStage::Fragment,
+        _ => naga::ShaderStage::Compute,
+    };
+    let mut points = module.entry_points.iter();
+    let Some(index) = points.position(|p| p.stage == kind && entry.is_none_or(|e| e == p.name))
+    else {
+        return Vec::new();
+    };
+    let used = info.get_entry_point(index);
+    let variables = module.global_variables.iter();
+    let variables = variables.filter(|(handle, _)| !used[*handle].is_empty());
+    let entries = variables.filter_map(|(_, variable)| {
+        let binding = variable.binding.as_ref()?;
+        let entry = BindGroupLayoutEntry {
+            binding: binding.binding,
+            visibility: stage,
+            ty: binding_type(&module.types[variable.ty].inner, variable.space),
+            count: None,
+        };
+        Some((binding.group, entry))
+    });
+    entries.collect()
+}
+
+fn merge(all: &mut Vec<(u32, BindGroupLayoutEntry)>, more: Vec<(u32, BindGroupLayoutEntry)>) {
+    for (group, entry) in more {
+        match all
+            .iter_mut()
+            .find(|(g, e)| *g == group && e.binding == entry.binding)
+        {
+            Some((_, before)) => before.visibility |= entry.visibility,
+            None => all.push((group, entry)),
+        }
+    }
+}
+
+fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::BindingType {
+    use ::wgpu::{BindingType as B, TextureSampleType as S, TextureViewDimension as D};
+    match ty {
+        naga::TypeInner::Sampler { comparison } => B::Sampler(if *comparison {
+            ::wgpu::SamplerBindingType::Comparison
+        } else {
+            ::wgpu::SamplerBindingType::Filtering
+        }),
+        naga::TypeInner::AccelerationStructure { .. } => B::AccelerationStructure {
+            vertex_return: false,
+        },
+        naga::TypeInner::Image {
+            dim,
+            arrayed,
+            class,
+        } => {
+            let view_dimension = match (dim, arrayed) {
+                (naga::ImageDimension::D1, _) => D::D1,
+                (naga::ImageDimension::D2, false) => D::D2,
+                (naga::ImageDimension::D2, true) => D::D2Array,
+                (naga::ImageDimension::D3, _) => D::D3,
+                (naga::ImageDimension::Cube, false) => D::Cube,
+                (naga::ImageDimension::Cube, true) => D::CubeArray,
+            };
+            let texture = |sample_type, multisampled| B::Texture {
+                sample_type,
+                view_dimension,
+                multisampled,
+            };
+            match *class {
+                naga::ImageClass::Depth { multi } => texture(S::Depth, multi),
+                naga::ImageClass::Sampled { kind, multi } => {
+                    let sample_type = match kind {
+                        naga::ScalarKind::Uint => S::Uint,
+                        naga::ScalarKind::Sint => S::Sint,
+                        _ => S::Float { filterable: true },
+                    };
+                    texture(sample_type, multi)
+                }
+                naga::ImageClass::Storage { access, .. } => B::StorageTexture {
+                    access: if access.contains(naga::StorageAccess::STORE) {
+                        ::wgpu::StorageTextureAccess::ReadWrite
+                    } else {
+                        ::wgpu::StorageTextureAccess::ReadOnly
+                    },
+                    // Metal's bindings do not know the format, and nothing here reads it.
+                    format: ::wgpu::TextureFormat::Rgba8Unorm,
+                    view_dimension,
+                },
+                naga::ImageClass::External => panic!("gpu: no external textures"),
+            }
+        }
+        _ => B::Buffer {
+            ty: match space {
+                naga::AddressSpace::Storage { access } => ::wgpu::BufferBindingType::Storage {
+                    read_only: !access.contains(naga::StorageAccess::STORE),
+                },
+                _ => ::wgpu::BufferBindingType::Uniform,
+            },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+    }
+}

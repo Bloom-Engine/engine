@@ -2,12 +2,15 @@
 //! is wgpu's object and nothing else. Descriptors have wgpu's field names and
 //! are converted here, when the object is created.
 
+use super::{
+    descriptors::MAX_BIND_GROUPS, BindGroupDescriptor, BindingResource, BufferBinding,
+    ComputePipelineDescriptor, Device, PipelineLayoutDescriptor, RenderPipelineDescriptor,
+};
 #[cfg(feature = "metal-hybrid")]
 use super::{
     hybrid,
     metal::{self, Kept},
 };
-use super::{Device, Label, Tlas};
 use std::ops::{Bound, Deref, RangeBounds};
 
 /// With `metal-hybrid`, each has a Metal half beside wgpu's object.
@@ -111,86 +114,6 @@ impl<'a> Deref for BufferSlice<'a> {
     fn deref(&self) -> &Self::Target {
         &self.0
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct BufferBinding<'a> {
-    pub buffer: &'a Buffer,
-    pub offset: u64,
-    /// To the end if there is none.
-    pub size: Option<std::num::NonZeroU64>,
-}
-
-#[derive(Clone, Debug)]
-pub enum BindingResource<'a> {
-    Buffer(BufferBinding<'a>),
-    Sampler(&'a Sampler),
-    SamplerArray(&'a [&'a Sampler]),
-    TextureView(&'a ::wgpu::TextureView),
-    TextureViewArray(&'a [&'a ::wgpu::TextureView]),
-    AccelerationStructure(&'a Tlas),
-}
-
-#[derive(Clone, Debug)]
-pub struct BindGroupEntry<'a> {
-    pub binding: u32,
-    pub resource: BindingResource<'a>,
-}
-
-#[derive(Clone, Debug)]
-pub struct BindGroupDescriptor<'a> {
-    pub label: Label<'a>,
-    pub layout: &'a BindGroupLayout,
-    pub entries: &'a [BindGroupEntry<'a>],
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct PipelineLayoutDescriptor<'a> {
-    pub label: Label<'a>,
-    /// By group, at most `MAX_BIND_GROUPS`.
-    pub bind_group_layouts: &'a [Option<&'a BindGroupLayout>],
-    pub immediate_size: u32,
-}
-
-const MAX_BIND_GROUPS: usize = 8;
-
-#[derive(Clone, Debug)]
-pub struct VertexState<'a> {
-    pub module: &'a ShaderModule,
-    pub entry_point: Option<&'a str>,
-    pub compilation_options: ::wgpu::PipelineCompilationOptions<'a>,
-    pub buffers: &'a [::wgpu::VertexBufferLayout<'a>],
-}
-
-#[derive(Clone, Debug)]
-pub struct FragmentState<'a> {
-    pub module: &'a ShaderModule,
-    pub entry_point: Option<&'a str>,
-    pub compilation_options: ::wgpu::PipelineCompilationOptions<'a>,
-    pub targets: &'a [Option<::wgpu::ColorTargetState>],
-}
-
-#[derive(Clone, Debug)]
-pub struct RenderPipelineDescriptor<'a> {
-    pub label: Label<'a>,
-    pub layout: Option<&'a PipelineLayout>,
-    pub vertex: VertexState<'a>,
-    pub primitive: ::wgpu::PrimitiveState,
-    pub depth_stencil: Option<::wgpu::DepthStencilState>,
-    pub multisample: ::wgpu::MultisampleState,
-    pub fragment: Option<FragmentState<'a>>,
-    pub multiview_mask: Option<std::num::NonZeroU32>,
-    pub cache: Option<&'a ::wgpu::PipelineCache>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ComputePipelineDescriptor<'a> {
-    pub label: Label<'a>,
-    pub layout: Option<&'a PipelineLayout>,
-    pub module: &'a ShaderModule,
-    pub entry_point: Option<&'a str>,
-    pub compilation_options: ::wgpu::PipelineCompilationOptions<'a>,
-    pub cache: Option<&'a ::wgpu::PipelineCache>,
 }
 
 impl Device {

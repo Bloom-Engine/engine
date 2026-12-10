@@ -97,3 +97,4 @@ examples/bistro/.generated/
 # DXC runtime DLLs (local, for the PT golden tests on Windows)
 native/shared/dxcompiler.dll
 native/shared/dxil.dll
+tools/render-perf/gputrace/gputrace.dylib

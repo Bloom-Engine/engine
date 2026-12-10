@@ -21,6 +21,21 @@ pub struct RenderPipelineSource {
 }
 
 #[derive(Debug)]
+pub enum BuildError {
+    /// The shader, or how it is used, is wrong.
+    Shader(String),
+    /// Metal's compiler failed. It may not the next time.
+    Metal(String),
+}
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Shader(error) | Self::Metal(error)) = self;
+        f.write_str(error)
+    }
+}
+
+#[derive(Debug)]
 pub struct Stage {
     pub shader: Arc<ShaderSource>,
     pub entry: Option<String>,
@@ -32,7 +47,8 @@ pub struct Stage {
 #[derive(Debug)]
 pub struct RenderPipeline {
     device: Device,
-    source: RenderPipelineSource,
+    /// Until it is built now.
+    source: Option<RenderPipelineSource>,
     built: OnceLock<Built>,
 }
 
@@ -54,7 +70,7 @@ impl RenderPipeline {
     pub fn new(device: Device, source: RenderPipelineSource) -> Self {
         Self {
             device,
-            source,
+            source: Some(source),
             built: OnceLock::new(),
         }
     }
@@ -63,13 +79,25 @@ impl RenderPipeline {
     pub fn built(&self) -> &Built {
         self.built.get_or_init(|| {
             objc2::rc::autoreleasepool(|_| self.build()).unwrap_or_else(|error| {
-                panic!("gpu: Metal pipeline {:?}: {error}", self.source.label)
+                let label = self.source.as_ref().map(|source| &source.label);
+                panic!("gpu: Metal pipeline {label:?}: {error}")
             })
         })
     }
 
-    fn build(&self) -> Result<Built, String> {
-        let source = &self.source;
+    /// Builds it now.
+    #[cfg(feature = "metal-native")]
+    pub fn build_now(&mut self) -> Result<(), BuildError> {
+        let built = objc2::rc::autoreleasepool(|_| self.build());
+        self.source = None;
+        let built = built?;
+        let _ = self.built.set(built);
+        Ok(())
+    }
+
+    fn build(&self) -> Result<Built, BuildError> {
+        let source = self.source.as_ref();
+        let source = source.ok_or_else(|| BuildError::Shader("could not be built".into()))?;
         let points = source.primitive.topology == wgpu::PrimitiveTopology::PointList;
         let out = MTLRenderPipelineDescriptor::new();
         out.setLabel(Some(&NSString::from_str(&source.label)));
@@ -77,6 +105,7 @@ impl RenderPipeline {
         let function = |stage, kind| function(&self.device, stage, kind, &source.layouts, points);
         let (vertex, translated) = function(&source.vertex, naga::ShaderStage::Vertex)?;
         let vertex_sizes = translated.sizes;
+        set_constant(&out.vertexBuffers(), translated.constant);
         out.setVertexFunction(Some(&vertex));
         if !source.buffers.is_empty() {
             let vertices = MTLVertexDescriptor::new();
@@ -114,6 +143,7 @@ impl RenderPipeline {
         if let Some((stage, targets)) = &source.fragment {
             let (fragment, translated) = function(stage, naga::ShaderStage::Fragment)?;
             fragment_sizes = translated.sizes;
+            set_constant(&out.fragmentBuffers(), translated.constant);
             out.setFragmentFunction(Some(&fragment));
             for (index, target) in targets.iter().enumerate() {
                 let Some(target) = target else { continue };
@@ -155,7 +185,7 @@ impl RenderPipeline {
             state: self
                 .device
                 .newRenderPipelineStateWithDescriptor_error(&out)
-                .map_err(|error| error.localizedDescription().to_string())?
+                .map_err(|error| BuildError::Metal(error.localizedDescription().to_string()))?
                 .into(),
             depth,
             primitive: convert::primitive(source.primitive.topology),
@@ -176,6 +206,14 @@ impl RenderPipeline {
     }
 }
 
+/// Tells the compiler which buffers do not change while a pass runs, so that a shader
+/// can have their contents before it starts.
+pub fn set_constant(buffers: &MTLPipelineBufferDescriptorArray, slots: u32) {
+    for slot in (0..31).filter(|slot| slots & 1 << slot != 0) {
+        unsafe { buffers.objectAtIndexedSubscript(slot) }.setMutability(MTLMutability::Immutable);
+    }
+}
+
 /// The stage as Metal's function, and what the pass has to set for it.
 pub fn function(
     device: &Device,
@@ -183,18 +221,26 @@ pub fn function(
     kind: naga::ShaderStage,
     layouts: &[Option<Arc<GroupLayout>>],
     points: bool,
-) -> Result<(Retained<ProtocolObject<dyn MTLFunction>>, Translated), String> {
+) -> Result<(Retained<ProtocolObject<dyn MTLFunction>>, Translated), BuildError> {
     let constants = stage.constants.iter().cloned().collect();
     let entry = stage.entry.as_deref();
-    let translated = translate(&stage.shader, kind, entry, &constants, layouts, points)?;
+    let translated = translate(&stage.shader, kind, entry, &constants, layouts, points)
+        .map_err(BuildError::Shader)?;
     let options = MTLCompileOptions::new();
-    options.setLanguageVersion(MTLLanguageVersion::Version3_0);
+    options.setLanguageVersion(match super::shader::language() {
+        (3, 2) => MTLLanguageVersion::Version3_2,
+        (3, 1) => MTLLanguageVersion::Version3_1,
+        _ => MTLLanguageVersion::Version3_0,
+    });
     options.setPreserveInvariance(true);
     let library = device
         .newLibraryWithSource_options_error(&NSString::from_str(&translated.source), Some(&options))
-        .map_err(|error| format!("{}\n{}", error.localizedDescription(), translated.source))?;
+        .map_err(|error| {
+            let error = error.localizedDescription();
+            BuildError::Metal(format!("{error}\n{}", translated.source))
+        })?;
     let function = library
         .newFunctionWithName(&NSString::from_str(&translated.function))
-        .ok_or("the library lacks the function")?;
+        .ok_or_else(|| BuildError::Metal("the library lacks the function".into()))?;
     Ok((function, translated))
 }

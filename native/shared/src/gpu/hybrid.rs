@@ -32,12 +32,45 @@ use ::wgpu::{
     CommandEncoderDescriptor, ComputePassDescriptor, Extent3d, IndexFormat, QuerySet,
     TexelCopyBufferInfo, TexelCopyTextureInfo,
 };
-use objc2_metal::{MTLCommandBuffer as _, MTLDevice as _};
-use std::collections::BTreeMap;
+use objc2_metal::{MTLCommandBuffer as _, MTLCommandQueue as _, MTLDevice as _};
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // ------------------------------------------------------------ the Metal half of objects
+
+// The objects of every device: the tests that use the hybrid wait for theirs.
+type Frame = (Option<metal::CommandBuffer>, metal::Dropped);
+static LAST: Mutex<Option<metal::CommandBuffer>> = Mutex::new(None);
+static FRAMES: Mutex<VecDeque<Frame>> = Mutex::new(VecDeque::new());
+
+fn list() -> &'static Arc<metal::List> {
+    static LIST: OnceLock<Arc<metal::List>> = OnceLock::new();
+    LIST.get_or_init(Default::default)
+}
+
+/// The frame being recorded ends with `commands`, unless a later call says otherwise.
+fn frame_uses(commands: metal::CommandBuffer) {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(commands);
+}
+
+pub fn frame_ended() {
+    let mut done = Vec::new();
+    {
+        let mut frames = FRAMES.lock().unwrap_or_else(|e| e.into_inner());
+        let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).take();
+        frames.push_back((last, list().take()));
+        while frames.front().is_some_and(|(commands, _)| {
+            commands
+                .as_ref()
+                .is_none_or(|c| c.status().0 >= objc2_metal::MTLCommandBufferStatus::Completed.0)
+        }) {
+            done.push(frames.pop_front());
+        }
+    }
+    // Freed without the lock: an object may hold others of the list.
+    drop(done);
+}
 
 pub type ShaderModule = Arc<metal::ShaderSource>;
 pub type BindGroupLayout = Arc<metal::GroupLayout>;
@@ -50,7 +83,7 @@ pub fn device(device: &::wgpu::Device) -> metal::Device {
 
 pub fn buffer(buffer: &::wgpu::Buffer) -> Kept<metal::Buffer> {
     let hal = unsafe { buffer.as_hal::<Metal>() }.expect("metal-hybrid: a Metal buffer");
-    Kept::new(hal.raw_handle().clone().into())
+    Kept::new(list(), hal.raw_handle().clone().into())
 }
 
 pub fn texture(view: &::wgpu::TextureView) -> metal::Texture {
@@ -59,6 +92,26 @@ pub fn texture(view: &::wgpu::TextureView) -> metal::Texture {
 }
 
 /// What clears resources. Every device of a process here is the system's one.
+/// Runs `record` on the GPU and waits.
+fn at_once(
+    device: &metal::Device,
+    record: impl FnOnce(&metal::CommandBuffer, &mut Option<metal::Blit>, &metal::Buffer),
+) {
+    static ZEROS: OnceLock<metal::Buffer> = OnceLock::new();
+    let zeros = ZEROS.get_or_init(|| {
+        let options = objc2_metal::MTLResourceOptions::StorageModeShared;
+        let zeros = device.newBufferWithLength_options(metal::ZEROS, options);
+        zeros.expect("gpu: memory for zeros").into()
+    });
+    let commands = zeroing(device).commandBuffer();
+    let commands = metal::CommandBuffer::from(commands.expect("gpu: a command buffer"));
+    let mut blit = None;
+    record(&commands, &mut blit, zeros);
+    drop(blit);
+    commands.commit();
+    commands.waitUntilCompleted();
+}
+
 fn zeroing(device: &metal::Device) -> &'static metal::Queue {
     static QUEUE: OnceLock<metal::Queue> = OnceLock::new();
     QUEUE.get_or_init(|| device.newCommandQueue().expect("a queue").into())
@@ -70,7 +123,10 @@ fn zeroing(device: &metal::Device) -> &'static metal::Queue {
 impl Device {
     pub fn create_texture(&self, desc: &::wgpu::TextureDescriptor<'_>) -> ::wgpu::Texture {
         let on = device(self.wgpu());
-        let raw = metal::create_texture(&on, zeroing(&on), desc);
+        let raw = metal::new_texture(&on, desc);
+        at_once(&on, |commands, blit, zeros| {
+            metal::zero_texture(commands, blit, zeros, &raw, desc)
+        });
         let volume = desc.dimension == ::wgpu::TextureDimension::D3;
         let size = desc.size;
         unsafe {
@@ -109,7 +165,10 @@ impl Device {
             return Buffer::new(self.wgpu().create_buffer(&theirs));
         }
         let on = device(self.wgpu());
-        let raw = metal::create_buffer(&on, zeroing(&on), desc);
+        let raw = metal::new_buffer(&on, desc);
+        at_once(&on, |commands, blit, _| {
+            metal::zero_buffer(commands, blit, &raw)
+        });
         Buffer::new(unsafe {
             let buffer = ::wgpu::hal::metal::Device::buffer_from_raw(raw.retained(), desc.size);
             self.wgpu().create_buffer_from_hal::<Metal>(buffer, &theirs)
@@ -133,7 +192,7 @@ pub fn unknown_layout() -> BindGroupLayout {
 pub fn blas(blas: &::wgpu::Blas) -> Kept<metal::AccelerationStructure> {
     let mut blas = blas.clone();
     let hal = unsafe { blas.as_hal::<Metal>() }.expect("metal-hybrid: a Metal structure");
-    Kept::new(hal.raw_handle().clone().into())
+    Kept::new(list(), hal.raw_handle().clone().into())
 }
 
 pub fn tlas(tlas: &::wgpu::Tlas) -> Arc<metal::Scene> {
@@ -168,7 +227,10 @@ pub fn bind_group(
         };
         (entry.binding, resource)
     });
-    Kept::new(metal::BindGroup::new(layout.clone(), entries.collect()))
+    Kept::new(
+        list(),
+        metal::BindGroup::new(layout.clone(), entries.collect()),
+    )
 }
 
 fn stage(
@@ -200,14 +262,17 @@ pub fn compute_pipeline(
 ) -> ComputePipeline {
     let layouts = desc.layout.map(|layout| layout.1.clone());
     ComputePipeline {
-        metal: Kept::new(metal::ComputePipeline::new(
-            device(on),
-            desc.label.unwrap_or("(unlabeled)"),
-            layouts
-                .as_ref()
-                .map_or(Vec::new(), |layouts| layouts.to_vec()),
-            stage(desc.module, desc.entry_point, &desc.compilation_options),
-        )),
+        metal: Kept::new(
+            list(),
+            metal::ComputePipeline::new(
+                device(on),
+                desc.label.unwrap_or("(unlabeled)"),
+                layouts
+                    .as_ref()
+                    .map_or(Vec::new(), |layouts| layouts.to_vec()),
+                stage(desc.module, desc.entry_point, &desc.compilation_options),
+            ),
+        ),
         layouts,
     }
 }
@@ -244,7 +309,7 @@ pub fn render_pipeline(
             )
         }),
     };
-    Kept::new(metal::RenderPipeline::new(device(on), source))
+    Kept::new(list(), metal::RenderPipeline::new(device(on), source))
 }
 
 // ------------------------------------------------------------ which passes
@@ -480,24 +545,31 @@ impl CommandEncoder {
             let commands = self.opened().raw_metal();
             commands.into()
         };
-        metal::frame_uses(commands.clone());
+        frame_uses(commands.clone());
+        let views: Vec<_> = targets
+            .color
+            .iter()
+            .map(|target| target.as_ref().map(|target| texture(target.view)))
+            .collect();
         let color: Vec<_> = targets
             .color
             .iter()
-            .map(|target| {
+            .zip(&views)
+            .map(|(target, view)| {
                 target.as_ref().map(|target| metal::Target {
-                    texture: texture(target.view),
+                    texture: view.as_ref().expect("a view for each target"),
                     load: target.load,
                     store: target.store,
                 })
             })
             .collect();
+        let view = targets.depth.as_ref().map(|target| texture(target.view));
         let depth = targets.depth.as_ref().map(|target| metal::Target {
-            texture: texture(target.view),
+            texture: view.as_ref().expect("made above"),
             load: target.load,
             store: target.store,
         });
-        metal::RenderPass::begin(&commands, targets.label, &color, depth)
+        metal::RenderPass::begin(&commands, targets.label, &color, depth, None)
     }
 
     pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
@@ -518,8 +590,8 @@ impl CommandEncoder {
             }
             Way::Native => {
                 let commands: metal::CommandBuffer = self.opened().raw_metal().into();
-                metal::frame_uses(commands.clone());
-                ComputeKind::Native(metal::ComputePass::begin(&commands, desc.label))
+                frame_uses(commands.clone());
+                ComputeKind::Native(metal::ComputePass::begin(&commands, desc.label, None))
             }
         };
         ComputePass { kind, counted }

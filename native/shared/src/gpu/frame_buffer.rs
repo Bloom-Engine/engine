@@ -50,12 +50,13 @@ impl<T: Pod> FrameBuffer<T> {
 }
 
 /// After the last submit of a frame. Nothing to do on wgpu.
+#[cfg(not(feature = "metal-native"))]
 #[inline(always)]
 pub fn frame_ended(_device: &Device, _queue: &Queue) {
     #[cfg(feature = "frame-buffer-check")]
     _device.1.frame_ended(_queue);
     #[cfg(feature = "metal-hybrid")]
-    super::metal::frame_ended();
+    super::hybrid::frame_ended();
 }
 
 #[cfg(feature = "frame-buffer-check")]

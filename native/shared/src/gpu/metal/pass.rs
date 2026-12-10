@@ -2,19 +2,33 @@
 
 use super::group::BindGroup;
 use super::pipeline::{Built, RenderPipeline};
+use super::shader::{direct_buffer, direct_texture, DIRECT_SAMPLERS};
 use super::shader::{ARRAYS, DYNAMIC, GROUPS, TEXTURES, VERTEX};
 use super::{Buffer, CommandBuffer, Kept, Texture};
-use crate::gpu::{LoadOp, StoreOp};
+use crate::gpu::{LoadOp, ShaderStages, StoreOp};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::*;
 use std::ops::Range;
 use std::ptr::NonNull;
 
-pub struct Target<V> {
-    pub texture: Texture,
+pub struct Target<'a, V> {
+    pub texture: &'a Texture,
     pub load: LoadOp<V>,
     pub store: StoreOp,
+}
+
+/// Where a pass writes when it began and when it ended.
+pub struct Timestamps<'a> {
+    pub samples: &'a ProtocolObject<dyn MTLCounterSampleBuffer>,
+    pub begin: Option<u32>,
+    pub end: Option<u32>,
+}
+
+/// The index Metal wants.
+pub fn sample(index: Option<u32>) -> usize {
+    // MTLCounterDontSample
+    index.map_or(usize::MAX, |index| index as usize)
 }
 
 /// Draws into targets until it is dropped. Only what differs from what is set
@@ -51,8 +65,9 @@ impl RenderPass {
     pub fn begin(
         commands: &CommandBuffer,
         label: Option<&str>,
-        color: &[Option<Target<wgpu::Color>>],
-        depth: Option<Target<f32>>,
+        color: &[Option<Target<'_, wgpu::Color>>],
+        depth: Option<Target<'_, f32>>,
+        timestamps: Option<Timestamps<'_>>,
     ) -> Self {
         fn load<V>(load: &LoadOp<V>) -> MTLLoadAction {
             match load {
@@ -71,7 +86,7 @@ impl RenderPass {
             for (index, target) in color.iter().enumerate() {
                 let Some(target) = target else { continue };
                 let to = unsafe { out.colorAttachments().objectAtIndexedSubscript(index) };
-                to.setTexture(Some(&target.texture));
+                to.setTexture(Some(target.texture));
                 to.setLoadAction(load(&target.load));
                 to.setStoreAction(store(target.store));
                 if let LoadOp::Clear(color) = target.load {
@@ -85,11 +100,22 @@ impl RenderPass {
             }
             if let Some(target) = depth {
                 let to = out.depthAttachment();
-                to.setTexture(Some(&target.texture));
+                to.setTexture(Some(target.texture));
                 to.setLoadAction(load(&target.load));
                 to.setStoreAction(store(target.store));
                 if let LoadOp::Clear(depth) = target.load {
                     to.setClearDepth(depth.into());
+                }
+            }
+            if let Some(times) = timestamps {
+                let to = out.sampleBufferAttachments();
+                unsafe {
+                    let to = to.objectAtIndexedSubscript(0);
+                    to.setSampleBuffer(Some(times.samples));
+                    to.setStartOfVertexSampleIndex(sample(times.begin));
+                    to.setEndOfVertexSampleIndex(sample(None));
+                    to.setStartOfFragmentSampleIndex(sample(None));
+                    to.setEndOfFragmentSampleIndex(sample(times.end));
                 }
             }
             let encoder = commands
@@ -162,14 +188,43 @@ impl RenderPass {
     pub fn set_bind_group(&mut self, index: u32, group: &Kept<BindGroup>, offsets: &[u32]) {
         let at = index as usize;
         let pointer = NonNull::<BindGroup>::from(&**group);
-        let encoded = group.encoded();
+        let encoded = group.encoded(at);
         let same = self.groups[at] == Some(pointer);
         if !same {
             self.groups[at] = Some(pointer);
             self.sizes_changed = true;
-            group.reside(self.id, &self.encoder);
+            group.reside(encoded, self.id, &self.encoder);
             if let Some(arguments) = &encoded.arguments {
                 self.set_buffer(encoded.vertex, encoded.fragment, arguments, 0, at);
+            }
+            let (vertex, fragment) = (ShaderStages::VERTEX, ShaderStages::FRAGMENT);
+            for (n, (buffer, offset, stages)) in encoded.buffers.iter().enumerate() {
+                let (vertex, fragment) = (stages.contains(vertex), stages.contains(fragment));
+                self.set_buffer(vertex, fragment, buffer, *offset, direct_buffer(at, n));
+            }
+            for (n, (texture, stages)) in encoded.sampled.iter().enumerate() {
+                let slot = direct_texture(at, n);
+                unsafe {
+                    if stages.contains(vertex) {
+                        self.encoder.setVertexTexture_atIndex(Some(texture), slot);
+                    }
+                    if stages.contains(fragment) {
+                        self.encoder.setFragmentTexture_atIndex(Some(texture), slot);
+                    }
+                }
+            }
+            for (n, (sampler, stages)) in encoded.samplers.iter().enumerate() {
+                let slot = DIRECT_SAMPLERS[at] + n;
+                unsafe {
+                    if stages.contains(vertex) {
+                        self.encoder
+                            .setVertexSamplerState_atIndex(Some(sampler), slot);
+                    }
+                    if stages.contains(fragment) {
+                        self.encoder
+                            .setFragmentSamplerState_atIndex(Some(sampler), slot);
+                    }
+                }
             }
             for (n, handles) in encoded.arrays.iter().enumerate() {
                 self.set_buffer(

@@ -12,6 +12,8 @@ mod compute;
 mod convert;
 mod group;
 mod keep;
+#[cfg(feature = "metal-native")]
+pub mod native;
 mod pass;
 mod pipeline;
 mod resource;
@@ -20,10 +22,16 @@ mod shader;
 
 pub use compute::{ComputePass, ComputePipeline};
 pub use group::{BindGroup, GroupLayout, Resource};
-pub use keep::{frame_ended, frame_uses, Kept};
+pub use keep::{Dropped, Kept, List};
+#[cfg(feature = "metal-native")]
+pub use pass::Timestamps;
 pub use pass::{RenderPass, Target};
+#[cfg(feature = "metal-native")]
+pub use pipeline::BuildError;
 pub use pipeline::{RenderPipeline, RenderPipelineSource, Stage};
-pub use resource::{create_buffer, create_texture, texture_type};
+#[cfg(feature = "metal-hybrid")]
+pub use resource::texture_type;
+pub use resource::{new_buffer, new_texture, zero_buffer, zero_texture, ZEROS};
 pub use scene::Scene;
 pub use shader::ShaderSource;
 
@@ -75,6 +83,35 @@ objects! {
     Queue: MTLCommandQueue;
     AccelerationStructure: MTLAccelerationStructure;
     DepthState: MTLDepthStencilState;
+}
+
+/// Copies and fills, until it is dropped.
+#[derive(Debug)]
+pub struct Blit(Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>);
+
+// One thread at a time records, and Metal lets that thread change.
+unsafe impl Send for Blit {}
+
+impl Blit {
+    pub fn new(commands: &CommandBuffer) -> Self {
+        objc2::rc::autoreleasepool(|_| {
+            Self(commands.blitCommandEncoder().expect("gpu: a blit encoder"))
+        })
+    }
+}
+
+impl Deref for Blit {
+    type Target = ProtocolObject<dyn MTLBlitCommandEncoder>;
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for Blit {
+    fn drop(&mut self) {
+        self.0.endEncoding();
+    }
 }
 
 /// A sampler that may be in an argument buffer.

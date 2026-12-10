@@ -1,7 +1,9 @@
 //! Compute pipelines, and recording a compute pass straight into Metal's encoder.
 
 use super::group::BindGroup;
-use super::pipeline::{function, Stage};
+use super::pass::{sample, Timestamps};
+use super::pipeline::{function, BuildError, Stage};
+use super::shader::{direct_buffer, direct_texture, DIRECT_SAMPLERS};
 use super::shader::{ARRAYS, DYNAMIC, GROUPS, SCENE, SIZES, TEXTURES};
 use super::{Buffer, CommandBuffer, ComputeState, Device, GroupLayout, Kept};
 use objc2::{rc::Retained, runtime::ProtocolObject};
@@ -16,7 +18,8 @@ pub struct ComputePipeline {
     device: Device,
     label: String,
     layouts: Vec<Option<Arc<GroupLayout>>>,
-    stage: Stage,
+    /// Until it is built now.
+    stage: Option<Stage>,
     built: OnceLock<Built>,
 }
 
@@ -41,7 +44,7 @@ impl ComputePipeline {
             device,
             label: label.to_owned(),
             layouts,
-            stage,
+            stage: Some(stage),
             built: OnceLock::new(),
         }
     }
@@ -54,10 +57,22 @@ impl ComputePipeline {
         })
     }
 
-    fn build(&self) -> Result<Built, String> {
+    /// Builds it now.
+    #[cfg(feature = "metal-native")]
+    pub fn build_now(&mut self) -> Result<(), BuildError> {
+        let built = objc2::rc::autoreleasepool(|_| self.build());
+        self.stage = None;
+        let built = built?;
+        let _ = self.built.set(built);
+        Ok(())
+    }
+
+    fn build(&self) -> Result<Built, BuildError> {
+        let stage = self.stage.as_ref();
+        let stage = stage.ok_or_else(|| BuildError::Shader("could not be built".into()))?;
         let (function, translated) = function(
             &self.device,
-            &self.stage,
+            stage,
             naga::ShaderStage::Compute,
             &self.layouts,
             false,
@@ -65,6 +80,7 @@ impl ComputePipeline {
         let out = MTLComputePipelineDescriptor::new();
         out.setLabel(Some(&NSString::from_str(&self.label)));
         out.setComputeFunction(Some(&function));
+        super::pipeline::set_constant(&out.buffers(), translated.constant);
         let state = self
             .device
             .newComputePipelineStateWithDescriptor_options_reflection_error(
@@ -72,7 +88,7 @@ impl ComputePipeline {
                 MTLPipelineOption::None,
                 None,
             )
-            .map_err(|error| error.localizedDescription().to_string())?;
+            .map_err(|error| BuildError::Metal(error.localizedDescription().to_string()))?;
         let [width, height, depth] = translated.threads.map(|n| n as usize);
         Ok(Built {
             state: state.into(),
@@ -106,11 +122,28 @@ pub struct ComputePass {
 unsafe impl Send for ComputePass {}
 
 impl ComputePass {
-    pub fn begin(commands: &CommandBuffer, label: Option<&str>) -> Self {
+    pub fn begin(
+        commands: &CommandBuffer,
+        label: Option<&str>,
+        timestamps: Option<Timestamps<'_>>,
+    ) -> Self {
         let encoder = objc2::rc::autoreleasepool(|_| {
-            let encoder = commands
-                .computeCommandEncoderWithDispatchType(MTLDispatchType::Serial)
-                .expect("gpu: a compute encoder");
+            let encoder = match timestamps {
+                None => commands.computeCommandEncoderWithDispatchType(MTLDispatchType::Serial),
+                Some(times) => {
+                    let out = MTLComputePassDescriptor::new();
+                    out.setDispatchType(MTLDispatchType::Serial);
+                    let to = out.sampleBufferAttachments();
+                    unsafe {
+                        let to = to.objectAtIndexedSubscript(0);
+                        to.setSampleBuffer(Some(times.samples));
+                        to.setStartOfEncoderSampleIndex(sample(times.begin));
+                        to.setEndOfEncoderSampleIndex(sample(times.end));
+                    }
+                    commands.computeCommandEncoderWithDescriptor(&out)
+                }
+            }
+            .expect("gpu: a compute encoder");
             if let Some(label) = label {
                 encoder.setLabel(Some(&NSString::from_str(label)));
             }
@@ -146,7 +179,7 @@ impl ComputePass {
     pub fn set_bind_group(&mut self, index: u32, group: &Kept<BindGroup>, offsets: &[u32]) {
         let at = index as usize;
         let pointer = NonNull::<BindGroup>::from(&**group);
-        let encoded = group.encoded();
+        let encoded = group.encoded(at);
         if !encoded.compute {
             return;
         }
@@ -155,10 +188,19 @@ impl ComputePass {
         if !same {
             self.groups[at] = Some(pointer);
             self.sizes_changed = true;
-            group.reside_compute(self.id, encoder);
+            group.reside_compute(encoded, self.id, encoder);
             unsafe {
                 if let Some(arguments) = &encoded.arguments {
                     encoder.setBuffer_offset_atIndex(Some(arguments), 0, at);
+                }
+                for (n, (buffer, offset, _)) in encoded.buffers.iter().enumerate() {
+                    encoder.setBuffer_offset_atIndex(Some(buffer), *offset, direct_buffer(at, n));
+                }
+                for (n, (texture, _)) in encoded.sampled.iter().enumerate() {
+                    encoder.setTexture_atIndex(Some(texture), direct_texture(at, n));
+                }
+                for (n, (sampler, _)) in encoded.samplers.iter().enumerate() {
+                    encoder.setSamplerState_atIndex(Some(sampler), DIRECT_SAMPLERS[at] + n);
                 }
                 for (n, handles) in encoded.arrays.iter().enumerate() {
                     encoder.setBuffer_offset_atIndex(Some(handles), 0, ARRAYS + 2 * at + n);

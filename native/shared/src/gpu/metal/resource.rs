@@ -1,13 +1,14 @@
 //! Buffers and textures. Both read as zero until something is written: the
-//! interface promises it, and Metal does not for private memory.
+//! interface promises it, and Metal does not for private memory. So each is
+//! made here and filled with zeros by the commands given.
 
-use super::{convert, Buffer, Device, Queue, Texture};
+use super::{convert, Blit, Buffer, CommandBuffer, Device, Texture};
 use crate::gpu::{BufferDescriptor, BufferUsages};
 use objc2_foundation::{NSRange, NSString};
 use objc2_metal::*;
 use wgpu::{TextureDescriptor, TextureDimension, TextureUsages};
 
-pub fn create_buffer(device: &Device, queue: &Queue, desc: &BufferDescriptor<'_>) -> Buffer {
+pub fn new_buffer(device: &Device, desc: &BufferDescriptor<'_>) -> Buffer {
     let read = desc.usage.contains(BufferUsages::MAP_READ);
     let write = desc.usage.contains(BufferUsages::MAP_WRITE);
     let options = if write {
@@ -24,14 +25,20 @@ pub fn create_buffer(device: &Device, queue: &Queue, desc: &BufferDescriptor<'_>
         if let Some(label) = desc.label {
             out.setLabel(Some(&NSString::from_str(label)));
         }
-        let commands = queue.commandBuffer().expect("gpu: a command buffer");
-        let blit = commands.blitCommandEncoder().expect("gpu: a blit encoder");
-        blit.fillBuffer_range_value(&out, NSRange::new(0, out.length()), 0);
-        blit.endEncoding();
-        commands.commit();
-        commands.waitUntilCompleted();
         out.into()
     })
+}
+
+/// A buffer the CPU sees is zeroed by it, at once.
+pub fn zero_buffer(commands: &CommandBuffer, blit: &mut Option<Blit>, buffer: &Buffer) {
+    if buffer.storageMode() == MTLStorageMode::Private {
+        let blit = blit.get_or_insert_with(|| Blit::new(commands));
+        blit.fillBuffer_range_value(buffer, NSRange::new(0, buffer.length()), 0);
+    } else {
+        unsafe {
+            std::ptr::write_bytes(buffer.contents().as_ptr().cast::<u8>(), 0, buffer.length())
+        };
+    }
 }
 
 pub fn texture_type(desc: &TextureDescriptor<'_>) -> MTLTextureType {
@@ -44,7 +51,7 @@ pub fn texture_type(desc: &TextureDescriptor<'_>) -> MTLTextureType {
     }
 }
 
-pub fn create_texture(device: &Device, queue: &Queue, desc: &TextureDescriptor<'_>) -> Texture {
+pub fn new_texture(device: &Device, desc: &TextureDescriptor<'_>) -> Texture {
     let mut usage = MTLTextureUsage::empty();
     if desc.usage.contains(TextureUsages::TEXTURE_BINDING) {
         usage |= MTLTextureUsage::ShaderRead;
@@ -84,56 +91,48 @@ pub fn create_texture(device: &Device, queue: &Queue, desc: &TextureDescriptor<'
         if let Some(label) = desc.label {
             texture.setLabel(Some(&NSString::from_str(label)));
         }
-        let texture = Texture::from(texture);
-        clear(queue, &texture, desc);
-        texture
+        texture.into()
     })
 }
 
-/// Zeros in every mip and slice, done when this returns.
-fn clear(queue: &Queue, texture: &Texture, desc: &TextureDescriptor<'_>) {
-    let commands = queue.commandBuffer().expect("gpu: a command buffer");
-    if desc.sample_count > 1 {
-        let pass = MTLRenderPassDescriptor::new();
-        if desc.format.is_depth_stencil_format() {
-            let to = pass.depthAttachment();
-            to.setTexture(Some(texture));
-            to.setClearDepth(0.0);
-            to.setLoadAction(MTLLoadAction::Clear);
-            to.setStoreAction(MTLStoreAction::Store);
-        } else {
-            let to = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-            to.setTexture(Some(texture));
-            to.setLoadAction(MTLLoadAction::Clear);
-            to.setStoreAction(MTLStoreAction::Store);
-        }
-        let encoder = commands.renderCommandEncoderWithDescriptor(&pass);
-        encoder.expect("gpu: a render encoder").endEncoding();
-    } else {
-        blit_zeros(&commands, texture, desc);
-    }
-    commands.commit();
-    commands.waitUntilCompleted();
-}
+/// Bytes of the buffer of zeros `zero_texture` copies from.
+pub const ZEROS: usize = 4 << 20;
 
-fn blit_zeros(
-    commands: &objc2::runtime::ProtocolObject<dyn MTLCommandBuffer>,
+/// Zeros in every mip and slice.
+pub fn zero_texture(
+    commands: &CommandBuffer,
+    blit: &mut Option<Blit>,
+    zeros: &Buffer,
     texture: &Texture,
     desc: &TextureDescriptor<'_>,
 ) {
-    const ZEROS: usize = 4 << 20;
+    if desc.sample_count == 1 {
+        let blit = blit.get_or_insert_with(|| Blit::new(commands));
+        return blit_zeros(blit, zeros, texture, desc);
+    }
+    *blit = None;
+    let pass = MTLRenderPassDescriptor::new();
+    if desc.format.is_depth_stencil_format() {
+        let to = pass.depthAttachment();
+        to.setTexture(Some(texture));
+        to.setClearDepth(0.0);
+        to.setLoadAction(MTLLoadAction::Clear);
+        to.setStoreAction(MTLStoreAction::Store);
+    } else {
+        let to = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+        to.setTexture(Some(texture));
+        to.setLoadAction(MTLLoadAction::Clear);
+        to.setStoreAction(MTLStoreAction::Store);
+    }
+    let encoder = commands.renderCommandEncoderWithDescriptor(&pass);
+    encoder.expect("gpu: a render encoder").endEncoding();
+}
+
+fn blit_zeros(blit: &Blit, zeros: &Buffer, texture: &Texture, desc: &TextureDescriptor<'_>) {
     let (block_width, block_height) = desc.format.block_dimensions();
     let bytes = desc.format.block_copy_size(None).expect("a plain format") as usize;
     let row_of = |width: u32| (width.div_ceil(block_width) as usize * bytes).next_multiple_of(256);
     let size = desc.size;
-    // Enough for the largest mip, or a band of its rows at a time.
-    let rows = size.height.div_ceil(block_height) as usize;
-    let length = (row_of(size.width) * rows).min(ZEROS.max(row_of(size.width)));
-    let zeros = texture
-        .device()
-        .newBufferWithLength_options(length, MTLResourceOptions::StorageModeShared)
-        .expect("gpu: memory for zeros");
-    let blit = commands.blitCommandEncoder().expect("gpu: a blit encoder");
     let volume = desc.dimension == TextureDimension::D3;
     for level in 0..desc.mip_level_count {
         let (width, height) = ((size.width >> level).max(1), (size.height >> level).max(1));
@@ -143,13 +142,13 @@ fn blit_zeros(
             (1, size.depth_or_array_layers)
         };
         let row = row_of(width);
-        let band = (length / row) as u32 * block_height;
+        let band = (ZEROS / row) as u32 * block_height;
         for (slice, z) in (0..slices).flat_map(|slice| (0..depth).map(move |z| (slice, z))) {
             for y in (0..height).step_by(band as usize) {
                 let tall = band.min(height - y);
                 unsafe {
                     blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                        &zeros,
+                        zeros,
                         0,
                         row,
                         row * tall.div_ceil(block_height) as usize,
@@ -163,5 +162,4 @@ fn blit_zeros(
             }
         }
     }
-    blit.endEncoding();
 }

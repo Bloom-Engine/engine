@@ -17,8 +17,8 @@ pub use ::wgpu::{
     DepthStencilState, DeviceDescriptor, DeviceType, Dx12Compiler, Error, ErrorFilter,
     ExperimentalFeatures, Extent3d, Face, Features, FilterMode, FrontFace, IndexFormat,
     InstanceDescriptor, InstanceFlags, Limits, MapMode, MipmapFilterMode, MultisampleState,
-    Origin3d, PipelineCompilationOptions, PollType, PolygonMode, PowerPreference, PresentMode,
-    PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType,
+    Origin3d, PipelineCache, PipelineCompilationOptions, PollType, PolygonMode, PowerPreference,
+    PresentMode, PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType,
     RenderPassTimestampWrites, RequestAdapterOptions, SamplerBindingType, SamplerDescriptor,
     ShaderModuleDescriptor, ShaderSource, ShaderStages, StencilState, StorageTextureAccess,
     SubmissionIndex, Surface, SurfaceConfiguration, SurfaceTarget, SurfaceTargetUnsafe,
@@ -40,10 +40,8 @@ pub use super::wgpu_device::{Adapter, Device, Instance, Queue};
 
 // What draws are made with.
 pub use super::wgpu_objects::{
-    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
-    BufferBinding, BufferSlice, ComputePipeline, ComputePipelineDescriptor, FragmentState,
-    PipelineLayout, PipelineLayoutDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
-    ShaderModule, VertexState,
+    BindGroup, BindGroupLayout, Buffer, BufferSlice, ComputePipeline, PipelineLayout,
+    RenderPipeline, Sampler, ShaderModule,
 };
 
 // What rays are traced through.

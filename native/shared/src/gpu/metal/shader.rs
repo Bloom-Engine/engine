@@ -2,7 +2,7 @@
 //! with direct bindings; what belongs to a bind group is then gathered into
 //! that group's struct. Today at run time, later when content is cooked.
 
-use super::group::{place, GroupLayout, Place};
+use super::group::{GroupLayout, Place};
 use naga::back::msl;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -22,15 +22,40 @@ pub const VERTEX: usize = 28;
 pub const SIZES: usize = 30;
 /// Writable texture `n` of group `g` is at `g * TEXTURES + n`.
 pub const TEXTURES: usize = 6;
+/// What a direct group may have, and where. Its buffers are at `direct_buffer`,
+/// the fourth only in compute passes: the vertex buffers may have its slot.
+pub const DIRECT_BUFFERS: usize = 3;
+/// Texture `n` of direct group `g` is at `GROUPS * TEXTURES + g * DIRECT_TEXTURES + n`.
+/// The last is 89; every GPU since the A11 has 96.
+pub const DIRECT_TEXTURES: usize = 12;
+/// The samplers of direct group `g` are from the first number to below the next.
+/// Group 0 has the most: a pass over the screen has all it reads there.
+pub const DIRECT_SAMPLERS: [usize; GROUPS + 1] = [0, 7, 10, 12, 14, 16];
+
+/// The slots a group's argument buffer and arrays would have, then one more.
+pub fn direct_buffer(group: usize, n: usize) -> usize {
+    match n {
+        0 => group,
+        1 | 2 => ARRAYS + 2 * group + n - 1,
+        _ => SCENE + GROUPS + group,
+    }
+}
+
+pub fn direct_texture(group: usize, n: usize) -> usize {
+    GROUPS * TEXTURES + group * DIRECT_TEXTURES + n
+}
 
 // What will be a member of a group gets a number of its own first, to be
 // found again in the text. None of these is a slot.
-const FIRST_MEMBER: u8 = 64;
+const FIRST_MEMBER: u8 = 128;
+
+/// A module that passed naga's checks, or why it did not.
+type Parsed = Result<(naga::Module, naga::valid::ModuleInfo), String>;
 
 #[derive(Debug)]
 pub struct ShaderSource {
     wgsl: String,
-    parsed: OnceLock<(naga::Module, naga::valid::ModuleInfo)>,
+    parsed: OnceLock<Parsed>,
 }
 
 impl ShaderSource {
@@ -41,25 +66,39 @@ impl ShaderSource {
         }
     }
 
-    fn parsed(&self) -> &(naga::Module, naga::valid::ModuleInfo) {
-        // wgpu has accepted the module before.
-        self.parsed.get_or_init(|| {
+    pub fn parsed(&self) -> Result<&(naga::Module, naga::valid::ModuleInfo), String> {
+        let parsed = self.parsed.get_or_init(|| {
             let module = naga::front::wgsl::parse_str(&self.wgsl)
-                .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&self.wgsl)));
+                .map_err(|error| error.emit_to_string(&self.wgsl))?;
             let info = naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::all(),
             )
             .validate(&module)
-            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&self.wgsl)));
-            (module, info)
-        })
+            .map_err(|error| error.emit_to_string(&self.wgsl))?;
+            Ok((module, info))
+        });
+        parsed.as_ref().map_err(String::clone)
+    }
+}
+
+/// The version of Metal's language, the newest the system knows of those naga writes.
+/// 3.0 is the first with textures in arrays of handles, and iOS 16's.
+pub fn language() -> (u8, u8) {
+    if objc2::available!(macos = 15.0, ios = 18.0, tvos = 18.0, visionos = 2.0) {
+        (3, 2)
+    } else if objc2::available!(macos = 14.0, ios = 17.0, tvos = 17.0, visionos = 1.0) {
+        (3, 1)
+    } else {
+        (3, 0)
     }
 }
 
 pub struct Translated {
     pub source: String,
     pub function: String,
+    /// Buffer slots whose contents no one changes while a pass runs, a bit each.
+    pub constant: u32,
     /// The bindings whose sizes the shader wants, in order.
     pub sizes: Vec<(u32, u32)>,
     /// Of a compute shader: the workgroup, and the bytes of each workgroup variable.
@@ -75,7 +114,7 @@ pub fn translate(
     layouts: &[Option<Arc<GroupLayout>>],
     points: bool,
 ) -> Result<Translated, String> {
-    let (module, info) = shader.parsed();
+    let (module, info) = shader.parsed()?;
     let entry = match entry {
         Some(name) => name.to_owned(),
         None => module
@@ -105,6 +144,8 @@ pub fn translate(
     let mut members = Vec::new();
     let mut sizes = Vec::new();
     let mut memory = Vec::new();
+    // The groups' own buffers, the handles of arrays, the vertices and the sizes.
+    let mut constant = !0u32;
     for (handle, variable) in module.global_variables.iter() {
         if variable.space == naga::AddressSpace::WorkGroup && !used[handle].is_empty() {
             memory.push(module.types[variable.ty].inner.size(module.to_ctx()));
@@ -136,13 +177,14 @@ pub fn translate(
             },
             ..Default::default()
         };
+        let at = binding.group as usize;
         let before = |kind: Place| {
             let entries = group.entries.iter();
             entries
-                .filter(|e| e.binding < binding.binding && place(e) == kind)
+                .filter(|e| e.binding < binding.binding && group.place(e, at) == kind)
                 .count()
         };
-        match place(declared) {
+        match group.place(declared, at) {
             Place::Member => {
                 let number = FIRST_MEMBER + members.len() as u8;
                 let attribute = match module.types[variable.ty].inner {
@@ -161,7 +203,28 @@ pub fn translate(
                 };
                 members.push((format!("[[{attribute}({number})]]"), binding));
             }
-            Place::Dynamic => target.buffer = Some((DYNAMIC + binding.group as usize) as u8),
+            Place::Dynamic => {
+                let slot = DYNAMIC + binding.group as usize;
+                target.buffer = Some(slot as u8);
+                if target.mutable {
+                    constant &= !(1 << slot);
+                }
+            }
+            Place::Buffer => {
+                let slot = direct_buffer(binding.group as usize, before(Place::Buffer));
+                target.buffer = Some(slot as u8);
+                if target.mutable {
+                    constant &= !(1 << slot);
+                }
+            }
+            Place::Sampled => {
+                let slot = direct_texture(binding.group as usize, before(Place::Sampled));
+                target.texture = Some(slot as u8);
+            }
+            Place::Sampler => {
+                let slot = DIRECT_SAMPLERS[binding.group as usize] + before(Place::Sampler);
+                target.sampler = Some(msl::BindSamplerTarget::Resource(slot as u8));
+            }
             Place::Array => {
                 let before = before(Place::Array);
                 assert!(before < 2, "gpu: two arrays per group");
@@ -180,7 +243,7 @@ pub fn translate(
     // As wgpu sets them, so that both draw the same.
     let checks = naga::proc::BoundsCheckPolicy::Restrict;
     let options = msl::Options {
-        lang_version: (3, 0),
+        lang_version: language(),
         fake_missing_bindings: false,
         per_entry_point_map: [(
             entry.clone(),
@@ -221,6 +284,7 @@ pub fn translate(
     Ok(Translated {
         source: gather(&source, &function, &members, layouts)?,
         function,
+        constant,
         sizes,
         threads: module.entry_points[index].workgroup_size,
         memory,
@@ -298,7 +362,7 @@ fn gather(
         structs += &format!("struct BloomGroup{group} {{\n");
         let layout = layouts[*group as usize].as_ref().expect("looked up above");
         for entry in &layout.entries {
-            if place(entry) != Place::Member {
+            if layout.place(entry, *group as usize) != Place::Member {
                 continue;
             }
             let binding = entry.binding;

@@ -21,6 +21,8 @@ graph-check = ["dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
 # Tests only, on Apple's systems: Metal records the passes named in BLOOM_NATIVE_PASSES (src/gpu/hybrid.rs).
 # Needs the patched wgpu-hal.
 metal-hybrid = ["dep:block2", "dep:objc2-metal", "dep:objc2-foundation"]
+# On Apple's systems: Metal without wgpu (src/gpu/metal/native).
+metal-native = ["dep:block2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
 # EN-014 — 3D model loading (glTF + DDS) and the ModelManager. Pure-2D
 # games disable this via Perry's `[native-library."<pkg>"]` feature
 # forwarding to drop gltf/gltf_json/image_dds from the binary entirely.
@@ -99,6 +101,8 @@ objc2 = "0.6"
 block2 = { version = "0.6", optional = true }
 objc2-metal = { version = "0.3", optional = true }
 objc2-foundation = { version = "0.3", optional = true }
+objc2-quartz-core = { version = "0.3", optional = true }
+raw-window-metal = { version = "1.1", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 notify = { version = "6", optional = true }
