@@ -353,6 +353,12 @@ where
 }
 
 pub(crate) fn insert_debug_marker(state: &mut PassState, string_data: &[u8], len: usize) {
+    // Bloom patch (`bloom_dump`)
+    #[cfg(feature = "bloom-usage-dump")]
+    crate::bloom_dump::push(|| {
+        let text = &string_data[state.string_offset..state.string_offset + len];
+        crate::bloom_dump::Event::Marker(str::from_utf8(text).unwrap().into())
+    });
     if !state
         .base
         .device

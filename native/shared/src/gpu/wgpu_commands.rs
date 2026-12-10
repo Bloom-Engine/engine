@@ -109,6 +109,12 @@ impl CommandEncoder {
         }
     }
 
+    /// Tells `graph_check` where a step begins.
+    #[cfg(feature = "graph-check")]
+    pub fn mark(&mut self, text: &str) {
+        self.0.insert_debug_marker(text);
+    }
+
     #[inline(always)]
     pub fn finish(self) -> CommandBuffer {
         CommandBuffer(self.0.finish())
@@ -241,6 +247,12 @@ impl<'encoder> ComputePass<'encoder> {
     ) {
         let group = group.into().map(|group| &group.0);
         self.0.set_bind_group(index, group, offsets);
+    }
+
+    /// Tells `graph_check` where a step begins.
+    #[cfg(feature = "graph-check")]
+    pub fn mark(&mut self, text: &str) {
+        self.0.insert_debug_marker(text);
     }
 
     #[inline(always)]

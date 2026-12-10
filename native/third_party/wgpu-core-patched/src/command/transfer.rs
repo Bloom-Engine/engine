@@ -973,6 +973,8 @@ pub(super) fn copy_buffer_to_buffer(
 
     src_buffer.same_device(state.device)?;
 
+    #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+    crate::bloom_dump::push(|| crate::bloom_dump::Event::Transfer(alloc::vec![crate::bloom_dump::buffer(src_buffer, wgt::BufferUses::COPY_SRC)]));
     let src_pending = state
         .tracker
         .buffers
@@ -987,6 +989,8 @@ pub(super) fn copy_buffer_to_buffer(
 
     dst_buffer.same_device(state.device)?;
 
+    #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+    crate::bloom_dump::push(|| crate::bloom_dump::Event::Transfer(alloc::vec![crate::bloom_dump::buffer(dst_buffer, wgt::BufferUses::COPY_DST)]));
     let dst_pending = state
         .tracker
         .buffers
@@ -1187,12 +1191,16 @@ pub(super) fn copy_buffer_to_texture(
     // by prior discards in rare cases.
     handle_dst_texture_init(state, destination, copy_size, dst_texture)?;
 
+    #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+    crate::bloom_dump::push(|| crate::bloom_dump::Event::Transfer(alloc::vec![crate::bloom_dump::buffer(src_buffer, wgt::BufferUses::COPY_SRC)]));
     let src_pending = state
         .tracker
         .buffers
         .set_single(src_buffer, wgt::BufferUses::COPY_SRC);
     let src_barrier = src_pending.map(|pending| pending.into_hal(src_buffer, state.snatch_guard));
 
+    #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+    crate::bloom_dump::push(|| crate::bloom_dump::Event::Transfer(crate::bloom_dump::selected(dst_texture, &dst_range, wgt::TextureUses::COPY_DST).collect()));
     let dst_pending =
         state
             .tracker
@@ -1309,6 +1317,8 @@ pub(super) fn copy_texture_to_buffer(
     // by prior discards in rare cases.
     handle_src_texture_init(state, source, copy_size, src_texture)?;
 
+    #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+    crate::bloom_dump::push(|| crate::bloom_dump::Event::Transfer(crate::bloom_dump::selected(src_texture, &src_range, wgt::TextureUses::COPY_SRC).collect()));
     let src_pending =
         state
             .tracker
@@ -1318,6 +1328,8 @@ pub(super) fn copy_texture_to_buffer(
         .map(|pending| pending.into_hal(src_raw))
         .collect::<Vec<_>>();
 
+    #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+    crate::bloom_dump::push(|| crate::bloom_dump::Event::Transfer(alloc::vec![crate::bloom_dump::buffer(dst_buffer, wgt::BufferUses::COPY_DST)]));
     let dst_pending = state
         .tracker
         .buffers
@@ -1442,6 +1454,8 @@ pub(super) fn copy_texture_to_texture(
     handle_src_texture_init(state, source, copy_size, src_texture)?;
     handle_dst_texture_init(state, destination, copy_size, dst_texture)?;
 
+    #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+    crate::bloom_dump::push(|| crate::bloom_dump::Event::Transfer(crate::bloom_dump::selected(src_texture, &src_range, wgt::TextureUses::COPY_SRC).collect()));
     let src_pending =
         state
             .tracker
@@ -1454,6 +1468,8 @@ pub(super) fn copy_texture_to_texture(
         .map(|pending| pending.into_hal(src_raw))
         .collect();
 
+    #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+    crate::bloom_dump::push(|| crate::bloom_dump::Event::Transfer(crate::bloom_dump::selected(dst_texture, &dst_range, wgt::TextureUses::COPY_DST).collect()));
     let dst_pending =
         state
             .tracker

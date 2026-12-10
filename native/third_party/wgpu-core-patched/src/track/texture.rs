@@ -273,6 +273,35 @@ impl Default for TextureUsageScope {
 }
 
 impl TextureUsageScope {
+    /// Bloom patch (`bloom_dump`): every range the scope holds.
+    #[cfg(feature = "bloom-usage-dump")]
+    pub(crate) fn bloom_dump(&self, out: &mut alloc::vec::Vec<crate::bloom_dump::Use>) {
+        for index in self.metadata.owned_indices() {
+            let texture = unsafe { self.metadata.get_resource_unchecked(index) };
+            match unsafe { self.set.get_unchecked(index) } {
+                SingleOrManyStates::Single(uses) => out.extend(crate::bloom_dump::selected(
+                    texture,
+                    &texture.full_range,
+                    uses,
+                )),
+                SingleOrManyStates::Many(complex) => {
+                    for (mip, layers) in complex.mips.iter().enumerate() {
+                        for (range, uses) in layers.iter() {
+                            if *uses != TextureUses::UNKNOWN {
+                                out.push(crate::bloom_dump::texture(
+                                    texture,
+                                    mip as u32,
+                                    range.clone(),
+                                    *uses,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn tracker_assert_in_bounds(&self, index: usize) {
         self.metadata.tracker_assert_in_bounds(index);
         self.set.tracker_assert_in_bounds(index);

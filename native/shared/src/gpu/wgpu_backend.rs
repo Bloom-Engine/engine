@@ -55,6 +55,12 @@ pub use super::hybrid::{CommandBuffer, CommandEncoder, ComputePass, RenderPass};
 #[cfg(not(feature = "metal-hybrid"))]
 pub use super::wgpu_commands::{CommandBuffer, CommandEncoder, ComputePass, RenderPass};
 
+// Tests only: what wgpu's usage tracking saw, for the render graph's check.
+#[cfg(feature = "graph-check")]
+pub mod graph_check {
+    pub use super::super::wgpu_graph_check::*;
+}
+
 pub mod util {
     pub use super::super::types::BufferInitDescriptor;
     pub use super::super::wgpu_device::DeviceExt;

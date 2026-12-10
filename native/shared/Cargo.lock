@@ -175,6 +175,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "wgpu",
+ "wgpu-core",
 ]
 
 [[package]]

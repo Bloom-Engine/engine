@@ -91,6 +91,15 @@ impl Default for BufferUsageScope {
 }
 
 impl BufferUsageScope {
+    /// Bloom patch (`bloom_dump`): every buffer the scope holds.
+    #[cfg(feature = "bloom-usage-dump")]
+    pub(crate) fn bloom_dump(&self, out: &mut alloc::vec::Vec<crate::bloom_dump::Use>) {
+        for index in self.metadata.owned_indices() {
+            let buffer = unsafe { self.metadata.get_resource_unchecked(index) };
+            out.push(crate::bloom_dump::buffer(buffer, self.state[index]));
+        }
+    }
+
     fn tracker_assert_in_bounds(&self, index: usize) {
         strict_assert!(index < self.state.len());
         self.metadata.tracker_assert_in_bounds(index);

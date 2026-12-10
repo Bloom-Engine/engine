@@ -36,6 +36,12 @@ impl<T> Snatchable<T> {
         unsafe { (*self.value.get()).as_ref() }
     }
 
+    /// Bloom patch (`bloom_dump`): the value without the guard, to take its address and nothing else.
+    #[cfg(feature = "bloom-usage-dump")]
+    pub(crate) unsafe fn peek(&self) -> Option<&T> {
+        unsafe { (*self.value.get()).as_ref() }
+    }
+
     /// Take the value. Requires a the snatchable lock's write guard.
     pub fn snatch(&self, _guard: &mut ExclusiveSnatchGuard) -> Option<T> {
         unsafe { (*self.value.get()).take() }

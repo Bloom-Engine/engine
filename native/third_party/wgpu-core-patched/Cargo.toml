@@ -45,6 +45,8 @@ targets = [
 ignored = ["cfg_aliases"]
 
 [features]
+# Bloom patch, tests only: src/bloom_dump.rs
+bloom-usage-dump = []
 angle = ["wgpu-core-deps-apple/angle"]
 api_log_info = []
 counters = ["wgpu-types/counters"]

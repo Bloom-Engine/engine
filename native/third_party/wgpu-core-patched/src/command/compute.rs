@@ -333,6 +333,15 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
                 .merge_single(buffer, wgt::BufferUses::INDIRECT)?;
         }
 
+        // Bloom patch (`bloom_dump`)
+        #[cfg(feature = "bloom-usage-dump")]
+        crate::bloom_dump::push(|| {
+            let mut uses = Vec::new();
+            self.pass.scope.textures.bloom_dump(&mut uses);
+            self.pass.scope.buffers.bloom_dump(&mut uses);
+            crate::bloom_dump::Event::Dispatch(uses)
+        });
+
         // For compute, usage scopes are associated with each dispatch and not
         // with the pass as a whole. However, because the cost of creating and
         // dropping `UsageScope`s is significant (even with the pool), we

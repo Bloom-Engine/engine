@@ -12,6 +12,8 @@
 
 #[cfg(all(feature = "metal-hybrid", not(target_vendor = "apple")))]
 compile_error!("metal-hybrid is for Apple's systems");
+#[cfg(all(feature = "metal-hybrid", feature = "graph-check"))]
+compile_error!("graph-check reads wgpu's tracking, which does not see metal-hybrid's passes");
 
 mod frame_buffer;
 #[cfg(feature = "metal-hybrid")]
@@ -23,6 +25,8 @@ mod types;
 mod wgpu_backend;
 mod wgpu_commands;
 mod wgpu_device;
+#[cfg(feature = "graph-check")]
+mod wgpu_graph_check;
 mod wgpu_objects;
 mod wgpu_rays;
 pub use frame_buffer::{frame_ended, FrameBuffer};
