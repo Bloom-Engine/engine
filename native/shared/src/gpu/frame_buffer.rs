@@ -55,7 +55,7 @@ impl<T: Pod> FrameBuffer<T> {
 pub fn frame_ended(_device: &Device, _queue: &Queue) {
     #[cfg(feature = "frame-buffer-check")]
     _device.1.frame_ended(_queue);
-    #[cfg(feature = "metal-hybrid")]
+    #[cfg(bloom_hybrid)]
     super::hybrid::frame_ended();
 }
 

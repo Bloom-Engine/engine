@@ -48,9 +48,9 @@ pub use super::wgpu_objects::{
 pub use super::wgpu_rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
 
 // What commands are recorded with.
-#[cfg(feature = "metal-hybrid")]
+#[cfg(bloom_hybrid)]
 pub use super::hybrid::{CommandBuffer, CommandEncoder, ComputePass, RenderPass};
-#[cfg(not(feature = "metal-hybrid"))]
+#[cfg(not(bloom_hybrid))]
 pub use super::wgpu_commands::{CommandBuffer, CommandEncoder, ComputePass, RenderPass};
 
 // Tests only: what wgpu's usage tracking saw, for the render graph's check.

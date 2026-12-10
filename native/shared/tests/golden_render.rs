@@ -53,6 +53,8 @@ mod quality_presets;
 mod temporal_history;
 #[path = "golden_render/transparency.rs"]
 mod transparency;
+#[path = "golden_render/volumetric_fog.rs"]
+mod volumetric_fog;
 
 const W: u32 = 256;
 const H: u32 = 256;
@@ -388,15 +390,54 @@ fn capture_realtime_diagnostics(eng: &mut EngineState, final_rgba: &[u8]) {
     }
     eng.renderer.set_path_tracing_debug_view(0);
 }
+/// With `WGPU_VALIDATION=1`: what the backend's validation layer says, on stderr, each line
+/// beginning with `gpu validation:` so a run can be searched for it.
+struct ValidationMessages;
+
+impl log::Log for ValidationMessages {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            eprintln!("gpu validation: {}: {}", record.level(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 fn try_engine() -> Option<EngineState> {
+    let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle();
+    if std::env::var("WGPU_VALIDATION").is_ok_and(|value| value != "0") {
+        // WGPU_VALIDATION and WGPU_DEBUG are wgpu's own names; it reads them only when asked.
+        descriptor.flags = descriptor.flags.with_env();
+        if log::set_logger(&ValidationMessages).is_ok() {
+            log::set_max_level(log::LevelFilter::Warn);
+        }
+    }
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         // WGPU_BACKEND=vulkan|dx12|metal|gl narrows the pick (Windows has two views of one GPU).
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..descriptor
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
-            .ok()?;
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default())).ok();
+    // A backend asked for by name and not found is a failure: a skip would pass with nothing run.
+    if adapter.is_none() {
+        if let Ok(backend) = std::env::var("WGPU_BACKEND") {
+            panic!("WGPU_BACKEND={backend}, and no adapter of that backend was found");
+        }
+    }
+    let adapter = adapter?;
+    // Once per process, so a run on the wrong GPU or driver shows in its first lines.
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        let info = adapter.get_info();
+        eprintln!(
+            "golden adapter: {} ({:?}, {:?}), driver {} {}",
+            info.name, info.backend, info.device_type, info.driver, info.driver_info
+        );
+    });
     // Software rasterizers (WARP on the Windows CI runners, llvmpipe on
     // Linux) are not regression targets — WARP crashes outright in the
     // surface-less path, and software fidelity differs from the real

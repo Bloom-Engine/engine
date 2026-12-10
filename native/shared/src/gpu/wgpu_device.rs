@@ -2,7 +2,7 @@
 //! descriptors and convert them here; everything else is wgpu's own method,
 //! reached through `Deref`. Creation is not a per-frame path.
 
-#[cfg(not(feature = "metal-hybrid"))]
+#[cfg(not(bloom_hybrid))]
 use super::BufferDescriptor;
 use super::{types, Buffer, BufferInitDescriptor, BufferUsages};
 use std::future::Future;
@@ -45,18 +45,21 @@ impl Deref for Device {
 }
 
 /// What is submitted: wgpu's own, or in the hybrid a list.
-#[cfg(not(feature = "metal-hybrid"))]
+#[cfg(not(bloom_hybrid))]
 type Submitted = super::CommandBuffer;
-#[cfg(feature = "metal-hybrid")]
+#[cfg(bloom_hybrid)]
 type Submitted = super::hybrid::CommandBuffer;
 
 impl Queue {
     #[inline(always)]
     pub fn submit(&self, commands: impl IntoIterator<Item = Submitted>) -> ::wgpu::SubmissionIndex {
-        #[cfg(not(feature = "metal-hybrid"))]
+        #[cfg(not(bloom_hybrid))]
         let commands = commands.into_iter().map(|commands| commands.0);
         #[cfg(feature = "metal-hybrid")]
         let commands = commands.into_iter().flat_map(|c| c.0).map(|c| c.0);
+        #[cfg(feature = "vulkan-hybrid")]
+        return super::hybrid::submit(&self.0, commands);
+        #[cfg(not(feature = "vulkan-hybrid"))]
         self.0.submit(commands)
     }
 }
@@ -108,7 +111,7 @@ impl Device {
         &self.0
     }
 
-    #[cfg(not(feature = "metal-hybrid"))]
+    #[cfg(not(bloom_hybrid))]
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         Buffer::new(self.0.create_buffer(&::wgpu::BufferDescriptor {
             label: desc.label,

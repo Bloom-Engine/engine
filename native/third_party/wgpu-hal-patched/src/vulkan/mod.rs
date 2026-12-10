@@ -672,6 +672,15 @@ pub struct Buffer {
     allocation: Option<Mutex<BufferMemoryBacking>>,
 }
 impl Buffer {
+    /// Bloom patch: the buffer, for a pass recorded beside wgpu's (the engine's `vulkan-hybrid`).
+    ///
+    /// # Safety
+    ///
+    /// - The buffer handle must not be manually destroyed
+    pub unsafe fn raw_handle(&self) -> vk::Buffer {
+        self.raw
+    }
+
     /// # Safety
     ///
     /// - `vk_buffer`'s memory must be managed by the caller

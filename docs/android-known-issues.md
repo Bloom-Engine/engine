@@ -32,6 +32,16 @@ empty fragment stage, so a fragment-only cause does not explain them all. All us
 - The `_static64` pipelines and the `BLOOM_DETAILED_SURFACE` override are new since main too; the first cannot be the
   whole cause, as pipelines without it crash.
 
+- Invalid SPIR-V from naga for `vs_main_scene` (found 10 December while cooking shaders for the Vulkan backend; a
+  lead, not the cause). naga 29 writes an invalid constant for `textureLoad` with unsigned coordinates when it clamps
+  image accesses in the shader: the clamp subtracts a `vec2<u32>` built from two signed constants, and spirv-val
+  rejects the module. wgpu asks for that clamping on Vulkan devices without robust image access. `vs_main_scene` had
+  such a load, the morph target fetch (`morph_at`, from d0bcd614), and it was the only entry point of the engine with
+  the fault. The coordinates are signed since the commit that added this paragraph, which makes the module valid.
+  Against it being the whole cause: the same fetch is on main, which did not crash. Not checked: whether the Pixel 4a
+  lacks robust image access (if it has it, wgpu never clamped there and this lead is dead), and whether the crash is
+  gone with the change.
+
 **To go on:** branch `android-fixes` (worktree `~/projects/bloom/engine-android-fixes`) has all these as switches in
 one build, read from the system property `debug.bloom.exp` (comma separated: `one`, `nodissolve`, `loc7`, `noflat`,
 `order`, `const`, `nodiscard`), and logs `LASTPIPE tid=… begin|done <pipeline>`. It compiles; it was never run. It is

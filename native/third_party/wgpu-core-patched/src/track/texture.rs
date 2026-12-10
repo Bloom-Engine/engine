@@ -748,6 +748,36 @@ impl DeviceTextureTracker {
         self.metadata.owned_resources()
     }
 
+    /// Bloom patch (`bloom_dump`): the state every texture of the device is in.
+    #[cfg(feature = "bloom-usage-dump")]
+    pub(crate) fn bloom_dump(&self, out: &mut alloc::vec::Vec<crate::bloom_dump::Use>) {
+        for index in self.metadata.owned_indices() {
+            let Some(texture) = unsafe { self.metadata.get_resource_unchecked(index) }.upgrade()
+            else {
+                continue;
+            };
+            match unsafe { self.current_state_set.get_unchecked(index) } {
+                SingleOrManyStates::Single(uses) => out.extend(crate::bloom_dump::selected(
+                    &texture,
+                    &texture.full_range,
+                    uses,
+                )),
+                SingleOrManyStates::Many(complex) => {
+                    for (mip, layers) in complex.mips.iter().enumerate() {
+                        for (range, uses) in layers.iter() {
+                            out.push(crate::bloom_dump::texture(
+                                &texture,
+                                mip as u32,
+                                range.clone(),
+                                *uses,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Inserts a single texture and a state into the resource tracker.
     ///
     /// If the resource already exists in the tracker, it will be overwritten.

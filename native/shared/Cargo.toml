@@ -18,6 +18,16 @@ frame-buffer-check = []
 # Tests only: compares what each graph step declares with what wgpu's usage tracking saw (renderer/graph/check.rs).
 # Needs the patched wgpu-core.
 graph-check = ["dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
+# Tests on a Mac only: wgpu's Vulkan backend over MoltenVK, the reference the
+# native Vulkan backend is compared with. Run with WGPU_BACKEND=vulkan.
+# Bloom's own Vulkan backend, src/gpu/vulkan. Not a backend yet.
+vulkan-native = ["dep:ash"]
+# The offline WGSL to SPIR-V cooker, src/gpu/vulkan/cook.rs.
+shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
+# Tests only: wgpu on Vulkan, with the passes named in BLOOM_NATIVE_PASSES recorded by src/gpu/vulkan
+# (src/gpu/vulkan/hybrid.rs). On a Mac add vulkan-reference.
+vulkan-hybrid = ["shader-cook", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
+vulkan-reference = ["wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom-moltenvk"]
 # Tests only, on Apple's systems: Metal records the passes named in BLOOM_NATIVE_PASSES (src/gpu/hybrid.rs).
 # Needs the patched wgpu-hal.
 metal-hybrid = ["dep:block2", "dep:objc2-metal", "dep:objc2-foundation"]
@@ -64,6 +74,7 @@ bloom-geometry-format = { path = "../../crates/bloom-geometry-format", optional 
 bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true }
 wgpu = "29"
 wgpu-core = { version = "29", optional = true }
+ash = { version = "0.38", optional = true }
 naga = { version = "29", features = ["glsl-in", "wgsl-out"] }
 log = "0.4"
 raw-window-handle = "0.6"
@@ -121,6 +132,7 @@ name = "framebuffer_surface"
 harness = false
 
 [dev-dependencies]
+log = "0.4"
 pollster = "0.4"
 # Live GPU-object counters are enabled only while compiling tests. Production
 # builds keep wgpu's counter atomics disabled.

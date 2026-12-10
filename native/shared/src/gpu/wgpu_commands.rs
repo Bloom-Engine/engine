@@ -2,7 +2,7 @@
 //! else, each method is wgpu's call and nothing else. There is no `Deref`:
 //! what is listed here is all a native backend has to record.
 
-#![cfg_attr(feature = "metal-hybrid", allow(dead_code))]
+#![cfg_attr(bloom_hybrid, allow(dead_code))]
 
 use super::targets::MAX_COLOR_TARGETS;
 use super::{
@@ -44,7 +44,7 @@ const _: () = {
     movable::<ComputePass<'static>>();
 };
 
-#[cfg(not(feature = "metal-hybrid"))]
+#[cfg(not(bloom_hybrid))]
 impl Device {
     #[inline(always)]
     pub fn create_command_encoder(&self, desc: &CommandEncoderDescriptor<'_>) -> CommandEncoder {

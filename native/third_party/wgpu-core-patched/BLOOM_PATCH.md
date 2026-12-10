@@ -39,3 +39,25 @@ here), the render passes and the compute passes begun. They are added to in `src
 `draw_indexed`, `multi_draw_indirect`, `command_encoder_begin_render_pass`) and `src/command/compute.rs`
 (`command_encoder_begin_compute_pass`), one relaxed atomic add each. Bloom reads them once a frame
 (`app_services::device_info::frame_counters_mark`) for an on-device diagnostics readout (`getFrameCounter`).
+
+## What wgpu tracks, read from outside (2026-12-10)
+
+Two features that only test builds of `bloom-shared` turn on. With neither, this crate is as before.
+
+`bloom-usage-dump` (the engine's `graph-check` and `vulkan-hybrid`), in `src/bloom_dump.rs` and one-line taps:
+
+- The usage scope of every render pass, every dispatch, and every copy and clear, per thread
+  (`track/texture.rs`, `track/buffer.rs`, `command/{render,compute,pass,mod,transfer,clear}.rs`). The engine's
+  graph check holds its declared accesses against them.
+- The device tracker's state of every texture and buffer after each submit (`device/queue.rs`, before
+  `pending_writes.pre_submit`). `vulkan-hybrid` derives the image layouts wgpu left behind from it.
+- For every texture view, its texture, mips, layers and a serial number, by the address of its backend object
+  (`device/resource.rs`, at the end of `create_texture_view`). Entries are never removed; a later view at the same
+  address replaces the entry.
+- Every WGSL text a shader module is created from, written to `BLOOM_WGSL_DUMP_DIR` if that is set
+  (`device/resource.rs`): the input of the shader cooker.
+- `snatch.rs`: `Snatchable::peek`, to read a backend object's address without a guard.
+
+`bloom-moltenvk` (the engine's `vulkan-reference`): compute pipelines are made with
+`zero_initialize_workgroup_memory: false` (`device/resource.rs`). MoltenVK 1.4.2 cannot translate naga's zeroing
+of an array in workgroup memory (`docs/vulkan-backend-known-issues.md`). Only for wgpu's Vulkan backend on a Mac.

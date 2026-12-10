@@ -2,9 +2,8 @@
 //!
 //! The backend is chosen at compile time and this module's types are that
 //! backend's types: no trait objects, no function tables, no id lookups, so
-//! the layer costs nothing. Today wgpu is the only backend. `types.rs` holds the
-//! names that are Bloom's own, converted when an object is created; every other
-//! name is still an alias of wgpu's.
+//! the layer costs nothing. wgpu is the default, `metal-native` is Metal without
+//! it. `types.rs` and `descriptors.rs` hold what they share.
 //!
 //! No code outside this folder names a graphics API crate. CI runs
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
@@ -18,6 +17,7 @@ compile_error!("metal-native is for Apple's systems");
     feature = "metal-native",
     any(
         feature = "metal-hybrid",
+        feature = "vulkan-hybrid",
         feature = "graph-check",
         feature = "frame-buffer-check"
     )
@@ -25,6 +25,11 @@ compile_error!("metal-native is for Apple's systems");
 compile_error!("metal-native has no wgpu for the checks and the hybrid to work on");
 #[cfg(all(feature = "metal-hybrid", feature = "graph-check"))]
 compile_error!("graph-check reads wgpu's tracking, which does not see metal-hybrid's passes");
+#[cfg(all(
+    feature = "vulkan-hybrid",
+    any(feature = "metal-hybrid", feature = "graph-check")
+))]
+compile_error!("vulkan-hybrid goes with neither metal-hybrid nor graph-check");
 
 mod descriptors;
 mod frame_buffer;
@@ -34,6 +39,10 @@ mod hybrid;
 mod metal;
 mod targets;
 mod types;
+#[cfg(feature = "vulkan-native")]
+mod vulkan;
+#[cfg(feature = "vulkan-hybrid")]
+use vulkan::{halves as metal, hybrid};
 #[cfg(not(feature = "metal-native"))]
 mod wgpu_backend;
 #[cfg(not(feature = "metal-native"))]

@@ -6,7 +6,7 @@ use super::{
     descriptors::MAX_BIND_GROUPS, BindGroupDescriptor, BindingResource, BufferBinding,
     ComputePipelineDescriptor, Device, PipelineLayoutDescriptor, RenderPipelineDescriptor,
 };
-#[cfg(feature = "metal-hybrid")]
+#[cfg(bloom_hybrid)]
 use super::{
     hybrid,
     metal::{self, Kept},
@@ -18,10 +18,10 @@ macro_rules! objects {
     ($($(#[$doc:meta])* $name:ident $(+ $metal:ty)?;)*) => {
         $($(#[$doc])*
         #[derive(Clone, Debug)]
-        #[cfg_attr(not(feature = "metal-hybrid"), repr(transparent))]
+        #[cfg_attr(not(bloom_hybrid), repr(transparent))]
         pub struct $name(
             pub(super) ::wgpu::$name,
-            $(#[cfg(feature = "metal-hybrid")] pub(super) $metal,)?
+            $(#[cfg(bloom_hybrid)] pub(super) $metal,)?
         );)*
     };
 }
@@ -57,11 +57,11 @@ impl Deref for Buffer {
 impl Buffer {
     pub(super) fn new(buffer: ::wgpu::Buffer) -> Self {
         Self(
-            #[cfg(not(feature = "metal-hybrid"))]
+            #[cfg(not(bloom_hybrid))]
             buffer,
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             buffer.clone(),
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             hybrid::buffer(&buffer),
         )
     }
@@ -94,7 +94,7 @@ impl Buffer {
         };
         BufferSlice(
             slice,
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             self,
         )
     }
@@ -102,10 +102,10 @@ impl Buffer {
 
 /// Part of a buffer, to draw from or to map.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(feature = "metal-hybrid"), repr(transparent))]
+#[cfg_attr(not(bloom_hybrid), repr(transparent))]
 pub struct BufferSlice<'a>(
     pub(super) ::wgpu::BufferSlice<'a>,
-    #[cfg(feature = "metal-hybrid")] pub(super) &'a Buffer,
+    #[cfg(bloom_hybrid)] pub(super) &'a Buffer,
 );
 
 impl<'a> Deref for BufferSlice<'a> {
@@ -118,11 +118,11 @@ impl<'a> Deref for BufferSlice<'a> {
 
 impl Device {
     pub fn create_shader_module(&self, desc: ::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
-        #[cfg(feature = "metal-hybrid")]
+        #[cfg(bloom_hybrid)]
         let metal = hybrid::shader(&desc);
         ShaderModule(
             self.wgpu().create_shader_module(desc),
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             metal,
         )
     }
@@ -130,7 +130,7 @@ impl Device {
     pub fn create_sampler(&self, desc: &::wgpu::SamplerDescriptor<'_>) -> Sampler {
         Sampler(
             self.wgpu().create_sampler(desc),
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             metal::create_sampler(&hybrid::device(self.wgpu()), desc),
         )
     }
@@ -141,7 +141,7 @@ impl Device {
     ) -> BindGroupLayout {
         BindGroupLayout(
             self.wgpu().create_bind_group_layout(desc),
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             metal::GroupLayout::new(hybrid::device(self.wgpu()), desc.entries).into(),
         )
     }
@@ -186,7 +186,7 @@ impl Device {
                 layout: &desc.layout.0,
                 entries: &entries,
             }),
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             hybrid::bind_group(&desc.layout.1, desc.entries),
         )
     }
@@ -203,7 +203,7 @@ impl Device {
                     bind_group_layouts: &layouts[..desc.bind_group_layouts.len()],
                     immediate_size: desc.immediate_size,
                 }),
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             desc.bind_group_layouts
                 .iter()
                 .map(|layout| layout.map(|layout| layout.1.clone()))
@@ -238,7 +238,7 @@ impl Device {
                     multiview_mask: desc.multiview_mask,
                     cache: desc.cache,
                 }),
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             hybrid::render_pipeline(self.wgpu(), desc),
         )
     }
@@ -254,7 +254,7 @@ impl Device {
                     compilation_options: desc.compilation_options.clone(),
                     cache: desc.cache,
                 }),
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             hybrid::compute_pipeline(self.wgpu(), desc),
         )
     }
@@ -264,7 +264,7 @@ impl ComputePipeline {
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
         BindGroupLayout(
             self.0.get_bind_group_layout(index),
-            #[cfg(feature = "metal-hybrid")]
+            #[cfg(bloom_hybrid)]
             match &self.1.layouts {
                 Some(layouts) => layouts[index as usize]
                     .clone()

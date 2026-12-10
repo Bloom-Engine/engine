@@ -2044,6 +2044,8 @@ impl Device {
         };
 
         let view = Arc::new(view);
+        #[cfg(feature = "bloom-usage-dump")]
+        crate::bloom_dump::view_made(&view);
 
         {
             let mut views = texture.views.lock();
@@ -2269,6 +2271,8 @@ impl Device {
         let (module, source) = match source {
             #[cfg(feature = "wgsl")]
             pipeline::ShaderModuleSource::Wgsl(code) => {
+                #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+                crate::bloom_dump::shader(desc.label.as_deref(), &code);
                 profiling::scope!("naga::front::wgsl::parse");
                 let capabilities =
                     features_to_naga_capabilities(self.features, self.downlevel.flags);
@@ -3902,6 +3906,11 @@ impl Device {
                 module: shader_module.raw(),
                 entry_point: final_entry_point_name.as_ref(),
                 constants: &desc.stage.constants,
+                // Bloom patch, tests only: MoltenVK 1.4.2 cannot translate naga's zero-initialisation of a
+                // workgroup array of vec3 (its Metal source names gl_WorkGroupSize, which it never declares).
+                #[cfg(feature = "bloom-moltenvk")]
+                zero_initialize_workgroup_memory: false,
+                #[cfg(not(feature = "bloom-moltenvk"))]
                 zero_initialize_workgroup_memory: desc.stage.zero_initialize_workgroup_memory,
             },
             cache: cache.as_ref().map(|it| it.raw()),
