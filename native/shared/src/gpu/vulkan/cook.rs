@@ -68,26 +68,7 @@ pub fn cook(wgsl: &str, array_size: Option<u32>) -> Result<Vec<Cooked>, String> 
     .validate(&module)
     .map_err(|error| error.emit_to_string(wgsl))?;
 
-    let mut binding_map = spv::BindingMap::default();
-    for (_, global) in module.global_variables.iter() {
-        if let Some(binding) = global.binding {
-            let unsized_array = matches!(
-                module.types[global.ty].inner,
-                naga::TypeInner::BindingArray {
-                    size: naga::ArraySize::Dynamic,
-                    ..
-                }
-            );
-            binding_map.insert(
-                binding,
-                spv::BindingInfo {
-                    descriptor_set: binding.group,
-                    binding: binding.binding,
-                    binding_array_size: if unsized_array { array_size } else { None },
-                },
-            );
-        }
-    }
+    let binding_map = binding_map(&module, array_size);
 
     let switches: Vec<String> = module
         .overrides
@@ -110,30 +91,7 @@ pub fn cook(wgsl: &str, array_size: Option<u32>) -> Result<Vec<Cooked>, String> 
         for (name, value) in &overrides {
             constants.insert(name.clone(), f64::from(u8::from(*value)));
         }
-        let access = match checks {
-            Checks::InShader => BoundsCheckPolicy::Restrict,
-            Checks::ByDevice => BoundsCheckPolicy::Unchecked,
-        };
-        let options = spv::Options {
-            lang_version: (1, 3),
-            flags: spv::WriterFlags::FORCE_POINT_SIZE,
-            capabilities: None,
-            bounds_check_policies: BoundsCheckPolicies {
-                index: BoundsCheckPolicy::Restrict,
-                buffer: access,
-                image_load: access,
-                binding_array: BoundsCheckPolicy::Unchecked,
-            },
-            zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::Polyfill,
-            force_loop_bounding: true,
-            ray_query_initialization_tracking: true,
-            use_storage_input_output_16: false,
-            fake_missing_bindings: false,
-            binding_map: binding_map.clone(),
-            debug_info: None,
-            task_dispatch_limits: None,
-            mesh_shader_primitive_indices_clamp: true,
-        };
+        let options = options(binding_map.clone(), checks, true);
         for entry in &module.entry_points {
             let pipeline = spv::PipelineOptions {
                 shader_stage: entry.stage,
@@ -158,6 +116,118 @@ pub fn cook(wgsl: &str, array_size: Option<u32>) -> Result<Vec<Cooked>, String> 
         }
     }
     Ok(cooked)
+}
+
+/// Where each binding goes: where the WGSL says.
+fn binding_map(module: &naga::Module, array_size: Option<u32>) -> spv::BindingMap {
+    let mut binding_map = spv::BindingMap::default();
+    for (_, global) in module.global_variables.iter() {
+        if let Some(binding) = global.binding {
+            let unsized_array = matches!(
+                module.types[global.ty].inner,
+                naga::TypeInner::BindingArray {
+                    size: naga::ArraySize::Dynamic,
+                    ..
+                }
+            );
+            binding_map.insert(
+                binding,
+                spv::BindingInfo {
+                    descriptor_set: binding.group,
+                    binding: binding.binding,
+                    binding_array_size: if unsized_array { array_size } else { None },
+                },
+            );
+        }
+    }
+    binding_map
+}
+
+fn options(
+    binding_map: spv::BindingMap,
+    checks: Checks,
+    zero_workgroup_memory: bool,
+) -> spv::Options<'static> {
+    let access = match checks {
+        Checks::InShader => BoundsCheckPolicy::Restrict,
+        Checks::ByDevice => BoundsCheckPolicy::Unchecked,
+    };
+    spv::Options {
+        lang_version: (1, 3),
+        flags: spv::WriterFlags::FORCE_POINT_SIZE,
+        capabilities: None,
+        bounds_check_policies: BoundsCheckPolicies {
+            index: BoundsCheckPolicy::Restrict,
+            buffer: access,
+            image_load: access,
+            binding_array: BoundsCheckPolicy::Unchecked,
+        },
+        zero_initialize_workgroup_memory: if zero_workgroup_memory {
+            spv::ZeroInitializeWorkgroupMemoryMode::Polyfill
+        } else {
+            spv::ZeroInitializeWorkgroupMemoryMode::None
+        },
+        force_loop_bounding: true,
+        ray_query_initialization_tracking: true,
+        use_storage_input_output_16: false,
+        fake_missing_bindings: false,
+        binding_map,
+        debug_info: None,
+        task_dispatch_limits: None,
+        mesh_shader_primitive_indices_clamp: true,
+    }
+}
+
+/// One entry point of `wgsl` with a pipeline's constants: what a pipeline made while the
+/// program runs needs. Only the hybrid of tests makes pipelines so; a game loads what `cook`
+/// made. `entry_point` may be left out if the stage has one. `zero_workgroup_memory` off is for
+/// MoltenVK, which cannot translate the zeroing (`docs/vulkan-backend-known-issues.md`).
+pub fn cook_entry(
+    wgsl: &str,
+    stage: naga::ShaderStage,
+    entry_point: Option<&str>,
+    constants: &[(String, f64)],
+    checks: Checks,
+    zero_workgroup_memory: bool,
+) -> Result<(String, Vec<u32>), String> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .map_err(|error| error.emit_to_string(wgsl))?;
+    let mut of_stage = module
+        .entry_points
+        .iter()
+        .filter(|entry| entry.stage == stage);
+    let name = match entry_point {
+        Some(name) => name.to_owned(),
+        None => of_stage
+            .next()
+            .ok_or("no entry point of the stage")?
+            .name
+            .clone(),
+    };
+    let options = options(binding_map(&module, None), checks, zero_workgroup_memory);
+    let pipeline = spv::PipelineOptions {
+        shader_stage: stage,
+        entry_point: name.clone(),
+    };
+    let constants: naga::back::PipelineConstants = constants
+        .iter()
+        .map(|(name, value)| (name.clone(), *value))
+        .collect();
+    let (module, info) = naga::back::pipeline_constants::process_overrides(
+        &module,
+        &info,
+        Some((stage, &name)),
+        &constants,
+    )
+    .map_err(|error| format!("{name}: {error}"))?;
+    let words = spv::write_vec(&module, &info, &options, Some(&pipeline))
+        .map_err(|error| format!("{name}: {error}"))?;
+    Ok((name, words))
 }
 
 #[cfg(test)]

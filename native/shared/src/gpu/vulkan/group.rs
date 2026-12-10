@@ -122,6 +122,12 @@ impl GroupLayout {
     }
 }
 
+impl std::fmt::Debug for GroupLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GroupLayout({:?})", self.raw)
+    }
+}
+
 impl Drop for GroupLayout {
     fn drop(&mut self) {
         for pool in self.pools.get_mut().unwrap().drain(..) {

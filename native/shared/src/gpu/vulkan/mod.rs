@@ -7,6 +7,10 @@ pub mod convert;
 #[cfg(feature = "shader-cook")]
 pub mod cook;
 pub mod group;
+#[cfg(feature = "vulkan-hybrid")]
+pub mod halves;
+#[cfg(feature = "vulkan-hybrid")]
+pub mod hybrid;
 #[cfg(all(test, feature = "graph-check"))]
 mod hybrid_probe;
 pub mod pass;
