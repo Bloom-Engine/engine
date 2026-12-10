@@ -1298,6 +1298,7 @@ pub struct Renderer {
     /// as soon as the previous one (if any) completes.
     scene_sdf_clipmap_rebake_needed: bool,
     sdf_clipmap_job: Option<SdfClipmapBakeJob>,
+    sdf_clipmap_soup: sdf_clipmap_prep::ClipmapSoup,
 
     // --- Ticket 014 V6/V10: World-Space Radiance Cache ---
     pub wsrc_atlas_tex: gpu::Texture,
@@ -8450,6 +8451,7 @@ impl Renderer {
             scene_sdf_clipmap_staging_view,
             scene_sdf_clipmap_rebake_needed: true,
             sdf_clipmap_job: None,
+            sdf_clipmap_soup: Default::default(),
             wsrc_atlas_tex,
             wsrc_atlas_view,
             wsrc_atlas_sampler,

@@ -28,9 +28,7 @@ fn snapped_wsrc_origin(camera: [f32; 3], extent: f32) -> [f32; 3] {
 // every vertex of every node and allocated two multi-MB Vecs on the frame
 // that starts the rebake (measured 2–9 ms gather per event on the shooter's
 // 203k-triangle scene, on top of the origin-dependent binning that stays).
-// Module-local static, same pattern as staging.rs's stores — the ratcheted
-// renderer/mod.rs gains no field.
-struct SdfTriCache {
+pub(super) struct SdfTriCache {
     version: u64,
     excludes_transmission: bool,
     vertices: Vec<f32>,
@@ -47,11 +45,6 @@ const SDF_GATHER_MARGIN_EXTENTS: f32 = 1.0;
 /// the binner and the bake shader also read triangles from.
 const SDF_COVERED_EXTENT: f32 =
     SCENE_SDF_CLIPMAP_EXTENT + 2.0 * SCENE_SDF_CLIPMAP_EXTENT / SCENE_SDF_CLIPMAP_BIN_CELLS as f32;
-fn sdf_tri_cache() -> &'static std::sync::Mutex<Option<SdfTriCache>> {
-    static INSTANCE: std::sync::OnceLock<std::sync::Mutex<Option<SdfTriCache>>> =
-        std::sync::OnceLock::new();
-    INSTANCE.get_or_init(|| std::sync::Mutex::new(None))
-}
 
 impl Renderer {
     /// Ticket 014 V2 — bake the scene-wide SDF clipmap once, on the
@@ -130,14 +123,15 @@ impl Renderer {
             // a job for the other transparent-GI specialization can be dropped.
             self.scene_sdf_clipmap_rebake_needed = true;
         }
-        let mut prep_guard = sdf_clipmap_prep::clipmap_prep().lock().unwrap();
-        if prep_guard
+        let soup = &mut self.sdf_clipmap_soup;
+        if soup
+            .prep
             .as_ref()
             .is_some_and(|p| p.transparent_gi != transparent_gi)
         {
-            *prep_guard = None;
+            soup.prep = None;
         }
-        if prep_guard.is_none() {
+        if soup.prep.is_none() {
             if !self.scene_sdf_clipmap_rebake_needed {
                 return;
             }
@@ -165,27 +159,26 @@ impl Renderer {
                 SCENE_SDF_CLIPMAP_EXTENT,
                 SCENE_SDF_CLIPMAP_EXTENT * SDF_GATHER_MARGIN_EXTENTS,
             );
-            let (vertices, indices, tri_count, gathered, region) =
-                match sdf_tri_cache().lock().unwrap().take() {
-                    Some(c)
-                        if c.version == scene.tlas_version
-                            && c.excludes_transmission == transparent_gi
-                            && crate::scene_gi_soup::region_covers(
-                                c.region,
-                                cam,
-                                SDF_COVERED_EXTENT,
-                            ) =>
-                    {
-                        (c.vertices, c.indices, c.tri_count, true, c.region)
-                    }
-                    Some(mut c) => {
-                        c.vertices.clear();
-                        c.indices.clear();
-                        (c.vertices, c.indices, 0, false, fresh_region)
-                    }
-                    None => (Vec::new(), Vec::new(), 0, false, fresh_region),
-                };
-            *prep_guard = Some(sdf_clipmap_prep::ClipmapPrep {
+            let (vertices, indices, tri_count, gathered, region) = match soup.last.take() {
+                Some(c)
+                    if c.version == scene.tlas_version
+                        && c.excludes_transmission == transparent_gi
+                        && crate::scene_gi_soup::region_covers(
+                            c.region,
+                            cam,
+                            SDF_COVERED_EXTENT,
+                        ) =>
+                {
+                    (c.vertices, c.indices, c.tri_count, true, c.region)
+                }
+                Some(mut c) => {
+                    c.vertices.clear();
+                    c.indices.clear();
+                    (c.vertices, c.indices, 0, false, fresh_region)
+                }
+                None => (Vec::new(), Vec::new(), 0, false, fresh_region),
+            };
+            soup.prep = Some(sdf_clipmap_prep::ClipmapPrep {
                 scene_version: scene.tlas_version,
                 transparent_gi,
                 next_node: 0,
@@ -210,7 +203,7 @@ impl Renderer {
         } else {
             (usize::MAX, usize::MAX)
         };
-        let prep = prep_guard.as_mut().unwrap();
+        let prep = soup.prep.as_mut().unwrap();
         if !prep.gathered {
             let (next_node, tris, done) = scene.append_world_triangles_for_gi(
                 transparent_gi,
@@ -277,8 +270,7 @@ impl Renderer {
         if !binned {
             return;
         }
-        let prep = prep_guard.take().unwrap();
-        drop(prep_guard);
+        let prep = soup.prep.take().unwrap();
         let binner = prep.binner.unwrap();
         let (origin, tri_count) = (prep.origin, prep.tri_count);
         let half = SCENE_SDF_CLIPMAP_EXTENT * 0.5;
@@ -286,7 +278,7 @@ impl Renderer {
         let aabb_max = [origin[0] + half, origin[1] + half, origin[2] + half, 0.0];
         let (offsets, mut tri_refs) = (binner.offsets, binner.tri_refs);
         // Keep the soup for the next rebake of this scene version.
-        *sdf_tri_cache().lock().unwrap() = Some(SdfTriCache {
+        let cached = soup.last.insert(SdfTriCache {
             version: prep.scene_version,
             excludes_transmission: transparent_gi,
             vertices: prep.vertices,
@@ -297,8 +289,6 @@ impl Renderer {
         if tri_count == 0 {
             return;
         }
-        let cache_guard = sdf_tri_cache().lock().unwrap();
-        let cached = cache_guard.as_ref().unwrap();
         // Only the triangles the field's cells refer to go to the GPU.
         let (vertices, indices) = sdf_clipmap_prep::pack_binned_triangles(
             &cached.vertices,

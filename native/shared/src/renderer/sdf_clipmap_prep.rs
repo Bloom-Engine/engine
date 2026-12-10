@@ -83,10 +83,12 @@ pub(super) struct ClipmapPrep {
     pub(super) binner: Option<TriangleBinner>,
 }
 
-pub(super) fn clipmap_prep() -> &'static std::sync::Mutex<Option<ClipmapPrep>> {
-    static INSTANCE: std::sync::OnceLock<std::sync::Mutex<Option<ClipmapPrep>>> =
-        std::sync::OnceLock::new();
-    INSTANCE.get_or_init(|| std::sync::Mutex::new(None))
+/// What the clipmap bake keeps between frames. One per renderer: scene versions
+/// repeat between engines, so a shared one mixes up their triangles.
+#[derive(Default)]
+pub(super) struct ClipmapSoup {
+    pub(super) prep: Option<ClipmapPrep>,
+    pub(super) last: Option<super::gi_bake::SdfTriCache>,
 }
 
 /// Bins triangles into `cells`³ cells, each triangle's list expanded by one
