@@ -22,6 +22,8 @@ graph-check = ["dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
 # native Vulkan backend is compared with. Run with WGPU_BACKEND=vulkan.
 # Bloom's own Vulkan backend, src/gpu/vulkan. Not a backend yet.
 vulkan-native = ["dep:ash"]
+# Vulkan without wgpu (src/gpu/vulkan/native): the backend of the build. Being brought up.
+vulkan-backend = ["shader-cook"]
 # The offline WGSL to SPIR-V cooker, src/gpu/vulkan/cook.rs.
 shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
 # Tests only: wgpu on Vulkan, with the passes named in BLOOM_NATIVE_PASSES recorded by src/gpu/vulkan

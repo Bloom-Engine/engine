@@ -50,7 +50,7 @@ impl<T: Pod> FrameBuffer<T> {
 }
 
 /// After the last submit of a frame. Nothing to do on wgpu.
-#[cfg(not(feature = "metal-native"))]
+#[cfg(not(bloom_native))]
 #[inline(always)]
 pub fn frame_ended(_device: &Device, _queue: &Queue) {
     #[cfg(feature = "frame-buffer-check")]

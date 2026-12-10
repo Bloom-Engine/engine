@@ -31,6 +31,19 @@ compile_error!("graph-check reads wgpu's tracking, which does not see metal-hybr
 ))]
 compile_error!("vulkan-hybrid goes with neither metal-hybrid nor graph-check");
 
+#[cfg(all(feature = "vulkan-backend", feature = "metal-native"))]
+compile_error!("one backend: vulkan-backend or metal-native");
+#[cfg(all(
+    feature = "vulkan-backend",
+    any(
+        feature = "metal-hybrid",
+        feature = "vulkan-hybrid",
+        feature = "graph-check",
+        feature = "frame-buffer-check"
+    )
+))]
+compile_error!("vulkan-backend has no wgpu for the checks and the hybrid to work on");
+
 mod descriptors;
 mod frame_buffer;
 #[cfg(feature = "metal-hybrid")]
@@ -43,25 +56,27 @@ mod types;
 mod vulkan;
 #[cfg(feature = "vulkan-hybrid")]
 use vulkan::{halves as metal, hybrid};
-#[cfg(not(feature = "metal-native"))]
+#[cfg(not(bloom_native))]
 mod wgpu_backend;
-#[cfg(not(feature = "metal-native"))]
+#[cfg(not(bloom_native))]
 mod wgpu_commands;
-#[cfg(not(feature = "metal-native"))]
+#[cfg(not(bloom_native))]
 mod wgpu_device;
 #[cfg(feature = "graph-check")]
 mod wgpu_graph_check;
-#[cfg(not(feature = "metal-native"))]
+#[cfg(not(bloom_native))]
 mod wgpu_objects;
-#[cfg(not(feature = "metal-native"))]
+#[cfg(not(bloom_native))]
 mod wgpu_rays;
 pub use descriptors::*;
-#[cfg(not(feature = "metal-native"))]
+#[cfg(not(bloom_native))]
 pub use frame_buffer::frame_ended;
 pub use frame_buffer::FrameBuffer;
 #[cfg(feature = "metal-native")]
 pub use metal::native::*;
+#[cfg(feature = "vulkan-backend")]
+pub use vulkan::native::*;
 pub use targets::*;
 pub use types::*;
-#[cfg(not(feature = "metal-native"))]
+#[cfg(not(bloom_native))]
 pub use wgpu_backend::*;
