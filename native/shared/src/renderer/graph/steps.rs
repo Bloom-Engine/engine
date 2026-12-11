@@ -420,6 +420,26 @@ pub(crate) fn plan_steps(
     Ok(out)
 }
 
+/// What a build does with a plan of steps that failed. `strict` (builds that check): the
+/// error. Otherwise no steps, and the error is said the first time only (`said`): graphs are
+/// compiled again for every new plan key, and one wrong declaration fails each of them.
+pub(super) fn planned_or_none(
+    planned: Result<Vec<CompiledStep>, StepError>,
+    strict: bool,
+    said: &std::sync::atomic::AtomicBool,
+    say: impl FnOnce(&StepError),
+) -> Result<Vec<CompiledStep>, StepError> {
+    match planned {
+        Err(error) if !strict => {
+            if !said.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                say(&error);
+            }
+            Ok(Vec::new())
+        }
+        other => other,
+    }
+}
+
 /// Marks the beginning of a step in a test build, and is nothing otherwise.
 /// It stands where `plan.enter` will.
 #[macro_export]
@@ -586,5 +606,37 @@ mod tests {
             plan_steps(&graph, &order),
             Err(StepError::Conflict { .. })
         ));
+    }
+
+    /// A game's build (`compiler.rs`, not strict) with a wrong declaration: no panic, no
+    /// steps, and the error said once however many graphs fail on it. A build that checks
+    /// gets the error.
+    #[test]
+    fn a_wrong_declaration_leaves_a_game_without_steps_and_is_said_once() {
+        let mut graph = GraphBuilder::new("test");
+        let pass = graph.add_pass("translucent");
+        let hdr = texture(&mut graph, "hdr", 1);
+        let step = graph.add_step(pass, "bloom_translucent_pass", StepKind::Render);
+        graph.step_writes(step, hdr, COLOR, Stages::NONE);
+        graph.step_reads(step, hdr, SAMPLED, Stages::FRAGMENT);
+        let order = [0];
+        let said = std::sync::atomic::AtomicBool::new(false);
+        let times = std::cell::Cell::new(0);
+        for _frame in 0..3 {
+            let planned = plan_steps(&graph, &order);
+            let steps = planned_or_none(planned, false, &said, |error| {
+                assert!(matches!(error, StepError::Conflict { .. }));
+                times.set(times.get() + 1);
+            });
+            assert_eq!(steps.map(|steps| steps.len()), Ok(0));
+        }
+        assert_eq!(times.get(), 1);
+        let strict = planned_or_none(plan_steps(&graph, &order), true, &said, |_| {
+            panic!("a build that checks does not go on")
+        });
+        assert!(matches!(strict, Err(StepError::Conflict { .. })));
+        // A plan that worked passes through untouched.
+        let fine = planned_or_none(Ok(Vec::new()), false, &said, |_| unreachable!());
+        assert_eq!(fine.map(|steps| steps.len()), Ok(0));
     }
 }
