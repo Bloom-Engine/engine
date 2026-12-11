@@ -4,13 +4,26 @@ One command compares Bloom's own Vulkan backend (`vulkan-backend`, no wgpu devic
 the same computer, and packs the results into one file to send back. About 40 minutes per computer, most of it
 building. Nothing is drawn to a window: frames go to textures and are read back.
 
-**Why it matters:** on the Mac the backend ran over MoltenVK, which ignores image layouts and barriers. A real
-driver is the only thing that can show whether Bloom's are right.
+**Why it matters:** on the Mac the backend runs over MoltenVK, which ignores image layouts and barriers. One real
+driver has run it so far, a phone's (Adreno 618): no desktop driver has, and a real driver is the only thing that
+can show whether Bloom's layouts and barriers are right.
+
+**If you have never seen this project:** you need nothing but the steps below. You do not need to know Rust or
+the engine. The first command tells you in one line whether it worked, and every mode ends by naming one file to
+send back.
 
 ## Before
 
-- A checkout of this branch (`vulkan-backend`), with `git submodule update --init native/third_party/JoltPhysics`.
-- Rust stable (the Mac ran 1.97.1), git, a C++ compiler and cmake (Jolt is built from source).
+- The repository, on the branch you were given the name of, with one submodule:
+  `git clone <address>`, `cd` into it, `git checkout <branch>`,
+  `git submodule update --init native/third_party/JoltPhysics`.
+- Rust stable from <https://rustup.rs> (the Mac ran 1.97.1), git, a C++ compiler and cmake (the physics library
+  is built from source).
+  - Windows: "Build Tools for Visual Studio" with the workload "Desktop development with C++" (it brings cmake),
+    and run the commands from the "x64 Native Tools Command Prompt".
+  - Linux: the distribution's packages for a C++ compiler, cmake and pkg-config (Debian and Ubuntu:
+    `build-essential cmake pkg-config`). If the build stops and names a missing library, install that library's
+    development package and run the command again; if that does not settle it, send the message.
 - Python 3. With `numpy` and `Pillow` (`pip install numpy Pillow`) a frame that differs is also measured;
   without them the frames are compared as files and the output says so. Either is enough.
 - The Vulkan SDK, for the validation layer: <https://vulkan.lunarg.com>. `vulkaninfo --summary` must list the GPU
@@ -66,8 +79,8 @@ UTF-8. If it stops with a Python error, send the error text.
 ## What to expect, from the Mac
 
 - Golden tests on Bloom's backend: 14 tests fail saying the backend has no ray queries (it has none yet), and
-  `golden_many_point_lights_clustered_scene` fails on every backend. On the Mac: 88 passed, 15 failed, and of
-  1,635 frames 0 differed from wgpu's beyond the 10 that differ between two runs of wgpu. On a GPU with ray
+  `golden_many_point_lights_clustered_scene` fails on every backend. On the Mac: 89 passed, 15 failed, and of
+  1,667 frames 0 differed from wgpu's beyond the 10 that differ between two runs of wgpu. On a GPU with ray
   queries wgpu runs those 14 tests and Bloom's backend does not: their frames are listed as missing on one side.
 - Validation on Bloom's backend on the Mac: only `vertexAttributeAccessBeyondStride`, a rule for MoltenVK. **On a
   real driver the count for `native-validation` should be empty**, but for `VUID-StandaloneSpirv-None-10684`,
@@ -93,6 +106,8 @@ UTF-8. If it stops with a Python error, send the error text.
 
 ## Not in this run
 
-- No window: the backend has no surface yet.
+- No window. The backend can draw to one (run on the Mac only); this run does not open any.
+- GPU times. The backend has timestamps and `bloom-render-perf --profile-passes` reports them; the script does
+  not ask for them yet.
 - Shaders are translated by naga while the program runs. Loading what `bloom-cook` made offline comes later and
   will need this sheet run again.
