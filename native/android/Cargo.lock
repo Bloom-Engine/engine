@@ -183,6 +183,7 @@ name = "bloom-shared"
 version = "0.1.0"
 dependencies = [
  "astc-decode",
+ "block2",
  "bloom-geometry-format",
  "bloom-scene-format",
  "bytemuck",
@@ -198,6 +199,7 @@ dependencies = [
  "log",
  "minimp3",
  "naga",
+ "objc2",
  "raw-window-handle",
  "serde_json",
  "sha2",
