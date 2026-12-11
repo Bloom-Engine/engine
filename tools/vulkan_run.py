@@ -283,9 +283,10 @@ def main():
 
     for binary in binaries.values():
         os.remove(binary)
-    # The frames are large: only those that differ go back, from each run.
+    # The frames are large: only those that differ go back, from each run, the two validation runs included
+    # (their frames are compared with nothing, and kept whole they were 88 MB of a 100 MB zip).
     named = set(re.findall(r"^\s+(?:differs?|unstable|missing)\S*\s+(\S+\.png)", compare, re.M | re.I))
-    for folder in (a, b, n):
+    for folder in (a, b, n, OUT / "frames" / "wgpu-validation", OUT / "frames" / "native-validation"):
         for frame in folder.glob("*.png"):
             if frame.name not in named:
                 frame.unlink()
