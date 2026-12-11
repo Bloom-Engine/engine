@@ -9,6 +9,7 @@ use super::convert;
 use super::recorder::{self, Recorder};
 use super::{Buffer, Texture};
 use ::wgpu::{Extent3d, TexelCopyBufferLayout, TextureAspect, TextureDimension};
+use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D12::*;
 
 pub type TexelCopyTextureInfo<'a> = ::wgpu::wgt::TexelCopyTextureInfo<&'a Texture>;
@@ -156,7 +157,7 @@ impl Recorder {
         size: Extent3d,
     ) {
         self.require_part(to, size, recorder::COPY_TO);
-        let list = self.flush();
+        let list = self.flush_for(&[(from.as_raw() as usize, false), (image(to), true)]);
         for piece in pieces(to, layout, size) {
             let source = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: location(from),
@@ -189,7 +190,7 @@ impl Recorder {
         size: Extent3d,
     ) {
         self.require_part(from, size, recorder::COPY_FROM);
-        let list = self.flush();
+        let list = self.flush_for(&[(image(from), false), (to.as_raw() as usize, true)]);
         for piece in pieces(from, layout, size) {
             let target = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: location(to),
@@ -220,7 +221,7 @@ impl Recorder {
     ) {
         self.require_part(from, size, recorder::COPY_FROM);
         self.require_part(to, size, recorder::COPY_TO);
-        let list = self.flush();
+        let list = self.flush_for(&[(image(from), false), (image(to), true)]);
         let (block_width, block_height) = from.texture.format().block_dimensions();
         let width = size.width.next_multiple_of(block_width);
         let height = size.height.next_multiple_of(block_height);
@@ -271,4 +272,9 @@ impl Recorder {
             };
         }
     }
+}
+
+/// A texture as `recorder::hazard` names it.
+fn image(copy: &TexelCopyTextureInfo<'_>) -> usize {
+    std::sync::Arc::as_ptr(&copy.texture.raw().state) as usize
 }

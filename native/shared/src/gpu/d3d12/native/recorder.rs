@@ -12,8 +12,14 @@
 //! once then, so a pool has two allocators and a new list takes the one the open list does
 //! not use.
 //!
-//! This is the conservative tracker the ticket asks for first: every barrier waits for all
-//! that came before (`D3D12_BARRIER_SYNC_ALL`).
+//! Every barrier waits for all that came before (`D3D12_BARRIER_SYNC_ALL`). A barrier for all
+//! memory is written only where a command needs one: where it writes what a command since
+//! the last such barrier used, or uses what one wrote (`hazard`). What a command uses comes
+//! from its bind groups (made once with the group), its vertex, index and indirect buffers,
+//! and a copy's two ends; a command that does not say is given one before it and one after.
+//! A recorder's first command always has one: what ran before it is not known here.
+//! Textures sampled are not counted: what wrote them left them in another layout, and their
+//! own barrier (above) waits for it.
 
 use super::buffer::{Heap, RawBuffer};
 use super::core::{lock, must, Com, Core};
@@ -23,6 +29,29 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D12::*;
+
+/// A resource that a command uses, by the address of its object, and whether it writes it.
+pub type Use = (usize, bool);
+
+/// Hashes an address: they are unique, and only their low bits are alike.
+#[derive(Default)]
+pub struct Address(u64);
+
+impl std::hash::Hasher for Address {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 << 8 | *byte as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (n as u64 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type Uses = HashMap<usize, bool, std::hash::BuildHasherDefault<Address>>;
 
 /// A layout, as Direct3D 12 numbers them.
 pub type Layout = D3D12_BARRIER_LAYOUT;
@@ -306,6 +335,13 @@ pub struct Recorder {
     copied: HashMap<usize, Vec<Range<u64>>>,
     /// Whether these commands have had a barrier yet.
     synced: bool,
+    /// What the commands since the last barrier for all memory used, and whether they wrote
+    /// it.
+    since: Uses,
+    /// A command since that barrier did not say what it used.
+    unknown: bool,
+    /// What the render pass being recorded uses.
+    pass: Vec<Use>,
 }
 
 /// What a recorder leaves to be submitted.
@@ -329,6 +365,9 @@ impl Recorder {
             pending: Vec::new(),
             copied: HashMap::new(),
             synced: false,
+            since: Uses::default(),
+            unknown: false,
+            pass: Vec::new(),
         }
     }
 
@@ -441,10 +480,57 @@ impl Recorder {
 
     /// Writes the pending barriers, and one for all memory.
     fn barriers(&mut self, list: &List) {
-        write_barriers(list, true, &self.pending);
+        self.barriers_if(list, true);
+    }
+
+    /// Writes the pending barriers, and one for all memory if `memory`.
+    fn barriers_if(&mut self, list: &List, memory: bool) {
+        write_barriers(list, memory, &self.pending);
         self.pending.clear();
-        self.copied.clear();
-        self.synced = true;
+        if memory {
+            self.copied.clear();
+            self.since.clear();
+            self.unknown = false;
+            self.synced = true;
+        }
+    }
+
+    /// Whether a command that uses `uses` needs a barrier for all memory first.
+    fn hazard(&self, uses: &[Use]) -> bool {
+        !self.synced
+            || self.unknown
+            || uses.iter().any(|(id, writes)| {
+                self.since
+                    .get(id)
+                    .is_some_and(|wrote| *wrote || *writes)
+            })
+    }
+
+    fn note(&mut self, uses: &[Use]) {
+        for (id, writes) in uses {
+            *self.since.entry(*id).or_insert(false) |= *writes;
+        }
+    }
+
+    /// Before a command that uses `uses`: its barriers, here.
+    pub fn flush_for(&mut self, uses: &[Use]) -> List {
+        let list = self.commands().clone();
+        let memory = self.hazard(uses);
+        self.barriers_if(&list, memory);
+        self.note(uses);
+        list
+    }
+
+    /// The render pass being recorded uses these too.
+    #[inline(always)]
+    pub fn pass_uses(&mut self, uses: &[Use]) {
+        self.pass.extend_from_slice(uses);
+    }
+
+    /// Something was written that is not counted: the next command has a barrier for all
+    /// memory.
+    pub fn unknown(&mut self) {
+        self.unknown = true;
     }
 
     /// Where a copy into `range` of `buffer` goes. One that overlaps a copy since the last
@@ -468,10 +554,12 @@ impl Recorder {
         list
     }
 
-    /// Before a dispatch, a copy, a clear: its barriers, here.
+    /// Before a command that does not say what it uses: its barriers, here, and the next
+    /// command has a barrier for all memory too.
     pub fn flush(&mut self) -> List {
         let list = self.commands().clone();
         self.barriers(&list);
+        self.unknown = true;
         list
     }
 
@@ -513,7 +601,12 @@ impl Recorder {
     /// The render pass has ended and `require` was called for all it used.
     pub fn end_pass(&mut self) {
         let before = self.before.take().expect("gpu: a pass that began");
-        self.barriers(&before);
+        let uses = std::mem::take(&mut self.pass);
+        let memory = self.hazard(&uses);
+        self.barriers_if(&before, memory);
+        self.note(&uses);
+        self.pass = uses;
+        self.pass.clear();
         close(&before);
         self.done.push(before);
     }

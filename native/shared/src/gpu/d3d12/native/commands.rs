@@ -23,6 +23,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use windows::Win32::Foundation::RECT;
+use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT};
 
@@ -218,6 +219,8 @@ pub struct RenderPass<'encoder> {
     /// Slots whose view the list is to be given.
     vertex_dirty: u16,
     signatures: Arc<Core>,
+    /// The buffer last counted as read by the pass (`recorder::hazard`).
+    read: usize,
 }
 
 pub struct ComputePass<'encoder> {
@@ -230,6 +233,8 @@ pub struct ComputePass<'encoder> {
     /// 0, as on wgpu without its indirect validation.
     constants: Option<[u32; 3]>,
     stamp: Option<(QuerySet, u32)>,
+    /// What the next dispatch uses (`recorder::hazard`).
+    uses: Vec<recorder::Use>,
 }
 
 impl Device {
@@ -373,6 +378,7 @@ impl CommandEncoder {
             vertex: [D3D12_VERTEX_BUFFER_VIEW::default(); 16],
             vertex_dirty: 0,
             signatures: core,
+            read: 0,
         }
     }
 
@@ -398,6 +404,7 @@ impl CommandEncoder {
             pipeline: None,
             constants: None,
             stamp,
+            uses: Vec::new(),
         }
     }
 
@@ -413,7 +420,8 @@ impl CommandEncoder {
         if size == 0 {
             return;
         }
-        let list = self.recorder().flush();
+        let uses = [(id(&from.raw().raw.0), false), (id(&to.raw().raw.0), true)];
+        let list = self.recorder().flush_for(&uses);
         unsafe { list.CopyBufferRegion(&to.raw().raw.0, to_at, &from.raw().raw.0, from_at, size) };
     }
 
@@ -456,7 +464,7 @@ impl CommandEncoder {
         }
         let shared = self.shared.clone();
         let zeros = shared.state().zeros_buffer(&shared.core);
-        let list = self.recorder().flush();
+        let list = self.recorder().flush_for(&[(id(&buffer.raw().raw.0), true)]);
         let mut done = 0;
         while done < size {
             let part = (size - done).min(super::uploads::ZEROS);
@@ -474,7 +482,7 @@ impl CommandEncoder {
         if range.is_empty() {
             return;
         }
-        let list = self.recorder().flush();
+        let list = self.recorder().flush_for(&[(id(&to.raw().raw.0), true)]);
         unsafe {
             list.ResolveQueryData(
                 &set.0 .0 .0,
@@ -505,7 +513,22 @@ impl Drop for ComputePass<'_> {
     }
 }
 
+/// A resource as `recorder::hazard` names it.
+#[inline(always)]
+fn id(resource: &ID3D12Resource) -> usize {
+    resource.as_raw() as usize
+}
+
 impl RenderPass<'_> {
+    /// The pass reads `buffer` (vertices, indices, arguments).
+    #[inline(always)]
+    fn reads(&mut self, buffer: usize) {
+        if self.read != buffer {
+            self.read = buffer;
+            self.recorder.pass_uses(&[(buffer, false)]);
+        }
+    }
+
     #[inline(always)]
     pub fn set_bind_group<'a>(
         &mut self,
@@ -517,8 +540,9 @@ impl RenderPass<'_> {
             return;
         };
         let group: &Group = &group.0;
-        if !group.shown.is_empty() && group.pass.load(Relaxed) != self.number {
+        if group.pass.load(Relaxed) != self.number {
             group.pass.store(self.number, Relaxed);
+            self.recorder.pass_uses(&group.uses);
             for shown in &group.shown {
                 if shown.whole {
                     self.recorder.require_whole(&shown.image, shown.layout);
@@ -562,6 +586,7 @@ impl RenderPass<'_> {
     #[inline(always)]
     pub fn set_vertex_buffer(&mut self, slot: u32, part: BufferSlice<'_>) {
         let buffer = part.buffer.raw();
+        self.reads(id(&buffer.raw.0));
         let view = &mut self.vertex[slot as usize];
         view.BufferLocation = buffer.address + part.offset;
         view.SizeInBytes = part.size as u32;
@@ -570,6 +595,7 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn set_index_buffer(&mut self, part: BufferSlice<'_>, format: IndexFormat) {
+        self.reads(id(&part.buffer.raw().raw.0));
         let view = D3D12_INDEX_BUFFER_VIEW {
             BufferLocation: part.buffer.raw().address + part.offset,
             SizeInBytes: part.size as u32,
@@ -669,6 +695,7 @@ impl RenderPass<'_> {
         if count == 0 {
             return;
         }
+        self.reads(id(&arguments.raw().raw.0));
         self.prepare(0, 0);
         let core = self.recorder.core.clone();
         // Shaders of 6.8 read where a draw starts from the system: the arguments as they are.
@@ -700,6 +727,8 @@ impl RenderPass<'_> {
         write_barriers(&before, true, &[]);
         let written = arguments.raw().address + at;
         fixup.record(&before, written, address, count, indirect::words(indexed));
+        // The pass reads what the shader wrote: not counted, so the pass has a barrier.
+        self.recorder.unknown();
         let signature = pipeline.draws(&core.raw, indexed);
         unsafe {
             self.list
@@ -777,15 +806,18 @@ impl ComputePass<'_> {
     }
 
     /// The layouts and the barrier this dispatch needs, and the groups.
-    fn before_dispatch(&mut self, workgroups: [u32; 3]) {
+    fn before_dispatch(&mut self, workgroups: [u32; 3], arguments: Option<usize>) {
+        self.uses.clear();
         for group in self.groups.iter().flatten() {
             for shown in &group.shown {
                 let (mips, layers) = (shown.mips.clone(), shown.layers.clone());
                 self.recorder
                     .require(&shown.image, mips, layers, shown.layout);
             }
+            self.uses.extend_from_slice(&group.uses);
         }
-        self.recorder.flush();
+        self.uses.extend(arguments.map(|a| (a, false)));
+        self.recorder.flush_for(&self.uses);
         let list = &self.list;
         if let Some(signature) = &self.pipeline {
             self.bindings.flush(
@@ -809,13 +841,13 @@ impl ComputePass<'_> {
 
     #[inline(always)]
     pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
-        self.before_dispatch([x, y, z]);
+        self.before_dispatch([x, y, z], None);
         unsafe { self.list.Dispatch(x, y, z) };
     }
 
     #[inline(always)]
     pub fn dispatch_workgroups_indirect(&mut self, arguments: &Buffer, at: u64) {
-        self.before_dispatch([0; 3]);
+        self.before_dispatch([0; 3], Some(id(&arguments.raw().raw.0)));
         let signature = &self.recorder.core.signatures.dispatch;
         unsafe {
             self.list

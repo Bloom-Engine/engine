@@ -235,6 +235,9 @@ pub struct Group {
     /// Addresses of the buffers bound with a dynamic offset, in the layout's order.
     pub roots: Vec<u64>,
     pub shown: Box<[Shown]>,
+    /// The buffers and storage textures it binds, and whether shaders may write them
+    /// (`recorder::hazard`).
+    pub uses: Box<[recorder::Use]>,
     /// The pass that last asked for the layouts of `shown`.
     pub pass: AtomicU64,
     core: Arc<Core>,
@@ -629,6 +632,7 @@ impl Device {
         let range = core.gpu_heap.take(layout.table);
         let mut named: Vec<Box<dyn Any + Send + Sync>> = Vec::with_capacity(desc.entries.len());
         let mut shown = Vec::new();
+        let mut uses: Vec<recorder::Use> = Vec::new();
         let mut roots = vec![0; layout.roots.len()];
         let mut indices = vec![0; layout.indices.map_or(0, |(_, n)| n as usize)];
         let mut filled = vec![false; layout.table as usize];
@@ -636,8 +640,9 @@ impl Device {
             let to = core.gpu_heap.cpu(range.start + at);
             device.CopyDescriptorsSimple(1, to, from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         };
-        let mut texture = |at: u32, storage: bool, view: &super::TextureView| {
+        let mut texture = |at: u32, storage: Option<bool>, view: &super::TextureView| {
             let raw = view.raw();
+            let storage = storage.is_some();
             // A sampled depth texture too is in SHADER_RESOURCE, not DEPTH_STENCIL_READ: the
             // runtime refuses shader reads in that layout (`Close` fails, E_INVALIDARG), and a
             // depth target is never bound read-only here, so nothing needs both at once.
@@ -660,7 +665,23 @@ impl Device {
         };
         for entry in desc.entries {
             let (layout_entry, place) = layout.entry(entry.binding);
-            let storage = matches!(layout_entry.ty, BindingType::StorageTexture { .. });
+            // Some(whether shaders may write it) for a storage texture.
+            let storage = match layout_entry.ty {
+                BindingType::StorageTexture { access, .. } => {
+                    Some(access != ::wgpu::StorageTextureAccess::ReadOnly)
+                }
+                _ => None,
+            };
+            if let R::Buffer(binding) = &entry.resource {
+                let writes = matches!(
+                    layout_entry.ty,
+                    BindingType::Buffer {
+                        ty: ::wgpu::BufferBindingType::Storage { read_only: false },
+                        ..
+                    }
+                );
+                uses.push((binding.buffer.raw().raw.0.as_raw() as usize, writes));
+            }
             match (&entry.resource, place) {
                 (R::Buffer(binding), Place::Root { index, .. }) => {
                     named.push(Box::new(binding.buffer.raw().clone()));
@@ -687,12 +708,18 @@ impl Device {
                     }
                 }
                 (R::TextureView(view), Place::Table { at, .. }) => {
+                    if let Some(writes) = storage {
+                        uses.push((Arc::as_ptr(view.state()) as usize, writes));
+                    }
                     named.push(Box::new((*view).clone()));
                     filled[at as usize] = true;
                     texture(at, storage, view);
                 }
                 (R::TextureViewArray(views), Place::Table { at, .. }) => {
                     for (n, view) in views.iter().enumerate() {
+                        if let Some(writes) = storage {
+                            uses.push((Arc::as_ptr(view.state()) as usize, writes));
+                        }
                         named.push(Box::new((*view).clone()));
                         filled[at as usize + n] = true;
                         texture(at + n as u32, storage, view);
@@ -743,6 +770,7 @@ impl Device {
             indices,
             roots,
             shown: shown.into(),
+            uses: uses.into(),
             pass: AtomicU64::new(0),
             core: core.clone(),
             _named: named,
