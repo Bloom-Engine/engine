@@ -410,10 +410,16 @@ impl Drop for Prewarming {
 }
 
 /// How long a process that ends waits for its prewarm threads.
-#[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "vulkan-backend", feature = "d3d12-backend"),
+    not(target_arch = "wasm32")
+))]
 const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-#[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "vulkan-backend", feature = "d3d12-backend"),
+    not(target_arch = "wasm32")
+))]
 impl Prewarming {
     /// Tells the threads to start nothing more and waits for what they are compiling, but not
     /// longer than `limit`: a compile stuck in a driver must not keep a game from ending. The
@@ -441,12 +447,15 @@ impl Prewarming {
     }
 }
 
-#[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "vulkan-backend", feature = "d3d12-backend"),
+    not(target_arch = "wasm32")
+))]
 impl super::Renderer {
     /// Has the process, when it ends, stop this renderer's prewarm threads and wait for them
     /// (`Prewarming::stop_within`, three seconds). A game ends without dropping its engine, and
-    /// a thread could then still be inside the driver's shader compiler when the driver's own
-    /// state goes (`docs/vulkan-backend-known-issues.md`). Nothing else is done at the end:
+    /// a thread could then still be inside the driver's shader compiler, or DXC, when their
+    /// own state goes (`docs/vulkan-backend-known-issues.md`). Nothing else is done at the end:
     /// no GPU object is dropped.
     ///
     /// # Safety
@@ -792,7 +801,10 @@ mod tests {
     }
 
     /// At exit: threads that end are waited for, one that does not is let go after the limit.
-    #[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+    #[cfg(all(
+        any(feature = "vulkan-backend", feature = "d3d12-backend"),
+        not(target_arch = "wasm32")
+    ))]
     #[test]
     fn stopping_within_a_limit_lets_a_stuck_thread_go() {
         use std::time::{Duration, Instant};
