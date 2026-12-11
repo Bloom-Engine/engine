@@ -94,6 +94,8 @@ struct FrameTiming {
     end_frame_ms: f64,
     draw_instructions: u64,
     end_frame_instructions: u64,
+    /// Processor time of this thread in `end_frame`, nanoseconds: a thread that waits uses none.
+    end_frame_thread_ns: u64,
 }
 
 /// Instructions this thread has retired, where the system tells (macOS).
@@ -108,6 +110,28 @@ fn thread_instructions() -> u64 {
         let mut counts = [0u64; 2];
         if unsafe { thread_selfcounts(THSC_CPI, &mut counts, 16) } == 0 {
             return counts[0];
+        }
+    }
+    0
+}
+
+/// Processor time this thread has used, nanoseconds (0 where there is no such clock).
+fn thread_cpu_ns() -> u64 {
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct Timespec {
+            seconds: i64,
+            nanoseconds: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
+        }
+        // CLOCK_THREAD_CPUTIME_ID
+        let clock = if cfg!(target_vendor = "apple") { 16 } else { 3 };
+        let mut time = Timespec { seconds: 0, nanoseconds: 0 };
+        if unsafe { clock_gettime(clock, &mut time) } == 0 {
+            return time.seconds as u64 * 1_000_000_000 + time.nanoseconds as u64;
         }
     }
     0
@@ -508,11 +532,14 @@ fn render_frame(engine: &mut EngineState, workload: Workload, material: u32) -> 
     let instructions_drawn = thread_instructions();
     let prepare_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
     let end_start = Instant::now();
+    let thread_start = thread_cpu_ns();
     engine.end_frame();
+    let end_frame_thread_ns = thread_cpu_ns() - thread_start;
     let instructions_end = thread_instructions();
     FrameTiming {
         draw_instructions: instructions_drawn - instructions_start,
         end_frame_instructions: instructions_end - instructions_drawn,
+        end_frame_thread_ns,
         render_submit_ms: frame_start.elapsed().as_secs_f64() * 1000.0,
         prepare_ms,
         end_frame_ms: end_start.elapsed().as_secs_f64() * 1000.0,
@@ -818,6 +845,14 @@ fn run() -> Result<(), String> {
         draw.1,
         end.0,
         end.1
+    );
+    let thread = instructions(|t| t.end_frame_thread_ns);
+    println!(
+        "thread time/frame {} end_frame p10={:.3} p50={:.3} ms (wall p50={:.3})",
+        config.workload.label(),
+        thread.0 as f64 / 1e6,
+        thread.1 as f64 / 1e6,
+        end_frame.p50
     );
     let renderer_paths = engine.renderer.quality_runtime_paths_json();
     let pass_profile = config.profile_passes.then(|| {

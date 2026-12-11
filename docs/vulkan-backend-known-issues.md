@@ -505,13 +505,27 @@ passes. The time is split between passes differently (on overdraw `main_hdr_pass
 the passes after it the other way round), which on a tiler says more about where a timestamp lands than about the
 passes.
 
-**Open: CPU time with the profiler on, overdraw workload.** There the render thread takes longer on native
-(`render_total` 47.9 ms against 37.5; recording `shadow_pass` 22 ms against 7, `main_hdr_pass` 23 against 6, while
-wgpu spends 24 ms in `queue_submit` and native 0.4), and the frame takes 155 ms against 121. Without the profiler
-the same workload is faster on native (32.3 ms against 37.7), and on the Mac the two are level with the profiler
-on. Not explained. It may be the phone's cores slowing a thread that waits, or real extra work at recording;
-instruction counts would tell, and they read 0 on Android from `adb shell` (the kernel refuses the counter there
-unless a system property is changed).
+**CPU time with the profiler on, overdraw workload: the phone's scheduler, not the backend.** Unpinned, the render
+thread took longer on native (`render_total` 47.9 ms against 37.5, the frame 155 ms against 121). Part of the
+split is only where the work is done: wgpu makes its Vulkan calls inside `queue_submit` (24 ms), native while
+recording. For the rest, `bloom-render-perf` now prints the thread's processor time in `end_frame` beside the wall
+time, and the runs were repeated pinned to the two fast cores (`taskset c0`; the phone has six cores of 1.8 GHz and
+two of 2.2):
+
+| | thread time p50, ms | wall p50, ms |
+|---|---|---|
+| wgpu, unpinned (4 runs) | 46.1 to 46.3 | 120 to 121 |
+| native, unpinned (2 runs) | 77.9, 79.1 | 160, 161 |
+| wgpu, on the fast cores (4 runs) | 42.9 to 46.4 | 115 to 121 |
+| native, on the fast cores (2 runs) | 21.0, 30.4 | 58, 104 |
+
+Unpinned, native's thread was using processor time, not waiting, but on the slow cores: it sleeps on the GPU each
+frame with the profiler on and the scheduler does not keep it on a fast one, as it does wgpu's busier thread. On
+the fast cores native needs half of wgpu's processor time or less. What the profiler adds on native is two resets
+and two writes per timed pass (13 passes) and one copy of the results per frame: read in the code, not measured
+apart. Without the profiler the thread does not sleep on the GPU and the workload was faster on native unpinned
+(32.3 ms against 37.7). A game on this phone should care which cores its render thread gets; that is the platform
+crate's matter, not the backend's.
 
 On the Mac the GPU times of the two backends lie inside each other's spread (the computer was busy with other
 builds): nothing to conclude there but that the profiler works, with the same passes timed.
