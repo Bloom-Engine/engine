@@ -327,6 +327,23 @@ builds and a second run of wgpu in turns, other work on the Mac at the same time
   Not explained; the GPU's clock is not held in that measurement.
 - Memory over ten minutes of `journey` is flat: 4,802 MB after two minutes and 4,813 after ten. wgpu 4,629 and 4,638. Metal's is 175 MB more. A second pair of runs, after the merge with main, ended at 4,551 MB on Metal and 4,665 on wgpu, 114 MB less; Metal's moved between 4,539 and 4,729 MB for the first five and a half minutes. Why the runs differ is not known.
 - Random crashes on both backends came from `alloc_perry_string`, not from this layer: the game's strings had no Perry header, so Perry's collector wrote into the system's heap. Fixed; 40 runs of `hill` and `star` since, none crashed.
+- **On an iPad Pro (A12Z)**, scenario `wolf` at level 4 (HIGH), the limit there being the GPU. Both from ef4c3bfd, textures zeroed at first use; order wgpu, native, native, wgpu. Processor time from two
+  Time Profiler traces each, seconds 25 to 50; the rest from the game's own counters, 600 frames of a second launch.
+
+  | ms per frame | wgpu | Metal |
+  |---|---|---|
+  | Frame | 70.6, 70.1 | 67.5, 67.6 |
+  | GPU | 51.6, 51.3 | 51.2, 51.0 |
+  | Processor, all threads | 30.2, 30.4 | 18.8, 18.9 |
+  | Processor, game thread | 17.8, 17.7 | 14.0, 13.9 |
+  | of it: the backend's own code | 4.5, 4.6 | 1.4, 1.4 |
+  | Metal's driver | 5.2, 5.0 | 3.5, 3.4 |
+  | the engine's renderer (native calls inlined into it count here) | 2.0, 2.1 | 2.9, 3.0 |
+  | the engine, called from the game | 3.5, 3.5 | 3.5, 3.4 |
+  | the game's code | 2.4, 2.3 | 2.5, 2.5 |
+  | Memory, highest | 2,598 MB, 2,594 | 2,479 MB, 2,478 |
+
+  The second wgpu trace is that of the warm-up launch: the one after it could not be saved, twice.
 - The profiler counts the same draws, triangles and passes on both (`gpu/totals.rs`).
 - Perry reads `[native-library]` from the `perry.toml` in the folder that holds all modules by their real paths. With the engine linked into the game, that is not the game's own file, and the feature is dropped silently.
 
