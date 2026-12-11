@@ -247,6 +247,27 @@ that). Every node of the graph uses it; no node's declared steps drive a barrier
 - A depth texture is given the attachment usage whether asked or not: shaders read it in the read-only depth
   layout, which Vulkan allows only then. wgpu does the same.
 
+### What the tracker costs (measured 11 December, on MoltenVK)
+
+Instructions per frame in `end_frame`, 5 rounds, three builds of render-perf: as it is; asking for no layout
+(`BLOOM_MEASURE_NO_TRACKER` at build time: the tracker's bookkeeping gone, the barrier commands still
+recorded, each with only the all-memory barrier); recording no barrier at all (`BLOOM_MEASURE_NO_BARRIERS`).
+Both switches work only where the driver ignores layouts and do not build off a Mac.
+
+| workload | as it is | no layout asked | no barrier recorded | spread |
+|---|---|---|---|---|
+| static-ultra | 2,137,963 | 2,065,759 (-3.4%) | 1,842,389 (-13.8%) | 1.4% |
+| visibility-layered-overdraw | 33,071,230 | 32,789,149 (-0.9%) | 32,513,590 (-1.7%) | 0.4% |
+| material-draws | 5,287,372 | 5,206,584 (-1.5%) | 4,946,249 (-6.5%) | 2.2% |
+
+So the bookkeeping that declared barriers would replace is 72,000 to 282,000 instructions a frame: 0.9% to
+3.4%, outside the spread on static-ultra and overdraw, inside it on material-draws. Recording the barrier
+commands costs more than deciding them: 220,000 to 280,000 a frame, 10% of static-ultra's frame. That part
+is one `vkCmdPipelineBarrier` before every render pass, dispatch and copy, pending layouts or not, because each
+carries the all-memory barrier, and part of its cost is MoltenVK's own work for the command, which a real
+driver does differently. Declarations could remove most of those commands (they say where one pass reads what
+another wrote), but that is the tuning of the all-memory barrier that waits for a real driver's numbers.
+
 ### Shaders cooked before the run: a pack, 11 December
 
 `src/gpu/cooked.rs` (for every backend of Bloom's own; the format was agreed with the Metal backend's session)

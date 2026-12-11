@@ -37,6 +37,16 @@ pub struct ImageState {
     slot: AtomicU64,
 }
 
+/// To measure what the tracker costs, and only where the driver ignores layouts (MoltenVK):
+/// a build with `BLOOM_MEASURE_NO_TRACKER` set asks for no layout, one with
+/// `BLOOM_MEASURE_NO_BARRIERS` also records no barrier at all. Never a build to keep.
+const MEASURE_NO_BARRIERS: bool = option_env!("BLOOM_MEASURE_NO_BARRIERS").is_some();
+const MEASURE_NO_TRACKER: bool =
+    MEASURE_NO_BARRIERS || option_env!("BLOOM_MEASURE_NO_TRACKER").is_some();
+// A real driver needs every one of them.
+#[cfg(not(target_vendor = "apple"))]
+const _: () = assert!(!MEASURE_NO_TRACKER, "BLOOM_MEASURE_NO_TRACKER is for a Mac only");
+
 impl ImageState {
     pub fn new(raw: vk::Image, aspect: vk::ImageAspectFlags, mips: u32, layers: u32) -> Arc<Self> {
         let known = vec![vk::ImageLayout::UNDEFINED; (mips * layers) as usize];
@@ -218,6 +228,9 @@ impl Recorder {
     /// `flush` or the end of the render pass.
     #[inline(always)]
     pub fn require_whole(&mut self, image: &Arc<ImageState>, layout: vk::ImageLayout) {
+        if MEASURE_NO_TRACKER {
+            return;
+        }
         let at = self.place(image);
         let tracked = &mut self.tracked[at];
         if tracked.parts.is_none() {
@@ -244,6 +257,9 @@ impl Recorder {
         layers: Range<u32>,
         layout: vk::ImageLayout,
     ) {
+        if MEASURE_NO_TRACKER {
+            return;
+        }
         if mips == (0..image.mips) && layers == (0..image.layers) {
             return self.require_whole(image, layout);
         }
@@ -295,6 +311,9 @@ impl Recorder {
     /// Writes the pending barriers, and one for all memory: what was written before is seen by
     /// what follows.
     fn barriers(&mut self, commands: vk::CommandBuffer) {
+        if MEASURE_NO_BARRIERS {
+            return;
+        }
         let all = vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
         let memory = [vk::MemoryBarrier::default()
             .src_access_mask(all)
