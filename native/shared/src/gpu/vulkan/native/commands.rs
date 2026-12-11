@@ -565,7 +565,7 @@ impl ComputePass<'_> {
                     .require(&shown.image, mips, layers, shown.layout);
             }
         }
-        self.recorder.flush();
+        self.recorder.flush_for_dispatch();
     }
 
     #[inline(always)]
