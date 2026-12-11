@@ -117,7 +117,8 @@ fn thread_instructions() -> u64 {
 
 /// Processor time this thread has used, nanoseconds (0 where there is no such clock).
 fn thread_cpu_ns() -> u64 {
-    #[cfg(unix)]
+    // Two 64-bit fields: the layout of `timespec` on the 64-bit systems this tool runs on.
+    #[cfg(all(unix, target_pointer_width = "64"))]
     {
         #[repr(C)]
         struct Timespec {
