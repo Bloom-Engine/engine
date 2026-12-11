@@ -8,6 +8,10 @@
 //! FFI behaves exactly as before.
 
 pub mod app_state;
+/// Download packs (opt-in): assets that arrive after install, and their simulation.
+pub mod asset_packs;
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+pub mod asset_packs_apple;
 pub mod device_info;
 pub mod kv;
 #[cfg(not(target_vendor = "apple"))]

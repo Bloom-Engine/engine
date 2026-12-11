@@ -88,6 +88,10 @@ web-time = { version = "0.2", optional = true }
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
 
+# Download packs' completion handlers (app_services/asset_packs_apple.rs, iOS / tvOS)
+[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
+block2 = "0.6"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 notify = { version = "6", optional = true }
 

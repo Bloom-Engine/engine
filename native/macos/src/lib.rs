@@ -47,7 +47,8 @@ fn engine() -> &'static mut EngineState {
 /// Asset-path hook for define_core_ffi! — identity on desktop, where game
 /// asset paths are valid relative to the working directory.
 fn bloom_resolve_asset_path(path: &str) -> std::borrow::Cow<'_, str> {
-    std::borrow::Cow::Borrowed(path)
+    // (identity unless download packs are simulated: app_services::asset_packs)
+    bloom_shared::app_services::asset_packs::resolve(path, std::borrow::Cow::Borrowed(path))
 }
 
 // The full shared (non-physics) FFI surface. See bloom_shared::ffi_core

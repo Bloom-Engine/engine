@@ -137,3 +137,39 @@ export function setFramePacing(fps: number): void { bloom_set_frame_pacing(fps);
  * safe area, touches and getDisplayScale follow from the next frame. iOS and iPadOS; ignored elsewhere.
  */
 export function setSurfaceScale(scale: number): void { bloom_set_surface_scale(scale); }
+
+// ---- download packs (opt-in) ----
+declare function bloom_asset_pack_declare(id: string, prefixes: string, bytes: number): number;
+declare function bloom_asset_pack_request(id: string): number;
+declare function bloom_asset_pack_status(id: string, what: number): number;
+declare function bloom_asset_pack_simulate(spec: string): number;
+
+/** States of a download pack. */
+export const PackState = { ABSENT: 0, DOWNLOADING: 1, READY: 2, FAILED: 3 } as const;
+/** Why a pack failed (or, while it is downloading, NETWORK: paused, waiting for a connection). */
+export const PackError = { NONE: 0, NETWORK: 1, SPACE: 2, NOT_FOUND: 3, OTHER: 4, UNSUPPORTED: 5 } as const;
+
+/**
+ * Declare a download pack: assets that are not in the app bundle but arrive after install (iOS / tvOS 26+: Apple-hosted
+ * Background Assets, the app built with its downloader extension; see the engine's app_services/asset_packs.rs).
+ * `prefixes`: the comma-separated asset paths it holds ("assets/town/,assets/x.glb"); `bytes`: its size. Returns its
+ * state: READY when it is already on the device, and at once on platforms that keep every asset in the app (desktop).
+ * While a pack is not READY its files are not there: fileExists is false and loadModel gives handle 0. Ask before
+ * loading from it.
+ */
+export function assetPackDeclare(id: string, prefixes: string, bytes: number): number { return bloom_asset_pack_declare(id, prefixes, bytes); }
+/** Start, or after a failure resume, a pack's download. Returns its state. */
+export function assetPackRequest(id: string): number { return bloom_asset_pack_request(id); }
+export function assetPackState(id: string): number { return bloom_asset_pack_status(id, 0); }
+/** 0..1 of the pack's download. */
+export function assetPackProgress(id: string): number { return bloom_asset_pack_status(id, 1); }
+/** A PackError value. */
+export function assetPackError(id: string): number { return bloom_asset_pack_status(id, 2); }
+/** The pack's size in bytes (the download's, once the system has said). */
+export function assetPackBytes(id: string): number { return bloom_asset_pack_status(id, 3); }
+/**
+ * Simulate download packs on any platform (tests, desktop runs), before declaring them: the files are local but hidden
+ * until a pack's simulated download ends. spec: comma-separated "rate=<MB/s>", "fail=net@<fraction>" or "fail=space"
+ * (the first attempt fails), "state=<file>" (progress kept there: a killed run resumes), "reset".
+ */
+export function assetPackSimulate(spec: string): boolean { return bloom_asset_pack_simulate(spec) !== 0; }
