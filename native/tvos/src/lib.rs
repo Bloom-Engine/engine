@@ -185,7 +185,8 @@ fn engine() -> &'static mut EngineState {
 /// Asset-path hook for define_core_ffi! — routes through this platform's
 /// resolve_path (relative paths don't resolve from the app working dir here).
 fn bloom_resolve_asset_path(path: &str) -> std::borrow::Cow<'_, str> {
-    std::borrow::Cow::Owned(resolve_path(path))
+    // (a path in a download pack, once the pack is on the device: app_services::asset_packs)
+    bloom_shared::app_services::asset_packs::resolve(path, std::borrow::Cow::Owned(resolve_path(path)))
 }
 
 // The full shared (non-physics) FFI surface. See bloom_shared::ffi_core

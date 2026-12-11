@@ -43,6 +43,18 @@
 }
 #[no_mangle] pub extern "C" fn bloom_set_frame_pacing(_p0: f64) {
 }
+#[no_mangle] pub extern "C" fn bloom_asset_pack_declare(_p0: i64, _p1: i64, _p2: f64) -> f64 {
+    2.0
+}
+#[no_mangle] pub extern "C" fn bloom_asset_pack_request(_p0: i64) -> f64 {
+    2.0
+}
+#[no_mangle] pub extern "C" fn bloom_asset_pack_status(_p0: i64, _p1: f64) -> f64 {
+    if _p1 < 0.5 { 2.0 } else if _p1 < 1.5 { 1.0 } else { 0.0 }
+}
+#[no_mangle] pub extern "C" fn bloom_asset_pack_simulate(_p0: i64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_surface_scale(_p0: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_get_app_state_changes() -> f64 {
@@ -480,6 +492,9 @@
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_draw_shadow_casting(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_light_config(_p0: f64, _p1: f64) -> f64 {
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_max_texture_size(_p0: f64) -> f64 {

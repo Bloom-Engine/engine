@@ -151,6 +151,7 @@ name = "bloom-shared"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "block2",
  "bloom-geometry-format",
  "bloom-scene-format",
  "bytemuck",

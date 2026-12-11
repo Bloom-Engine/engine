@@ -167,5 +167,62 @@ macro_rules! __bloom_ffi_app_services {
                 engine().pace_fps = fps.max(0.0);
             })
         }
+
+        // ---- download packs (app_services::asset_packs; opt-in) ----
+
+        // bloom_asset_pack_declare — a pack: id, comma-separated asset-path prefixes, size in bytes. Returns its state
+        // (0 absent, 1 downloading, 2 ready, 3 failed).
+        #[no_mangle]
+        pub extern "C" fn bloom_asset_pack_declare(
+            id_ptr: *const u8,
+            prefixes_ptr: *const u8,
+            bytes: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_asset_pack_declare", move || {
+                let id = $crate::string_header::str_from_header(id_ptr);
+                let prefixes = $crate::string_header::str_from_header(prefixes_ptr);
+                $crate::app_services::asset_packs::declare(id, prefixes, bytes.max(0.0) as u64)
+                    as f64
+            })
+        }
+
+        // bloom_asset_pack_request — start or resume a pack's download. Returns its state.
+        #[no_mangle]
+        pub extern "C" fn bloom_asset_pack_request(id_ptr: *const u8) -> f64 {
+            $crate::ffi::guard("bloom_asset_pack_request", move || {
+                let id = $crate::string_header::str_from_header(id_ptr);
+                $crate::app_services::asset_packs::request(id) as f64
+            })
+        }
+
+        // bloom_asset_pack_status — what: 0 state, 1 progress 0..1, 2 error (0 none, 1 network, 2 space, 3 not
+        // found, 4 other, 5 unsupported), 3 size in bytes.
+        #[no_mangle]
+        pub extern "C" fn bloom_asset_pack_status(id_ptr: *const u8, what: f64) -> f64 {
+            $crate::ffi::guard("bloom_asset_pack_status", move || {
+                let id = $crate::string_header::str_from_header(id_ptr);
+                let w = what as i64;
+                match w {
+                    0 => $crate::app_services::asset_packs::state(id) as f64,
+                    1 => $crate::app_services::asset_packs::progress(id),
+                    2 => $crate::app_services::asset_packs::error(id) as f64,
+                    _ => $crate::app_services::asset_packs::bytes(id) as f64,
+                }
+            })
+        }
+
+        // bloom_asset_pack_simulate — simulate download packs on any platform (tests, desktop runs):
+        // "rate=<MB/s>,fail=net@<f>|space,state=<file>,reset". Call before declaring.
+        #[no_mangle]
+        pub extern "C" fn bloom_asset_pack_simulate(spec_ptr: *const u8) -> f64 {
+            $crate::ffi::guard("bloom_asset_pack_simulate", move || {
+                let spec = $crate::string_header::str_from_header(spec_ptr);
+                if $crate::app_services::asset_packs::simulate(spec) {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+        }
     };
 }

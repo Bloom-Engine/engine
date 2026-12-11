@@ -165,6 +165,10 @@ pub fn bloom_set_shadow_cascade_stagger(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_light_config(key: f64, value: f64) -> f64 {
+    f64::from(engine().renderer.light_config(key as u32, value as f32))
+}
+#[wasm_bindgen]
 pub fn bloom_set_draw_shadow_casting(on: f64) -> f64 {
     engine().renderer.set_immediate_cast_shadows(on != 0.0);
     1.0

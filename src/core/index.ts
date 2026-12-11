@@ -21,6 +21,8 @@ export {
   getThermalState, getLowPowerMode, getDeviceMemoryGb, getDeviceCores, getDeviceModel,
   getMemoryFootprintMb, getMemoryAvailableMb, getFrameCounter,
   setGpuFrameSampling, setGpuFrameSamplingLight, getGpuFrameMs, getGpuFrameSamples, setFramePacing, setSurfaceScale,
+  PackState, PackError, assetPackDeclare, assetPackRequest, assetPackState, assetPackProgress, assetPackError,
+  assetPackBytes, assetPackSimulate,
 } from './app';
 export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,
