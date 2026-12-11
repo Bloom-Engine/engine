@@ -75,6 +75,8 @@ pub struct RenderPass<'encoder> {
     pass: ManuallyDrop<record::RenderPass<'encoder>>,
     recorder: &'encoder mut Recorder,
     number: u64,
+    /// The timestamp to write when the pass has ended.
+    stamp: Option<(vk::QueryPool, u32)>,
     /// The parts of images this pass draws to.
     #[cfg(feature = "vulkan-check")]
     attached: Vec<(vk::Image, std::ops::Range<u32>, std::ops::Range<u32>)>,
@@ -89,11 +91,47 @@ pub struct ComputePass<'encoder> {
     recorder: &'encoder mut Recorder,
     /// What is set, for the layouts each dispatch needs.
     groups: [Option<super::core::Kept<super::counts::Counted<Group>>>; record::MAX_GROUPS],
+    /// The timestamp to write when the pass ends.
+    stamp: Option<(vk::QueryPool, u32)>,
 }
 
-/// Timestamps: not yet.
+#[derive(Debug)]
+pub struct RawQuerySet(Arc<super::core::Core>, vk::QueryPool);
+
+impl Drop for RawQuerySet {
+    fn drop(&mut self) {
+        unsafe { self.0.raw.destroy_query_pool(self.1, None) };
+    }
+}
+
+/// Timestamps, one query each.
 #[derive(Clone, Debug)]
-pub struct QuerySet(());
+pub struct QuerySet(super::core::Kept<RawQuerySet>);
+
+/// The timestamps of a pass. A query is reset where it is written: the first before the pass
+/// begins, in the pass's command buffer, and the second is returned to be written after it ends.
+fn stamps(
+    core: &super::core::Core,
+    commands: vk::CommandBuffer,
+    set: &QuerySet,
+    first: Option<u32>,
+    last: Option<u32>,
+) -> Option<(vk::QueryPool, u32)> {
+    let pool = set.0 .1;
+    for index in [first, last].into_iter().flatten() {
+        unsafe { core.raw.cmd_reset_query_pool(commands, pool, index, 1) };
+    }
+    if let Some(index) = first {
+        stamp(core, commands, pool, index);
+    }
+    last.map(|index| (pool, index))
+}
+
+fn stamp(core: &super::core::Core, commands: vk::CommandBuffer, pool: vk::QueryPool, index: u32) {
+    // When all before it has run: the stage wgpu asks for too.
+    let stage = vk::PipelineStageFlags::BOTTOM_OF_PIPE;
+    unsafe { core.raw.cmd_write_timestamp(commands, stage, pool, index) };
+}
 
 #[derive(Clone, Debug)]
 pub struct RenderPassTimestampWrites<'a> {
@@ -124,8 +162,18 @@ impl Device {
         }
     }
 
-    pub fn create_query_set(&self, _: &QuerySetDescriptor<'_>) -> QuerySet {
-        panic!("gpu: no timestamps on Vulkan yet")
+    pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        assert!(
+            matches!(desc.ty, ::wgpu::QueryType::Timestamp),
+            "gpu: only timestamp queries on Vulkan, not {:?}",
+            desc.ty
+        );
+        let core = &self.0.core;
+        let info = vk::QueryPoolCreateInfo::default()
+            .query_type(vk::QueryType::TIMESTAMP)
+            .query_count(desc.count);
+        let raw = unsafe { core.raw.create_query_pool(&info, None) }.expect("gpu: a query pool");
+        QuerySet(super::core::Kept::new(core, RawQuerySet(core.clone(), raw)))
     }
 }
 
@@ -149,6 +197,10 @@ impl CommandEncoder {
         let core = &self.shared.core;
         let recorder = self.recorder.as_mut().expect("gpu: an encoder not finished");
         let commands = recorder.begin_pass();
+        let stamp = targets.timestamps.as_ref().and_then(|t| {
+            let (first, last) = (t.beginning_of_pass_write_index, t.end_of_pass_write_index);
+            stamps(core, commands, t.query_set, first, last)
+        });
         let mut colors = [None; record::MAX_GROUPS];
         let mut extent = (0, 0, 0);
         let mut samples = 1;
@@ -194,20 +246,26 @@ impl CommandEncoder {
             pass: ManuallyDrop::new(pass),
             recorder,
             number: PASSES.fetch_add(1, Relaxed),
+            stamp,
             #[cfg(feature = "vulkan-check")]
             attached,
         }
     }
 
     #[inline]
-    pub fn begin_compute_pass(&mut self, _: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
+    pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
         let core = &self.shared.core;
         let recorder = self.recorder.as_mut().expect("gpu: an encoder not finished");
         let commands = recorder.commands_for_dispatches();
+        let stamp = desc.timestamp_writes.as_ref().and_then(|t| {
+            let (first, last) = (t.beginning_of_pass_write_index, t.end_of_pass_write_index);
+            stamps(core, commands, t.query_set, first, last)
+        });
         ComputePass {
             pass: record::ComputePass::begin(&core.raw, commands),
             recorder,
             groups: [const { None }; record::MAX_GROUPS],
+            stamp,
         }
     }
 
@@ -272,8 +330,21 @@ impl CommandEncoder {
 
     pub fn pop_debug_group(&mut self) {}
 
-    pub fn resolve_query_set(&mut self, _: &QuerySet, _: Range<u32>, _: &Buffer, _: u64) {
-        panic!("gpu: no timestamps on Vulkan yet")
+    /// The queries of `range`, 8 bytes each, into `to` from `at`. All of them must have been
+    /// written in commands that run before these: the copy waits for them.
+    pub fn resolve_query_set(&mut self, set: &QuerySet, range: Range<u32>, to: &Buffer, at: u64) {
+        if range.is_empty() {
+            return;
+        }
+        let recorder = self.recorder();
+        let commands = recorder.flush();
+        let flags = vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT;
+        let (pool, count) = (set.0 .1, range.end - range.start);
+        unsafe {
+            recorder.core.raw.cmd_copy_query_pool_results(
+                commands, pool, range.start, count, to.raw().raw, at, 8, flags,
+            )
+        };
     }
 }
 
@@ -281,7 +352,20 @@ impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
         // The pass ends first: the barriers go to the commands before it.
         unsafe { ManuallyDrop::drop(&mut self.pass) };
+        if let Some((pool, index)) = self.stamp {
+            let commands = self.recorder.commands();
+            stamp(&self.recorder.core, commands, pool, index);
+        }
         self.recorder.end_pass();
+    }
+}
+
+impl Drop for ComputePass<'_> {
+    fn drop(&mut self) {
+        if let Some((pool, index)) = self.stamp {
+            let commands = self.recorder.commands();
+            stamp(&self.recorder.core, commands, pool, index);
+        }
     }
 }
 

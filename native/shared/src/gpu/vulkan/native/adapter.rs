@@ -253,7 +253,8 @@ impl Adapter {
         info(&self.loaded, self.physical)
     }
 
-    /// No ray queries or timestamps yet: the backend does not do them.
+    /// No ray queries yet: the backend does not do them. Timestamps at the ends of passes
+    /// only (wgpu's `TIMESTAMP_QUERY`), which is all the engine asks for.
     pub fn features(&self) -> Features {
         let supported = self.supported();
         let mut out = Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
@@ -273,6 +274,10 @@ impl Adapter {
         out.set(
             Features::TEXTURE_COMPRESSION_ASTC,
             supported.texture_compression_astc_ldr == vk::TRUE,
+        );
+        out.set(
+            Features::TIMESTAMP_QUERY,
+            self.properties().limits.timestamp_compute_and_graphics == vk::TRUE,
         );
         out
     }
