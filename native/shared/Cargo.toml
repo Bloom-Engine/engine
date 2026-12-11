@@ -24,6 +24,9 @@ graph-check = ["dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
 vulkan-native = ["dep:ash"]
 # Vulkan without wgpu (src/gpu/vulkan/native): the backend of the build. Being brought up.
 vulkan-backend = ["shader-cook"]
+# Tests only: the native Vulkan backend reports what wgpu's validation would have refused and a driver is free
+# to draw wrongly. So far: a texture bound to a shader and attached in the same render pass.
+vulkan-check = ["vulkan-backend"]
 # The offline WGSL to SPIR-V cooker, src/gpu/vulkan/cook.rs.
 shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
 # Tests only: wgpu on Vulkan, with the passes named in BLOOM_NATIVE_PASSES recorded by src/gpu/vulkan

@@ -75,7 +75,14 @@ pub struct RenderPass<'encoder> {
     pass: ManuallyDrop<record::RenderPass<'encoder>>,
     recorder: &'encoder mut Recorder,
     number: u64,
+    /// The parts of images this pass draws to.
+    #[cfg(feature = "vulkan-check")]
+    attached: Vec<(vk::Image, std::ops::Range<u32>, std::ops::Range<u32>)>,
 }
+
+/// How often a pass had a texture bound to a shader that it also draws to (feature `vulkan-check`).
+#[cfg(feature = "vulkan-check")]
+pub static FEEDBACK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub struct ComputePass<'encoder> {
     pass: record::ComputePass<'encoder>,
@@ -145,8 +152,12 @@ impl CommandEncoder {
         let mut colors = [None; record::MAX_GROUPS];
         let mut extent = (0, 0, 0);
         let mut samples = 1;
+        #[cfg(feature = "vulkan-check")]
+        let mut attached = Vec::new();
         let mut target = |view: &super::TextureView, clear, store, layout| {
             let raw = view.raw();
+            #[cfg(feature = "vulkan-check")]
+            attached.push((view.state().raw, raw.mips.start..raw.mips.start + 1, raw.layers.clone()));
             recorder.require(view.state(), raw.mips.start..raw.mips.start + 1, raw.layers.clone(), layout);
             extent = (raw.width, raw.height, raw.layers.end - raw.layers.start);
             samples = view.texture().sample_count();
@@ -183,6 +194,8 @@ impl CommandEncoder {
             pass: ManuallyDrop::new(pass),
             recorder,
             number: PASSES.fetch_add(1, Relaxed),
+            #[cfg(feature = "vulkan-check")]
+            attached,
         }
     }
 
@@ -285,6 +298,22 @@ impl RenderPass<'_> {
             if !group.shown.is_empty() && group.pass.load(Relaxed) != self.number {
                 group.pass.store(self.number, Relaxed);
                 for shown in &group.shown {
+                    // wgpu refuses this (conflicting usages); here the layout asked for last
+                    // wins and the driver may draw anything.
+                    #[cfg(feature = "vulkan-check")]
+                    for (image, mips, layers) in &self.attached {
+                        let meet = |a: &std::ops::Range<u32>, b: &std::ops::Range<u32>| {
+                            a.start < b.end && b.start < a.end
+                        };
+                        if *image == shown.image.raw && meet(mips, &shown.mips) && meet(layers, &shown.layers) {
+                            FEEDBACK.fetch_add(1, Relaxed);
+                            eprintln!(
+                                "gpu check: a texture is bound to a shader ({:?}, mips {:?}, layers {:?}) \
+                                 and attached (mip {}, layers {:?}) in one render pass, group {index}",
+                                shown.layout, shown.mips, shown.layers, mips.start, layers,
+                            );
+                        }
+                    }
                     if shown.whole {
                         self.recorder.require_whole(&shown.image, shown.layout);
                     } else {
