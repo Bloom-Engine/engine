@@ -1,0 +1,424 @@
+//! Shaders cooked before the game runs, and found again when a pipeline is made. For every
+//! backend of Bloom's own: nothing here knows what a cooked shader is.
+//!
+//! A pipeline asks for one entry point of a WGSL text with its constants and the lengths its
+//! layout gives to arrays without one, and whatever else the backend's cooker must know: a
+//! `Request`. Three steps:
+//!
+//! 1. A run with `BLOOM_COOK_RECORD=<folder>` writes every request it makes to the folder,
+//!    one file each. A game's run does the same as a test's: a pack holds what its runs
+//!    asked for and nothing else.
+//! 2. The backend's offline step cooks each request in every variant its devices may want
+//!    and writes a pack (`write_pack`). Vulkan's is `vulkan/cooked.rs`.
+//! 3. A run with a pack (`use_pack`, or `BLOOM_COOKED_SHADERS=<file>` for tests) takes its
+//!    modules from it. A request that is not in it is said on stderr and cooked in the
+//!    process as before, or with `BLOOM_COOK_STRICT=1` is an error. `counts` says how many
+//!    came from where.
+//!
+//! A module's key is a hash of the request and of the backend's variant bytes, which must
+//! hold a version of its cooker: a pack made by another cooker then misses and cannot be
+//! taken for a current one.
+
+// Until every backend of Bloom's own uses it.
+#![cfg_attr(not(feature = "vulkan-backend"), allow(dead_code))]
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock, RwLock};
+
+pub type Key = [u64; 2];
+
+/// Two hashes of the same bytes that share nothing but the bytes. Not for secrets: it only
+/// has to tell some thousands of shaders apart, the same way on every computer.
+pub fn hash(bytes: &[u8]) -> Key {
+    let (mut a, mut b) = (0xcbf2_9ce4_8422_2325u64, 0x9e37_79b9_7f4a_7c15u64);
+    for byte in bytes {
+        a = (a ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        b = (b.rotate_left(5) ^ u64::from(*byte)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    }
+    [a, b ^ (b >> 33)]
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stage {
+    Vertex,
+    Fragment,
+    Compute,
+}
+
+/// What a pipeline asks of a WGSL text.
+pub struct Request<'a> {
+    /// The backend that asks: its section of a pack ("SPV1", "MTL1").
+    pub tag: [u8; 4],
+    pub wgsl: &'a str,
+    pub stage: Stage,
+    pub entry: Option<&'a str>,
+    /// Sorted by name.
+    pub constants: Vec<(String, f64)>,
+    /// (group, binding, length) of every array of the pipeline's layout, sorted.
+    pub arrays: Vec<(u32, u32, u32)>,
+    /// What else the backend's cooker must know, in its own form.
+    pub own: Vec<u8>,
+}
+
+fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend((bytes.len() as u32).to_le_bytes());
+    out.extend(bytes);
+}
+
+/// Reads what `put` and its like wrote.
+struct Cursor<'a>(&'a [u8]);
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+        let (head, tail) = self.0.split_at_checked(count)?;
+        self.0 = tail;
+        Some(head)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn text(&mut self) -> Option<&'a str> {
+        let count = self.u32()? as usize;
+        std::str::from_utf8(self.take(count)?).ok()
+    }
+}
+
+impl Request<'_> {
+    /// All of the request but the text.
+    fn rest(&self) -> Vec<u8> {
+        let mut out = self.tag.to_vec();
+        out.extend([self.stage as u8, u8::from(self.entry.is_some())]);
+        put(&mut out, self.entry.unwrap_or_default().as_bytes());
+        out.extend((self.constants.len() as u32).to_le_bytes());
+        for (name, value) in &self.constants {
+            put(&mut out, name.as_bytes());
+            out.extend(value.to_bits().to_le_bytes());
+        }
+        out.extend((self.arrays.len() as u32).to_le_bytes());
+        for (group, binding, length) in &self.arrays {
+            for number in [group, binding, length] {
+                out.extend(number.to_le_bytes());
+            }
+        }
+        put(&mut out, &self.own);
+        out
+    }
+
+    /// The name of the module for one variant. `text` is `hash` of the WGSL, which the
+    /// shader module keeps. `variant` is the backend's: what kind of device, and the version
+    /// of its cooker.
+    pub fn key(&self, text: Key, variant: &[u8]) -> Key {
+        let mut bytes = self.rest();
+        bytes.extend(text[0].to_le_bytes());
+        bytes.extend(text[1].to_le_bytes());
+        bytes.extend(variant);
+        hash(&bytes)
+    }
+
+    /// The file of a request.
+    pub fn written(&self) -> Vec<u8> {
+        let mut out = b"BLRQ1".to_vec();
+        put(&mut out, &self.rest());
+        put(&mut out, self.wgsl.as_bytes());
+        out
+    }
+}
+
+/// A request read back from a file of `written`. The strings are the file's.
+pub fn read(bytes: &[u8]) -> Option<Request<'_>> {
+    let mut all = Cursor(bytes);
+    if all.take(5)? != b"BLRQ1" {
+        return None;
+    }
+    let count = all.u32()? as usize;
+    let mut rest = Cursor(all.take(count)?);
+    let wgsl = all.text()?;
+    let tag = rest.take(4)?.try_into().ok()?;
+    let stage = match rest.take(1)?[0] {
+        0 => Stage::Vertex,
+        1 => Stage::Fragment,
+        2 => Stage::Compute,
+        _ => return None,
+    };
+    let named = rest.take(1)?[0] == 1;
+    let entry = rest.text()?;
+    let mut constants = Vec::new();
+    for _ in 0..rest.u32()? {
+        let name = rest.text()?.to_owned();
+        constants.push((name, f64::from_bits(rest.u64()?)));
+    }
+    let mut arrays = Vec::new();
+    for _ in 0..rest.u32()? {
+        arrays.push((rest.u32()?, rest.u32()?, rest.u32()?));
+    }
+    let count = rest.u32()? as usize;
+    let own = rest.take(count)?.to_vec();
+    Some(Request {
+        tag,
+        wgsl,
+        stage,
+        entry: named.then_some(entry),
+        constants,
+        arrays,
+        own,
+    })
+}
+
+// ------------------------------------------------------------------ the pack
+
+const PACK: &[u8; 8] = b"BLPACK01";
+/// Where each module is in the pack's file.
+struct Pack {
+    file: Mutex<File>,
+    /// Which run asked for what is in it, in its maker's words.
+    about: String,
+    /// Backend and key to (place of the name, bytes of the name, bytes of the module).
+    places: HashMap<([u8; 4], Key), (u64, u32, u32)>,
+}
+
+/// The file, all little-endian: `PACK`; a text about it; the number of sections; for each
+/// section four bytes naming a backend and the number of its modules, then for each module
+/// its key, the length of its name, the bytes of its payload, the name, the payload. The
+/// text about it goes out with the game: no names of people, computers or folders in it.
+fn open(path: &Path) -> std::io::Result<Pack> {
+    let mut file = File::open(path)?;
+    let mut all = Vec::new();
+    file.read_to_end(&mut all)?;
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a pack of shaders");
+    let mut cursor = Cursor(&all);
+    if cursor.take(8).ok_or_else(bad)? != PACK {
+        return Err(bad());
+    }
+    let about = cursor.text().ok_or_else(bad)?.to_owned();
+    let mut places = HashMap::new();
+    for _ in 0..cursor.u32().ok_or_else(bad)? {
+        let tag: [u8; 4] = cursor
+            .take(4)
+            .and_then(|tag| tag.try_into().ok())
+            .ok_or_else(bad)?;
+        for _ in 0..cursor.u32().ok_or_else(bad)? {
+            let key = [cursor.u64().ok_or_else(bad)?, cursor.u64().ok_or_else(bad)?];
+            let name = cursor.u32().ok_or_else(bad)?;
+            let payload = cursor.u32().ok_or_else(bad)?;
+            let place = (all.len() - cursor.0.len()) as u64;
+            cursor
+                .take(name as usize + payload as usize)
+                .ok_or_else(bad)?;
+            places.insert((tag, key), (place, name, payload));
+        }
+    }
+    Ok(Pack {
+        file: Mutex::new(file),
+        about,
+        places,
+    })
+}
+
+impl Pack {
+    /// The entry point's name in the module, and the module.
+    fn get(&self, tag: [u8; 4], key: Key) -> Option<(String, Vec<u8>)> {
+        let (place, name, payload) = *self.places.get(&(tag, key))?;
+        let mut bytes = vec![0; name as usize + payload as usize];
+        {
+            let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
+            file.seek(SeekFrom::Start(place)).ok()?;
+            file.read_exact(&mut bytes).ok()?;
+        }
+        let payload = bytes.split_off(name as usize);
+        Some((String::from_utf8(bytes).ok()?, payload))
+    }
+}
+
+/// A pack of one backend's modules: (key, the entry point's name, the module).
+pub fn write_pack(
+    path: &Path,
+    about: &str,
+    tag: [u8; 4],
+    modules: &[(Key, String, Vec<u8>)],
+) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(File::create(path)?);
+    out.write_all(PACK)?;
+    out.write_all(&(about.len() as u32).to_le_bytes())?;
+    out.write_all(about.as_bytes())?;
+    out.write_all(&1u32.to_le_bytes())?;
+    out.write_all(&tag)?;
+    out.write_all(&(modules.len() as u32).to_le_bytes())?;
+    for (key, name, payload) in modules {
+        out.write_all(&key[0].to_le_bytes())?;
+        out.write_all(&key[1].to_le_bytes())?;
+        out.write_all(&(name.len() as u32).to_le_bytes())?;
+        out.write_all(&(payload.len() as u32).to_le_bytes())?;
+        out.write_all(name.as_bytes())?;
+        out.write_all(payload)?;
+    }
+    out.flush()
+}
+
+// ------------------------------------------------------------------ at run time
+
+/// Modules taken from the pack, and cooked in the process, since it began.
+static FOUND: AtomicU64 = AtomicU64::new(0);
+static MISSED: AtomicU64 = AtomicU64::new(0);
+
+struct Settings {
+    pack: RwLock<Option<Pack>>,
+    record: Option<PathBuf>,
+    strict: bool,
+}
+
+fn settings() -> &'static Settings {
+    static SETTINGS: OnceLock<Settings> = OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        let pack = std::env::var_os("BLOOM_COOKED_SHADERS").map(PathBuf::from);
+        let pack = pack.map(|path| {
+            opened(&path).unwrap_or_else(|error| panic!("gpu: {}: {error}", path.display()))
+        });
+        let record = std::env::var_os("BLOOM_COOK_RECORD").map(PathBuf::from);
+        if let Some(folder) = &record {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        Settings {
+            pack: RwLock::new(pack),
+            record,
+            strict: std::env::var_os("BLOOM_COOK_STRICT").is_some(),
+        }
+    })
+}
+
+fn opened(path: &Path) -> std::io::Result<Pack> {
+    let pack = open(path)?;
+    let (modules, about) = (pack.places.len(), &pack.about);
+    eprintln!("gpu shaders: a pack of {modules} cooked modules ({about})");
+    Ok(pack)
+}
+
+/// The pack the app ships, by its path: where there is no environment to name it. Before
+/// the first pipeline is made; in place of any pack named before.
+pub fn use_pack(path: &Path) -> std::io::Result<()> {
+    let pack = opened(path)?;
+    *settings().pack.write().unwrap_or_else(|e| e.into_inner()) = Some(pack);
+    Ok(())
+}
+
+/// (from the pack, cooked in the process), if a pack is in use.
+pub fn counts() -> Option<(u64, u64)> {
+    let pack = settings().pack.read().unwrap_or_else(|e| e.into_inner());
+    pack.as_ref()?;
+    Some((FOUND.load(Relaxed), MISSED.load(Relaxed)))
+}
+
+/// The module for a request and a variant, from the pack: the entry point's name in it, and
+/// its bytes. `None`: the backend cooks it now. `Err`: it is not in the pack and the run is
+/// strict. `variant_name` is for people.
+pub fn find(
+    request: &Request<'_>,
+    text: Key,
+    variant: &[u8],
+    variant_name: &str,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    let settings = settings();
+    if let Some(folder) = &settings.record {
+        // One file for each request, whatever the variant. Written whole or not at all.
+        let [a, b] = request.key(text, &[]);
+        let path = folder.join(format!("{a:016x}{b:016x}.request"));
+        if !path.exists() {
+            static NUMBER: AtomicU64 = AtomicU64::new(0);
+            let number = NUMBER.fetch_add(1, Relaxed);
+            let part = folder.join(format!(".{}-{number}.part", std::process::id()));
+            if std::fs::write(&part, request.written()).is_ok() {
+                let _ = std::fs::rename(&part, &path);
+            }
+        }
+    }
+    let pack = settings.pack.read().unwrap_or_else(|e| e.into_inner());
+    let Some(pack) = pack.as_ref() else {
+        return Ok(None);
+    };
+    if let Some(found) = pack.get(request.tag, request.key(text, variant)) {
+        FOUND.fetch_add(1, Relaxed);
+        return Ok(Some(found));
+    }
+    MISSED.fetch_add(1, Relaxed);
+    // Said every time, so that the pack can be completed: a run with BLOOM_COOK_RECORD
+    // writes the request itself.
+    let (stage, entry) = (request.stage, request.entry);
+    let what = format!(
+        "not in the pack of cooked shaders: {stage:?} {entry:?} of text {:016x}{:016x}, variant {variant_name}, constants {:?}, arrays {:?}",
+        text[0], text[1], request.constants, request.arrays
+    );
+    if settings.strict {
+        return Err(what);
+    }
+    eprintln!("gpu shaders: {what}; cooked now");
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(k: f64) -> Request<'static> {
+        Request {
+            tag: *b"TEST",
+            wgsl: "the text",
+            stage: Stage::Fragment,
+            entry: None,
+            constants: vec![("k".to_owned(), k)],
+            arrays: vec![(1, 2, 64)],
+            own: vec![5, 6],
+        }
+    }
+
+    /// A request comes back from its file as it went in, and a pack gives back what it got.
+    #[test]
+    fn requests_and_packs_are_read_as_written() {
+        let asked = request(2.0);
+        let bytes = asked.written();
+        let back = read(&bytes).expect("a request");
+        let text = hash(asked.wgsl.as_bytes());
+        assert_eq!(back.key(text, &[1, 0]), asked.key(text, &[1, 0]));
+        assert_eq!(
+            (back.tag, back.stage, &back.own),
+            (asked.tag, asked.stage, &asked.own)
+        );
+        let mut other = request(2.0);
+        other.own = vec![5, 7];
+        let keys = [
+            asked.key(text, &[0, 0]),
+            asked.key(text, &[0, 1]),
+            asked.key(text, &[1, 0]),
+            request(3.0).key(text, &[0, 0]),
+            other.key(text, &[0, 0]),
+        ];
+        for (at, key) in keys.iter().enumerate() {
+            assert!(!keys[..at].contains(key), "two variants with one key");
+        }
+
+        let path = std::env::temp_dir().join(format!("bloom-pack-{}.test", std::process::id()));
+        let modules = [
+            (keys[0], "main".to_owned(), vec![1, 2, 3, 4]),
+            (keys[3], "other".to_owned(), vec![7]),
+        ];
+        write_pack(&path, "a test", *b"TEST", &modules).unwrap();
+        let pack = open(&path).unwrap();
+        assert_eq!(pack.about, "a test");
+        assert_eq!(
+            pack.get(*b"TEST", keys[0]),
+            Some(("main".to_owned(), vec![1, 2, 3, 4]))
+        );
+        assert_eq!(
+            pack.get(*b"TEST", keys[3]),
+            Some(("other".to_owned(), vec![7]))
+        );
+        assert_eq!(pack.get(*b"TEST", keys[1]), None);
+        assert_eq!(pack.get(*b"ELSE", keys[0]), None);
+        let _ = std::fs::remove_file(path);
+    }
+}

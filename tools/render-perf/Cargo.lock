@@ -150,6 +150,7 @@ dependencies = [
 name = "bloom-shared"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bloom-geometry-format",
  "bloom-scene-format",
  "bytemuck",
@@ -169,6 +170,7 @@ dependencies = [
  "serde_json",
  "web-sys",
  "wgpu",
+ "wgpu-core",
 ]
 
 [[package]]
@@ -1545,8 +1547,6 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "29.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89a47aef47636562f3937285af4c44b4b5b404b46577471411cc5313a921da7e"
 dependencies = [
  "android_system_properties",
  "arrayvec",

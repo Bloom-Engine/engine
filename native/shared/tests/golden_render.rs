@@ -29,6 +29,10 @@ mod metrics;
 #[path = "golden_render/skin_profile.rs"]
 mod skin_profile;
 use metrics::{calculate_diff_metrics, select_outlier_gate};
+#[path = "golden_render/bloom.rs"]
+mod bloom;
+#[path = "golden_render/cloth_wind.rs"]
+mod cloth_wind;
 #[path = "golden_render/fractional_dynamic.rs"]
 mod fractional_dynamic;
 #[path = "golden_render/frame_objects.rs"]
@@ -1818,15 +1822,18 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
     backend_options.dx12.shader_compiler = gpu::Dx12Compiler::DynamicDxc {
         dxc_path: String::from("dxcompiler.dll"),
     };
+    // WGPU_BACKEND is honoured: a run that names a backend must not hold frames of another one.
+    let named = gpu::Backends::from_env();
+    let backends = named.unwrap_or(gpu::Backends::all());
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-        backends: gpu::Backends::all(),
+        backends,
         backend_options,
         ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let rt_mask = gpu::Features::EXPERIMENTAL_RAY_QUERY;
     // The default adapter pick may be an FXC-capped DX12 view of a GPU
     // whose Vulkan view traces fine — enumerate and prefer ray query.
-    let mut adapters = pollster::block_on(instance.enumerate_adapters(gpu::Backends::all()));
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
     for adapter in &adapters {
         let info = adapter.get_info();
         eprintln!(
@@ -1855,6 +1862,10 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
             })
     };
     let Some(adapter) = adapter else {
+        // With a backend named, "not applicable" must not pass in silence: it is a failure there.
+        if named.is_some() {
+            return Err("WGPU_BACKEND names a backend that has no ray queries here".into());
+        }
         return Ok(None);
     };
     let info = adapter.get_info();

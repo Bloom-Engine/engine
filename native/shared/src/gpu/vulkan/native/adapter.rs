@@ -1,0 +1,623 @@
+//! The Vulkan loader, the GPUs it lists, and what each can do.
+
+use super::core::{Core, Loaded};
+use super::device::Shared;
+use super::{Device, Queue, Surface};
+use crate::gpu::vulkan::cook::{Checks, Zeroing};
+use ::wgpu::wgt::AdapterInfo;
+use ::wgpu::{
+    Backends, DeviceDescriptor, Features, InstanceDescriptor, InstanceFlags, Limits,
+    RequestAdapterError,
+};
+use ash::vk;
+use std::ffi::{c_void, CStr};
+use std::future::{ready, Ready};
+use std::sync::Arc;
+
+/// None where there is no Vulkan loader or it lists no instance.
+#[derive(Clone)]
+pub struct Instance(Option<Arc<Loaded>>);
+
+impl std::fmt::Debug for Instance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Instance({})", self.0.is_some())
+    }
+}
+
+#[derive(Clone)]
+pub struct Adapter {
+    pub(super) loaded: Arc<Loaded>,
+    pub(super) physical: vk::PhysicalDevice,
+}
+
+impl std::fmt::Debug for Adapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Adapter({:?})", self.physical)
+    }
+}
+
+pub type RequestAdapterOptions<'a, 'b> = ::wgpu::wgt::RequestAdapterOptions<&'a Surface<'b>>;
+
+#[derive(Clone, Debug)]
+pub struct RequestDeviceError(String);
+
+impl std::fmt::Display for RequestDeviceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for RequestDeviceError {}
+
+/// What the validation layer says goes to the log, as wgpu's does.
+unsafe extern "system" fn heard(
+    severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+    _kind: vk::DebugUtilsMessageTypeFlagsEXT,
+    data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    _user: *mut c_void,
+) -> vk::Bool32 {
+    let text = unsafe { CStr::from_ptr((*data).p_message) }.to_string_lossy();
+    // naga's stride on workgroup arrays (wgpu issue 7696). wgpu drops the message too.
+    if text.contains("VUID-StandaloneSpirv-None-10684") {
+        super::core::HIDDEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return vk::FALSE;
+    }
+    eprintln!("gpu validation: {severity:?}: {text}");
+    vk::FALSE
+}
+
+fn load(flags: InstanceFlags) -> Option<Loaded> {
+    unsafe {
+        let entry = ash::Entry::load().ok()?;
+        let has = |list: &[vk::ExtensionProperties], name: &CStr| {
+            list.iter().any(|e| e.extension_name_as_c_str() == Ok(name))
+        };
+        let extensions = entry.enumerate_instance_extension_properties(None).ok()?;
+        let layers = entry.enumerate_instance_layer_properties().ok()?;
+        let validation = c"VK_LAYER_KHRONOS_validation";
+        let validate = flags.contains(InstanceFlags::VALIDATION)
+            && layers
+                .iter()
+                .any(|l| l.layer_name_as_c_str() == Ok(validation));
+        let debug = (validate || flags.contains(InstanceFlags::DEBUG))
+            && has(&extensions, ash::ext::debug_utils::NAME);
+        let mut names = Vec::new();
+        let mut create = vk::InstanceCreateFlags::empty();
+        // MoltenVK is a portability driver: the loader hides it unless asked.
+        if has(&extensions, ash::khr::portability_enumeration::NAME) {
+            names.push(ash::khr::portability_enumeration::NAME.as_ptr());
+            create |= vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR;
+        }
+        if debug {
+            names.push(ash::ext::debug_utils::NAME.as_ptr());
+        }
+        // A surface needs the general extension and the one of the window system.
+        let wanted = super::surface::instance_extensions();
+        let surfaces = has(&extensions, ash::khr::surface::NAME)
+            && wanted.iter().any(|name| has(&extensions, name));
+        if surfaces {
+            names.push(ash::khr::surface::NAME.as_ptr());
+            for name in wanted.iter().filter(|name| has(&extensions, name)) {
+                names.push(name.as_ptr());
+            }
+        }
+        let layer_names: Vec<_> = validate.then(|| validation.as_ptr()).into_iter().collect();
+        let app = vk::ApplicationInfo::default()
+            .application_name(c"bloom")
+            .api_version(vk::API_VERSION_1_1);
+        let info = vk::InstanceCreateInfo::default()
+            .application_info(&app)
+            .enabled_layer_names(&layer_names)
+            .enabled_extension_names(&names)
+            .flags(create);
+        let raw = entry.create_instance(&info, None).ok()?;
+        let debug = debug.then(|| {
+            let debug = ash::ext::debug_utils::Instance::new(&entry, &raw);
+            let info = vk::DebugUtilsMessengerCreateInfoEXT::default()
+                .message_severity(
+                    vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
+                        | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
+                )
+                .message_type(
+                    vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                        | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION,
+                )
+                .pfn_user_callback(Some(heard));
+            let messenger = debug.create_debug_utils_messenger(&info, None);
+            (debug, messenger.expect("gpu: a debug messenger"))
+        });
+        Some(Loaded {
+            entry,
+            raw,
+            surfaces,
+            debug,
+        })
+    }
+}
+
+fn not_found() -> RequestAdapterError {
+    RequestAdapterError::NotFound {
+        active_backends: Backends::VULKAN,
+        requested_backends: Backends::VULKAN,
+        supported_backends: Backends::VULKAN,
+        no_fallback_backends: Backends::empty(),
+        no_adapter_backends: Backends::VULKAN,
+        incompatible_surface_backends: Backends::empty(),
+    }
+}
+
+impl Instance {
+    pub fn new(desc: InstanceDescriptor) -> Self {
+        let vulkan = desc.backends.contains(Backends::VULKAN);
+        Self(vulkan.then(|| load(desc.flags)).flatten().map(Arc::new))
+    }
+
+    pub(super) fn loaded(&self) -> Option<&Arc<Loaded>> {
+        self.0.as_ref()
+    }
+
+    /// Discrete GPUs first, then integrated ones, software last. `BLOOM_VULKAN_ADAPTER=<part
+    /// of a name>` puts the GPUs of that name before all others: a comparison with another
+    /// backend on a computer with two GPUs must be on one of them.
+    fn adapters(&self) -> Vec<Adapter> {
+        let Some(loaded) = &self.0 else {
+            return Vec::new();
+        };
+        let mut devices = unsafe { loaded.raw.enumerate_physical_devices() }.unwrap_or_default();
+        let wanted = std::env::var("BLOOM_VULKAN_ADAPTER")
+            .ok()
+            .filter(|name| !name.is_empty());
+        devices.sort_by_key(|physical| {
+            let properties = unsafe { loaded.raw.get_physical_device_properties(*physical) };
+            let name = properties
+                .device_name_as_c_str()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let named = wanted
+                .as_ref()
+                .is_some_and(|wanted| name.contains(wanted.as_str()));
+            let kind = match properties.device_type {
+                vk::PhysicalDeviceType::DISCRETE_GPU => 0,
+                vk::PhysicalDeviceType::INTEGRATED_GPU => 1,
+                vk::PhysicalDeviceType::VIRTUAL_GPU => 2,
+                _ => 3,
+            };
+            (!named, kind)
+        });
+        let adapter = |physical| Adapter {
+            loaded: loaded.clone(),
+            physical,
+        };
+        devices.into_iter().map(adapter).collect()
+    }
+
+    pub fn request_adapter(
+        &self,
+        _: &RequestAdapterOptions<'_, '_>,
+    ) -> Ready<Result<Adapter, RequestAdapterError>> {
+        ready(self.adapters().into_iter().next().ok_or_else(not_found))
+    }
+
+    pub fn enumerate_adapters(&self, backends: Backends) -> Ready<Vec<Adapter>> {
+        ready(match backends.contains(Backends::VULKAN) {
+            true => self.adapters(),
+            false => Vec::new(),
+        })
+    }
+}
+
+impl Adapter {
+    fn properties(&self) -> vk::PhysicalDeviceProperties {
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_properties(self.physical)
+        }
+    }
+
+    fn supported(&self) -> vk::PhysicalDeviceFeatures {
+        unsafe { self.loaded.raw.get_physical_device_features(self.physical) }
+    }
+
+    /// What the device can do with arrays of textures, if it has the extension for them.
+    fn indexing(&self) -> Option<vk::PhysicalDeviceDescriptorIndexingFeatures<'static>> {
+        let name = ash::ext::descriptor_indexing::NAME;
+        let extensions = self.extensions();
+        if !extensions
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(name))
+        {
+            return None;
+        }
+        let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
+        let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut indexing);
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_features2(self.physical, &mut all)
+        };
+        Some(vk::PhysicalDeviceDescriptorIndexingFeatures {
+            p_next: std::ptr::null_mut(),
+            ..indexing
+        })
+    }
+
+    /// Whether the driver can zero workgroup memory (`VK_KHR_zero_initialize_workgroup_memory`,
+    /// core in Vulkan 1.3), as wgpu-hal has it do. The shader's own zeroing is a loop of
+    /// stores and a barrier in every dispatch that has workgroup memory, which costs time
+    /// (`cook::Zeroing`). `BLOOM_VULKAN_ZERO_IN_SHADER=1` keeps the shader's, to compare.
+    fn zero_by_device(&self) -> bool {
+        if std::env::var("BLOOM_VULKAN_ZERO_IN_SHADER").as_deref() == Ok("1") {
+            return false;
+        }
+        let name = ash::khr::zero_initialize_workgroup_memory::NAME;
+        if !self
+            .extensions()
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(name))
+        {
+            return false;
+        }
+        let mut zero = vk::PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures::default();
+        let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut zero);
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_features2(self.physical, &mut all)
+        };
+        zero.shader_zero_initialize_workgroup_memory == vk::TRUE
+    }
+
+    /// Whether the device checks the shaders' buffer and image accesses itself, as wgpu-hal
+    /// relies on when it can: `robustBufferAccess2` (`VK_EXT_robustness2`) and robust image
+    /// access (`robustImageAccess2`, or `VK_EXT_image_robustness`). The shaders are then cooked
+    /// without clamps of their own (`cook::Checks::ByDevice`): on a Radeon 760M (RADV) the
+    /// clamps cost the shadow and TAA passes 2 to 5 %. `Some(true)` if image access comes from
+    /// `VK_EXT_image_robustness` rather than robustness2. `BLOOM_COOK_CHECKS=checked` keeps
+    /// the shaders' clamps, to compare.
+    fn robust(&self) -> Option<bool> {
+        if std::env::var("BLOOM_COOK_CHECKS").as_deref() == Ok("checked")
+            || self.supported().robust_buffer_access != vk::TRUE
+        {
+            return None;
+        }
+        let extensions = self.extensions();
+        let has = |name: &CStr| {
+            extensions
+                .iter()
+                .any(|e| e.extension_name_as_c_str() == Ok(name))
+        };
+        if !has(ash::ext::robustness2::NAME) {
+            return None;
+        }
+        let image_extension = has(ash::ext::image_robustness::NAME);
+        let mut robustness2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
+        let mut image = vk::PhysicalDeviceImageRobustnessFeatures::default();
+        let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut robustness2);
+        if image_extension {
+            all = all.push_next(&mut image);
+        }
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_features2(self.physical, &mut all)
+        };
+        if robustness2.robust_buffer_access2 != vk::TRUE {
+            None
+        } else if robustness2.robust_image_access2 == vk::TRUE {
+            Some(false)
+        } else if image.robust_image_access == vk::TRUE {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    /// Arrays of textures and samplers indexed by any value, as wgpu-hal asks: every kind of
+    /// binding at once, or none.
+    fn arrays(&self) -> bool {
+        self.supported().shader_sampled_image_array_dynamic_indexing == vk::TRUE
+            && self.indexing().is_some_and(|has| {
+                has.shader_sampled_image_array_non_uniform_indexing == vk::TRUE
+                    && has.descriptor_binding_sampled_image_update_after_bind == vk::TRUE
+                    && has.shader_storage_image_array_non_uniform_indexing == vk::TRUE
+                    && has.descriptor_binding_storage_image_update_after_bind == vk::TRUE
+                    && has.shader_storage_buffer_array_non_uniform_indexing == vk::TRUE
+                    && has.descriptor_binding_storage_buffer_update_after_bind == vk::TRUE
+            })
+    }
+
+    /// The queue family the device will use: the first that draws and computes.
+    pub(super) fn family(&self) -> Option<u32> {
+        let instance = &self.loaded.raw;
+        let families =
+            unsafe { instance.get_physical_device_queue_family_properties(self.physical) };
+        let both = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE;
+        let found = families.iter().position(|f| f.queue_flags.contains(both));
+        found.map(|family| family as u32)
+    }
+
+    pub(super) fn extensions(&self) -> Vec<vk::ExtensionProperties> {
+        unsafe {
+            self.loaded
+                .raw
+                .enumerate_device_extension_properties(self.physical)
+        }
+        .unwrap_or_default()
+    }
+
+    pub fn get_info(&self) -> AdapterInfo {
+        info(&self.loaded, self.physical)
+    }
+
+    /// No ray queries yet: the backend does not do them. Timestamps at the ends of passes
+    /// only (wgpu's `TIMESTAMP_QUERY`), which is all the engine asks for.
+    pub fn features(&self) -> Features {
+        let supported = self.supported();
+        let mut out = Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let arrays = Features::TEXTURE_BINDING_ARRAY
+            | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        // BLOOM_VULKAN_NO_ARRAYS=1 is a device without them, a Pixel 4a, on a desktop.
+        let wanted = std::env::var_os("BLOOM_VULKAN_NO_ARRAYS").is_none();
+        out.set(arrays, wanted && self.arrays());
+        out.set(
+            Features::INDIRECT_FIRST_INSTANCE,
+            supported.draw_indirect_first_instance == vk::TRUE,
+        );
+        out.set(
+            Features::TEXTURE_COMPRESSION_BC,
+            supported.texture_compression_bc == vk::TRUE,
+        );
+        out.set(
+            Features::TEXTURE_COMPRESSION_ASTC,
+            supported.texture_compression_astc_ldr == vk::TRUE,
+        );
+        out.set(
+            Features::TIMESTAMP_QUERY,
+            self.properties().limits.timestamp_compute_and_graphics == vk::TRUE,
+        );
+        out
+    }
+
+    pub fn limits(&self) -> Limits {
+        let has = self.properties().limits;
+        // As wgpu-hal counts them.
+        let (mut array_elements, mut array_samplers) = (0, 0);
+        if self.features().contains(Features::TEXTURE_BINDING_ARRAY) {
+            let mut indexing = vk::PhysicalDeviceDescriptorIndexingProperties::default();
+            let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut indexing);
+            unsafe {
+                self.loaded
+                    .raw
+                    .get_physical_device_properties2(self.physical, &mut all)
+            };
+            array_elements = indexing
+                .max_descriptor_set_update_after_bind_sampled_images
+                .min(indexing.max_descriptor_set_update_after_bind_storage_images)
+                .min(indexing.max_descriptor_set_update_after_bind_storage_buffers)
+                .min(indexing.max_per_stage_descriptor_update_after_bind_sampled_images)
+                .min(indexing.max_per_stage_descriptor_update_after_bind_storage_images)
+                .min(indexing.max_per_stage_descriptor_update_after_bind_storage_buffers);
+            array_samplers = indexing
+                .max_descriptor_set_update_after_bind_samplers
+                .min(indexing.max_per_stage_descriptor_update_after_bind_samplers);
+        }
+        Limits {
+            max_binding_array_elements_per_shader_stage: array_elements,
+            max_binding_array_sampler_elements_per_shader_stage: array_samplers,
+            max_texture_dimension_1d: has.max_image_dimension1_d,
+            max_texture_dimension_2d: has.max_image_dimension2_d,
+            max_texture_dimension_3d: has.max_image_dimension3_d,
+            max_texture_array_layers: has.max_image_array_layers,
+            max_bind_groups: has.max_bound_descriptor_sets.min(8),
+            max_bindings_per_bind_group: 1000,
+            max_dynamic_uniform_buffers_per_pipeline_layout: has
+                .max_descriptor_set_uniform_buffers_dynamic,
+            max_dynamic_storage_buffers_per_pipeline_layout: has
+                .max_descriptor_set_storage_buffers_dynamic,
+            max_sampled_textures_per_shader_stage: has.max_per_stage_descriptor_sampled_images,
+            max_samplers_per_shader_stage: has.max_per_stage_descriptor_samplers,
+            max_storage_buffers_per_shader_stage: has.max_per_stage_descriptor_storage_buffers,
+            max_storage_textures_per_shader_stage: has.max_per_stage_descriptor_storage_images,
+            max_uniform_buffers_per_shader_stage: has.max_per_stage_descriptor_uniform_buffers,
+            max_uniform_buffer_binding_size: has.max_uniform_buffer_range as u64,
+            max_storage_buffer_binding_size: has.max_storage_buffer_range as u64,
+            max_vertex_buffers: has.max_vertex_input_bindings.min(16),
+            max_buffer_size: 1 << 32,
+            max_vertex_attributes: has.max_vertex_input_attributes.min(32),
+            max_vertex_buffer_array_stride: has.max_vertex_input_binding_stride.min(2048),
+            min_uniform_buffer_offset_alignment: has.min_uniform_buffer_offset_alignment as u32,
+            min_storage_buffer_offset_alignment: has.min_storage_buffer_offset_alignment as u32,
+            max_inter_stage_shader_variables: has.max_vertex_output_components.min(64) / 4,
+            max_color_attachments: has.max_color_attachments.min(8),
+            max_compute_workgroup_storage_size: has.max_compute_shared_memory_size,
+            max_compute_invocations_per_workgroup: has.max_compute_work_group_invocations,
+            max_compute_workgroup_size_x: has.max_compute_work_group_size[0],
+            max_compute_workgroup_size_y: has.max_compute_work_group_size[1],
+            max_compute_workgroup_size_z: has.max_compute_work_group_size[2],
+            max_compute_workgroups_per_dimension: has.max_compute_work_group_count[0]
+                .min(has.max_compute_work_group_count[1])
+                .min(has.max_compute_work_group_count[2]),
+            ..Limits::default()
+        }
+    }
+
+    pub fn request_device(
+        &self,
+        desc: &DeviceDescriptor<'_>,
+    ) -> Ready<Result<(Device, Queue), RequestDeviceError>> {
+        let missing = desc.required_features - self.features();
+        if !missing.is_empty() {
+            return ready(Err(RequestDeviceError(format!(
+                "the GPU lacks {missing:?}"
+            ))));
+        }
+        let limits = self.limits();
+        if !desc.required_limits.check_limits(&limits) {
+            return ready(Err(RequestDeviceError(format!(
+                "the GPU has {limits:?}, asked for were {:?}",
+                desc.required_limits
+            ))));
+        }
+        let instance = &self.loaded.raw;
+        let families =
+            unsafe { instance.get_physical_device_queue_family_properties(self.physical) };
+        let both = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE;
+        let Some(family) = families.iter().position(|f| f.queue_flags.contains(both)) else {
+            return ready(Err(RequestDeviceError(
+                "no queue draws and computes".into(),
+            )));
+        };
+        let available = self.extensions();
+        let mut extensions = Vec::new();
+        // The swapchain's extension comes with the surface (`surface.rs`).
+        let arrays = desc
+            .required_features
+            .contains(Features::TEXTURE_BINDING_ARRAY);
+        let indexing = ash::ext::descriptor_indexing::NAME;
+        let surfaces = self.loaded.surfaces;
+        let wanted = [
+            (c"VK_KHR_portability_subset", true),
+            (indexing, arrays),
+            (ash::khr::swapchain::NAME, surfaces),
+        ];
+        // Views of a swapchain's images in another format: all three or none.
+        let mutable = super::surface::MUTABLE;
+        let mutable_too = surfaces
+            && mutable.iter().all(|name| {
+                available
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str() == Ok(*name))
+            });
+        let wanted = wanted
+            .into_iter()
+            .chain(mutable.iter().map(|name| (*name, mutable_too)));
+        for (name, wanted) in wanted {
+            if wanted
+                && available
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str() == Ok(name))
+            {
+                extensions.push(name.as_ptr());
+            }
+        }
+        let zero_by_device = !cfg!(target_vendor = "apple") && self.zero_by_device();
+        if zero_by_device {
+            extensions.push(ash::khr::zero_initialize_workgroup_memory::NAME.as_ptr());
+        }
+        let mut zero = vk::PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures::default()
+            .shader_zero_initialize_workgroup_memory(true);
+        let robust = self.robust();
+        if let Some(image_extension) = robust {
+            extensions.push(ash::ext::robustness2::NAME.as_ptr());
+            if image_extension {
+                extensions.push(ash::ext::image_robustness::NAME.as_ptr());
+            }
+        }
+        let mut robustness2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default()
+            .robust_buffer_access2(true)
+            .robust_image_access2(robust == Some(false));
+        let mut image_robustness =
+            vk::PhysicalDeviceImageRobustnessFeatures::default().robust_image_access(true);
+        let mut indexing = self.indexing().filter(|_| arrays).unwrap_or_default();
+        // Everything the GPU has. Robust buffer access only where the device makes the checks
+        // the shaders would otherwise make for themselves (`robust`).
+        let mut features = self.supported();
+        features.robust_buffer_access = vk::Bool32::from(robust.is_some());
+        let priorities = [1.0];
+        let queues = [vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(family as u32)
+            .queue_priorities(&priorities)];
+        let mut info = vk::DeviceCreateInfo::default()
+            .queue_create_infos(&queues)
+            .enabled_extension_names(&extensions)
+            .enabled_features(&features);
+        if arrays {
+            info = info.push_next(&mut indexing);
+        }
+        if zero_by_device {
+            info = info.push_next(&mut zero);
+        }
+        if let Some(image_extension) = robust {
+            info = info.push_next(&mut robustness2);
+            if image_extension {
+                info = info.push_next(&mut image_robustness);
+            }
+        }
+        let raw = match unsafe { instance.create_device(self.physical, &info, None) } {
+            Ok(raw) => raw,
+            Err(error) => return ready(Err(RequestDeviceError(format!("no device: {error}")))),
+        };
+        // MoltenVK cannot translate the shader's zeroing (docs/vulkan-backend-known-issues.md).
+        let zeroing = match (cfg!(target_vendor = "apple"), zero_by_device) {
+            (true, _) => Zeroing::None,
+            (false, true) => Zeroing::ByDevice,
+            (false, false) => Zeroing::Polyfill,
+        };
+        let checks = match robust {
+            Some(_) => Checks::ByDevice,
+            None => Checks::InShader,
+        };
+        if std::env::var_os("BLOOM_VULKAN_INFO").is_some() {
+            eprintln!("bloom vulkan: zeroing {zeroing:?}, checks {checks:?}, arrays {arrays}");
+        }
+        let core = Core::new(
+            self.loaded.clone(),
+            self.physical,
+            raw,
+            family as u32,
+            zeroing,
+            checks,
+        );
+        let shared = Arc::new(Shared::new(
+            Arc::new(core),
+            desc.required_features,
+            desc.required_limits.clone(),
+            self.get_info(),
+        ));
+        ready(Ok((Device(shared.clone()), Queue(shared))))
+    }
+}
+
+fn info(loaded: &Loaded, physical: vk::PhysicalDevice) -> AdapterInfo {
+    let properties = unsafe { loaded.raw.get_physical_device_properties(physical) };
+    let text = |chars: &[std::ffi::c_char]| {
+        unsafe { CStr::from_ptr(chars.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    // The driver's name and version, from Vulkan 1.2 on.
+    let mut driver = vk::PhysicalDeviceDriverProperties::default();
+    if properties.api_version >= vk::API_VERSION_1_2 {
+        let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+        unsafe {
+            loaded
+                .raw
+                .get_physical_device_properties2(physical, &mut all)
+        };
+    }
+    AdapterInfo {
+        name: text(&properties.device_name),
+        vendor: properties.vendor_id,
+        device: properties.device_id,
+        device_type: match properties.device_type {
+            vk::PhysicalDeviceType::DISCRETE_GPU => ::wgpu::DeviceType::DiscreteGpu,
+            vk::PhysicalDeviceType::INTEGRATED_GPU => ::wgpu::DeviceType::IntegratedGpu,
+            vk::PhysicalDeviceType::VIRTUAL_GPU => ::wgpu::DeviceType::VirtualGpu,
+            vk::PhysicalDeviceType::CPU => ::wgpu::DeviceType::Cpu,
+            _ => ::wgpu::DeviceType::Other,
+        },
+        device_pci_bus_id: String::new(),
+        driver: text(&driver.driver_name),
+        driver_info: text(&driver.driver_info),
+        backend: ::wgpu::Backend::Vulkan,
+        subgroup_min_size: 4,
+        subgroup_max_size: 64,
+        transient_saves_memory: false,
+    }
+}
+
+impl Device {
+    pub fn adapter_info(&self) -> AdapterInfo {
+        self.0.info.clone()
+    }
+}

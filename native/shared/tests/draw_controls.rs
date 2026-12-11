@@ -18,7 +18,7 @@ const H: u32 = 192;
 
 fn try_engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-        backends: gpu::Backends::all(),
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =

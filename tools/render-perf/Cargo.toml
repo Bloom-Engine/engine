@@ -15,6 +15,14 @@ pollster = "0.4"
 # wgpu API tracing disabled and pay none of its serialization/file-I/O cost.
 wgpu = { version = "29", features = ["trace"] }
 
+[features]
+# wgpu's Vulkan backend with passes recorded by Bloom's (BLOOM_NATIVE_PASSES); run with WGPU_BACKEND=vulkan.
+vulkan-hybrid = ["bloom-shared/vulkan-hybrid"]
+# Bloom's own Vulkan backend, no wgpu device.
+vulkan-backend = ["bloom-shared/vulkan-backend"]
+# wgpu's Vulkan backend on a Mac, over MoltenVK.
+vulkan-reference = ["bloom-shared/vulkan-reference"]
+
 [profile.release]
 opt-level = 3
 debug = false
@@ -25,3 +33,5 @@ codegen-units = 1
 # (bloom_wgpu_counters) there, and the timings are the shipped code's.
 [patch.crates-io]
 wgpu-core = { path = "../../native/third_party/wgpu-core-patched" }
+# And the patched wgpu-hal the Vulkan platforms link; vulkan-hybrid reads a buffer's handle from it.
+wgpu-hal = { path = "../../native/third_party/wgpu-hal-patched" }

@@ -38,7 +38,8 @@ fn a_wall_shadows_a_scene_node_from_a_local_light() {
     // goldens' device is. The tier is decided once per process by the first
     // renderer, so in a full run of this suite this test only does its work
     // when a high-tier renderer came first; run alone, it always does.
-    let Ok(Some((mut eng, _))) = try_engine_rt() else {
+    // An error is a failure, not a skip: with WGPU_BACKEND set it says that backend cannot run this.
+    let Some((mut eng, _)) = try_engine_rt().expect("a high-tier GPU device") else {
         eprintln!("skip: no high-tier GPU device");
         return;
     };

@@ -1,7 +1,8 @@
-# Two open Android problems (parked 10 December 2026)
+# Two Android problems (the first fixed 11 December 2026, the second open)
 
 Seen on a Pixel 4a (Adreno 618, Android 13, driver build 85da404, compiler EV031.31.04.01) with the low-poly game
-(one-night-in-bethlehem/regular). No other Android device was tried. Neither is fixed.
+(one-night-in-bethlehem/regular). No other Android device was tried. The game itself was not run again after the
+fix of problem 1: that is shown by the golden tests on the phone only.
 
 ## 1. The Adreno shader compiler crashes on the scene depth-prepass pipelines
 
@@ -22,30 +23,40 @@ launches of the unmodified engine this way (the fourth died of problem 2) and 4 
 Around nine pipelines were compiling at once each time, up to seven of them of this family. The opaque ones have an
 empty fragment stage, so a fragment-only cause does not explain them all. All use the vertex entry `vs_main_scene`.
 
-**Leads, all untested:**
+**Cause, found 11 December 2026 (the leads this section had are settled below).** The driver's shader compiler
+dies on a matrix that is a function's parameter and is handed on to a second function. In
+`common/foliage_wind.wgsl`, `foliage_wind_local(local_pos, model: mat4x4<f32>, …)` passed its `model` on to
+`cloth_wind_world(…, model: mat4x4<f32>, …)`. Every vertex stage that includes the wind code has it, which is why
+the whole depth-prepass family died and why parallel compiles only decided which one was reported.
 
-- Shader content. Between main and 2235e4c9 the only change to `vs_main_scene` and `VertexOutputScene` is the varying
-  `@location(13) @interpolate(flat) dissolve: f32` (abf20de8): declared out of order, with locations 7 to 12 unused.
-  Variants to try: without it, at location 7, not flat, declared last, written as a constant. The same commit added
-  the `dissolved` discard to the fragment stages.
-- Parallel compilation: run the warm-up (`lazy_pipeline::prewarm`) with one worker.
-- The `_static64` pipelines and the `BLOOM_DETAILED_SURFACE` override are new since main too; the first cannot be the
-  whole cause, as pipelines without it crash.
+**Fix:** `cloth_wind_world` takes the two columns it reads (`origin`, `up_w`) as vectors. Same arithmetic. With it
+the golden suite on the phone has no crash on wgpu-Vulkan or on the native Vulkan backend (12 tests crashed before,
+on both). On the Mac no stable frame moves: Metal 1,772 of 1,782 identical before and after and Vulkan 1,625 of
+1,635, the rest being the frames that differ between two runs of one build;
+`fractional_procedural_foliage_tracks_native_at_fixed_time` (96 frames) is among the identical ones. No golden test
+draws cloth (`setModelClothWind`), so the cloth branch itself is covered by reading only.
 
-- Invalid SPIR-V from naga for `vs_main_scene` (found 10 December while cooking shaders for the Vulkan backend; a
-  lead, not the cause). naga 29 writes an invalid constant for `textureLoad` with unsigned coordinates when it clamps
-  image accesses in the shader: the clamp subtracts a `vec2<u32>` built from two signed constants, and spirv-val
-  rejects the module. wgpu asks for that clamping on Vulkan devices without robust image access. `vs_main_scene` had
-  such a load, the morph target fetch (`morph_at`, from d0bcd614), and it was the only entry point of the engine with
-  the fault. The coordinates are signed since the commit that added this paragraph, which makes the module valid.
-  Against it being the whole cause: the same fetch is on main, which did not crash. Not checked: whether the Pixel 4a
-  lacks robust image access (if it has it, wgpu never clamped there and this lead is dead), and whether the crash is
-  gone with the change.
+**How it was found, and how to see it again.** No game build is needed: the golden tests run headless from
+`adb shell`.
 
-**To go on:** branch `android-fixes` (worktree `~/projects/bloom/engine-android-fixes`) has all these as switches in
-one build, read from the system property `debug.bloom.exp` (comma separated: `one`, `nodissolve`, `loc7`, `noflat`,
-`order`, `const`, `nodiscard`), and logs `LASTPIPE tid=… begin|done <pipeline>`. It compiles; it was never run. It is
-an experiment, not a fix: do not merge it.
+1. Cross-compile: `cargo test --release --target aarch64-linux-android --no-default-features --features
+   mp3,hot-reload,models3d,image-extras --test golden_render --no-run`, with the NDK's
+   `aarch64-linux-android24-clang` as linker (no Jolt: the test target does not link it for Android).
+2. Push the binary to a folder under `/data/local/tmp` and run
+   `WGPU_BACKEND=vulkan BLOOM_PIPELINE_LOG=1 BLOOM_PREWARM_WORKERS=1 ./golden_render --exact golden_shapes_2d
+   --nocapture`. `BLOOM_PIPELINE_LOG` prints a line when a compile starts, so the pipeline that never finishes is
+   named. The test then fails writing its picture (read-only path from the build computer): a frame was drawn.
+3. To see the crash, put the matrix parameter back. It is then certain, not three in four: with one pipeline in
+   the driver at a time and one warm-up thread, `scene_depth_prepass_pipeline` alone crashed 3 runs of 3.
+
+What did not matter, each tried alone on the phone with the crash still there: one warm-up thread; no
+`@invariant` on the position; `dissolve` at location 7; the morph `textureLoad` removed altogether (so the
+signed coordinates are not the cause; they stay, the module is invalid SPIR-V without them); bounds checks left
+to the device; `foliage_wind_field` removed; the foliage branch removed. Removing the cloth branch, or cutting
+its matrix parameter, was the only change that compiled. An early return at the top of `cloth_wind_world` did
+not help: it is the call, not the body.
+
+The branch `android-fixes` with its switches was not used and is not needed for this.
 
 **Note:** Android does not draw the prepass by default (`depth_prepass_draws_default`), but the warm-up compiled these
 pipelines anyway. Whether they need to be in its list there is worth asking; that would hide the crash, not explain it.

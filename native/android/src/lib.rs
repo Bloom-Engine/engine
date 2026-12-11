@@ -405,6 +405,11 @@ pub extern "C" fn bloom_init_window(
             Renderer::new(device, queue, surface, surface_config, logical_w, logical_h);
         renderer.set_device_negotiation_report(negotiation_report);
         let _ = ENGINE.set(EngineState::new(renderer));
+        // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
+        #[cfg(feature = "vulkan-backend")]
+        unsafe {
+            engine().renderer.stop_prewarm_at_exit();
+        }
         let _ = INSTANCE.set(instance);
         SURFACE_SIZE.store(pack_size(pixel_w, pixel_h), Ordering::SeqCst);
         ENGINE_READY.store(true, Ordering::SeqCst);
@@ -465,6 +470,11 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
         Ok(es) => {
             unsafe {
                 let _ = ENGINE.set(es);
+            }
+            // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
+            #[cfg(feature = "vulkan-backend")]
+            unsafe {
+                engine().renderer.stop_prewarm_at_exit();
             }
             1.0
         }

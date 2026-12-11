@@ -141,6 +141,7 @@ dependencies = [
 name = "bloom-shared"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "astc-decode",
  "bloom-geometry-format",
  "bloom-scene-format",
