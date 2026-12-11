@@ -31,6 +31,8 @@ mod skin_profile;
 use metrics::{calculate_diff_metrics, select_outlier_gate};
 #[path = "golden_render/bloom.rs"]
 mod bloom;
+#[path = "golden_render/cloth_wind.rs"]
+mod cloth_wind;
 #[path = "golden_render/fractional_dynamic.rs"]
 mod fractional_dynamic;
 #[path = "golden_render/frame_objects.rs"]
