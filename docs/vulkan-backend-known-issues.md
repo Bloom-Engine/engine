@@ -414,47 +414,45 @@ for 3 images in 40 frames of two passes.
     want one more than their minimum for a take never to block; watch frame times with FIFO.
 16. **Usage.** The images get the attachment usage and, where the surface allows, copy source and destination.
 
-## First run on a phone (Pixel 4a, Adreno 618), 2026-12-11
+## First runs on a phone (Pixel 4a, Adreno 618), 2026-12-11
 
-One hour, headless from `adb shell`, the golden test binary cross-compiled with the NDK (features
-`mp3,hot-reload,models3d,image-extras`, no Jolt: the test target does not link the Jolt library for Android).
-Test: `golden_shapes_2d`. No frame was produced on either backend.
+Headless from `adb shell`: the golden test binary cross-compiled with the NDK (features
+`mp3,hot-reload,models3d,image-extras`, no Jolt), pushed to a folder under `/data/local/tmp`, frames dumped with
+`BLOOM_FRAME_DUMP_DIR` and compared byte for byte between the native backend and wgpu-Vulkan on the phone. The
+tests cannot compare with the stored pictures there (their path is the build computer's).
 
-**What works.** A process started from `adb shell` gets a Vulkan device with no window: both wgpu-Vulkan and the
-native backend find the Adreno 618, create the device, and compile pipelines (2D, froxel, radiance cache bake,
-Hi-Z, bloom, SSAO, composite and others: up to 20 before the fault).
+**Result, whole suite (103 tests, each in a process of its own):**
 
-**Fault 1, the known one, is not a backend matter.** Both backends die at the same instruction,
-`libllvm-glnext.so` +0xa7fe84 under `QGLCCompileToIRShader` under `vkCreateGraphicsPipelines`, fault address 0x8
-(section 1 of `android-known-issues.md`). With one pipeline in the driver at a time and one prewarm thread, the
-native backend dies there 3 runs of 3 while `scene_depth_prepass_pipeline` is the only pipeline compiling.
-Changing the vertex shader text of that run, one change at a time:
+| | wgpu-Vulkan | native |
+|---|---|---|
+| crashed | 0 | 0 |
+| passed, or drew and failed only at writing the picture | 65 | 68 |
+| failed otherwise | 38 | 35 |
+| frames | 1,426 | 1,498 |
 
-| change to `vs_main_scene` | result |
-|---|---|
-| none | fault 1 at `scene_depth_prepass_pipeline` |
-| bounds checks left to the device (the `robust` shader variant) | fault 1 |
-| no `@invariant` on the position | fault 1 |
-| `dissolve` at location 7 instead of 13 | fault 1 |
-| the morph `textureLoad` and `textureDimensions` taken out (so no coordinates, signed or not) | fault 1 |
-| the two `foliage_wind_local` calls replaced by `in.position` | **no fault 1**: 7 runs of 7, the depth prepass pipelines compile |
+Of wgpu's 1,426 frames, 1,420 are identical on native. The 6 others are 5 of
+`procedural_foliage_wind_reconstructs_previous_deformation_velocity` and 1 of
+`physical_transmission_casts_a_bounded_colored_directional_shadow`, both among the tests whose frames differ
+between two runs of one build on the Mac; a second run of one backend on the phone, to show the same there, was
+not made. The failures are tests that need ray queries (11) and tests whose own thresholds the phone's quality
+tier does not meet, the same on both backends, except three that fail on wgpu only with wgpu's own validation
+error (`hdr_rt` used as a resource and as a colour target in one pass) and pass on native, which does not check
+usage conflicts. That is an engine fault on this tier that the native backend lets through: not looked into.
 
-So the signed-coordinate line is not what crashes the compiler, and the foliage wind code in the vertex stage is
-what it needs. Not narrowed further: which part of `common/foliage_wind.wgsl` (it has two branches,
-`cloth_wind_world` and `foliage_wind_world`), and whether the main scene pipeline's fragment stage compiles (the
-runs ended in fault 2 before every scene pipeline had finished).
+**Two driver faults stood in the way.**
 
-**Fault 2, new, seen on the native backend only so far.** Without the wind code every run (7 of 7) dies on the
-frame thread inside `vulkan.adreno.so` (+0xc9df4, fault address 0xf0) in `vkCmdDispatch`, the first dispatch of
-the Hi-Z chain (`record_hiz_chain`, the linearize step). It is not known whether wgpu-Vulkan has it: wgpu never
-got past fault 1, and the text-replacing hook was only in the native backend. A null read in the driver at a
-dispatch points at something bound, or not bound, at that moment; the linearize group has a depth view sampled in
-a compute stage and a storage view of one mip. This is the first thing to settle on the next phone run: the same
-shader change on wgpu-Vulkan tells whether it is the backend's.
+1. The shader compiler crash of `android-known-issues.md` section 1, on both backends alike: fixed in the shader
+   (a matrix parameter handed on to a second function), see there.
+2. `vkCmdDispatch` reads through a null pointer (`vulkan.adreno.so` +0xc9df4, address 0xf0) when the command
+   buffer has held a render pass before: every dispatch after the first render pass, whatever its pipeline and
+   groups. Not the barriers (none, images only, memory only, one call each: no change), not the shader, not the
+   bounds-check variant, not a pipeline bound before the barrier. wgpu never meets it, having a command buffer
+   per pass. The backend now gives a compute pass a command buffer that has held no render pass on Qualcomm
+   drivers (`Core::dispatch_apart`; `BLOOM_VULKAN_DISPATCH_APART=1` or `=0` decides for any driver). With `=0`
+   the phone crashes again; with `=1` on the Mac the suite is unchanged (88 passed, 15 expected, 0 other; 0 of
+   1,635 frames differ; validation as before). Whether newer Adreno drivers have the fault is not known.
 
-**The validation layer** was not tried: no frame was reached, and the hour went to the two faults.
-
-**The aids** are kept outside the commits, in `target/vulkan/`: `adreno-search-objects.patch` (a text-replace
-switch for shader sources and a switch that lets one thread at a time make a pipeline),
-`adreno-search-lazy-pipeline.patch` (a log line when a compile starts; `BLOOM_PREWARM_WORKERS`), and
-`phone_try.sh`. The folder on the phone was removed.
+**Not done on the phone:** the validation layer (a process from `adb shell` on a stock phone, `ro.debuggable=0`,
+has no folder the loader takes layers from: not tried beyond reading that); render-perf; a noise run; the game.
+The phone has no descriptor indexing path difference that showed: nothing failed for it, but no test was read for
+which tier it took.
