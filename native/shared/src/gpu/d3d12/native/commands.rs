@@ -691,11 +691,28 @@ impl RenderPass<'_> {
     /// `count` draws whose arguments are at `at` in `arguments`, with naga's first vertex
     /// and first instance set per draw: their arguments are rewritten as records first, in
     /// the list before the pass (`indirect.rs`).
-    fn indirect(&mut self, indexed: bool, arguments: &Buffer, at: u64, count: u32) {
+    ///
+    /// With `counted`, the GPU draws as many as the `u32` there says, `count` at most.
+    fn indirect(
+        &mut self,
+        indexed: bool,
+        arguments: &Buffer,
+        at: u64,
+        count: u32,
+        counted: Option<(&Buffer, u64)>,
+    ) {
         if count == 0 {
             return;
         }
         self.reads(id(&arguments.raw().raw.0));
+        if let Some((buffer, _)) = counted {
+            self.reads(id(&buffer.raw().raw.0));
+        }
+        let counter = counted.map(|(buffer, at)| (buffer.raw().raw.0.clone(), at));
+        let (counter, counter_at) = match &counter {
+            Some((buffer, at)) => (Some(buffer), *at),
+            None => (None, 0),
+        };
         self.prepare(0, 0);
         let core = self.recorder.core.clone();
         // Shaders of 6.8 read where a draw starts from the system: the arguments as they are.
@@ -708,7 +725,7 @@ impl RenderPass<'_> {
             let resource = &arguments.raw().raw.0;
             unsafe {
                 self.list
-                    .ExecuteIndirect(&signature.0, count, resource, at, None, 0)
+                    .ExecuteIndirect(&signature.0, count, resource, at, counter, counter_at)
             };
             return;
         }
@@ -732,7 +749,7 @@ impl RenderPass<'_> {
         let signature = pipeline.draws(&core.raw, indexed);
         unsafe {
             self.list
-                .ExecuteIndirect(&signature.0, count, &scratch.0, offset, None, 0)
+                .ExecuteIndirect(&signature.0, count, &scratch.0, offset, counter, counter_at)
         };
         // The draws set naga's constants.
         self.constants = None;
@@ -740,37 +757,45 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw_indirect(&mut self, arguments: &Buffer, at: u64) {
-        self.indirect(false, arguments, at, 1);
+        self.indirect(false, arguments, at, 1, None);
     }
 
     #[inline(always)]
     pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
-        self.indirect(true, arguments, at, 1);
+        self.indirect(true, arguments, at, 1, None);
     }
 
     #[inline(always)]
     pub fn multi_draw_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
-        self.indirect(false, arguments, at, count);
+        self.indirect(false, arguments, at, count, None);
     }
 
     #[inline(always)]
     pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
-        self.indirect(true, arguments, at, count);
+        self.indirect(true, arguments, at, count, None);
     }
 
-    pub fn multi_draw_indirect_count(&mut self, _: &Buffer, _: u64, _: &Buffer, _: u64, _: u32) {
-        panic!("gpu: no draw count from the GPU on Direct3D 12 yet")
+    pub fn multi_draw_indirect_count(
+        &mut self,
+        arguments: &Buffer,
+        at: u64,
+        counter: &Buffer,
+        counter_at: u64,
+        max: u32,
+    ) {
+        self.indirect(false, arguments, at, max, Some((counter, counter_at)));
     }
 
+    #[inline(always)]
     pub fn multi_draw_indexed_indirect_count(
         &mut self,
-        _: &Buffer,
-        _: u64,
-        _: &Buffer,
-        _: u64,
-        _: u32,
+        arguments: &Buffer,
+        at: u64,
+        counter: &Buffer,
+        counter_at: u64,
+        max: u32,
     ) {
-        panic!("gpu: no draw count from the GPU on Direct3D 12 yet")
+        self.indirect(true, arguments, at, max, Some((counter, counter_at)));
     }
 }
 

@@ -3,7 +3,8 @@
 //! Eight indirect draws of one point each, draw `i` with first instance `i`, into a target
 //! eight pixels wide: the vertex shader puts the point at the pixel its instance index names
 //! and colours it by that index. With the first instance lost (wgpu 29 on DX12), every draw
-//! lands on pixel 0. Plain and indexed draws, one draw at a time and many at once.
+//! lands on pixel 0. Plain and indexed draws, one draw at a time and many at once, and many
+//! with their count from the GPU where the adapter has that.
 //!
 //! Runs on a non-CPU GPU adapter and skips without one, like the golden suite.
 
@@ -46,8 +47,9 @@ fn device() -> Option<(gpu::Device, gpu::Queue)> {
         eprintln!("skip: no INDIRECT_FIRST_INSTANCE");
         return None;
     }
+    let counted = adapter.features() & gpu::Features::MULTI_DRAW_INDIRECT_COUNT;
     pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
-        required_features: gpu::Features::INDIRECT_FIRST_INSTANCE,
+        required_features: gpu::Features::INDIRECT_FIRST_INSTANCE | counted,
         required_limits: adapter.limits(),
         ..Default::default()
     }))
@@ -214,5 +216,23 @@ fn first_instance_reaches_the_shader_in_indirect_draws() {
             }
         });
         assert_eq!(one_by_one, expected(), "one at a time, indexed {indexed}");
+        if !device
+            .features()
+            .contains(gpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+        {
+            eprintln!("skip: no MULTI_DRAW_INDIRECT_COUNT");
+            continue;
+        }
+        // The GPU says 5 of at most 8: draws 5 to 7 are not drawn.
+        let count = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("first instance count"),
+            contents: bytemuck::cast_slice(&[0u32, 5]),
+            usage: gpu::BufferUsages::INDIRECT,
+        });
+        let counted = render(&device, &queue, indexed, |pass, arguments| match indexed {
+            true => pass.multi_draw_indexed_indirect_count(arguments, 0, &count, 4, DRAWS),
+            false => pass.multi_draw_indirect_count(arguments, 0, &count, 4, DRAWS),
+        });
+        assert_eq!(counted, [1, 2, 3, 4, 5, 0, 0, 0], "counted, indexed {indexed}");
     }
 }

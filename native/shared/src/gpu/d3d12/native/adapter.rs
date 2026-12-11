@@ -374,13 +374,15 @@ impl Adapter {
 
     /// No ray queries yet (the Vulkan backend has none either; wgpu's backend has them).
     /// Timestamps at the ends of passes only, which is all the engine asks for. First vertex
-    /// and first instance reach the shaders of indirect draws too (`commands.rs`).
+    /// and first instance reach the shaders of indirect draws too (`commands.rs`), those
+    /// whose count the GPU gives as well.
     pub fn features(&self) -> Features {
         let has = self.has();
         let mut out = Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
             | Features::TEXTURE_COMPRESSION_BC
             | Features::TIMESTAMP_QUERY
-            | Features::INDIRECT_FIRST_INSTANCE;
+            | Features::INDIRECT_FIRST_INSTANCE
+            | Features::MULTI_DRAW_INDIRECT_COUNT;
         let arrays = Features::TEXTURE_BINDING_ARRAY
             | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         // BLOOM_D3D12_NO_ARRAYS=1 is a device without them, to run that path.
