@@ -174,6 +174,9 @@ pub struct Recorder {
     pending: Vec<vk::ImageMemoryBarrier<'static>>,
     /// What copies have written into each buffer since the last barrier: sorted, disjoint.
     copied: HashMap<vk::Buffer, Vec<Range<u64>>>,
+    /// Whether these commands have had a barrier yet: until then nothing orders them after
+    /// the submissions before.
+    synced: bool,
 }
 
 /// What a recorder leaves to be submitted.
@@ -197,6 +200,7 @@ impl Recorder {
             index: HashMap::new(),
             pending: Vec::new(),
             copied: HashMap::new(),
+            synced: false,
         }
     }
 
@@ -358,6 +362,7 @@ impl Recorder {
         }
         self.pending.clear();
         self.copied.clear();
+        self.synced = true;
     }
 
     /// Where a copy into `range` of `buffer` goes. Copies are not ordered among themselves
@@ -370,6 +375,11 @@ impl Recorder {
         range: Range<u64>,
     ) -> vk::CommandBuffer {
         let commands = self.commands();
+        // The first copy of a submission may write what a draw or a dispatch of the submission
+        // before still reads: submissions are not ordered among themselves without a barrier.
+        if !self.synced {
+            self.barriers(commands);
+        }
         let ranges = self.copied.entry(buffer).or_default();
         // Disjoint and sorted by start, so sorted by end too.
         let at = ranges.partition_point(|r| r.end <= range.start);

@@ -557,6 +557,9 @@ impl Adapter {
             Some(_) => Checks::ByDevice,
             None => Checks::InShader,
         };
+        if std::env::var_os("BLOOM_VULKAN_INFO").is_some() {
+            eprintln!("bloom vulkan: zeroing {zeroing:?}, checks {checks:?}, arrays {arrays}");
+        }
         let core = Core::new(
             self.loaded.clone(),
             self.physical,
