@@ -423,6 +423,48 @@ impl FroxelPass {
     }
 }
 
+/// The view depths the froxel slices run between, from the projection's
+/// p22 and p32. A far plane some ten million times the near one's distance
+/// (a sky at 1000 km over a near plane of 5 cm) leaves p22 at exactly -1 in
+/// f32: the far end then divides by a zero whose sign is the sum's, +0, and
+/// came out as minus infinity. The range collapsed onto the near plane, every
+/// pixel read the last slice, and only lights whose range reached the camera
+/// lit anything. An end that is not a finite positive depth is endlessly far.
+fn froxel_depth_range(p22: f32, p32: f32) -> (f32, f32) {
+    let z_at = |d: f32| {
+        let z = p32 / (d + p22);
+        if z.is_finite() && z > 0.0 {
+            z
+        } else {
+            f32::INFINITY
+        }
+    };
+    let (z0, z1) = (z_at(0.0), z_at(1.0));
+    let znear = z0.min(z1).clamp(1e-3, 1e6);
+    let zfar = z0.max(z1).clamp(znear * 1.001, 1e9);
+    (znear, zfar)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::froxel_depth_range;
+
+    fn forward_z(near: f32, far: f32) -> (f32, f32) {
+        (far / (near - far), near * far / (near - far))
+    }
+
+    #[test]
+    fn slices_span_the_view_at_any_far_plane() {
+        for far in [100.0, 4000.0, 2.0e5, 1.0e6, 1.0e7, 1.0e8] {
+            let (p22, p32) = forward_z(0.05, far);
+            let (zn, zf) = froxel_depth_range(p22, p32);
+            assert!((zn - 0.05).abs() < 1e-3, "near {zn} for far {far}");
+            // (f32 holds a far end this far out to a factor of a few)
+            assert!(zf > far * 0.2, "far {zf} for far {far}");
+        }
+    }
+}
+
 impl super::Renderer {
     /// Replace the already-queued froxel light snapshot after local-shadow
     /// admission compacts suppressed requests out of the live lighting list.
@@ -455,10 +497,7 @@ impl super::Renderer {
         // Evaluate at depth 0 and 1; min/max makes
         // this hold for reversed-Z too, and the clamps keep an
         // infinite-far projection (division by ~0) finite.
-        let z_at = |d: f32| p32 / (d + p22);
-        let (z0, z1) = (z_at(0.0), z_at(1.0));
-        let znear = z0.min(z1).max(1e-3);
-        let zfar = z0.max(z1).clamp(znear * 1.001, 1e9);
+        let (znear, zfar) = froxel_depth_range(p22, p32);
 
         // clip_position.xy is in render-target pixels — the HDR scene
         // pass runs at render_extent (render_scale-aware), not surface
