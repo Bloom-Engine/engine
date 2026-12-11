@@ -988,8 +988,14 @@ pub extern "C" fn bloom_begin_drawing() {
     // Check if window was closed. In headless mode the window is
     // intentionally hidden — skip the isVisible check so --capture
     // can actually run to completion without instant-exit.
+    // A minimised window and a hidden app's window are not visible
+    // either, and are not closed: the game must run on behind them.
     let is_headless = unsafe { HEADLESS };
-    if !is_headless && unsafe { WINDOW.as_ref().map(|w| !w.isVisible()).unwrap_or(true) } {
+    let app_hidden = app.isHidden();
+    let closed = unsafe { WINDOW.as_ref() }
+        .map(|w| !w.isVisible() && !w.isMiniaturized() && !app_hidden)
+        .unwrap_or(true);
+    if !is_headless && closed {
         engine().should_close = true;
     }
 
