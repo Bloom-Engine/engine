@@ -136,8 +136,8 @@ by the evening.
   needs wgpu's `counters` feature, which this build does not turn on; it fails before it drops anything.
 - **Ray-query tests and `WGPU_BACKEND`.** `create_rt_device_context` took any backend, so in a run with
   `WGPU_BACKEND=vulkan` on a Mac 14 tests ran on Metal and their frames were Metal's. It honours the variable now;
-  where the named backend has no ray queries, the 14 fail and say so ("that backend has no adapter with ray
-  queries"). Without the variable nothing changes. `draw_controls` and `render_targets` honour it too.
+  where the named backend has no ray queries, the 14 fail and say so ("names a backend that has no ray queries
+  here"). Without the variable nothing changes. `draw_controls` and `render_targets` honour it too.
 
 ## Expected on MoltenVK: 15 tests (so the gate line reads "N passed, 15 expected, 0 other")
 
