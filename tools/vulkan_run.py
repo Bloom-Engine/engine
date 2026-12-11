@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Bloom's Vulkan backend against wgpu's on this computer: golden frames, the validation layer, frame times.
 
-    python3 tools/vulkan_run.py            everything, about 40 minutes; writes vulkan-results-<host>.zip
-    python3 tools/vulkan_run.py --quick    two golden tests and 60 frames, to see that it works
+    python3 tools/vulkan_run.py --first    Bloom's backend alone: one golden test and three frames of render-perf.
+                                           Under a minute once it is built; says "first pass" or the first error
+    python3 tools/vulkan_run.py --quick    two golden tests and 60 frames on both, to see that it all works
+    python3 tools/vulkan_run.py            everything, about 40 minutes; writes vulkan-results-<system>.zip
 
 Run from a checkout of the branch, nothing else using the GPU. Send back the one .zip it names at the end.
 docs/vulkan-run-sheet.md says what must be installed and what the answers settle."""
@@ -14,6 +16,7 @@ SHARED = ROOT / "native" / "shared"
 PERF = ROOT / "tools" / "render-perf"
 OUT = ROOT / "vulkan-results"
 QUICK = "--quick" in sys.argv
+FIRST = "--first" in sys.argv
 EXE = ".exe" if os.name == "nt" else ""
 NATIVE = ["--features", "vulkan-backend"]
 # A Mac has Vulkan only over MoltenVK, and wgpu needs a feature for that: BLOOM_RUN_WGPU_FEATURES=vulkan-reference.
@@ -21,6 +24,7 @@ WGPU = ["--features", os.environ["BLOOM_RUN_WGPU_FEATURES"]] if os.environ.get("
 WORKLOADS = ["static-ultra", "visibility-layered-overdraw", "material-draws"]
 VALIDATION = {"WGPU_VALIDATION": "1", "WGPU_DEBUG": "1"}
 notes = []
+ADAPTER = {}
 
 
 def run(args, cwd, log, env=None):
@@ -29,7 +33,7 @@ def run(args, cwd, log, env=None):
     if os.name == "nt":
         full.setdefault("INTERPROCEDURAL_OPTIMIZATION", "OFF")
     print("  ", " ".join(args), flush=True)
-    with open(OUT / log, "w", errors="replace") as out:
+    with open(OUT / log, "w", encoding="utf-8", errors="replace") as out:
         code = subprocess.run(args, cwd=cwd, env=full, stdout=out, stderr=subprocess.STDOUT).returncode
     if code:
         notes.append(f"{log}: exit {code}")
@@ -38,13 +42,21 @@ def run(args, cwd, log, env=None):
 
 def text(args):
     try:
-        return subprocess.run(args, capture_output=True, text=True, errors="replace").stdout
+        return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
     except OSError as error:
         return f"{args[0]}: {error}\n"
 
 
+def read(log):
+    return (OUT / log).read_text(encoding="utf-8", errors="replace")
+
+
+def write(name, content):
+    (OUT / name).write_text(content, encoding="utf-8")
+
+
 def tail(log, pattern):
-    lines = [l for l in (OUT / log).read_text(errors="replace").splitlines() if re.search(pattern, l)]
+    lines = [l for l in read(log).splitlines() if re.search(pattern, l)]
     return lines[-1] if lines else "(no such line)"
 
 
@@ -79,7 +91,7 @@ def bytes_compare(a, n, b):
 
 def messages(name):
     """How many validation messages of each kind a log has."""
-    log = (OUT / f"golden-{name}.log").read_text(errors="replace")
+    log = read(f"golden-{name}.log")
     kinds = {}
     for kind in re.findall(r"VUID-[A-Za-z0-9_-]+|UNASSIGNED-[A-Za-z0-9_-]+|WARNING-[A-Za-z0-9_-]+", log):
         kinds[kind] = kinds.get(kind, 0) + 1
@@ -87,8 +99,74 @@ def messages(name):
     hidden = re.findall(r"gpu validation: (\d+) messages of VUID-StandaloneSpirv-None-10684", log)
     lines = [f"{count:8} {kind}" for kind, count in sorted(kinds.items())]
     lines.append(f"{sum(map(int, hidden)):8} VUID-StandaloneSpirv-None-10684, counted and not shown (native only)")
-    (OUT / f"validation-{name}.txt").write_text("\n".join(lines) + "\n")
+    write(f"validation-{name}.txt", "\n".join(lines) + "\n")
     return lines
+
+
+def pack():
+    """One file to send back. Named by the system, not by the computer."""
+    write("notes.txt", "\n".join(notes) + "\n")
+    kind = "-first" if FIRST else "-quick" if QUICK else ""
+    packed = ROOT / f"vulkan-results-{platform.system().lower() or 'computer'}{kind}.zip"
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        for file in sorted(OUT.rglob("*")):
+            if file.is_file():
+                out.write(file, file.relative_to(ROOT))
+    print(f"\nSend back: {packed}  ({packed.stat().st_size >> 10} KB)")
+
+
+def first():
+    """Bloom's backend alone, as little as shows that it draws: the first pass or the first error, on screen."""
+    print("Building (the long part, the first time: 10 to 20 minutes) ...")
+    test = ["cargo", "test", "--release", *NATIVE, "--test", "golden_render"]
+    if run([*test, "--no-run"], SHARED, "first-build-test.log"):
+        return failed("first-build-test.log", "the build of the golden tests")
+    built = run(["cargo", "build", "--release", *NATIVE], PERF, "first-build-perf.log") == 0
+
+    print("1. one golden test on Bloom's backend, validation layer on")
+    code = run([*test, "--", "golden_lit_primitives_3d", "--exact", "--nocapture"], SHARED, "first-golden.log",
+               VALIDATION)
+    log = read("first-golden.log")
+    print("     ", tail("first-golden.log", r"golden adapter"))
+    said = [l for l in log.splitlines() if "gpu validation:" in l and "were not shown" not in l]
+    print(f"      validation layer: {len(said)} lines" + ("" if said else " (silent, or not installed: see the sheet)"))
+    for line in said[:5]:
+        print("       ", line[:300])
+    if code:
+        # The test compares with a picture stored in the repository, made on another GPU.
+        stored = "mean" in log and "golden" in log and "panicked" in log and "gpu:" not in log
+        if stored and re.search(r"differs|mismatch|tolerance", log, re.I):
+            print("      It drew, and the picture is not the stored one within the tolerance. That alone is not a")
+            print("      fault of the backend: the full run compares with wgpu on this computer instead.")
+        else:
+            return failed("first-golden.log", "the golden test")
+    else:
+        print("      first pass: the golden test drew its picture")
+
+    print("2. render-perf on Bloom's backend: one frame to warm up, two counted (its least)")
+    binary = PERF / "target" / "release" / f"bloom-render-perf{EXE}"
+    if not built or not binary.exists():
+        return failed("first-build-perf.log", "the build of render-perf")
+    report = OUT / "first-perf.json"
+    code = run([str(binary), "--workload", "static-ultra", "--width", "1280", "--height", "720", "--warmup", "1",
+                "--frames", "2", "--out", str(report)], ROOT, "first-perf.log")
+    if code or not report.exists():
+        return failed("first-perf.log", "render-perf")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    print(f"      first pass: three frames, tier {data['adapter'].get('capability_tier', '?')}")
+    print("\nBoth ran. Next: python3 tools/vulkan_run.py --quick")
+    pack()
+
+
+def failed(log, what):
+    """The first lines that say why, on screen; the whole log goes back in the file."""
+    lines = read(log).splitlines()
+    why = [l for l in lines if re.search(r"panicked|^error|gpu: |gpu validation: ERROR|FATAL|Segmentation|exception|"
+                                         r"not found|No such file|LINK :|cannot find", l)]
+    print(f"\n*** first error, in {what} ({log}):")
+    for line in (why[:8] or lines[-12:]):
+        print("   ", line[:400])
+    pack()
 
 
 def main():
@@ -98,24 +176,37 @@ def main():
     about = [f"commit {text(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']).strip()}",
              f"changed files {len(text(['git', '-C', str(ROOT), 'status', '--short']).splitlines())}",
              text(["rustc", "--version"]).strip(), platform.platform(), "quick" if QUICK else "full"]
-    (OUT / "about.txt").write_text("\n".join(about) + "\n")
-    (OUT / "vulkaninfo.txt").write_text(text(["vulkaninfo", "--summary"]))
+    about.append("first" if FIRST else "")
+    write("about.txt", "\n".join(about) + "\n")
+    # The SDK's installer for Windows names the tool vulkaninfoSDK.
+    info = text(["vulkaninfo", "--summary"])
+    write("vulkaninfo.txt", info if "Vulkan" in info else text(["vulkaninfoSDK", "--summary"]))
+    if FIRST:
+        return first()
 
     print("1. golden frames: wgpu's Vulkan twice, Bloom's Vulkan once")
     a = goldens("wgpu-a", WGPU)
     print("     ", tail("golden-wgpu-a.log", r"golden adapter"))
     b = goldens("wgpu-b", WGPU)
-    n = goldens("native", NATIVE)
+    # On a computer with two GPUs both backends must draw on one: Bloom's takes the one wgpu took.
+    took = re.search(r"golden adapter: (.+?) \(", read("golden-wgpu-a.log"))
+    global ADAPTER
+    ADAPTER = {"BLOOM_VULKAN_ADAPTER": took.group(1).strip()} if took else {}
+    n = goldens("native", NATIVE, ADAPTER)
     print("     ", tail("golden-native.log", r"golden adapter"))
+    theirs, ours = (tail(f"golden-{name}.log", r"golden adapter").split(" (")[0] for name in ("wgpu-a", "native"))
+    if theirs != ours:
+        notes.append(f"THE TWO BACKENDS DREW ON DIFFERENT GPUS: {theirs!r} and {ours!r}; the comparison means nothing")
+        print("      *** different GPUs: the comparison below means nothing ***")
     compare = text([sys.executable, str(ROOT / "tools" / "compare_frames.py"), str(a), str(n), "--noise", str(b)])
     if not re.match(r"\d+ frames before", compare):
         compare = bytes_compare(a, n, b)
-    (OUT / "compare.txt").write_text(compare)
+    write("compare.txt", compare)
     print("     ", compare.splitlines()[0])
 
     print("2. the same with the validation layer")
     goldens("wgpu-validation", WGPU, VALIDATION, "1")
-    goldens("native-validation", NATIVE, VALIDATION, "1")
+    goldens("native-validation", NATIVE, dict(VALIDATION, **ADAPTER), "1")
     for name in ("wgpu-validation", "native-validation"):
         print("     ", name)
         for line in messages(name):
@@ -134,7 +225,7 @@ def main():
         for workload in WORKLOADS:
             # wgpu held to the lower tier, Bloom's backend, wgpu as it picks: the report names each one's tier.
             for name, binary, env in (("wgpu-modern", "wgpu", {"BLOOM_FORCE_RENDER_TIER": "modern"}),
-                                      ("native", "native", {}), ("wgpu-as-picked", "wgpu", {})):
+                                      ("native", "native", ADAPTER), ("wgpu-as-picked", "wgpu", {})):
                 if binary not in binaries:
                     continue
                 report = OUT / f"perf-{name}-{workload}-{round}.json"
@@ -147,7 +238,7 @@ def main():
                     times.setdefault((workload, name, tier), []).append(data["cpu_end_frame_ms"]["p50"])
     table = [f"{w:28} {n:15} tier {t:9} end_frame p50 {statistics.median(v):8.3f} ms  rounds {v}"
              for (w, n, t), v in times.items()]
-    (OUT / "perf.txt").write_text("\n".join(table) + "\n")
+    write("perf.txt", "\n".join(table) + "\n")
     print("\n".join("      " + line for line in table))
 
     for binary in binaries.values():
@@ -158,13 +249,7 @@ def main():
         for frame in folder.glob("*.png"):
             if frame.name not in named:
                 frame.unlink()
-    (OUT / "notes.txt").write_text("\n".join(notes) + "\n")
-    packed = ROOT / f"vulkan-results-{platform.node() or 'computer'}.zip"
-    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
-        for file in sorted(OUT.rglob("*")):
-            if file.is_file():
-                out.write(file, file.relative_to(ROOT))
-    print(f"\nSend back: {packed}  ({packed.stat().st_size >> 20} MB)")
+    pack()
     if notes:
         print("Commands that did not exit with 0 (expected for the golden runs if a test fails):")
         print("\n".join("  " + note for note in notes))

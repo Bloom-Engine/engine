@@ -22,22 +22,36 @@ driver is the only thing that can show whether Bloom's are right.
 From the top folder of the checkout:
 
 ```sh
-python3 tools/vulkan_run.py --quick     # 5 to 10 minutes: two golden tests and short timings, to see that it works
+python3 tools/vulkan_run.py --first     # Bloom's backend alone: one golden test, three frames of render-perf
+python3 tools/vulkan_run.py --quick     # 5 to 10 minutes: two golden tests and short timings on both backends
 python3 tools/vulkan_run.py             # everything
 ```
+
+**Start with `--first`.** It builds (10 to 20 minutes the first time, and that is nearly all of it: on the Mac
+the two runs took 6 seconds once built), then runs one golden test with the validation layer and three frames of
+`bloom-render-perf`, on Bloom's backend only. It ends with `Both ran.` or with `*** first error` and the lines
+that say why. Either way it writes `vulkan-results-<system>-first.zip`: send it if there was an error, and do not
+go on to `--quick`. A golden test that drew its picture and found it unlike the stored one is said as such and
+is not an error here: the stored pictures come from another GPU, and the later modes compare with wgpu on the
+same computer instead.
 
 (Windows: `python` instead of `python3`. The script sets `WGPU_BACKEND=vulkan`, so wgpu does not pick DirectX 12,
 and `INTERPROCEDURAL_OPTIMIZATION=OFF` for the Jolt build.)
 
 It prints what it runs, one line per result, and at the end the file to send back:
-`vulkan-results-<computer>.zip` in the top folder. Send that one file. It holds the logs, the comparison, the
+`vulkan-results-<system>.zip` in the top folder (`-quick` or `-first` in the name for those modes). Send that one file. It holds the logs, the comparison, the
 validation counts, the timings, `vulkaninfo --summary`, and only those frames that differ.
 
 **Stop after `--quick` and send its file if** the line `golden adapter:` does not name the GPU meant, or does not
 say `Vulkan`, or the native run does not say `2 passed`. The full run would measure the wrong thing.
 
-**The script was run on a Mac only** (quick mode, over MoltenVK). Paths and the `.exe` suffix on Windows are
-written from knowledge, not from a run. If it stops with a Python error, send the error text.
+**A computer with two GPUs:** Bloom's backend is told to draw on the GPU wgpu took (`BLOOM_VULKAN_ADAPTER`, set
+by the script from wgpu's `golden adapter:` line), and the script says in capitals if the two still differ. To
+choose the GPU yourself, make it the one wgpu takes (the system's preferred GPU for the terminal's program).
+
+**The script was run on a Mac only** (`--first` and `--quick`, over MoltenVK). Paths, the `.exe` suffix and the
+name `vulkaninfoSDK` on Windows are written from knowledge, not from a run. All files are read and written as
+UTF-8. If it stops with a Python error, send the error text.
 
 ## What it does
 

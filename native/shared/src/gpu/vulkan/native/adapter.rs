@@ -152,19 +152,26 @@ impl Instance {
         self.0.as_ref()
     }
 
-    /// Discrete GPUs first, then integrated ones, software last.
+    /// Discrete GPUs first, then integrated ones, software last. `BLOOM_VULKAN_ADAPTER=<part
+    /// of a name>` puts the GPUs of that name before all others: a comparison with another
+    /// backend on a computer with two GPUs must be on one of them.
     fn adapters(&self) -> Vec<Adapter> {
         let Some(loaded) = &self.0 else {
             return Vec::new();
         };
         let mut devices = unsafe { loaded.raw.enumerate_physical_devices() }.unwrap_or_default();
+        let wanted = std::env::var("BLOOM_VULKAN_ADAPTER").ok().filter(|name| !name.is_empty());
         devices.sort_by_key(|physical| {
-            match unsafe { loaded.raw.get_physical_device_properties(*physical) }.device_type {
+            let properties = unsafe { loaded.raw.get_physical_device_properties(*physical) };
+            let name = properties.device_name_as_c_str().unwrap_or_default().to_string_lossy();
+            let named = wanted.as_ref().is_some_and(|wanted| name.contains(wanted.as_str()));
+            let kind = match properties.device_type {
                 vk::PhysicalDeviceType::DISCRETE_GPU => 0,
                 vk::PhysicalDeviceType::INTEGRATED_GPU => 1,
                 vk::PhysicalDeviceType::VIRTUAL_GPU => 2,
                 _ => 3,
-            }
+            };
+            (!named, kind)
         });
         let adapter = |physical| Adapter {
             loaded: loaded.clone(),
