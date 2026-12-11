@@ -232,6 +232,6 @@ impl SurfaceTexture {
         let commands = self.shared.new_commands(Some("present"));
         commands.presentDrawable(ProtocolObject::from_ref(&*self.drawable.0));
         let kept: metal::Dropped = vec![Box::new(self.drawable)];
-        self.shared.submit([commands], kept, Vec::new());
+        self.shared.submit([commands], [], kept, Vec::new());
     }
 }
