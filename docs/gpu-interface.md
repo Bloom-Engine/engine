@@ -322,7 +322,7 @@ builds and a second run of wgpu in turns, other work on the Mac at the same time
 - With hardware ray queries the two order work differently: Metal builds the ray scene beside the depth and main passes, wgpu before them.
 - The game's own profiler, `noroom` at medium, mean of two runs each, a loaded machine: frame 15.7 ms on wgpu and 14.0 on Metal, the engine's CPU part 3.7 and 1.8. Its GPU figure says the opposite of the one above, 8.6 and 9.2 ms.
   Not explained; the GPU's clock is not held in that measurement.
-- Memory over ten minutes of `journey` is flat: 4,802 MB after two minutes and 4,813 after ten. wgpu 4,629 and 4,638. Metal's is 175 MB more.
+- Memory over ten minutes of `journey` is flat: 4,802 MB after two minutes and 4,813 after ten. wgpu 4,629 and 4,638. Metal's is 175 MB more. A second pair of runs, after the merge with main, ended at 4,551 MB on Metal and 4,665 on wgpu, 114 MB less; Metal's moved between 4,539 and 4,729 MB for the first five and a half minutes. Why the runs differ is not known.
 - Random crashes on both backends came from `alloc_perry_string`, not from this layer: the game's strings had no Perry header, so Perry's collector wrote into the system's heap. Fixed; 40 runs of `hill` and `star` since, none crashed.
 - The profiler counts the same draws, triangles and passes on both (`gpu/totals.rs`).
 - Perry reads `[native-library]` from the `perry.toml` in the folder that holds all modules by their real paths. With the engine linked into the game, that is not the game's own file, and the feature is dropped silently.

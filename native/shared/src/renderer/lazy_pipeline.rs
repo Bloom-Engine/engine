@@ -385,7 +385,10 @@ impl<P: 'static> Lazy<P> {
 #[derive(Default)]
 pub struct Prewarming {
     #[cfg(not(target_arch = "wasm32"))]
-    batches: Vec<(Arc<std::sync::atomic::AtomicBool>, Vec<std::thread::JoinHandle<()>>)>,
+    batches: Vec<(
+        Arc<std::sync::atomic::AtomicBool>,
+        Vec<std::thread::JoinHandle<()>>,
+    )>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -410,7 +413,9 @@ impl Drop for Prewarming {
 pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
-    owner.batches.retain(|(_, threads)| threads.iter().any(|thread| !thread.is_finished()));
+    owner
+        .batches
+        .retain(|(_, threads)| threads.iter().any(|thread| !thread.is_finished()));
     let queue: VecDeque<WarmHandle> = pipelines.into_iter().filter(|p| !p.is_built()).collect();
     if queue.is_empty() {
         return;
@@ -703,7 +708,11 @@ mod tests {
         let built = n.load(Ordering::SeqCst);
         assert!(built < 40, "the threads went on to the end: {built} built");
         std::thread::sleep(std::time::Duration::from_millis(150));
-        assert_eq!(n.load(Ordering::SeqCst), built, "a thread was still building after the drop");
+        assert_eq!(
+            n.load(Ordering::SeqCst),
+            built,
+            "a thread was still building after the drop"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
