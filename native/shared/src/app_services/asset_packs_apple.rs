@@ -311,7 +311,7 @@ pub fn start(id: &str, bytes: u64) {
     }
     // room for the unpacked files and a margin (the download itself is compressed, and goes as it unpacks)
     if let Some(free) = free_bytes() {
-        if free < bytes + 200_000_000 {
+        if free < bytes.saturating_add(200_000_000) {
             set_failed(id, ERR_SPACE);
             return;
         }
