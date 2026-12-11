@@ -463,27 +463,21 @@ fn compile(builder: GraphBuilder, options: CompileOptions) -> Result<CompiledGra
         feature = "vulkan-hybrid",
         feature = "vulkan-backend"
     ))]
-    let steps = match super::steps::plan_steps(&builder, &order) {
-        Ok(steps) => steps,
-        // A build that checks stops at a wrong declaration.
-        #[cfg(any(
+    let steps = {
+        // A build that checks stops at a wrong declaration. A game says so, once, and goes on
+        // without steps: the layout tracker does the work.
+        let strict = cfg!(any(
             test,
             feature = "graph-check",
             feature = "vulkan-hybrid",
             feature = "vulkan-check"
-        ))]
-        Err(error) => return Err(CompileError::Step(error)),
-        // A game says so and goes on without steps: the layout tracker does the work.
-        #[cfg(not(any(
-            test,
-            feature = "graph-check",
-            feature = "vulkan-hybrid",
-            feature = "vulkan-check"
-        )))]
-        Err(error) => {
-            eprintln!("bloom: render graph steps not planned, the frame goes on: {error:?}");
-            Vec::new()
-        }
+        ));
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let planned = super::steps::plan_steps(&builder, &order);
+        super::steps::planned_or_none(planned, strict, &SAID, |error| {
+            eprintln!("bloom: render graph steps not planned, the frame goes on: {error:?}")
+        })
+        .map_err(CompileError::Step)?
     };
     #[cfg(not(any(
         test,
