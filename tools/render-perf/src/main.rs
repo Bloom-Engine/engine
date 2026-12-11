@@ -60,6 +60,8 @@ struct Config {
     render_scale: Option<f32>,
     reactive_transparency: bool,
     profile_passes: bool,
+    /// Ask for the device the Android crate asks for (four bind groups), not the desktop one.
+    folded_mobile: bool,
     workload: Workload,
     trace_dir: Option<PathBuf>,
     output: PathBuf,
@@ -143,6 +145,7 @@ fn config() -> Result<Config, String> {
     let mut render_scale = None;
     let mut reactive_transparency = false;
     let mut profile_passes = false;
+    let mut folded_mobile = false;
     let mut workload = Workload::StaticUltra;
     let mut trace_dir = None;
     let mut output = None;
@@ -162,6 +165,7 @@ fn config() -> Result<Config, String> {
             }
             "--reactive-transparency" => reactive_transparency = true,
             "--profile-passes" => profile_passes = true,
+            "--folded-mobile" => folded_mobile = true,
             "--workload" => {
                 workload = Workload::parse(
                     &args
@@ -202,6 +206,7 @@ fn config() -> Result<Config, String> {
         render_scale,
         reactive_transparency,
         profile_passes,
+        folded_mobile,
         workload,
         trace_dir,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
@@ -549,7 +554,10 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
             // ray query can itself change backend scheduling even while PT is
             // off, so keep the unused feature out of this comparison.
             allow_ray_query: false,
-            profile: DeviceRequestProfile::NativeFull,
+            profile: match config.folded_mobile {
+                true => DeviceRequestProfile::FoldedMobile,
+                false => DeviceRequestProfile::NativeFull,
+            },
         },
         trace,
     ))
