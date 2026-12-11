@@ -11,6 +11,8 @@ use super::{HizDownsampleParams, HizLinearizeParams, SsaoBlurParams, SsaoParams}
 use crate::gpu;
 
 /// Where the steps of the Hi-Z chain are recorded.
+// One of these on the stack for each frame: a box would cost more than its size.
+#[allow(clippy::large_enum_variant)]
 enum ChainSteps<'a> {
     OnePass(gpu::ComputePass<'a>),
     PassEach(&'a mut gpu::CommandEncoder),

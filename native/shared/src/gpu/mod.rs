@@ -43,7 +43,9 @@ mod targets;
 #[cfg(bloom_native)]
 mod totals;
 mod types;
+// Its folder comes with the Vulkan backend; until then rustfmt must not look for it.
 #[cfg(feature = "vulkan-native")]
+#[rustfmt::skip]
 mod vulkan;
 #[cfg(feature = "vulkan-hybrid")]
 use vulkan::{halves as metal, hybrid};
@@ -65,11 +67,11 @@ pub use frame_buffer::frame_ended;
 pub use frame_buffer::FrameBuffer;
 #[cfg(feature = "metal-native")]
 pub use metal::native::*;
-#[cfg(feature = "vulkan-backend")]
-pub use vulkan::native::*;
 pub use targets::*;
 #[cfg(bloom_native)]
 pub use totals::totals;
 pub use types::*;
+#[cfg(feature = "vulkan-backend")]
+pub use vulkan::native::*;
 #[cfg(not(bloom_native))]
 pub use wgpu_backend::*;
