@@ -32,6 +32,8 @@ struct Unseen {
     since: Option<std::time::Instant>,
     looked: Option<std::time::Instant>,
     in_front: bool,
+    /// The drawing-anyway line was logged in this episode.
+    told: bool,
 }
 
 // Acquiring and configuring a layer are for any thread, one at a time.
@@ -290,6 +292,14 @@ impl Surface<'_> {
                     top == number
                 })
             });
+            if unseen.in_front && !unseen.told {
+                // Once per episode: the rule above is rare and worth seeing in a log.
+                unseen.told = true;
+                eprintln!(
+                    "bloom: window reported not visible for {:.1} s while in front of all others at a sampled point: drawing anyway",
+                    now.duration_since(since).as_secs_f32()
+                );
+            }
         }
         !unseen.in_front
     }
