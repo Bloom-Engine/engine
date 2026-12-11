@@ -15,7 +15,7 @@ use crate::gpu::descriptors::{
     RenderPipelineDescriptor,
 };
 use crate::gpu::vulkan::group::{self, GroupLayout, Resource};
-use crate::gpu::vulkan::{convert, cook, pipeline};
+use crate::gpu::vulkan::{convert, cook, cooked, pipeline};
 use ::wgpu::{BindGroupLayoutDescriptor, BindGroupLayoutEntry, SamplerDescriptor};
 use ash::vk;
 use std::any::Any;
@@ -29,6 +29,8 @@ pub struct ShaderModule(Arc<Source>);
 /// WGSL, and what naga made of it if it is right.
 pub struct Source {
     text: String,
+    /// `cooked::hash` of the text.
+    hash: crate::gpu::cooked::Key,
     parsed: Result<(naga::Module, naga::valid::ModuleInfo), String>,
 }
 
@@ -142,13 +144,19 @@ fn cooked(
     options: &::wgpu::PipelineCompilationOptions<'_>,
     layout: &pipeline::PipelineLayout,
 ) -> Result<(String, Vec<u32>), String> {
-    let array_size = |group: u32, binding: u32| {
-        let entries = &layout.groups.get(group as usize)?.entries;
-        let entry = entries.iter().find(|entry| entry.binding == binding)?;
-        entry.count.map(|count| count.get())
-    };
+    let mut arrays = Vec::new();
+    for (group, layout) in layout.groups.iter().enumerate() {
+        for entry in &layout.entries {
+            if let Some(count) = entry.count {
+                arrays.push((group as u32, entry.binding, count.get()));
+            }
+        }
+    }
+    arrays.sort_unstable();
     let constants = options.constants.iter();
-    let constants: Vec<_> = constants.map(|(name, value)| (name.to_string(), *value)).collect();
+    let mut constants: Vec<_> =
+        constants.map(|(name, value)| (name.to_string(), *value)).collect();
+    constants.sort_by(|a, b| a.0.cmp(&b.0));
     // wgpu decides by the device's features; the pictures are the same either way.
     let checks = match std::env::var("BLOOM_COOK_CHECKS").as_deref() {
         Ok("robust") => cook::Checks::ByDevice,
@@ -156,7 +164,21 @@ fn cooked(
     };
     // MoltenVK cannot translate the zeroing (docs/vulkan-backend-known-issues.md).
     let zero = !cfg!(target_vendor = "apple");
-    cook::cook_entry(&module.0.text, stage, entry, &constants, checks, zero, &array_size)
+    let request = crate::gpu::cooked::Request {
+        tag: cooked::TAG,
+        wgsl: &module.0.text,
+        stage: match stage {
+            naga::ShaderStage::Vertex => crate::gpu::cooked::Stage::Vertex,
+            naga::ShaderStage::Fragment => crate::gpu::cooked::Stage::Fragment,
+            _ => crate::gpu::cooked::Stage::Compute,
+        },
+        entry,
+        constants,
+        arrays,
+        own: Vec::new(),
+    };
+    // From the pack of cooked shaders if there is one (`cooked.rs`), else cooked now.
+    cooked::module(&request, module.0.hash, checks, zero)
 }
 
 impl Device {
@@ -177,7 +199,8 @@ impl Device {
         if let Err(error) = &parsed {
             errors::invalid(format!("shader {:?}: {error}", desc.label));
         }
-        ShaderModule(Arc::new(Source { text, parsed }))
+        let hash = crate::gpu::cooked::hash(text.as_bytes());
+        ShaderModule(Arc::new(Source { text, hash, parsed }))
     }
 
     /// The same one for the same description: a device has a limit on samplers.

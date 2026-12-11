@@ -62,3 +62,9 @@ pub mod util {
     pub use super::uploads::DeviceExt;
     pub use ::wgpu::util::{DrawIndexedIndirectArgs, TextureDataOrder};
 }
+
+/// The pack of cooked shaders the app ships, by its path (`gpu/cooked.rs`). Before the first
+/// pipeline is made.
+pub fn use_cooked_shaders(path: &std::path::Path) -> std::io::Result<()> {
+    crate::gpu::cooked::use_pack(path)
+}

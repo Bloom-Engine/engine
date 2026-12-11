@@ -30,6 +30,9 @@ pub static HIDDEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 impl Drop for Loaded {
     fn drop(&mut self) {
+        if let Some((found, missed)) = crate::gpu::cooked::counts() {
+            eprintln!("gpu shaders: {found} from the pack, {missed} cooked in the process");
+        }
         let hidden = HIDDEN.swap(0, SeqCst);
         if hidden != 0 {
             let kind = "VUID-StandaloneSpirv-None-10684";

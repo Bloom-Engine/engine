@@ -35,6 +35,9 @@ compile_error!("one backend: vulkan-backend or metal-native");
 ))]
 compile_error!("vulkan-backend has no wgpu for the checks and the hybrid to work on");
 
+// Shaders cooked before the game runs, for every backend of Bloom's own.
+#[cfg(any(bloom_native, feature = "shader-cook"))]
+mod cooked;
 mod descriptors;
 mod frame_buffer;
 #[cfg(feature = "metal-native")]

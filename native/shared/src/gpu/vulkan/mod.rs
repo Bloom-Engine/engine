@@ -6,6 +6,8 @@
 pub mod convert;
 #[cfg(feature = "shader-cook")]
 pub mod cook;
+#[cfg(feature = "shader-cook")]
+pub mod cooked;
 pub mod group;
 #[cfg(feature = "vulkan-hybrid")]
 pub mod halves;

@@ -247,6 +247,46 @@ that). Every node of the graph uses it; no node's declared steps drive a barrier
 - A depth texture is given the attachment usage whether asked or not: shaders read it in the read-only depth
   layout, which Vulkan allows only then. wgpu does the same.
 
+### Shaders cooked before the run: a pack, 11 December
+
+`src/gpu/cooked.rs` (for every backend of Bloom's own; the format was agreed with the Metal backend's session)
+and `src/gpu/vulkan/cooked.rs` (Vulkan's part). How to make and use a pack:
+
+1. Record: run anything on the native backend with `BLOOM_COOK_RECORD=<folder>`. Every shader a pipeline asks
+   for is written there once, as a request: the WGSL, the stage, the entry point, the constants, the lengths of
+   the layout's arrays, the backend's tag and a field of its own. Tests and games record the same way, and
+   several processes may share the folder.
+2. Cook: `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked>" cargo test
+   --release --features vulkan-backend --lib pack_requests -- --ignored --nocapture`. Each request is cooked in
+   four variants (bounds checked in the shader or by the device, workgroup memory zeroed by the shader or not),
+   so one pack serves every Vulkan device; `spirv-val` judges every module; a refused module fails the step.
+   The text of `BLOOM_COOK_ABOUT` ships with the game: no names of people, computers or folders in it.
+3. Use: `BLOOM_COOKED_SHADERS=<file>` for tests, or `gpu::use_cooked_shaders(path)` from an app before its
+   first pipeline. A request that is not in the pack is named on stderr and cooked in the process;
+   `BLOOM_COOK_STRICT=1` makes it an error instead. The instance says at its end how many modules came from the
+   pack and how many were cooked in the process.
+
+**Gate, on the Mac:** the golden suite asks for 143 distinct shaders; the pack has 572 modules, 11.5 MB;
+run strictly from the pack, the suite is 88 passed, 15 expected, 0 other, with 6,641 modules from the pack and
+0 cooked in the process, and its 1,635 frames compare as before (0 differ).
+
+What this is not yet:
+
+- **A pack holds what its runs asked for and nothing else.** The pack above is the tests'. A game's own
+  materials and quality settings ask for shaders no test does: a game is recorded by playing it with
+  `BLOOM_COOK_RECORD`, and what a later run still misses is named in its log. No game has been recorded.
+- **naga is still in the binary**: a miss is cooked in the process, and the bind group layouts a pipeline
+  without a layout takes from its shader are still read by naga. A build without naga needs those stored too.
+- The key holds a version of the cooker (`COOKER` in `vulkan/cooked.rs`), **raised by hand** when naga is
+  updated or `cook.rs` changes what it writes. Forgetting it means an old pack is taken for a current one.
+- Four modules (one compute shader, four variants) are kept although `spirv-val` reports
+  `VUID-StandaloneSpirv-None-10684` (naga's stride on arrays of workgroup memory, wgpu issue 7696): wgpu runs
+  such modules too. The step counts them.
+- `tools/vulkan_run.py` does not use a pack: the first run on a real driver cooks in the process, as decided.
+- Only the variant "checked, not zeroed" (all tests) and "by the device, not zeroed" (two tests) have run; the
+  two zeroing variants are cooked and judged by `spirv-val` and have run nowhere, since MoltenVK cannot
+  translate them.
+
 ### Memory against wgpu on the overdraw workload (looked at 11 December, on MoltenVK)
 
 Peak footprint of `visibility-layered-overdraw`, both on the high-end tier: wgpu 2,082 MB, native 1,014 MB. In a
