@@ -278,8 +278,11 @@ objects) and naga. It cannot be combined with `vulkan-hybrid`, `graph-check` or 
   While an encoder is open the list waits. When the GPU is idle and no encoder is open, what was dropped is freed at once.
 - **A bind group can outlive the texture handle it was made from**, and the engine does that. "The handle was dropped" does not mean "unused".
 - **Writes** are copied to blocks of shared memory and recorded into one command buffer of their own, committed before the next submission's.
-- **Zeros.** New memory is zeroed in that command buffer, when something is submitted, not when it is made. What is gone by then costs nothing. Zeroing at creation kept the targets a
-  renderer makes and at once replaces: 230 MB more at startup.
+- **Zeros** (`fresh.rs`). A texture is zeroed ahead of the submission that uses it first. Until then it is *fresh*. Each encoder notes its first use of a fresh texture: a bind group, a copy, a target.
+  The submission decides, because commands need not be submitted in the order they were recorded. No zeroing is needed if the first use writes all of it: a pass that clears and stores a texture of one mip and one layer, or a copy to
+  all of it. A texture that nothing uses never gets memory. A bind group whose textures are all settled costs one branch. A buffer is zeroed at the next submission.
+- **Proof of the zeros:** `--features unwritten-check` fills every new texture with garbage, except multisampled ones. A read before the zeroing then shows in the pictures. Metal's new memory often happens to be zero,
+  so equal pictures without the garbage prove little: with the zeroing taken out on purpose, 19 golden tests fail without garbage and 33 with it.
 - **Most groups are direct:** each member is set itself, at slots that depend on the group's index only. Limits: 3 buffers (4 if only compute sees the group); 12, 12, 24, 6 and 12 textures; 8, 3, 10, 0 and 3
   samplers, where groups 0 and 2 share ten slots and a pipeline in which they would overlap is refused. What is larger is an argument buffer. Measured reasons:
   - An argument buffer is fetched before a shader starts, about 1 us for each dispatch or fullscreen pass.
