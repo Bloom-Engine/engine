@@ -507,7 +507,7 @@ impl Recorded {
             }
             out.push(commands);
         }
-        out.extend(self.done.drain(..));
+        out.append(&mut self.done);
         self.tracked.clear();
     }
 }
