@@ -15,7 +15,7 @@
 use super::buffer::{self, Heap, RawBuffer};
 use super::copies::TexelCopyTextureInfo;
 use super::core::Core;
-use super::device::{Shared, State};
+use super::device::{Shared, State, Written};
 use super::recorder::{self, ImageState};
 use super::{texture, Buffer, Device, Queue, Texture};
 use crate::gpu::types::{BufferDescriptor, BufferInitDescriptor, BufferUsages};
@@ -350,6 +350,7 @@ impl Queue {
         let core = &shared.core;
         let mut state = shared.state();
         let raw = buffer.raw();
+        state.hold(Written::Buffer(raw.clone()));
         if buffer.take_unzeroed() && (offset != 0 || size < buffer.size()) {
             state.fill_buffer(shared, &raw.raw, raw.size, false);
         }
@@ -374,6 +375,7 @@ impl Queue {
         let core = &shared.core;
         let mut state = shared.state();
         let texture = to.texture;
+        state.hold(Written::Texture(texture.raw().clone()));
         let all = texture.mip_level_count() == 1 && size == texture.size();
         if texture.take_unzeroed() && !all {
             let plain = plain(
@@ -423,7 +425,9 @@ impl Queue {
 fn garbage_buffer(shared: &Shared, buffer: &Buffer) {
     if cfg!(feature = "d3d12-garbage") && buffer.unzeroed() {
         let raw = buffer.raw();
-        shared.state().fill_buffer(shared, &raw.raw, raw.size, true);
+        let mut state = shared.state();
+        state.hold(Written::Buffer(raw.clone()));
+        state.fill_buffer(shared, &raw.raw, raw.size, true);
     }
 }
 
@@ -435,9 +439,9 @@ fn garbage_texture(shared: &Shared, texture: &Texture) {
             texture.dimension(),
             texture.usage(),
         );
-        shared
-            .state()
-            .fill_texture(shared, &texture.raw().state, plain, true);
+        let mut state = shared.state();
+        state.hold(Written::Texture(texture.raw().clone()));
+        state.fill_texture(shared, &texture.raw().state, plain, true);
     }
 }
 
@@ -457,6 +461,7 @@ pub fn plain(
 
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
+        self.0.sweep();
         assert!(
             !desc.mapped_at_creation,
             "gpu: no buffer is mapped when made"
@@ -472,6 +477,7 @@ impl Device {
     }
 
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
+        self.0.sweep();
         let texture = Texture::new(&self.0.core, desc);
         garbage_texture(&self.0, &texture);
         // A compressed format cannot be cleared, and is made to be written all over.
@@ -520,6 +526,7 @@ impl DeviceExt for Device {
         let shared = &*self.0;
         let mut state = shared.state();
         let raw = buffer.raw();
+        state.hold(Written::Buffer(raw.clone()));
         let (from, from_at) = state.staging.filled(&shared.core, &padded);
         let list = state
             .writes(&shared.core)

@@ -146,6 +146,10 @@ impl Core {
         std::mem::take(&mut *lock(&self.list))
     }
 
+    pub fn has_dropped(&self) -> bool {
+        !lock(&self.list).is_empty()
+    }
+
     pub fn put_back(&self, mut dropped: Dropped) {
         let mut list = lock(&self.list);
         dropped.append(&mut list);

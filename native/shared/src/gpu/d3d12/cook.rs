@@ -529,6 +529,48 @@ mod dxc {
     /// at exit). As many are made as compile at once.
     static COMPILERS: std::sync::Mutex<Vec<Compiler>> = std::sync::Mutex::new(Vec::new());
 
+    /// How many compile at once (`BLOOM_D3D12_DXC_AT_ONCE` sets another number). Each compile
+    /// holds tens of MiB while it runs. On `bloom-render-perf`'s static-ultra (AMD Radeon 760M),
+    /// compiling in the process, the peak of private memory and the time to 60 frames were:
+    /// 1 at once 1035-1055 MiB, 4.2-5.5 s; 2 at once 1066-1074 MiB, 2.8 s; 4 at once
+    /// 1085-1096 MiB, 2.1 s; as many as the prewarm threads 1121-1134 MiB, 1.7 s; wgpu's
+    /// Direct3D 12 1081 MiB, 1.4 s. A cooked pack compiles nothing.
+    const AT_ONCE: usize = 2;
+
+    static COMPILING: (std::sync::Mutex<usize>, std::sync::Condvar) =
+        (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+    /// A turn to compile, given back when dropped.
+    struct Turn;
+
+    impl Turn {
+        fn take() -> Self {
+            let (count, freed) = &COMPILING;
+            let mut count = count.lock().unwrap_or_else(|e| e.into_inner());
+            static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+            let limit = *LIMIT.get_or_init(|| {
+                std::env::var("BLOOM_D3D12_DXC_AT_ONCE")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(AT_ONCE)
+            });
+            while *count >= limit {
+                count = freed.wait(count).unwrap_or_else(|e| e.into_inner());
+            }
+            *count += 1;
+            Turn
+        }
+    }
+
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            let (count, freed) = &COMPILING;
+            *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            freed.notify_one();
+        }
+    }
+
     struct Compiler(IDxcCompiler3);
     // SAFETY: one thread at a time uses it; DXC's objects are not bound to a thread.
     unsafe impl Send for Compiler {}
@@ -536,17 +578,26 @@ mod dxc {
     /// HLSL to signed DXIL, with wgpu's arguments.
     pub fn compile(source: &str, entry: &str, profile: &str) -> Result<Vec<u8>, String> {
         let library = library()?;
+        let _turn = Turn::take();
         let taken = COMPILERS.lock().unwrap_or_else(|e| e.into_inner()).pop();
         let compiler = match taken {
             Some(compiler) => compiler,
             None => Compiler(instance(library.create)?),
         };
         let compiled = run(&compiler.0, source, entry, profile);
-        COMPILERS.lock().unwrap_or_else(|e| e.into_inner()).push(compiler);
+        COMPILERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(compiler);
         compiled
     }
 
-    fn run(compiler: &IDxcCompiler3, source: &str, entry: &str, profile: &str) -> Result<Vec<u8>, String> {
+    fn run(
+        compiler: &IDxcCompiler3,
+        source: &str,
+        entry: &str,
+        profile: &str,
+    ) -> Result<Vec<u8>, String> {
         {
             let (entry, profile) = (super::dxc::wide(entry), super::dxc::wide(profile));
             let arguments = [

@@ -621,6 +621,7 @@ impl Device {
     }
 
     pub fn create_bind_group(&self, desc: &BindGroupDescriptor<'_>) -> BindGroup {
+        self.0.sweep();
         use BindingResource as R;
         let core = &self.0.core;
         let device = &core.raw;
@@ -772,6 +773,7 @@ impl Device {
     }
 
     pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
+        self.0.sweep();
         let label = desc.label.unwrap_or("(unlabeled)");
         let vertex = &desc.vertex;
         let signature: Arc<Signature> = match desc.layout {
@@ -855,6 +857,7 @@ impl Device {
     }
 
     pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {
+        self.0.sweep();
         let label = desc.label.unwrap_or("(unlabeled)");
         let stage = naga::ShaderStage::Compute;
         let (signature, layouts) = match desc.layout {

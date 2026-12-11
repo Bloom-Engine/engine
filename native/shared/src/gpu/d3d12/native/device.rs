@@ -4,7 +4,9 @@
 //! wgpu: writes are recorded into commands of their own, which a submission puts first
 //! (`uploads.rs`). One fence counts the submissions.
 
-use super::core::{lock, must, Core, Dropped};
+use super::buffer::RawBuffer;
+use super::core::{lock, must, Core, Dropped, Kept};
+use super::texture::RawTexture;
 use super::recorder::{Pool, Recorded, Recorder};
 use super::uploads::{Staging, Zero};
 use ::wgpu::wgt::AdapterInfo;
@@ -38,6 +40,9 @@ pub type Callback = Box<dyn FnOnce() + Send>;
 pub struct State {
     /// What `Queue::write_buffer` and `write_texture` recorded since the last submission.
     pub writes: Option<Recorder>,
+    /// What `writes` writes into, held with them: a buffer or texture dropped before they are
+    /// submitted stays until the GPU is done with them.
+    written: Vec<Written>,
     pub zeros: Vec<Zero>,
     pub staging: Staging,
     pools: Vec<Pool>,
@@ -47,12 +52,30 @@ pub struct State {
     ready: Vec<Callback>,
 }
 
+/// A buffer or texture the writes write into.
+pub enum Written {
+    Buffer(#[allow(dead_code)] Kept<RawBuffer>),
+    Texture(#[allow(dead_code)] Kept<RawTexture>),
+}
+
+impl Written {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Buffer(a), Self::Buffer(b)) => a.same(b),
+            (Self::Texture(a), Self::Texture(b)) => a.same(b),
+            _ => false,
+        }
+    }
+}
+
 struct Submission {
     index: u64,
     pools: Vec<Pool>,
     /// Held until the GPU is done with the submission, then dropped.
     #[allow(dead_code)]
     dropped: Dropped,
+    #[allow(dead_code)]
+    written: Vec<Written>,
     staging: Vec<super::uploads::Block>,
     callbacks: Vec<Callback>,
 }
@@ -88,6 +111,14 @@ impl std::fmt::Debug for Shared {
 impl State {
     pub fn pool(&mut self, core: &Core) -> Pool {
         self.pools.pop().unwrap_or_else(|| Pool::new(core))
+    }
+
+    /// Holds what the writes write into until they are submitted, and then until the GPU is
+    /// done with them.
+    pub fn hold(&mut self, written: Written) {
+        if !self.written.last().is_some_and(|last| last.same(&written)) {
+            self.written.push(written);
+        }
     }
 
     pub fn writes(&mut self, core: &Arc<Core>) -> &mut Recorder {
@@ -157,10 +188,12 @@ impl Shared {
             core.put_back(std::mem::take(&mut dropped));
         }
         let staging = state.staging.submitted();
+        let written = std::mem::take(&mut state.written);
         state.running.push_back(Submission {
             index,
             pools: all.into_iter().map(|recorded| recorded.pool).collect(),
             dropped,
+            written,
             staging,
             callbacks: Vec::new(),
         });
@@ -176,31 +209,13 @@ impl Shared {
     /// Frees what finished submissions held and calls who waited for them. Returns whether
     /// nothing is running any more.
     pub fn collect(&self) -> bool {
-        let completed = self.completed();
-        // The device is lost: nothing will finish. What waits is let go.
-        let lost = completed == u64::MAX;
-        let mut done = Vec::new();
         let unused;
-        let (ready, idle) = {
+        let (ready, mut done, idle) = {
             let mut state = self.state();
-            while state
-                .running
-                .front()
-                .is_some_and(|s| lost || s.index <= completed)
-            {
-                let mut submission = state.running.pop_front().expect("looked at above");
-                state.staging.returned(&mut submission.staging);
-                for mut pool in submission.pools.drain(..) {
-                    if !lost {
-                        pool.reset();
-                        state.pools.push(pool);
-                    }
-                }
-                done.push(submission);
-            }
+            let done = self.finished(&mut state);
             let idle = state.running.is_empty();
             unused = self.unused_now(&state);
-            (std::mem::take(&mut state.ready), idle)
+            (std::mem::take(&mut state.ready), done, idle)
         };
         for callback in ready
             .into_iter()
@@ -212,8 +227,35 @@ impl Shared {
         idle
     }
 
+    /// Takes the submissions the GPU is done with off the running ones, their pools and
+    /// staging given back.
+    fn finished(&self, state: &mut State) -> Vec<Submission> {
+        let completed = self.completed();
+        // The device is lost: nothing will finish. What waits is let go.
+        let lost = completed == u64::MAX;
+        let mut done = Vec::new();
+        while state
+            .running
+            .front()
+            .is_some_and(|s| lost || s.index <= completed)
+        {
+            let mut submission = state.running.pop_front().expect("looked at above");
+            state.staging.returned(&mut submission.staging);
+            for mut pool in submission.pools.drain(..) {
+                if !lost {
+                    pool.reset();
+                    state.pools.push(pool);
+                }
+            }
+            done.push(submission);
+        }
+        done
+    }
+
+    /// What was dropped, if nothing can use it: no submission runs, no encoder is open. The
+    /// writes not yet submitted hold what they write into (`State::written`).
     fn unused_now(&self, state: &State) -> Dropped {
-        if !state.running.is_empty() || state.writes.is_some() {
+        if !state.running.is_empty() {
             return Dropped::new();
         }
         let dropped = self.core.take();
@@ -224,10 +266,26 @@ impl Shared {
         Dropped::new()
     }
 
-    #[allow(dead_code)] // for the swap chain
+    /// Frees what was dropped if nothing can use it: called before memory is taken, so that
+    /// what a caller replaces before its first submission (targets of a new size, say) is not
+    /// held as well as its replacement.
+    ///
+    /// Submissions the GPU is done with are retired too; their callbacks wait for the next
+    /// `collect`, as they would have.
     pub fn sweep(&self) {
-        let unused = self.unused_now(&self.state());
-        drop(unused);
+        if !self.core.has_dropped() {
+            return;
+        }
+        let (done, unused) = {
+            let mut state = self.state();
+            let mut done = self.finished(&mut state);
+            let callbacks = done.iter_mut().flat_map(|s| s.callbacks.drain(..));
+            let callbacks: Vec<Callback> = callbacks.collect();
+            state.ready.extend(callbacks);
+            let unused = self.unused_now(&state);
+            (done, unused)
+        };
+        drop((done, unused));
     }
 
     pub fn when_done(&self, callback: Callback) {
@@ -260,7 +318,6 @@ impl Shared {
     }
 
     /// Waits for everything submitted and frees what it held: before a swap chain goes.
-    #[allow(dead_code)] // for the swap chain
     pub fn settle(&self) {
         if self.state().writes.is_some() {
             self.submit(Vec::new(), Vec::new());
@@ -277,6 +334,7 @@ impl Drop for Shared {
         if let Some(writes) = writes {
             self.unused(writes.finish());
         }
+        self.state().written.clear();
         self.state().zeros.clear();
         self.wait(None, None);
         self.collect();
