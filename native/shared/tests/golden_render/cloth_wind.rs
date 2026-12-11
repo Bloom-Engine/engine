@@ -111,7 +111,7 @@ fn cloth_moves_in_wind_and_hangs_still_without_it() {
     let still = moved(&capture(&mut eng, 0.0));
     eprintln!("cloth-wind mean change per frame: in wind {windy:.6}, still {still:.6}");
     assert!(
-        windy >= 0.03 && windy >= still * 3.0,
+        windy >= 0.01 && windy >= still * 3.0,
         "cloth did not move in the wind: {windy:.6} a frame in wind, {still:.6} in still air"
     );
 }

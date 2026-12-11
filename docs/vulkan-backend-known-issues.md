@@ -421,23 +421,62 @@ Headless from `adb shell`: the golden test binary cross-compiled with the NDK (f
 `BLOOM_FRAME_DUMP_DIR` and compared byte for byte between the native backend and wgpu-Vulkan on the phone. The
 tests cannot compare with the stored pictures there (their path is the build computer's).
 
-**Result, whole suite (103 tests, each in a process of its own):**
+**Result, whole suite (104 tests, each in a process of its own), two runs of each backend:**
 
 | | wgpu-Vulkan | native |
 |---|---|---|
-| crashed | 0 | 0 |
-| passed, or drew and failed only at writing the picture | 65 | 68 |
-| failed otherwise | 38 | 35 |
-| frames | 1,426 | 1,498 |
+| crashed | 0 and 0 | 0 and 0 |
+| hung | 0 and 1 | 0 and 0 |
+| frames | 1,458 | 1,530 |
+| frames that differ between the backend's own two runs | 5 | 6 |
 
-Of wgpu's 1,426 frames, 1,420 are identical on native. The 6 others are 5 of
-`procedural_foliage_wind_reconstructs_previous_deformation_velocity` and 1 of
-`physical_transmission_casts_a_bounded_colored_directional_shadow`, both among the tests whose frames differ
-between two runs of one build on the Mac; a second run of one backend on the phone, to show the same there, was
-not made. The failures are tests that need ray queries (11) and tests whose own thresholds the phone's quality
-tier does not meet, the same on both backends, except three that fail on wgpu only with wgpu's own validation
-error (`hdr_rt` used as a resource and as a colour target in one pass) and pass on native, which does not check
-usage conflicts. That is an engine fault on this tier that the native backend lets through: not looked into.
+Native against wgpu-Vulkan, of the 1,458 frames both have: **1,452 identical, 6 unstable, 0 differ**, the same for
+the first runs and for the second. Unstable means the frame differs between two runs of one backend on the phone:
+5 frames of `procedural_foliage_wind_reconstructs_previous_deformation_velocity` (on both backends) and 1 of
+`physical_transmission_casts_a_bounded_colored_directional_shadow` (on native's two runs), the same two tests that
+are unstable on the Mac.
+
+Tests that do not pass are the same on both backends but for three: 11 need ray queries, the others miss their own
+thresholds on the phone's tier. The cloth test failed there too, on both, at an absolute threshold set on the Mac
+(the cloth moved eight times more than in still air); the threshold is lower since.
+
+**The tier.** The phone reports `modern` with `texture_binding_array` false: every run used the fixed-length path
+of `android-known-issues`' device profile (`FoldedMobile`, four bind groups).
+
+**A hang on wgpu-Vulkan, and a thread that cannot be killed.** In wgpu's second run
+`ssgi_capture_exposes_probe_history_without_normal_frame_resources` never ended (it passes in wgpu's first run and
+in both native runs). After `kill -9` the process stayed a zombie with its test thread running in kernel code
+(system time only), which only a restart of the phone clears. Not looked into. Runs on a phone need a time limit
+per test: `timeout -s KILL 180`.
+
+**An engine fault the native backend lets through.** Three tests fail on wgpu-Vulkan with wgpu's validation error
+and pass on native:
+
+- `frame_objects::split_views_draw_every_material_draw_from_its_own_slot`
+- `temporal_history::temporal_history_skinned::instanced_particle_reactive_opt_in_bounds_trails_without_taxing_opt_out`
+- `transparency::weighted_transparency_is_order_independent_for_intersecting_imported_blend`
+
+wgpu: "In a CommandEncoder, label = 'bloom_encoder' / In a pass parameter / Attempted to use Texture with 'hdr_rt'
+label (mips 0..1 layers 0..1) with conflicting usages. Current usage RESOURCE and new usage COLOR_TARGET". So on
+this tier a pass draws to `hdr_rt` with `hdr_rt` bound in its group 0. wgpu refuses the pass; the native backend
+draws it, with the image in whichever layout was asked for last, and the driver may draw anything. Which pass it
+is was not looked for (the renderer's, not the backend's). The feature `vulkan-check` (tests only) makes the native
+backend say so: "gpu check: a texture is bound to a shader (…) and attached (…) in one render pass, group N". On
+the phone it reports in exactly these three tests (82 lines), on the Mac in none.
+
+**Frame times** (`tools/render-perf --folded-mobile`, 1280x720, quality 4, 60 frames of warm-up and 200 measured,
+three rounds in the order wgpu, native, wgpu; CPU `end_frame` p50 in ms, the median of the rounds; the loop is
+headless and uncapped, so on this GPU it is the time of a frame):
+
+| workload | wgpu-Vulkan (first, second) | native |
+|---|---|---|
+| static-ultra | 30.32, 30.21 | 30.18 |
+| visibility-layered-overdraw | 37.85, 37.62 | 32.29 |
+| material-draws | 19.97, 19.98 | 19.91 |
+
+Rounds agree within 0.9 ms on wgpu and 0.2 ms on native. No GPU times (the backend has no timestamps yet) and no
+instruction counts (they read 0 on Android). Nothing here says the barrier for all memory or the command buffer
+per render pass costs time on this tiler.
 
 **Two driver faults stood in the way.**
 
@@ -452,7 +491,9 @@ usage conflicts. That is an engine fault on this tier that the native backend le
    the phone crashes again; with `=1` on the Mac the suite is unchanged (88 passed, 15 expected, 0 other; 0 of
    1,635 frames differ; validation as before). Whether newer Adreno drivers have the fault is not known.
 
-**Not done on the phone:** the validation layer (a process from `adb shell` on a stock phone, `ro.debuggable=0`,
-has no folder the loader takes layers from: not tried beyond reading that); render-perf; a noise run; the game.
-The phone has no descriptor indexing path difference that showed: nothing failed for it, but no test was read for
-which tier it took.
+**To try the dispatch fault on another Adreno:** any golden test with `BLOOM_VULKAN_DISPATCH_APART=0`. The
+commands are: begin a command buffer, a render pass in it, end the pass, bind a compute pipeline and its sets,
+`vkCmdDispatch`. `golden_shapes_2d` dies at its fourth dispatch, the first after a render pass.
+
+**Not done on the phone:** the validation layer (left, by decision: a process from `adb shell` on a stock phone has
+no folder the loader takes layers from); GPU times; the game.
