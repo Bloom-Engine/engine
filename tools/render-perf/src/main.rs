@@ -748,6 +748,11 @@ fn write_report(
         measurements.end_frame.max,
         upload_json,
     );
+    // An iPhone app may not write where it starts.
+    if config.output.as_os_str() == "-" {
+        println!("{report}");
+        return Ok(());
+    }
     if let Some(parent) = config.output.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("create report directory: {error}"))?;
