@@ -9,6 +9,7 @@ use ::wgpu::{
 };
 use objc2_foundation::{NSRange, NSString};
 use objc2_metal::*;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -23,6 +24,8 @@ struct Info {
     dimension: TextureDimension,
     format: TextureFormat,
     usage: TextureUsages,
+    /// Not used yet, and must read as zero (`fresh.rs`).
+    fresh: AtomicBool,
 }
 
 /// Part of a texture, or all of it. The same for as long as it lives.
@@ -66,12 +69,44 @@ impl Texture {
                 dimension: desc.dimension,
                 format: desc.format,
                 usage: desc.usage,
+                fresh: AtomicBool::new(false),
             }),
         )
     }
 
     pub(super) fn raw(&self) -> &metal::Texture {
         &self.0
+    }
+
+    pub(super) fn reads_as_zero(&self) {
+        self.1.fresh.store(true, Relaxed);
+    }
+
+    #[inline(always)]
+    pub(super) fn is_fresh(&self) -> bool {
+        self.1.fresh.load(Relaxed)
+    }
+
+    pub(super) fn settled(&self) {
+        self.1.fresh.store(false, Relaxed);
+    }
+
+    /// One mip, one layer.
+    pub(super) fn is_one_image(&self) -> bool {
+        self.1.mips == 1 && self.1.size.depth_or_array_layers == 1
+    }
+
+    pub(super) fn desc(&self) -> TextureDescriptor<'static> {
+        TextureDescriptor {
+            label: None,
+            size: self.1.size,
+            mip_level_count: self.1.mips,
+            sample_count: self.1.samples,
+            dimension: self.1.dimension,
+            format: self.1.format,
+            usage: self.1.usage,
+            view_formats: &[],
+        }
     }
 
     pub fn size(&self) -> Extent3d {
