@@ -1,0 +1,557 @@
+//! WGSL to HLSL (naga's `hlsl-out`) to DXIL (DXC), done before the game runs (features
+//! `d3d12-cook`, `d3d12-backend`).
+//!
+//! **DXC, not FXC.** FXC writes shader model 5.1 at most: no wave operations, no ray queries
+//! (6.5), no 16-bit types, and it is frozen; it also fails on loops it cannot unroll where
+//! DXC does not (`textureSample` in a loop, X3511). DXC writes DXIL for 6.0 and later and is
+//! what wgpu's Direct3D 12 backend uses on Windows today (`native/windows`, `DynamicDxc`).
+//! A game ships neither compiler: it ships the DXIL in the pack (`cooked.rs`). DXC is only
+//! needed where shaders are cooked, by `bloom-cook` and in a run that misses the pack. It is
+//! loaded from `dxcompiler.dll`, with `dxil.dll` beside it to sign the DXIL; both come with
+//! the Windows SDK and with DXC's own releases, whose licence lets them be redistributed.
+//! The hosted CI's FXC lane is wgpu's and stays as it is.
+//!
+//! The options are the ones wgpu's Direct3D 12 backend gives naga and DXC (wgpu-hal
+//! `dx12/device.rs` `create_pipeline_layout`, `dx12/shader_compilation.rs` `compile_dxc`):
+//! HLSL 2018, strict, no warnings; indices of arrays, vectors and matrices restricted;
+//! workgroup memory zeroed in the shader (Direct3D 12 has no driver zeroing); loops bounded.
+//! What differs, and why:
+//!
+//! - **Registers.** wgpu numbers a group's bindings 0, 1, 2... per register class in the order
+//!   of the bind group layout, so the HLSL depends on the layout. Here a binding's register is
+//!   its WGSL number, moved up by the length of the arrays before it in its group
+//!   (`register`), in the space of its group. So a cooked module depends on the WGSL and on
+//!   the lengths of the layout's arrays, which a request holds already, and the root signature
+//!   (`native/objects.rs`) is built with the same function.
+//! - **Samplers** are wgpu's: one heap of 2048 for the device, two tables over it (plain and
+//!   comparison), and per group a buffer of indices into it (`SAMPLER_INDEX_REGISTER`). The
+//!   index of a sampler in that buffer is its register, as above.
+//! - **Buffers with a dynamic offset** are root descriptors (a uniform buffer a root CBV, as
+//!   wgpu has it; a storage buffer a root SRV or UAV, where wgpu adds the offset in the
+//!   shader). The shader does not see the difference but for wgpu's restricted indexing of a
+//!   root CBV, which this keeps: the request names those bindings (`Own`).
+//! - One shader model per variant of the pack (`ShaderModel`): what the device has, held to
+//!   what DXC knows, as wgpu decides it.
+
+use naga::back::hlsl;
+use std::collections::BTreeMap;
+
+/// A shader model 6.x, by its minor number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct ShaderModel(pub u8);
+
+impl ShaderModel {
+    /// The models a pack is cooked in by default: the first, and the one that has ray queries.
+    pub const LOWEST: Self = Self(0);
+    pub const HIGHEST: Self = Self(7);
+
+    pub fn naga(self) -> hlsl::ShaderModel {
+        use hlsl::ShaderModel as M;
+        match self.0 {
+            0 => M::V6_0,
+            1 => M::V6_1,
+            2 => M::V6_2,
+            3 => M::V6_3,
+            4 => M::V6_4,
+            5 => M::V6_5,
+            6 => M::V6_6,
+            7 => M::V6_7,
+            8 => M::V6_8,
+            _ => M::V6_9,
+        }
+    }
+
+    /// DXC's target, as `vs_6_5`.
+    pub fn profile(self, stage: naga::ShaderStage) -> String {
+        let kind = match stage {
+            naga::ShaderStage::Vertex => "vs",
+            naga::ShaderStage::Fragment => "ps",
+            _ => "cs",
+        };
+        format!("{kind}_6_{}", self.0)
+    }
+
+    pub fn name(self) -> String {
+        format!("sm6.{}", self.0)
+    }
+}
+
+// ------------------------------------------------------------------ the binding scheme
+
+/// Register (in a group's space) of the buffer of sampler indices of that group.
+pub const SAMPLER_INDEX_REGISTER: u32 = 0xFFFF;
+/// Space and register of the three constants naga adds for `vertex_index`, `instance_index`
+/// and `num_workgroups` (first vertex, first instance, other).
+pub const SPECIAL_SPACE: u8 = 254;
+/// The device's sampler heap is in space 0 at `s0` and, for comparison samplers, `s2048`.
+pub const SAMPLER_HEAP: u32 = 2048;
+
+/// The register of `binding` in its group's space: its number, moved up by the length of the
+/// arrays before it. `arrays` is (group, binding, length) of the layout's arrays.
+pub fn register(arrays: &[(u32, u32, u32)], group: u32, binding: u32) -> u32 {
+    let before = arrays
+        .iter()
+        .filter(|(g, b, _)| *g == group && *b < binding)
+        .map(|(_, _, length)| length - 1);
+    binding + before.sum::<u32>()
+}
+
+/// What a request holds besides what `gpu/cooked.rs` gives every backend.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Own {
+    /// For a vertex stage: the locations the fragment stage reads. naga leaves the other
+    /// outputs out, as wgpu has it do, so the two stages' signatures match.
+    pub fragment_inputs: Option<Vec<u32>>,
+    /// Uniform buffers bound with a dynamic offset, (group, binding): root CBVs.
+    pub dynamic_uniforms: Vec<(u32, u32)>,
+    pub shader_model: ShaderModel,
+}
+
+impl Default for ShaderModel {
+    fn default() -> Self {
+        Self::LOWEST
+    }
+}
+
+impl Own {
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = vec![self.shader_model.0];
+        match &self.fragment_inputs {
+            None => out.push(0),
+            Some(locations) => {
+                out.push(1);
+                out.extend((locations.len() as u32).to_le_bytes());
+                locations.iter().for_each(|l| out.extend(l.to_le_bytes()));
+            }
+        }
+        out.extend((self.dynamic_uniforms.len() as u32).to_le_bytes());
+        for (group, binding) in &self.dynamic_uniforms {
+            out.extend(group.to_le_bytes());
+            out.extend(binding.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let mut at = 0;
+        let mut take = |count: usize| -> Option<&[u8]> {
+            let part = bytes.get(at..at + count)?;
+            at += count;
+            Some(part)
+        };
+        let shader_model = ShaderModel(take(1)?[0]);
+        let fragment_inputs = match take(1)?[0] {
+            0 => None,
+            _ => {
+                let count = u32::from_le_bytes(take(4)?.try_into().ok()?);
+                let mut all = Vec::new();
+                for _ in 0..count {
+                    all.push(u32::from_le_bytes(take(4)?.try_into().ok()?));
+                }
+                Some(all)
+            }
+        };
+        let count = u32::from_le_bytes(take(4)?.try_into().ok()?);
+        let mut dynamic_uniforms = Vec::new();
+        for _ in 0..count {
+            let group = u32::from_le_bytes(take(4)?.try_into().ok()?);
+            let binding = u32::from_le_bytes(take(4)?.try_into().ok()?);
+            dynamic_uniforms.push((group, binding));
+        }
+        Some(Self {
+            fragment_inputs,
+            dynamic_uniforms,
+            shader_model,
+        })
+    }
+}
+
+/// The locations a fragment entry point reads, for `Own::fragment_inputs`.
+pub fn fragment_inputs(module: &naga::Module, entry: &str) -> Option<Vec<u32>> {
+    let point = module
+        .entry_points
+        .iter()
+        .find(|p| p.stage == naga::ShaderStage::Fragment && p.name == entry)?;
+    let mut locations = Vec::new();
+    let mut push = |binding: &Option<naga::Binding>| {
+        if let Some(naga::Binding::Location { location, .. }) = binding {
+            locations.push(*location);
+        }
+    };
+    for argument in &point.function.arguments {
+        match &module.types[argument.ty].inner {
+            naga::TypeInner::Struct { members, .. } => {
+                members.iter().for_each(|m| push(&m.binding))
+            }
+            _ => push(&argument.binding),
+        }
+    }
+    locations.sort_unstable();
+    locations.dedup();
+    Some(locations)
+}
+
+/// naga's options for a module with these arrays and dynamic uniforms.
+fn options(module: &naga::Module, arrays: &[(u32, u32, u32)], own: &Own) -> hlsl::Options {
+    let mut binding_map = BTreeMap::new();
+    let mut sampler_groups = std::collections::BTreeSet::new();
+    for (_, global) in module.global_variables.iter() {
+        let Some(binding) = global.binding else {
+            continue;
+        };
+        let (group, number) = (binding.group, binding.binding);
+        let register = register(arrays, group, number);
+        let length = arrays
+            .iter()
+            .find(|(g, b, _)| (*g, *b) == (group, number))
+            .map(|(_, _, length)| *length);
+        let mut inner = &module.types[global.ty].inner;
+        if let naga::TypeInner::BindingArray { base, .. } = inner {
+            inner = &module.types[*base].inner;
+        }
+        let sampler = matches!(inner, naga::TypeInner::Sampler { .. });
+        if sampler {
+            sampler_groups.insert(group);
+        }
+        binding_map.insert(
+            binding,
+            hlsl::BindTarget {
+                // naga does not read the space of a sampler.
+                space: if sampler { 255 } else { group as u8 },
+                register,
+                binding_array_size: length,
+                dynamic_storage_buffer_offsets_index: None,
+                restrict_indexing: own.dynamic_uniforms.contains(&(group, number)),
+            },
+        );
+    }
+    let target = |space, register| hlsl::BindTarget {
+        space,
+        register,
+        binding_array_size: None,
+        dynamic_storage_buffer_offsets_index: None,
+        restrict_indexing: false,
+    };
+    let sampler_buffer_binding_map = sampler_groups
+        .iter()
+        .map(|group| {
+            (
+                hlsl::SamplerIndexBufferKey { group: *group },
+                target(*group as u8, SAMPLER_INDEX_REGISTER),
+            )
+        })
+        .collect();
+    hlsl::Options {
+        shader_model: own.shader_model.naga(),
+        binding_map,
+        fake_missing_bindings: false,
+        special_constants_binding: Some(target(SPECIAL_SPACE, 0)),
+        immediates_target: None,
+        sampler_heap_target: hlsl::SamplerHeapBindTargets {
+            standard_samplers: target(0, 0),
+            comparison_samplers: target(0, SAMPLER_HEAP),
+        },
+        sampler_buffer_binding_map,
+        dynamic_storage_buffer_offsets_targets: Default::default(),
+        external_texture_binding_map: Default::default(),
+        zero_initialize_workgroup_memory: true,
+        restrict_indexing: true,
+        force_loop_bounding: true,
+        ray_query_initialization_tracking: true,
+    }
+}
+
+/// One entry point of `wgsl` as HLSL: (its name in the HLSL, the HLSL).
+pub fn hlsl(
+    wgsl: &str,
+    stage: naga::ShaderStage,
+    entry_point: Option<&str>,
+    constants: &[(String, f64)],
+    arrays: &[(u32, u32, u32)],
+    own: &Own,
+) -> Result<(String, String), String> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .map_err(|error| error.emit_to_string(wgsl))?;
+    let name = match entry_point {
+        Some(name) => name.to_owned(),
+        None => {
+            let mut of_stage = module.entry_points.iter().filter(|e| e.stage == stage);
+            of_stage
+                .next()
+                .ok_or("no entry point of the stage")?
+                .name
+                .clone()
+        }
+    };
+    let constants: naga::back::PipelineConstants = constants
+        .iter()
+        .map(|(name, value)| (name.clone(), *value))
+        .collect();
+    let (module, info) = naga::back::pipeline_constants::process_overrides(
+        &module,
+        &info,
+        Some((stage, &name)),
+        &constants,
+    )
+    .map_err(|error| format!("{name}: {error}"))?;
+    let options = options(&module, arrays, own);
+    // A fragment stage that reads exactly the locations the vertex stage must keep.
+    let fragment = own.fragment_inputs.as_ref().map(|locations| {
+        let arguments: Vec<String> = locations
+            .iter()
+            .map(|l| format!("@location({l}) a{l}: f32"))
+            .collect();
+        let text = format!("@fragment fn f({}) {{}}", arguments.join(", "));
+        naga::front::wgsl::parse_str(&text).expect("a fragment stage of locations")
+    });
+    let fragment = fragment.as_ref().map(|module| {
+        hlsl::FragmentEntryPoint::new(module, "f").expect("the fragment stage made above")
+    });
+    let pipeline = hlsl::PipelineOptions {
+        entry_point: Some((stage, name.clone())),
+    };
+    let mut source = String::new();
+    let mut writer = hlsl::Writer::new(&mut source, &options, &pipeline);
+    let mut reflection = writer
+        .write(&module, &info, fragment.as_ref())
+        .map_err(|error| format!("{name}: {error}"))?;
+    let entry = reflection
+        .entry_point_names
+        .pop()
+        .ok_or_else(|| format!("{name}: no entry point written"))?
+        .map_err(|error| format!("{name}: {error}"))?;
+    Ok((entry, source))
+}
+
+// ------------------------------------------------------------------ DXC
+
+#[cfg(windows)]
+pub use dxc::{compile, version};
+
+#[cfg(windows)]
+mod dxc {
+    use std::sync::OnceLock;
+    use windows::core::{Interface, GUID, HRESULT, PCWSTR};
+    use windows::Win32::Graphics::Direct3D::Dxc::{
+        CLSID_DxcCompiler, DxcBuffer, IDxcBlob, IDxcBlobUtf8, IDxcCompiler3, IDxcResult,
+        IDxcVersionInfo, DXC_ARG_ENABLE_STRICTNESS, DXC_CP_UTF8, DXC_OUT_ERRORS, DXC_OUT_OBJECT,
+    };
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    type Create =
+        unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut core::ffi::c_void) -> HRESULT;
+
+    struct Library {
+        create: Create,
+        version: (u32, u32),
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    /// The folders `dxcompiler.dll` is looked for in: `BLOOM_DXC_DIR`, the program's folder,
+    /// the system's search path, then the newest Windows SDK's.
+    fn candidates() -> Vec<Option<std::path::PathBuf>> {
+        let mut all = Vec::new();
+        if let Some(folder) = std::env::var_os("BLOOM_DXC_DIR") {
+            all.push(Some(folder.into()));
+        }
+        if let Some(folder) = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.to_owned()))
+        {
+            all.push(Some(folder));
+        }
+        all.push(None);
+        let kits = std::path::Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
+        if let Ok(read) = std::fs::read_dir(kits) {
+            let mut versions: Vec<_> = read.flatten().map(|e| e.path()).collect();
+            versions.sort();
+            for version in versions.into_iter().rev() {
+                all.push(Some(version.join("x64")));
+            }
+        }
+        all
+    }
+
+    fn library() -> Result<&'static Library, String> {
+        static LIBRARY: OnceLock<Result<Library, String>> = OnceLock::new();
+        LIBRARY
+            .get_or_init(|| {
+                for folder in candidates() {
+                    let path = |name: &str| match &folder {
+                        Some(folder) => folder.join(name).to_string_lossy().into_owned(),
+                        None => name.to_owned(),
+                    };
+                    if folder
+                        .as_ref()
+                        .is_some_and(|f| !f.join("dxcompiler.dll").exists())
+                    {
+                        continue;
+                    }
+                    // `dxil.dll` signs what DXC writes; DXC loads it by name, so it is loaded
+                    // first from the same folder and then found among the loaded ones.
+                    let signer = unsafe { LoadLibraryW(PCWSTR(wide(&path("dxil.dll")).as_ptr())) };
+                    let Ok(module) =
+                        (unsafe { LoadLibraryW(PCWSTR(wide(&path("dxcompiler.dll")).as_ptr())) })
+                    else {
+                        continue;
+                    };
+                    if signer.is_err() {
+                        return Err(format!(
+                            "dxil.dll is not beside {}: DXIL would not be signed",
+                            path("dxcompiler.dll")
+                        ));
+                    }
+                    let Some(create) =
+                        (unsafe { GetProcAddress(module, windows::core::s!("DxcCreateInstance")) })
+                    else {
+                        continue;
+                    };
+                    // SAFETY: the function DXC exports under that name has this signature.
+                    let create: Create = unsafe { std::mem::transmute(create) };
+                    let compiler = instance(create)?;
+                    let (mut major, mut minor) = (1, 0);
+                    if let Ok(info) = compiler.cast::<IDxcVersionInfo>() {
+                        let _ = unsafe { info.GetVersion(&mut major, &mut minor) };
+                    }
+                    return Ok(Library {
+                        create,
+                        version: (major, minor),
+                    });
+                }
+                Err("no dxcompiler.dll (BLOOM_DXC_DIR names its folder)".into())
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn instance(create: Create) -> Result<IDxcCompiler3, String> {
+        let mut made: Option<IDxcCompiler3> = None;
+        unsafe {
+            create(
+                &CLSID_DxcCompiler,
+                &IDxcCompiler3::IID,
+                <*mut _>::cast(&mut made),
+            )
+        }
+        .ok()
+        .map_err(|error| format!("DxcCreateInstance: {error}"))?;
+        made.ok_or_else(|| "DxcCreateInstance gave nothing".into())
+    }
+
+    /// DXC's version, (major, minor).
+    pub fn version() -> Result<(u32, u32), String> {
+        library().map(|library| library.version)
+    }
+
+    thread_local! {
+        /// One compiler per thread: DXC's compilers are not to be shared.
+        static COMPILER: std::cell::RefCell<Option<IDxcCompiler3>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// HLSL to signed DXIL, with wgpu's arguments.
+    pub fn compile(source: &str, entry: &str, profile: &str) -> Result<Vec<u8>, String> {
+        let library = library()?;
+        COMPILER.with_borrow_mut(|compiler| {
+            if compiler.is_none() {
+                *compiler = Some(instance(library.create)?);
+            }
+            let compiler = compiler.as_ref().expect("made above");
+            let (entry, profile) = (super::dxc::wide(entry), super::dxc::wide(profile));
+            let arguments = [
+                windows::core::w!("-E"),
+                PCWSTR(entry.as_ptr()),
+                windows::core::w!("-T"),
+                PCWSTR(profile.as_ptr()),
+                windows::core::w!("-HV"),
+                windows::core::w!("2018"),
+                windows::core::w!("-no-warnings"),
+                DXC_ARG_ENABLE_STRICTNESS,
+            ];
+            let buffer = DxcBuffer {
+                Ptr: source.as_ptr().cast(),
+                Size: source.len(),
+                Encoding: DXC_CP_UTF8.0,
+            };
+            let result: IDxcResult = unsafe { compiler.Compile(&buffer, Some(&arguments), None) }
+                .map_err(|error| format!("DXC: {error}"))?;
+            let mut errors: Option<IDxcBlobUtf8> = None;
+            let _ = unsafe { result.GetOutput(DXC_OUT_ERRORS, &mut None, &mut errors) };
+            if let Some(errors) = errors {
+                let length = unsafe { errors.GetStringLength() };
+                if length != 0 {
+                    let text =
+                        unsafe { std::slice::from_raw_parts(errors.GetStringPointer().0, length) };
+                    return Err(format!("DXC: {}", String::from_utf8_lossy(text)));
+                }
+            }
+            let status = unsafe { result.GetStatus() }.map_err(|e| format!("DXC: {e}"))?;
+            status.ok().map_err(|error| format!("DXC: {error}"))?;
+            let mut object: Option<IDxcBlob> = None;
+            unsafe { result.GetOutput(DXC_OUT_OBJECT, &mut None, &mut object) }
+                .map_err(|error| format!("DXC: {error}"))?;
+            let object = object.ok_or("DXC: no DXIL")?;
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    object.GetBufferPointer() as *const u8,
+                    object.GetBufferSize(),
+                )
+            };
+            Ok(bytes.to_vec())
+        })
+    }
+}
+
+/// WGSL to DXIL for one entry point: (its name, the DXIL).
+#[cfg(windows)]
+pub fn cook_entry(
+    wgsl: &str,
+    stage: naga::ShaderStage,
+    entry_point: Option<&str>,
+    constants: &[(String, f64)],
+    arrays: &[(u32, u32, u32)],
+    own: &Own,
+) -> Result<(String, Vec<u8>), String> {
+    let (entry, source) = hlsl(wgsl, stage, entry_point, constants, arrays, own)?;
+    let profile = own.shader_model.profile(stage);
+    let dxil = compile(&source, &entry, &profile).map_err(|error| {
+        if std::env::var_os("BLOOM_D3D12_HLSL_ON_ERROR").is_some() {
+            eprintln!("{source}");
+        }
+        format!("{entry}: {error}")
+    })?;
+    Ok((entry, dxil))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registers_move_up_by_the_arrays_before_them() {
+        let arrays = [(1, 2, 16), (1, 5, 4), (2, 0, 8)];
+        assert_eq!(register(&arrays, 0, 3), 3);
+        assert_eq!(register(&arrays, 1, 2), 2);
+        assert_eq!(register(&arrays, 1, 3), 18);
+        assert_eq!(register(&arrays, 1, 6), 24);
+        assert_eq!(register(&arrays, 2, 1), 8);
+    }
+
+    #[test]
+    fn what_a_request_owns_reads_back() {
+        let own = Own {
+            fragment_inputs: Some(vec![0, 3, 7]),
+            dynamic_uniforms: vec![(2, 1)],
+            shader_model: ShaderModel(5),
+        };
+        assert_eq!(Own::read(&own.bytes()), Some(own));
+        assert_eq!(Own::read(&Own::default().bytes()), Some(Own::default()));
+    }
+}

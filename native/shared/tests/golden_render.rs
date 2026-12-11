@@ -420,6 +420,9 @@ fn try_engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         // WGPU_BACKEND=vulkan|dx12|metal|gl narrows the pick (Windows has two views of one GPU).
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        // WGPU_DX12_COMPILER=dxc: wgpu's Direct3D 12 with DXC, as a game on Windows has it and as
+        // Bloom's own Direct3D 12 backend cooks, for a comparison of the two.
+        backend_options: gpu::BackendOptions::from_env_or_default(),
         ..descriptor
     });
     let adapter =

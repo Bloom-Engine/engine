@@ -1,0 +1,795 @@
+//! Recording: the encoder and its passes.
+//!
+//! What a pass binds is set on the command list when a draw or a dispatch needs it: a bind
+//! group set before its pipeline waits for the pipeline's root signature, and a new root
+//! signature binds every group again.
+//!
+//! naga's constants (first vertex, first instance) are the root signature's first parameter,
+//! set before a draw whose values differ from the last. For an indirect draw they come from
+//! the arguments (`indirect.rs`).
+
+use super::copies::{TexelCopyBufferInfo, TexelCopyTextureInfo};
+use super::core::{Com, Core, Kept};
+use super::counts::Counted;
+use super::device::{Open, Shared};
+use super::objects::{Group, Root, Signature, SPECIAL};
+use super::recorder::{self, List, Recorded, Recorder};
+use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
+use crate::gpu::targets::{LoadOp, RenderTargets};
+use crate::gpu::Label;
+use ::wgpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Arc;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT};
+
+const MAX_GROUPS: usize = 8;
+/// Root descriptors one group may have.
+const MAX_ROOTS: usize = 8;
+
+/// Commands to submit.
+#[derive(Debug)]
+pub struct CommandBuffer {
+    recorded: Option<Recorded>,
+    shared: Arc<Shared>,
+    open: Open,
+}
+
+pub struct CommandEncoder {
+    recorder: Option<Recorder>,
+    shared: Arc<Shared>,
+    open: Open,
+}
+
+impl std::fmt::Debug for CommandEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CommandEncoder({:?})", self.shared)
+    }
+}
+
+impl std::fmt::Debug for Recorded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Recorded")
+    }
+}
+
+impl Drop for CommandEncoder {
+    fn drop(&mut self) {
+        if let Some(recorder) = self.recorder.take() {
+            self.shared.unused(recorder.finish());
+        }
+    }
+}
+
+impl Drop for CommandBuffer {
+    fn drop(&mut self) {
+        if let Some(recorded) = self.recorded.take() {
+            self.shared.unused(recorded);
+        }
+    }
+}
+
+impl CommandBuffer {
+    pub(super) fn into_parts(mut self) -> (Recorded, Open) {
+        let recorded = self
+            .recorded
+            .take()
+            .expect("gpu: commands not yet submitted");
+        let open = Open::new(&self.shared.core);
+        (recorded, std::mem::replace(&mut self.open, open))
+    }
+}
+
+static PASSES: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug)]
+pub struct RawQuerySet(pub Com<ID3D12QueryHeap>);
+
+/// Timestamps, one query each.
+#[derive(Clone, Debug)]
+pub struct QuerySet(Kept<RawQuerySet>);
+
+fn stamp(list: &List, set: &QuerySet, index: u32) {
+    unsafe { list.EndQuery(&set.0 .0 .0, D3D12_QUERY_TYPE_TIMESTAMP, index) };
+}
+
+#[derive(Clone, Debug)]
+pub struct RenderPassTimestampWrites<'a> {
+    pub query_set: &'a QuerySet,
+    pub beginning_of_pass_write_index: Option<u32>,
+    pub end_of_pass_write_index: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ComputePassTimestampWrites<'a> {
+    pub query_set: &'a QuerySet,
+    pub beginning_of_pass_write_index: Option<u32>,
+    pub end_of_pass_write_index: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ComputePassDescriptor<'a> {
+    pub label: Label<'a>,
+    pub timestamp_writes: Option<ComputePassTimestampWrites<'a>>,
+}
+
+/// A bind group as a pass sets it: what the list is given for it.
+#[derive(Clone, Copy)]
+struct Bound {
+    table: D3D12_GPU_DESCRIPTOR_HANDLE,
+    roots: [(u64, Root); MAX_ROOTS],
+    count: u8,
+}
+
+/// What both kinds of pass bind.
+struct Bindings {
+    signature: *const Signature,
+    groups: [Option<Bound>; MAX_GROUPS],
+    /// Groups to give the list before the next draw or dispatch.
+    dirty: u8,
+}
+
+impl Bindings {
+    fn new() -> Self {
+        Self {
+            signature: std::ptr::null(),
+            groups: [None; MAX_GROUPS],
+            dirty: 0,
+        }
+    }
+
+    fn set(&mut self, index: u32, group: &Group, offsets: &[u32]) {
+        let mut bound = Bound {
+            table: group.table,
+            roots: [(0, Root::Cbv); MAX_ROOTS],
+            count: group.roots.len() as u8,
+        };
+        for (at, ((address, (_, kind)), offset)) in group
+            .roots
+            .iter()
+            .zip(&group.layout.roots)
+            .zip(offsets.iter().chain(std::iter::repeat(&0)))
+            .enumerate()
+        {
+            bound.roots[at] = (address + *offset as u64, *kind);
+        }
+        self.groups[index as usize] = Some(bound);
+        self.dirty |= 1 << index;
+    }
+
+    /// A pipeline of `signature`: true if it is another root signature, which the list is
+    /// to be given; every group is given again.
+    fn signature(&mut self, signature: &Arc<Signature>) -> bool {
+        let new = Arc::as_ptr(signature);
+        if new == self.signature {
+            return false;
+        }
+        self.signature = new;
+        self.dirty = u8::MAX;
+        true
+    }
+
+    /// Gives the list the dirty groups: `table` and `root` set one parameter.
+    fn flush(
+        &mut self,
+        signature: &Signature,
+        mut table: impl FnMut(u32, D3D12_GPU_DESCRIPTOR_HANDLE),
+        mut root: impl FnMut(u32, u64, Root),
+    ) {
+        if self.dirty == 0 {
+            return;
+        }
+        for (index, params) in signature.groups.iter().enumerate() {
+            if self.dirty & (1 << index) == 0 {
+                continue;
+            }
+            let Some(bound) = &self.groups[index] else {
+                continue;
+            };
+            if let Some(param) = params.table {
+                table(param, bound.table);
+            }
+            for (param, (address, kind)) in params
+                .roots
+                .iter()
+                .zip(&bound.roots[..bound.count as usize])
+            {
+                root(*param, *address, *kind);
+            }
+        }
+        self.dirty = 0;
+    }
+}
+
+pub struct RenderPass<'encoder> {
+    list: List,
+    recorder: &'encoder mut Recorder,
+    number: u64,
+    stamp: Option<(QuerySet, u32)>,
+    bindings: Bindings,
+    pipeline: Option<Arc<Signature>>,
+    /// naga's first vertex and first instance as the list has them.
+    constants: Option<[u32; 2]>,
+    strides: [u32; 16],
+    vertex: [D3D12_VERTEX_BUFFER_VIEW; 16],
+    /// Slots whose view the list is to be given.
+    vertex_dirty: u16,
+    signatures: Arc<Core>,
+}
+
+pub struct ComputePass<'encoder> {
+    list: List,
+    recorder: &'encoder mut Recorder,
+    groups: [Option<Kept<Counted<Group>>>; MAX_GROUPS],
+    bindings: Bindings,
+    pipeline: Option<Arc<Signature>>,
+    /// naga's constants as the list has them: `num_workgroups` of an indirect dispatch reads
+    /// 0, as on wgpu without its indirect validation.
+    constants: Option<[u32; 3]>,
+    stamp: Option<(QuerySet, u32)>,
+}
+
+impl Device {
+    pub fn create_command_encoder(&self, _: &CommandEncoderDescriptor<'_>) -> CommandEncoder {
+        CommandEncoder {
+            recorder: Some(self.0.recorder()),
+            shared: self.0.clone(),
+            open: Open::new(&self.0.core),
+        }
+    }
+
+    pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        assert!(
+            matches!(desc.ty, ::wgpu::QueryType::Timestamp),
+            "gpu: only timestamp queries on Direct3D 12, not {:?}",
+            desc.ty
+        );
+        let core = &self.0.core;
+        let heap = D3D12_QUERY_HEAP_DESC {
+            Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+            Count: desc.count,
+            NodeMask: 0,
+        };
+        let mut raw: Option<ID3D12QueryHeap> = None;
+        super::core::must(
+            unsafe { core.raw.CreateQueryHeap(&heap, &mut raw) },
+            "a query heap",
+        );
+        QuerySet(Kept::new(core, RawQuerySet(Com(raw.expect("made")))))
+    }
+}
+
+impl CommandEncoder {
+    pub(super) fn recorder(&mut self) -> &mut Recorder {
+        self.recorder
+            .as_mut()
+            .expect("gpu: an encoder not finished")
+    }
+
+    pub fn finish(mut self) -> CommandBuffer {
+        let recorder = self.recorder.take().expect("gpu: an encoder not finished");
+        let open = Open::new(&self.shared.core);
+        CommandBuffer {
+            recorded: Some(recorder.finish()),
+            shared: self.shared.clone(),
+            open: std::mem::replace(&mut self.open, open),
+        }
+    }
+
+    #[inline]
+    pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
+        let core = self.shared.core.clone();
+        let recorder = self
+            .recorder
+            .as_mut()
+            .expect("gpu: an encoder not finished");
+        let mut extent = (0, 0);
+        let mut colors = Vec::with_capacity(targets.color.len());
+        let mut clears = Vec::new();
+        for color in targets.color.iter().flatten() {
+            let raw = color.view.raw();
+            recorder.require(
+                color.view.state(),
+                raw.mips.start..raw.mips.start + 1,
+                raw.layers.clone(),
+                recorder::COLOR,
+            );
+            extent = (raw.width, raw.height);
+            let handle = raw
+                .rtv
+                .expect("gpu: a view to draw to of a texture without the usage");
+            colors.push(handle.handle);
+            if let LoadOp::Clear(c) = color.load {
+                clears.push((
+                    handle.handle,
+                    [c.r as f32, c.g as f32, c.b as f32, c.a as f32],
+                ));
+            }
+        }
+        let depth = targets.depth.as_ref().map(|depth| {
+            let raw = depth.view.raw();
+            recorder.require(
+                depth.view.state(),
+                raw.mips.start..raw.mips.start + 1,
+                raw.layers.clone(),
+                recorder::DEPTH,
+            );
+            extent = (raw.width, raw.height);
+            let handle = raw
+                .dsv
+                .expect("gpu: a depth view of a texture without the usage");
+            let stencil = raw.format.has_stencil_aspect();
+            (handle.handle, depth.load, stencil)
+        });
+        let list = recorder.begin_pass();
+        let stamp = targets.timestamps.as_ref().and_then(|t| {
+            if let Some(index) = t.beginning_of_pass_write_index {
+                stamp(&list, t.query_set, index);
+            }
+            t.end_of_pass_write_index
+                .map(|index| (t.query_set.clone(), index))
+        });
+        unsafe {
+            let dsv = depth.as_ref().map(|(handle, ..)| handle as *const _);
+            list.OMSetRenderTargets(colors.len() as u32, Some(colors.as_ptr()), false, dsv);
+            for (handle, value) in &clears {
+                list.ClearRenderTargetView(*handle, value, None);
+            }
+            if let Some((handle, LoadOp::Clear(value), stencil)) = depth {
+                let flags = match stencil {
+                    true => D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
+                    false => D3D12_CLEAR_FLAG_DEPTH,
+                };
+                list.ClearDepthStencilView(handle, flags, value, 0, None);
+            }
+            let (width, height) = extent;
+            list.RSSetViewports(&[D3D12_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: width as f32,
+                Height: height as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]);
+            list.RSSetScissorRects(&[RECT {
+                left: 0,
+                top: 0,
+                right: width as i32,
+                bottom: height as i32,
+            }]);
+        }
+        RenderPass {
+            list,
+            recorder,
+            number: PASSES.fetch_add(1, Relaxed),
+            stamp,
+            bindings: Bindings::new(),
+            pipeline: None,
+            constants: None,
+            strides: [0; 16],
+            vertex: [D3D12_VERTEX_BUFFER_VIEW::default(); 16],
+            vertex_dirty: 0,
+            signatures: core,
+        }
+    }
+
+    #[inline]
+    pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
+        let recorder = self
+            .recorder
+            .as_mut()
+            .expect("gpu: an encoder not finished");
+        let list = recorder.commands().clone();
+        let stamp = desc.timestamp_writes.as_ref().and_then(|t| {
+            if let Some(index) = t.beginning_of_pass_write_index {
+                stamp(&list, t.query_set, index);
+            }
+            t.end_of_pass_write_index
+                .map(|index| (t.query_set.clone(), index))
+        });
+        ComputePass {
+            list,
+            recorder,
+            groups: [const { None }; MAX_GROUPS],
+            bindings: Bindings::new(),
+            pipeline: None,
+            constants: None,
+            stamp,
+        }
+    }
+
+    pub fn copy_buffer_to_buffer(
+        &mut self,
+        from: &Buffer,
+        from_at: u64,
+        to: &Buffer,
+        to_at: u64,
+        size: impl Into<Option<u64>>,
+    ) {
+        let size = size.into().unwrap_or(from.size() - from_at);
+        if size == 0 {
+            return;
+        }
+        let list = self.recorder().flush();
+        unsafe { list.CopyBufferRegion(&to.raw().raw.0, to_at, &from.raw().raw.0, from_at, size) };
+    }
+
+    pub fn copy_buffer_to_texture(
+        &mut self,
+        from: TexelCopyBufferInfo<'_>,
+        to: TexelCopyTextureInfo<'_>,
+        size: Extent3d,
+    ) {
+        let buffer = from.buffer.raw().raw.0.clone();
+        self.recorder()
+            .buffer_to_texture(&buffer, from.layout, &to, size);
+    }
+
+    pub fn copy_texture_to_buffer(
+        &mut self,
+        from: TexelCopyTextureInfo<'_>,
+        to: TexelCopyBufferInfo<'_>,
+        size: Extent3d,
+    ) {
+        let buffer = to.buffer.raw().raw.0.clone();
+        self.recorder()
+            .texture_to_buffer(&from, &buffer, to.layout, size);
+    }
+
+    pub fn copy_texture_to_texture(
+        &mut self,
+        from: TexelCopyTextureInfo<'_>,
+        to: TexelCopyTextureInfo<'_>,
+        size: Extent3d,
+    ) {
+        self.recorder().texture_to_texture(&from, &to, size);
+    }
+
+    /// Fill with zeros, to the end if there is no size.
+    pub fn clear_buffer(&mut self, buffer: &Buffer, at: u64, size: Option<u64>) {
+        let size = size.unwrap_or(buffer.size() - at);
+        if size == 0 {
+            return;
+        }
+        let shared = self.shared.clone();
+        let zeros = shared.state().zeros_buffer(&shared.core);
+        let list = self.recorder().flush();
+        let mut done = 0;
+        while done < size {
+            let part = (size - done).min(super::uploads::ZEROS);
+            unsafe { list.CopyBufferRegion(&buffer.raw().raw.0, at + done, &zeros, 0, part) };
+            done += part;
+        }
+    }
+
+    pub fn push_debug_group(&mut self, _label: &str) {}
+
+    pub fn pop_debug_group(&mut self) {}
+
+    /// The queries of `range`, 8 bytes each, into `to` from `at`.
+    pub fn resolve_query_set(&mut self, set: &QuerySet, range: Range<u32>, to: &Buffer, at: u64) {
+        if range.is_empty() {
+            return;
+        }
+        let list = self.recorder().flush();
+        unsafe {
+            list.ResolveQueryData(
+                &set.0 .0 .0,
+                D3D12_QUERY_TYPE_TIMESTAMP,
+                range.start,
+                range.end - range.start,
+                &to.raw().raw.0,
+                at,
+            )
+        };
+    }
+}
+
+impl Drop for RenderPass<'_> {
+    fn drop(&mut self) {
+        if let Some((set, index)) = &self.stamp {
+            stamp(&self.list, set, *index);
+        }
+        self.recorder.end_pass();
+    }
+}
+
+impl Drop for ComputePass<'_> {
+    fn drop(&mut self) {
+        if let Some((set, index)) = &self.stamp {
+            stamp(&self.list, set, *index);
+        }
+    }
+}
+
+impl RenderPass<'_> {
+    #[inline(always)]
+    pub fn set_bind_group<'a>(
+        &mut self,
+        index: u32,
+        group: impl Into<Option<&'a BindGroup>>,
+        offsets: &[u32],
+    ) {
+        let Some(group) = group.into() else {
+            return;
+        };
+        let group: &Group = &group.0;
+        if !group.shown.is_empty() && group.pass.load(Relaxed) != self.number {
+            group.pass.store(self.number, Relaxed);
+            for shown in &group.shown {
+                if shown.whole {
+                    self.recorder.require_whole(&shown.image, shown.layout);
+                } else {
+                    let (mips, layers) = (shown.mips.clone(), shown.layers.clone());
+                    self.recorder
+                        .require(&shown.image, mips, layers, shown.layout);
+                }
+            }
+        }
+        self.bindings.set(index, group, offsets);
+    }
+
+    #[inline(always)]
+    pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+        let pipeline = pipeline.0.as_ref().expect("gpu: a pipeline that was made");
+        let list = &self.list;
+        unsafe {
+            list.SetPipelineState(&pipeline.raw.0);
+            list.IASetPrimitiveTopology(pipeline.topology);
+        }
+        if self.bindings.signature(&pipeline.signature) {
+            let signature = &pipeline.signature;
+            unsafe { list.SetGraphicsRootSignature(&signature.raw.0) };
+            if let Some(param) = signature.samplers {
+                let heap = self.signatures.samplers.gpu_start;
+                unsafe { list.SetGraphicsRootDescriptorTable(param, heap) };
+            }
+            self.constants = None;
+            self.pipeline = Some(signature.clone());
+        }
+        for (slot, stride) in pipeline.strides.iter().enumerate() {
+            if self.strides[slot] != *stride {
+                self.strides[slot] = *stride;
+                self.vertex[slot].StrideInBytes = *stride;
+                self.vertex_dirty |= 1 << slot;
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_vertex_buffer(&mut self, slot: u32, part: BufferSlice<'_>) {
+        let buffer = part.buffer.raw();
+        let view = &mut self.vertex[slot as usize];
+        view.BufferLocation = buffer.address + part.offset;
+        view.SizeInBytes = part.size as u32;
+        self.vertex_dirty |= 1 << slot;
+    }
+
+    #[inline(always)]
+    pub fn set_index_buffer(&mut self, part: BufferSlice<'_>, format: IndexFormat) {
+        let view = D3D12_INDEX_BUFFER_VIEW {
+            BufferLocation: part.buffer.raw().address + part.offset,
+            SizeInBytes: part.size as u32,
+            Format: match format {
+                IndexFormat::Uint16 => DXGI_FORMAT_R16_UINT,
+                IndexFormat::Uint32 => DXGI_FORMAT_R32_UINT,
+            },
+        };
+        unsafe { self.list.IASetIndexBuffer(Some(&view)) };
+    }
+
+    #[inline(always)]
+    pub fn set_viewport(&mut self, x: f32, y: f32, w: f32, h: f32, near: f32, far: f32) {
+        let viewport = D3D12_VIEWPORT {
+            TopLeftX: x,
+            TopLeftY: y,
+            Width: w,
+            Height: h,
+            MinDepth: near,
+            MaxDepth: far,
+        };
+        unsafe { self.list.RSSetViewports(&[viewport]) };
+    }
+
+    #[inline(always)]
+    pub fn set_scissor_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        let rect = RECT {
+            left: x as i32,
+            top: y as i32,
+            right: (x + w) as i32,
+            bottom: (y + h) as i32,
+        };
+        unsafe { self.list.RSSetScissorRects(&[rect]) };
+    }
+
+    /// What a draw needs set first: groups, vertex buffers, naga's constants.
+    #[inline(always)]
+    fn prepare(&mut self, first_vertex: i32, first_instance: u32) {
+        let list = &self.list;
+        if let Some(signature) = &self.pipeline {
+            self.bindings.flush(
+                signature,
+                |param, table| unsafe { list.SetGraphicsRootDescriptorTable(param, table) },
+                |param, address, kind| unsafe {
+                    match kind {
+                        Root::Cbv => list.SetGraphicsRootConstantBufferView(param, address),
+                        Root::Srv => list.SetGraphicsRootShaderResourceView(param, address),
+                        Root::Uav => list.SetGraphicsRootUnorderedAccessView(param, address),
+                    }
+                },
+            );
+        }
+        if self.vertex_dirty != 0 {
+            let used = 16 - self.vertex_dirty.leading_zeros() as usize;
+            unsafe { list.IASetVertexBuffers(0, Some(&self.vertex[..used])) };
+            self.vertex_dirty = 0;
+        }
+        let constants = [first_vertex as u32, first_instance];
+        if self.constants != Some(constants) {
+            self.constants = Some(constants);
+            let values = [constants[0], constants[1], 0];
+            unsafe { list.SetGraphicsRoot32BitConstants(SPECIAL, 3, values.as_ptr().cast(), 0) };
+        }
+    }
+
+    #[inline(always)]
+    pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        self.prepare(vertices.start as i32, instances.start);
+        unsafe {
+            self.list.DrawInstanced(
+                vertices.end - vertices.start,
+                instances.end - instances.start,
+                vertices.start,
+                instances.start,
+            )
+        };
+    }
+
+    #[inline(always)]
+    pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
+        self.prepare(base_vertex, instances.start);
+        unsafe {
+            self.list.DrawIndexedInstanced(
+                indices.end - indices.start,
+                instances.end - instances.start,
+                indices.start,
+                base_vertex,
+                instances.start,
+            )
+        };
+    }
+
+    fn indirect(
+        &mut self,
+        signature: &ID3D12CommandSignature,
+        arguments: &Buffer,
+        at: u64,
+        count: u32,
+    ) {
+        self.prepare(0, 0);
+        unsafe {
+            self.list
+                .ExecuteIndirect(signature, count, &arguments.raw().raw.0, at, None, 0)
+        };
+    }
+
+    #[inline(always)]
+    pub fn draw_indirect(&mut self, arguments: &Buffer, at: u64) {
+        let signature = self.signatures.signatures.draw.clone();
+        self.indirect(&signature, arguments, at, 1);
+    }
+
+    #[inline(always)]
+    pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
+        let signature = self.signatures.signatures.draw_indexed.clone();
+        self.indirect(&signature, arguments, at, 1);
+    }
+
+    #[inline(always)]
+    pub fn multi_draw_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        let signature = self.signatures.signatures.draw.clone();
+        self.indirect(&signature, arguments, at, count);
+    }
+
+    #[inline(always)]
+    pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        let signature = self.signatures.signatures.draw_indexed.clone();
+        self.indirect(&signature, arguments, at, count);
+    }
+
+    pub fn multi_draw_indirect_count(&mut self, _: &Buffer, _: u64, _: &Buffer, _: u64, _: u32) {
+        panic!("gpu: no draw count from the GPU on Direct3D 12 yet")
+    }
+
+    pub fn multi_draw_indexed_indirect_count(
+        &mut self,
+        _: &Buffer,
+        _: u64,
+        _: &Buffer,
+        _: u64,
+        _: u32,
+    ) {
+        panic!("gpu: no draw count from the GPU on Direct3D 12 yet")
+    }
+}
+
+impl ComputePass<'_> {
+    #[inline(always)]
+    pub fn set_bind_group<'a>(
+        &mut self,
+        index: u32,
+        group: impl Into<Option<&'a BindGroup>>,
+        offsets: &[u32],
+    ) {
+        if let Some(group) = group.into() {
+            self.bindings.set(index, &group.0, offsets);
+            self.groups[index as usize] = Some(group.0.clone());
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
+        let pipeline = pipeline.0.as_ref().expect("gpu: a pipeline that was made");
+        let list = &self.list;
+        unsafe { list.SetPipelineState(&pipeline.raw.0) };
+        if self.bindings.signature(&pipeline.signature) {
+            let signature = &pipeline.signature;
+            unsafe { list.SetComputeRootSignature(&signature.raw.0) };
+            if let Some(param) = signature.samplers {
+                let heap = self.recorder.core.samplers.gpu_start;
+                unsafe { list.SetComputeRootDescriptorTable(param, heap) };
+            }
+            self.constants = None;
+            self.pipeline = Some(signature.clone());
+        }
+    }
+
+    /// The layouts and the barrier this dispatch needs, and the groups.
+    fn before_dispatch(&mut self, workgroups: [u32; 3]) {
+        for group in self.groups.iter().flatten() {
+            for shown in &group.shown {
+                let (mips, layers) = (shown.mips.clone(), shown.layers.clone());
+                self.recorder
+                    .require(&shown.image, mips, layers, shown.layout);
+            }
+        }
+        self.recorder.flush();
+        let list = &self.list;
+        if let Some(signature) = &self.pipeline {
+            self.bindings.flush(
+                signature,
+                |param, table| unsafe { list.SetComputeRootDescriptorTable(param, table) },
+                |param, address, kind| unsafe {
+                    match kind {
+                        Root::Cbv => list.SetComputeRootConstantBufferView(param, address),
+                        Root::Srv => list.SetComputeRootShaderResourceView(param, address),
+                        Root::Uav => list.SetComputeRootUnorderedAccessView(param, address),
+                    }
+                },
+            );
+        }
+        // naga reads `num_workgroups` from its three constants.
+        if self.constants != Some(workgroups) {
+            self.constants = Some(workgroups);
+            unsafe { list.SetComputeRoot32BitConstants(SPECIAL, 3, workgroups.as_ptr().cast(), 0) };
+        }
+    }
+
+    #[inline(always)]
+    pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
+        self.before_dispatch([x, y, z]);
+        unsafe { self.list.Dispatch(x, y, z) };
+    }
+
+    #[inline(always)]
+    pub fn dispatch_workgroups_indirect(&mut self, arguments: &Buffer, at: u64) {
+        self.before_dispatch([0; 3]);
+        let signature = &self.recorder.core.signatures.dispatch;
+        unsafe {
+            self.list
+                .ExecuteIndirect(&signature.0, 1, &arguments.raw().raw.0, at, None, 0)
+        };
+    }
+}

@@ -1,0 +1,617 @@
+//! Command lists being recorded, and the layouts their textures must be in.
+//!
+//! The same tracker as the Vulkan backend's (`vulkan/native/recorder.rs`), on Direct3D 12's
+//! enhanced barriers: per recorder, the first layout each part of a texture is needed in and
+//! the one it is left in; between them a barrier written here; from where earlier submissions
+//! left it to the first need, a barrier written when the recorder is submitted (`prelude`).
+//! Buffers have no layout with enhanced barriers: a barrier for all memory covers them.
+//!
+//! A render pass does not know what it samples until its bind groups are set, and its barriers
+//! must come before it. So a pass has a command list of its own, and its barriers go to the
+//! end of the list before, which is closed only when the pass ends. Two lists are open at
+//! once then, so a pool has two allocators and a new list takes the one the open list does
+//! not use.
+//!
+//! This is the conservative tracker the ticket asks for first: every barrier waits for all
+//! that came before (`D3D12_BARRIER_SYNC_ALL`).
+
+use super::core::{lock, must, Com, Core};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use windows::core::Interface;
+use windows::Win32::Graphics::Direct3D12::*;
+
+/// A layout, as Direct3D 12 numbers them.
+pub type Layout = D3D12_BARRIER_LAYOUT;
+
+/// "Not needed yet" in a tracker.
+const NONE: Layout = D3D12_BARRIER_LAYOUT(i32::MAX);
+pub const UNDEFINED: Layout = D3D12_BARRIER_LAYOUT_UNDEFINED;
+pub const COMMON: Layout = D3D12_BARRIER_LAYOUT_COMMON;
+pub const SHADER_RESOURCE: Layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
+pub const STORAGE: Layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
+pub const COLOR: Layout = D3D12_BARRIER_LAYOUT_RENDER_TARGET;
+pub const DEPTH: Layout = D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE;
+pub const COPY_FROM: Layout = D3D12_BARRIER_LAYOUT_COPY_SOURCE;
+pub const COPY_TO: Layout = D3D12_BARRIER_LAYOUT_COPY_DEST;
+
+/// What may touch a texture in a layout.
+fn access(layout: Layout) -> D3D12_BARRIER_ACCESS {
+    match layout {
+        UNDEFINED => D3D12_BARRIER_ACCESS_NO_ACCESS,
+        SHADER_RESOURCE => D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+        STORAGE => D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+        COLOR => D3D12_BARRIER_ACCESS_RENDER_TARGET,
+        DEPTH => D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
+        COPY_FROM => D3D12_BARRIER_ACCESS_COPY_SOURCE,
+        COPY_TO => D3D12_BARRIER_ACCESS_COPY_DEST,
+        // COMMON, and PRESENT which is the same.
+        _ => D3D12_BARRIER_ACCESS_COMMON,
+    }
+}
+
+/// Every access a barrier of all memory may name. Not those of render and depth targets: the
+/// runtime refuses them beside the others (`Close` fails, E_INVALIDARG), and what a target is
+/// written by is made visible by the texture barrier that moves it to another layout.
+const ALL_ACCESS: D3D12_BARRIER_ACCESS = D3D12_BARRIER_ACCESS(
+    D3D12_BARRIER_ACCESS_VERTEX_BUFFER.0
+        | D3D12_BARRIER_ACCESS_CONSTANT_BUFFER.0
+        | D3D12_BARRIER_ACCESS_INDEX_BUFFER.0
+        | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0
+        | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0
+        | D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0
+        | D3D12_BARRIER_ACCESS_COPY_DEST.0
+        | D3D12_BARRIER_ACCESS_COPY_SOURCE.0,
+);
+
+/// A texture as the tracker knows it. `known` is the layout of each mip's layers (mip-major)
+/// after everything submitted so far.
+#[derive(Debug)]
+pub struct ImageState {
+    pub raw: Com<ID3D12Resource>,
+    /// Depth and stencil are two planes, moved together.
+    pub planes: u32,
+    pub mips: u32,
+    pub layers: u32,
+    pub known: Mutex<Box<[Layout]>>,
+    /// Which recorder asked last, and where it keeps this texture: its number above, the place
+    /// below.
+    slot: AtomicU64,
+}
+
+impl ImageState {
+    pub fn new(
+        raw: ID3D12Resource,
+        planes: u32,
+        mips: u32,
+        layers: u32,
+        known: Layout,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            raw: Com(raw),
+            planes,
+            mips,
+            layers,
+            known: Mutex::new(vec![known; (mips * layers) as usize].into()),
+            slot: AtomicU64::new(0),
+        })
+    }
+
+    fn barrier(&self, mips: Range<u32>, layers: Range<u32>, from: Layout, to: Layout) -> Barrier {
+        let undefined = from == UNDEFINED;
+        Barrier(D3D12_TEXTURE_BARRIER {
+            SyncBefore: match undefined {
+                true => D3D12_BARRIER_SYNC_NONE,
+                false => D3D12_BARRIER_SYNC_ALL,
+            },
+            SyncAfter: D3D12_BARRIER_SYNC_ALL,
+            AccessBefore: access(from),
+            AccessAfter: access(to),
+            LayoutBefore: from,
+            LayoutAfter: to,
+            // Not counted: the texture outlives its commands (`core.rs`).
+            pResource: unsafe { std::mem::transmute_copy(&self.raw.0) },
+            Subresources: D3D12_BARRIER_SUBRESOURCE_RANGE {
+                IndexOrFirstMipLevel: mips.start,
+                NumMipLevels: mips.end - mips.start,
+                FirstArraySlice: layers.start,
+                NumArraySlices: layers.end - layers.start,
+                FirstPlane: 0,
+                NumPlanes: self.planes,
+            },
+            Flags: D3D12_TEXTURE_BARRIER_FLAG_NONE,
+        })
+    }
+}
+
+/// A barrier that names its texture without counting it.
+#[repr(transparent)]
+pub struct Barrier(D3D12_TEXTURE_BARRIER);
+// SAFETY: a pointer to a free-threaded object, not counted.
+unsafe impl Send for Barrier {}
+
+/// Writes texture barriers and, if `memory`, one for all memory before them.
+pub fn write_barriers(list: &ID3D12GraphicsCommandList7, memory: bool, textures: &[Barrier]) {
+    if checking() {
+        check(list, textures);
+    }
+    let global = [D3D12_GLOBAL_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC_ALL,
+        SyncAfter: D3D12_BARRIER_SYNC_ALL,
+        AccessBefore: ALL_ACCESS,
+        AccessAfter: ALL_ACCESS,
+    }];
+    let mut groups = Vec::with_capacity(2);
+    if memory {
+        groups.push(D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_GLOBAL,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 {
+                pGlobalBarriers: global.as_ptr(),
+            },
+        });
+    }
+    if !textures.is_empty() {
+        groups.push(D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_TEXTURE,
+            NumBarriers: textures.len() as u32,
+            Anonymous: D3D12_BARRIER_GROUP_0 {
+                // `Barrier` is the texture barrier and nothing else.
+                pTextureBarriers: textures.as_ptr().cast(),
+            },
+        });
+    }
+    if !groups.is_empty() {
+        unsafe { list.Barrier(&groups) };
+    }
+}
+
+/// One barrier of the given kind for all memory.
+fn global(
+    list: &ID3D12GraphicsCommandList7,
+    sync: (D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC),
+    access: (D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS),
+) {
+    let global = [D3D12_GLOBAL_BARRIER {
+        SyncBefore: sync.0,
+        SyncAfter: sync.1,
+        AccessBefore: access.0,
+        AccessAfter: access.1,
+    }];
+    let group = [D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_GLOBAL,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 {
+            pGlobalBarriers: global.as_ptr(),
+        },
+    }];
+    unsafe { list.Barrier(&group) };
+}
+
+/// A texture in one recorder. Most are used whole and in one layout: for those `first` and
+/// `now` say it all, and nothing is allocated.
+struct Tracked {
+    image: Arc<ImageState>,
+    first: Layout,
+    now: Layout,
+    parts: Option<Parts>,
+}
+
+struct Parts {
+    first: Box<[Layout]>,
+    now: Box<[Layout]>,
+}
+
+static RECORDERS: AtomicU32 = AtomicU32::new(1);
+
+pub type List = Com<ID3D12GraphicsCommandList7>;
+
+/// Two command allocators and the lists recorded with them, used again once the GPU is done.
+pub struct Pool {
+    allocators: [Com<ID3D12CommandAllocator>; 2],
+    /// The allocator the next list takes.
+    next: usize,
+    lists: Vec<List>,
+    used: usize,
+}
+
+impl Pool {
+    pub fn new(core: &Core) -> Self {
+        let allocator = || {
+            let made = unsafe {
+                core.raw
+                    .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+            };
+            Com(must(made, "a command allocator"))
+        };
+        Self {
+            allocators: [allocator(), allocator()],
+            next: 0,
+            lists: Vec::new(),
+            used: 0,
+        }
+    }
+
+    /// A list, open, with the device's heaps set.
+    fn begin(&mut self, core: &Core) -> List {
+        let allocator = &self.allocators[self.next];
+        self.next = 1 - self.next;
+        if self.used == self.lists.len() {
+            let made: ID3D12GraphicsCommandList7 = must(
+                unsafe {
+                    core.raw.CreateCommandList1(
+                        0,
+                        D3D12_COMMAND_LIST_TYPE_DIRECT,
+                        D3D12_COMMAND_LIST_FLAG_NONE,
+                    )
+                },
+                "a command list",
+            );
+            self.lists.push(Com(made));
+        }
+        let list = self.lists[self.used].clone();
+        self.used += 1;
+        must(
+            unsafe { list.Reset(&allocator.0, None) },
+            "a command list reset",
+        );
+        let heaps = [
+            Some(core.gpu_heap.raw.0.clone()),
+            Some(core.samplers.raw.0.clone()),
+        ];
+        unsafe { list.SetDescriptorHeaps(&heaps) };
+        list
+    }
+
+    /// When the GPU is done with everything recorded from it.
+    pub fn reset(&mut self) {
+        for allocator in &self.allocators {
+            must(unsafe { allocator.Reset() }, "a command allocator reset");
+        }
+        self.used = 0;
+    }
+}
+
+fn close(list: &List) {
+    must(unsafe { list.Close() }, "a command list closed");
+}
+
+pub struct Recorder {
+    pub core: Arc<Core>,
+    number: u32,
+    pool: Pool,
+    /// Closed, in the order they run.
+    done: Vec<List>,
+    /// Open, and waiting for the barriers of the render pass recorded after it.
+    before: Option<List>,
+    /// Open: where commands go.
+    open: Option<List>,
+    tracked: Vec<Tracked>,
+    index: HashMap<usize, usize>,
+    pending: Vec<Barrier>,
+    /// What copies have written into each buffer since the last barrier: sorted, disjoint.
+    copied: HashMap<usize, Vec<Range<u64>>>,
+    /// Whether these commands have had a barrier yet.
+    synced: bool,
+}
+
+/// What a recorder leaves to be submitted.
+pub struct Recorded {
+    pub pool: Pool,
+    done: Vec<List>,
+    tracked: Vec<Tracked>,
+}
+
+impl Recorder {
+    pub fn new(core: &Arc<Core>, pool: Pool) -> Self {
+        Self {
+            core: core.clone(),
+            number: RECORDERS.fetch_add(1, Relaxed),
+            pool,
+            done: Vec::new(),
+            before: None,
+            open: None,
+            tracked: Vec::new(),
+            index: HashMap::new(),
+            pending: Vec::new(),
+            copied: HashMap::new(),
+            synced: false,
+        }
+    }
+
+    /// Where commands go now.
+    pub fn commands(&mut self) -> &List {
+        if self.open.is_none() {
+            self.open = Some(self.pool.begin(&self.core));
+        }
+        self.open.as_ref().expect("made above")
+    }
+
+    #[inline(always)]
+    fn place(&mut self, image: &Arc<ImageState>) -> usize {
+        let slot = image.slot.load(Relaxed);
+        if (slot >> 32) as u32 == self.number {
+            return slot as u32 as usize;
+        }
+        self.find(image)
+    }
+
+    #[cold]
+    fn find(&mut self, image: &Arc<ImageState>) -> usize {
+        let key = image.raw.as_raw() as usize;
+        let at = *self.index.entry(key).or_insert_with(|| {
+            self.tracked.push(Tracked {
+                image: image.clone(),
+                first: NONE,
+                now: NONE,
+                parts: None,
+            });
+            self.tracked.len() - 1
+        });
+        image
+            .slot
+            .store((self.number as u64) << 32 | at as u64, Relaxed);
+        at
+    }
+
+    /// All of `image` is needed in `layout`.
+    #[inline(always)]
+    pub fn require_whole(&mut self, image: &Arc<ImageState>, layout: Layout) {
+        let at = self.place(image);
+        let tracked = &mut self.tracked[at];
+        if tracked.parts.is_none() {
+            if tracked.now == layout {
+                return;
+            }
+            if tracked.now == NONE {
+                tracked.first = layout;
+            } else {
+                let (mips, layers) = (0..image.mips, 0..image.layers);
+                self.pending
+                    .push(image.barrier(mips, layers, tracked.now, layout));
+            }
+            tracked.now = layout;
+            return;
+        }
+        self.require_parts(at, 0..image.mips, 0..image.layers, layout);
+    }
+
+    /// `image`'s `mips` and `layers` are needed in `layout`.
+    pub fn require(
+        &mut self,
+        image: &Arc<ImageState>,
+        mips: Range<u32>,
+        layers: Range<u32>,
+        layout: Layout,
+    ) {
+        if mips == (0..image.mips) && layers == (0..image.layers) {
+            return self.require_whole(image, layout);
+        }
+        let at = self.place(image);
+        self.require_parts(at, mips, layers, layout);
+    }
+
+    fn require_parts(&mut self, at: usize, mips: Range<u32>, layers: Range<u32>, layout: Layout) {
+        let tracked = &mut self.tracked[at];
+        let image = &tracked.image;
+        let (first, now) = (tracked.first, tracked.now);
+        let count = (image.mips * image.layers) as usize;
+        let parts = tracked.parts.get_or_insert_with(|| Parts {
+            first: vec![first; count].into(),
+            now: vec![now; count].into(),
+        });
+        for mip in mips {
+            let row = (mip * image.layers) as usize;
+            let mut layer = layers.start;
+            while layer < layers.end {
+                let was = parts.now[row + layer as usize];
+                let mut end = layer + 1;
+                while end < layers.end && parts.now[row + end as usize] == was {
+                    end += 1;
+                }
+                if was != layout {
+                    for l in layer..end {
+                        if was == NONE {
+                            parts.first[row + l as usize] = layout;
+                        }
+                        parts.now[row + l as usize] = layout;
+                    }
+                    if was != NONE {
+                        self.pending
+                            .push(image.barrier(mip..mip + 1, layer..end, was, layout));
+                    }
+                }
+                layer = end;
+            }
+        }
+    }
+
+    /// Writes the pending barriers, and one for all memory.
+    fn barriers(&mut self, list: &List) {
+        write_barriers(list, true, &self.pending);
+        self.pending.clear();
+        self.copied.clear();
+        self.synced = true;
+    }
+
+    /// Where a copy into `range` of `buffer` goes. One that overlaps a copy since the last
+    /// barrier gets one, from copies to copies (a later queue write must win, as in wgpu).
+    pub fn commands_for_copy_into(&mut self, buffer: &ID3D12Resource, range: Range<u64>) -> List {
+        let list = self.commands().clone();
+        if !self.synced {
+            self.barriers(&list);
+        }
+        let ranges = self.copied.entry(buffer.as_raw() as usize).or_default();
+        let at = ranges.partition_point(|r| r.end <= range.start);
+        if ranges.get(at).is_some_and(|r| r.start < range.end) {
+            let copy = D3D12_BARRIER_SYNC_COPY;
+            let write = D3D12_BARRIER_ACCESS_COPY_DEST;
+            global(&list, (copy, copy), (write, write));
+            self.copied.clear();
+            self.copied.insert(buffer.as_raw() as usize, vec![range]);
+        } else {
+            ranges.insert(at, range);
+        }
+        list
+    }
+
+    /// Before a dispatch, a copy, a clear: its barriers, here.
+    pub fn flush(&mut self) -> List {
+        let list = self.commands().clone();
+        self.barriers(&list);
+        list
+    }
+
+    /// A render pass begins: it gets a list of its own, and the one before stays open for its
+    /// barriers.
+    pub fn begin_pass(&mut self) -> List {
+        debug_assert!(self.before.is_none() && self.pending.is_empty());
+        let before = self.commands().clone();
+        self.before = Some(before);
+        let list = self.pool.begin(&self.core);
+        self.open = Some(list.clone());
+        list
+    }
+
+    /// The render pass has ended and `require` was called for all it used.
+    pub fn end_pass(&mut self) {
+        let before = self.before.take().expect("gpu: a pass that began");
+        self.barriers(&before);
+        close(&before);
+        self.done.push(before);
+    }
+
+    pub fn finish(mut self) -> Recorded {
+        debug_assert!(self.before.is_none());
+        if let Some(open) = self.open.take() {
+            close(&open);
+            self.done.push(open);
+        }
+        Recorded {
+            pool: self.pool,
+            done: self.done,
+            tracked: self.tracked,
+        }
+    }
+}
+
+impl Recorded {
+    /// Its lists in order, after one that brings every texture from where the submissions
+    /// before left it to where this recording first needs it. In the order of submission,
+    /// under the device's lock.
+    pub fn prelude(&mut self, core: &Core, out: &mut Vec<Option<ID3D12CommandList>>) {
+        let mut barriers = Vec::new();
+        for tracked in &self.tracked {
+            let image = &tracked.image;
+            let mut known = lock(&image.known);
+            let Some(parts) = &tracked.parts else {
+                let before = known[0];
+                if known.iter().all(|layout| *layout == before) {
+                    if before != tracked.first {
+                        let (mips, layers) = (0..image.mips, 0..image.layers);
+                        barriers.push(image.barrier(mips, layers, before, tracked.first));
+                    }
+                } else {
+                    for (at, before) in known.iter().enumerate() {
+                        if *before != tracked.first {
+                            let (mip, layer) = (at as u32 / image.layers, at as u32 % image.layers);
+                            let (mips, layers) = (mip..mip + 1, layer..layer + 1);
+                            barriers.push(image.barrier(mips, layers, *before, tracked.first));
+                        }
+                    }
+                }
+                known.fill(tracked.now);
+                continue;
+            };
+            for (at, (first, now)) in parts.first.iter().zip(&parts.now).enumerate() {
+                if *first == NONE {
+                    continue;
+                }
+                if known[at] != *first {
+                    let (mip, layer) = (at as u32 / image.layers, at as u32 % image.layers);
+                    let (mips, layers) = (mip..mip + 1, layer..layer + 1);
+                    barriers.push(image.barrier(mips, layers, known[at], *first));
+                }
+                known[at] = *now;
+            }
+        }
+        if !barriers.is_empty() {
+            let list = self.pool.begin(core);
+            write_barriers(&list, false, &barriers);
+            close(&list);
+            out.push(Some(list.0.cast().expect("a command list")));
+        }
+        out.extend(
+            self.done
+                .drain(..)
+                .map(|list| Some(list.0.cast().expect("a command list"))),
+        );
+        self.tracked.clear();
+    }
+}
+
+/// `BLOOM_D3D12_CHECK_BARRIERS=1`: each texture barrier is also recorded alone on a list of
+/// its own, and one the runtime refuses is printed. Where the debug layer cannot be had.
+fn checking() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BLOOM_D3D12_CHECK_BARRIERS").as_deref() == Ok("1"))
+}
+
+fn check(list: &ID3D12GraphicsCommandList7, textures: &[Barrier]) {
+    let mut device: Option<ID3D12Device10> = None;
+    if unsafe { list.GetDevice(&mut device) }.is_err() {
+        return;
+    }
+    let Some(device) = device else { return };
+    for barrier in textures {
+        let allocator: ID3D12CommandAllocator =
+            unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }.unwrap();
+        let alone: ID3D12GraphicsCommandList7 = unsafe {
+            device.CreateCommandList1(
+                0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                D3D12_COMMAND_LIST_FLAG_NONE,
+            )
+        }
+        .unwrap();
+        unsafe { alone.Reset(&allocator, None) }.unwrap();
+        let group = [D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_TEXTURE,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 {
+                pTextureBarriers: &barrier.0,
+            },
+        }];
+        unsafe { alone.Barrier(&group) };
+        if let Err(error) = unsafe { alone.Close() } {
+            let b = &barrier.0;
+            let raw: &ID3D12Resource = unsafe { std::mem::transmute(&b.pResource) };
+            let desc = unsafe { raw.GetDesc() };
+            eprintln!(
+                "gpu: a barrier refused ({error}): layout {} -> {}, access {:#x} -> {:#x}, \
+                 sync {:#x} -> {:#x}, mips {}+{}, layers {}+{}, planes {}+{}; texture {:?} \
+                 {}x{}x{} mips {} flags {:#x}",
+                b.LayoutBefore.0,
+                b.LayoutAfter.0,
+                b.AccessBefore.0,
+                b.AccessAfter.0,
+                b.SyncBefore.0,
+                b.SyncAfter.0,
+                b.Subresources.IndexOrFirstMipLevel,
+                b.Subresources.NumMipLevels,
+                b.Subresources.FirstArraySlice,
+                b.Subresources.NumArraySlices,
+                b.Subresources.FirstPlane,
+                b.Subresources.NumPlanes,
+                desc.Format,
+                desc.Width,
+                desc.Height,
+                desc.DepthOrArraySize,
+                desc.MipLevels,
+                desc.Flags.0,
+            );
+        }
+    }
+}
