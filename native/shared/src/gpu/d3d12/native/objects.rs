@@ -557,7 +557,8 @@ fn cooked(
         arrays,
         own: own.bytes(),
     };
-    cooked::module(&request, module.0.hash)
+    let parsed = module.0.parsed.as_ref().ok().map(|(m, i)| (m, i));
+    cooked::module(&request, module.0.hash, parsed)
 }
 
 fn bytecode(dxil: &[u8]) -> D3D12_SHADER_BYTECODE {

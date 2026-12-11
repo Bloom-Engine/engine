@@ -100,10 +100,11 @@ fn stage_of(stage: Stage) -> naga::ShaderStage {
 }
 
 /// As DXIL, and the entry point's name.
-fn dxil(request: &Request<'_>) -> Result<(String, Vec<u8>), String> {
+fn dxil(request: &Request<'_>, parsed: Parsed<'_>) -> Result<(String, Vec<u8>), String> {
     let own = Own::read(&request.own).ok_or("a request of another kind")?;
     cook::cook_entry(
         request.wgsl,
+        parsed,
         stage_of(request.stage),
         request.entry,
         &request.constants,
@@ -112,12 +113,20 @@ fn dxil(request: &Request<'_>) -> Result<(String, Vec<u8>), String> {
     )
 }
 
-/// The module for a request: from the pack if there is one, else cooked now.
-pub fn module(request: &Request<'_>, text: Key) -> Result<(String, Vec<u8>), String> {
+/// The request's WGSL as `cook::parse` reads it, if the caller has it.
+pub type Parsed<'a> = Option<(&'a naga::Module, &'a naga::valid::ModuleInfo)>;
+
+/// The module for a request: from the pack if there is one, else cooked now (from `parsed`,
+/// if given, without reading the WGSL again).
+pub fn module(
+    request: &Request<'_>,
+    text: Key,
+    parsed: Parsed<'_>,
+) -> Result<(String, Vec<u8>), String> {
     let own = Own::read(&request.own).ok_or("a request of another kind")?;
     match cooked::find(request, text, cooker(), &own.shader_model.name())? {
         Some(found) => Ok(found),
-        None => dxil(request),
+        None => dxil(request, parsed),
     }
 }
 
@@ -163,7 +172,7 @@ mod tests {
                     shader_model: model,
                 };
                 let constants = [("scale".to_owned(), 2.0)];
-                cook::cook_entry(CANARY, stage, Some(entry), &constants, &[(1, 0, 4)], &own)
+                cook::cook_entry(CANARY, None, stage, Some(entry), &constants, &[(1, 0, 4)], &own)
                     .unwrap_or_else(|error| panic!("{entry} {model:?}: {error}"));
             }
         }
@@ -217,7 +226,7 @@ mod tests {
                     continue;
                 }
                 let label = format!("{:?} {:?} {}", request.stage, request.entry, model.name());
-                match dxil(&request) {
+                match dxil(&request, None) {
                     Ok((name, dxil)) => {
                         bytes += dxil.len();
                         modules.push((request.key(text, cooker()), name, dxil));

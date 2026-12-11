@@ -282,6 +282,12 @@ pub fn hlsl(
     arrays: &[(u32, u32, u32)],
     own: &Own,
 ) -> Result<(String, String), String> {
+    let (module, info) = parse(wgsl)?;
+    hlsl_of(&module, &info, stage, entry_point, constants, arrays, own)
+}
+
+/// WGSL as naga reads and checks it, as the device does for a shader module.
+pub fn parse(wgsl: &str) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
     let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -289,6 +295,19 @@ pub fn hlsl(
     )
     .validate(&module)
     .map_err(|error| error.emit_to_string(wgsl))?;
+    Ok((module, info))
+}
+
+/// As `hlsl`, from WGSL that `parse` read.
+pub fn hlsl_of(
+    module: &naga::Module,
+    info: &naga::valid::ModuleInfo,
+    stage: naga::ShaderStage,
+    entry_point: Option<&str>,
+    constants: &[(String, f64)],
+    arrays: &[(u32, u32, u32)],
+    own: &Own,
+) -> Result<(String, String), String> {
     let name = match entry_point {
         Some(name) => name.to_owned(),
         None => {
@@ -305,8 +324,8 @@ pub fn hlsl(
         .map(|(name, value)| (name.clone(), *value))
         .collect();
     let (module, info) = naga::back::pipeline_constants::process_overrides(
-        &module,
-        &info,
+        module,
+        info,
         Some((stage, &name)),
         &constants,
     )
@@ -644,25 +663,84 @@ mod dxc {
     }
 }
 
-/// WGSL to DXIL for one entry point: (its name, the DXIL).
+/// WGSL to DXIL for one entry point: (its name, the DXIL). `parsed` is the WGSL as `parse`
+/// reads it, if the caller has it already.
+///
+/// The same HLSL for the same entry point and profile is compiled once (pipelines share
+/// stages: about a third of the compiles on render-perf's workloads were repeats). The DXIL
+/// is kept for the process, up to `KEPT_DXIL` bytes, then forgotten all at once.
 #[cfg(windows)]
 pub fn cook_entry(
     wgsl: &str,
+    parsed: Option<(&naga::Module, &naga::valid::ModuleInfo)>,
     stage: naga::ShaderStage,
     entry_point: Option<&str>,
     constants: &[(String, f64)],
     arrays: &[(u32, u32, u32)],
     own: &Own,
 ) -> Result<(String, Vec<u8>), String> {
-    let (entry, source) = hlsl(wgsl, stage, entry_point, constants, arrays, own)?;
+    let (entry, source) = match parsed {
+        Some((module, info)) => hlsl_of(module, info, stage, entry_point, constants, arrays, own)?,
+        None => hlsl(wgsl, stage, entry_point, constants, arrays, own)?,
+    };
     let profile = own.shader_model.profile(stage);
-    let dxil = compile(&source, &entry, &profile).map_err(|error| {
-        if std::env::var_os("BLOOM_D3D12_HLSL_ON_ERROR").is_some() {
-            eprintln!("{source}");
+    let key = {
+        let mut bytes = Vec::with_capacity(source.len() + entry.len() + profile.len() + 2);
+        for part in [source.as_bytes(), b"\0", entry.as_bytes(), b"\0", profile.as_bytes()] {
+            bytes.extend_from_slice(part);
         }
-        format!("{entry}: {error}")
-    })?;
+        crate::gpu::cooked::hash(&bytes)
+    };
+    let slot = compiled::slot(key);
+    let mut made = false;
+    let dxil = slot.get_or_init(|| {
+        made = true;
+        compile(&source, &entry, &profile).map_err(|error| {
+            if std::env::var_os("BLOOM_D3D12_HLSL_ON_ERROR").is_some() {
+                eprintln!("{source}");
+            }
+            format!("{entry}: {error}")
+        })
+    });
+    let dxil = dxil.clone()?;
+    if made {
+        compiled::kept(dxil.len());
+    }
     Ok((entry, dxil))
+}
+
+/// DXIL compiled in this process, by `cook_entry`'s key.
+#[cfg(windows)]
+mod compiled {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    /// Bytes of DXIL kept at most.
+    const KEPT_DXIL: usize = 32 << 20;
+
+    type Slot = Arc<OnceLock<Result<Vec<u8>, String>>>;
+
+    static SLOTS: Mutex<Option<(HashMap<crate::gpu::cooked::Key, Slot>, usize)>> =
+        Mutex::new(None);
+
+    /// The slot for `key`: a thread that finds it empty compiles into it while the others
+    /// wait for that (`OnceLock::get_or_init`).
+    pub fn slot(key: crate::gpu::cooked::Key) -> Slot {
+        let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (map, _) = slots.get_or_insert_with(Default::default);
+        map.entry(key).or_default().clone()
+    }
+
+    /// `bytes` more are kept: past the limit, all are forgotten.
+    pub fn kept(bytes: usize) {
+        let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (map, total) = slots.get_or_insert_with(Default::default);
+        *total += bytes;
+        if *total > KEPT_DXIL {
+            map.clear();
+            *total = 0;
+        }
+    }
 }
 
 #[cfg(test)]
