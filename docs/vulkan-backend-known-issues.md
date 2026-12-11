@@ -438,7 +438,7 @@ are unstable on the Mac.
 
 Tests that do not pass are the same on both backends but for three: 11 need ray queries, the others miss their own
 thresholds on the phone's tier. The cloth test failed there too, on both, at an absolute threshold set on the Mac
-(the cloth moved eight times more than in still air); the threshold is lower since.
+(the cloth moved eight times more than in still air); with the threshold lowered it passes there on both.
 
 **The tier.** The phone reports `modern` with `texture_binding_array` false: every run used the fixed-length path
 of `android-known-issues`' device profile (`FoldedMobile`, four bind groups).
@@ -474,8 +474,7 @@ headless and uncapped, so on this GPU it is the time of a frame):
 | visibility-layered-overdraw | 37.85, 37.62 | 32.29 |
 | material-draws | 19.97, 19.98 | 19.91 |
 
-Rounds agree within 0.9 ms on wgpu and 0.2 ms on native. No GPU times (the backend has no timestamps yet) and no
-instruction counts (they read 0 on Android). Nothing here says the barrier for all memory or the command buffer
+Rounds agree within 0.9 ms on wgpu and 0.2 ms on native. No instruction counts (they read 0 on Android). Nothing here says the barrier for all memory or the command buffer
 per render pass costs time on this tiler.
 
 **Two driver faults stood in the way.**
@@ -491,9 +490,35 @@ per render pass costs time on this tiler.
    the phone crashes again; with `=1` on the Mac the suite is unchanged (88 passed, 15 expected, 0 other; 0 of
    1,635 frames differ; validation as before). Whether newer Adreno drivers have the fault is not known.
 
+**GPU times** (the backend has timestamps at the ends of passes since 900a4023; `--profile-passes`, which makes the
+engine wait for the GPU every frame, so these frames are not the ones above; GPU frame p50 in ms, median of three
+rounds):
+
+| workload | wgpu-Vulkan (first, second) | native |
+|---|---|---|
+| static-ultra | 38.13, 41.80 | 29.91 |
+| visibility-layered-overdraw | 71.51, 71.40 | 68.99 |
+| material-draws | 34.21, 34.60 | 27.94 |
+
+wgpu's rounds spread widely here (32 to 42 ms on the first workload), native's little. Both time the same 13
+passes. The time is split between passes differently (on overdraw `main_hdr_pass` 33 ms on wgpu and 49 on native,
+the passes after it the other way round), which on a tiler says more about where a timestamp lands than about the
+passes.
+
+**Open: CPU time with the profiler on, overdraw workload.** There the render thread takes longer on native
+(`render_total` 47.9 ms against 37.5; recording `shadow_pass` 22 ms against 7, `main_hdr_pass` 23 against 6, while
+wgpu spends 24 ms in `queue_submit` and native 0.4), and the frame takes 155 ms against 121. Without the profiler
+the same workload is faster on native (32.3 ms against 37.7), and on the Mac the two are level with the profiler
+on. Not explained. It may be the phone's cores slowing a thread that waits, or real extra work at recording;
+instruction counts would tell, and they read 0 on Android from `adb shell` (the kernel refuses the counter there
+unless a system property is changed).
+
+On the Mac the GPU times of the two backends lie inside each other's spread (the computer was busy with other
+builds): nothing to conclude there but that the profiler works, with the same passes timed.
+
 **To try the dispatch fault on another Adreno:** any golden test with `BLOOM_VULKAN_DISPATCH_APART=0`. The
 commands are: begin a command buffer, a render pass in it, end the pass, bind a compute pipeline and its sets,
 `vkCmdDispatch`. `golden_shapes_2d` dies at its fourth dispatch, the first after a render pass.
 
 **Not done on the phone:** the validation layer (left, by decision: a process from `adb shell` on a stock phone has
-no folder the loader takes layers from); GPU times; the game.
+no folder the loader takes layers from); the game.
