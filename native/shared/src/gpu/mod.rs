@@ -46,7 +46,6 @@ mod targets;
 #[cfg(bloom_native)]
 mod totals;
 mod types;
-// Its folder comes with the Vulkan backend; until then rustfmt must not look for it.
 #[cfg(feature = "vulkan-native")]
 mod vulkan;
 #[cfg(feature = "vulkan-hybrid")]
