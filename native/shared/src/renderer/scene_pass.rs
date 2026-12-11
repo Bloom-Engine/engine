@@ -1362,7 +1362,7 @@ impl Renderer {
                 if custom_reads_scene || !dedicated_refractive_inputs {
                     self.material_system.update_scene_inputs(
                         &self.device,
-                        color_view,
+                        Some(color_view),
                         Some(depth_view),
                         Some((imp_view, imp_samp)),
                     );
@@ -1403,12 +1403,8 @@ impl Renderer {
             } else {
                 // No refractive/depth-reading materials this frame —
                 // still need a valid bind group. None → internal stubs.
-                self.material_system.update_scene_inputs(
-                    &self.device,
-                    &self.hdr_rt_view,
-                    None,
-                    None,
-                );
+                self.material_system
+                    .update_scene_inputs(&self.device, None, None, None);
             }
 
             if self.weighted_transparency_active {
