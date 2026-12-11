@@ -605,6 +605,10 @@ pub(crate) struct LocalLightShadows {
     /// For the lights submitted from now on (`Renderer::light_config`).
     pub(super) source_radius: f32,
     pub(super) moving: bool,
+    /// The widest penumbra of a source with a size, in map texels
+    /// (`Renderer::light_config` 7). 12, the default, is the filter as it
+    /// was; more turns on the wide filter (see `material_helper.wgsl`).
+    pub(super) penumbra_limit: u32,
     gpu: Option<Gpu>,
     budget: usize,
     requests: Vec<Request>,
@@ -661,6 +665,7 @@ impl LocalLightShadows {
             gpu,
             portrait: false,
             source_radius: 0.0,
+            penumbra_limit: 12,
             moving: false,
             budget: 0,
             requests: Vec::new(),
@@ -1271,6 +1276,7 @@ impl LocalLightShadows {
         let mut params = Box::new(<SamplingParams as bytemuck::Zeroable>::zeroed());
         if self.budget > 0 {
             params.words[1] = self.portrait as u32;
+            params.words[2] = self.penumbra_limit;
             for (slot_index, slot) in self.slots.iter().enumerate() {
                 let Some(slot) = slot else { continue };
                 if slot.strength <= 0.0 {
