@@ -12,8 +12,8 @@
 //! - Most scenes disable TAA; fixed warm-up counts settle temporal passes.
 //! - Tolerances absorb GPU-family rasterization differences.
 
-use bloom_shared::gpu;
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::models::{
     MaterialAlphaMode, MaterialLayeredPbr, MaterialTextureBinding, MaterialTextureTransform,
     MaterialThicknessSource, MaterialTransmission, MeshData,
@@ -24,10 +24,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
-#[path = "golden_render/skin_profile.rs"]
-mod skin_profile;
 #[path = "golden_render/metrics.rs"]
 mod metrics;
+#[path = "golden_render/skin_profile.rs"]
+mod skin_profile;
 use metrics::{calculate_diff_metrics, select_outlier_gate};
 #[path = "golden_render/fractional_dynamic.rs"]
 mod fractional_dynamic;
@@ -120,9 +120,7 @@ fn git_commit() -> String {
 }
 
 fn golden_artifact_dir(name: &str) -> PathBuf {
-    root()
-        .join("target/golden-artifacts")
-        .join(name)
+    root().join("target/golden-artifacts").join(name)
 }
 
 fn write_failure_artifacts(
@@ -514,7 +512,11 @@ fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
         return;
     };
     // An app learns only at run time where it may write.
-    let home = if cfg!(target_os = "ios") { std::env::var_os("HOME") } else { None };
+    let home = if cfg!(target_os = "ios") {
+        std::env::var_os("HOME")
+    } else {
+        None
+    };
     let dir = Path::new(&home.unwrap_or_default()).join(dir);
     let index = NEXT.replace(NEXT.get() + 1);
     let thread = std::thread::current();
