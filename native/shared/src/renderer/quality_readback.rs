@@ -1,6 +1,7 @@
 //! Texture readback for the qualification captures (quality_capture.rs).
 
 use super::Renderer;
+use crate::gpu;
 
 #[derive(Clone, Copy)]
 pub(super) enum ReadbackKind {
@@ -15,17 +16,17 @@ pub(super) struct QualityReadback {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) padded_bytes_per_row: u32,
-    pub(super) buffer: wgpu::Buffer,
+    pub(super) buffer: gpu::Buffer,
 }
 
 impl Renderer {
     pub(super) fn record_quality_texture(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
-        texture: &wgpu::Texture,
+        encoder: &mut gpu::CommandEncoder,
+        texture: &gpu::Texture,
         name: &'static str,
         kind: ReadbackKind,
-        aspect: wgpu::TextureAspect,
+        aspect: gpu::TextureAspect,
         bytes_per_pixel: u32,
     ) -> QualityReadback {
         self.record_quality_texture_layer(encoder, texture, 0, name, kind, aspect, bytes_per_pixel)
@@ -35,43 +36,43 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_quality_texture_layer(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
-        texture: &wgpu::Texture,
+        encoder: &mut gpu::CommandEncoder,
+        texture: &gpu::Texture,
         layer: u32,
         name: &'static str,
         kind: ReadbackKind,
-        aspect: wgpu::TextureAspect,
+        aspect: gpu::TextureAspect,
         bytes_per_pixel: u32,
     ) -> QualityReadback {
         let size = texture.size();
         let unpadded_bytes_per_row = size.width * bytes_per_pixel;
         let padded_bytes_per_row = (unpadded_bytes_per_row + 255) & !255;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("bloom_quality_intermediate_readback"),
             size: (padded_bytes_per_row * size.height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d {
+                origin: gpu::Origin3d {
                     x: 0,
                     y: 0,
                     z: layer,
                 },
                 aspect,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bytes_per_row),
                     rows_per_image: Some(size.height),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: size.width,
                 height: size.height,
                 depth_or_array_layers: 1,

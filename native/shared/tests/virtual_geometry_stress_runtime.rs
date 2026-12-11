@@ -8,6 +8,7 @@
 //!   --features models3d -- --nocapture
 
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::renderer::{Renderer, IDENTITY_MAT4};
 use bloom_shared::virtual_geometry::{
     GpuVirtualGeometryConfig, GpuVirtualTraversalConfig, VirtualGeometryAsset,
@@ -419,15 +420,15 @@ fn select_stress_instances(
         .collect()
 }
 
-fn requested_backend() -> (wgpu::Backends, &'static str) {
+fn requested_backend() -> (gpu::Backends, &'static str) {
     match std::env::var("BLOOM_VIRTUAL_STRESS_BACKEND")
         .unwrap_or_else(|_| default_backend_name().to_string())
         .to_ascii_lowercase()
         .as_str()
     {
-        "metal" => (wgpu::Backends::METAL, "metal"),
-        "vulkan" => (wgpu::Backends::VULKAN, "vulkan"),
-        "dx12" | "d3d12" => (wgpu::Backends::DX12, "dx12"),
+        "metal" => (gpu::Backends::METAL, "metal"),
+        "vulkan" => (gpu::Backends::VULKAN, "vulkan"),
+        "dx12" | "d3d12" => (gpu::Backends::DX12, "dx12"),
         backend => panic!(
             "unsupported BLOOM_VIRTUAL_STRESS_BACKEND {backend:?}; expected metal, vulkan, or dx12"
         ),
@@ -630,7 +631,7 @@ fn render_frame(
             .expect("virtual stress screenshot");
         if matches!(
             engine.renderer.surface_format(),
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+            gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
         ) {
             for pixel in pixels.chunks_exact_mut(4) {
                 pixel.swap(0, 2);

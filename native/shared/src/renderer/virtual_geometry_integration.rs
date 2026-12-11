@@ -1,5 +1,6 @@
 use super::material_indirection::MaterialId;
 use super::{gpu_driven, specialized_scene_shader_source, Renderer};
+use crate::gpu;
 use crate::virtual_geometry::{
     GpuVirtualDrawEmitter, GpuVirtualGeometryConfig, GpuVirtualGeometryPool,
     GpuVirtualHierarchySelector, GpuVirtualInstance, GpuVirtualPageStreamer,
@@ -39,7 +40,7 @@ pub(crate) struct RendererVirtualGeometry {
 
 impl RendererVirtualGeometry {
     fn new(
-        device: &wgpu::Device,
+        device: &gpu::Device,
         pool_config: GpuVirtualGeometryConfig,
         traversal_config: GpuVirtualTraversalConfig,
         streaming_config: GpuVirtualStreamingConfig,
@@ -73,7 +74,7 @@ impl RendererVirtualGeometry {
         self.pool.telemetry()
     }
 
-    pub(crate) fn begin_frame(&mut self, device: &wgpu::Device) {
+    pub(crate) fn begin_frame(&mut self, device: &gpu::Device) {
         self.streamer.poll(device);
         self.renderer_frame = self.renderer_frame.wrapping_add(1);
         self.submission = None;
@@ -107,8 +108,8 @@ impl RendererVirtualGeometry {
 
     fn record_producers(
         &mut self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
         hiz_frame: VirtualGeometryHiZFrame,
         profiler: &mut crate::profiler::Profiler,
     ) -> Result<(), RendererVirtualGeometryError> {
@@ -189,10 +190,10 @@ impl RendererVirtualGeometry {
     #[allow(clippy::too_many_arguments)]
     fn record_hiz_capture(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        source: &wgpu::TextureView,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        source: &gpu::TextureView,
         source_size: (u32, u32),
         view_projection: [[f32; 4]; 4],
         view: [[f32; 4]; 4],
@@ -817,7 +818,7 @@ impl Renderer {
 
     pub(crate) fn prepare_registered_virtual_visibility(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         visibility_target_recreated: bool,
     ) -> bool {
@@ -885,7 +886,7 @@ impl Renderer {
 
     pub(crate) fn record_registered_virtual_hiz_capture(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         source_size: (u32, u32),
     ) {
         let render_extent = self.render_extent();
@@ -914,7 +915,7 @@ impl Renderer {
 
     pub(crate) fn draw_registered_virtual_visibility_raster<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
     ) -> bool {
         let Some(state) = self
             .virtual_geometry
@@ -934,7 +935,7 @@ impl Renderer {
 
     pub(crate) fn draw_registered_virtual_visibility_shading<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
     ) {
         let Some(state) = self
             .virtual_geometry
@@ -959,7 +960,7 @@ impl Renderer {
         pool: &GpuVirtualGeometryPool,
         selector: &GpuVirtualHierarchySelector,
         raster: &GpuVirtualVisibilityRaster,
-        visibility: &wgpu::Texture,
+        visibility: &gpu::Texture,
     ) -> Result<GpuVirtualVisibilityShading, VirtualGeometryVisibilityError> {
         let Some(global_materials) = self.material_system.indirection.global_layout.as_ref() else {
             return Err(VirtualGeometryVisibilityError::PbrDeviceUnsupported);
@@ -990,7 +991,7 @@ impl Renderer {
     pub fn draw_virtual_visibility_shading<'a>(
         &'a self,
         shading: &'a GpuVirtualVisibilityShading,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         selector: &GpuVirtualHierarchySelector,
     ) -> Result<(), VirtualGeometryVisibilityError> {
         let Some(global_materials) = self.material_system.indirection.global_bind_group.as_ref()

@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::gpu;
 
 impl SceneGraph {
     pub fn has_transparent_nodes(&self) -> bool {
@@ -505,11 +506,11 @@ impl SceneGraph {
     pub fn reflect_draw_list(
         &self,
     ) -> Vec<(
-        &wgpu::Buffer,
-        &wgpu::Buffer,
+        &gpu::Buffer,
+        &gpu::Buffer,
         u32,
         VertexLayout,
-        &wgpu::BindGroup,
+        &gpu::BindGroup,
         [[f32; 4]; 4],
         [f32; 3],
         [f32; 3],
@@ -521,11 +522,11 @@ impl SceneGraph {
         &self,
         imported_refraction_enabled: bool,
     ) -> Vec<(
-        &wgpu::Buffer,
-        &wgpu::Buffer,
+        &gpu::Buffer,
+        &gpu::Buffer,
         u32,
         VertexLayout,
-        &wgpu::BindGroup,
+        &gpu::BindGroup,
         [[f32; 4]; 4],
         [f32; 3],
         [f32; 3],

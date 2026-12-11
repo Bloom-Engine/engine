@@ -35,6 +35,7 @@
 //! See `Renderer::dispatch_planar_reflections` for the per-frame
 //! render-graph node that drives all registered probes.
 
+use crate::gpu;
 use crate::renderer::util::{mat4_invert, mat4_mul_vec4, mat4_multiply};
 
 /// One planar reflection probe + its dedicated RT pair.
@@ -55,10 +56,10 @@ pub struct PlanarReflectionProbe {
     /// crash the renderer.
     pub resolution: u32,
 
-    pub color_rt: wgpu::Texture,
-    pub color_view: wgpu::TextureView,
-    pub depth_rt: wgpu::Texture,
-    pub depth_view: wgpu::TextureView,
+    pub color_rt: gpu::Texture,
+    pub color_view: gpu::TextureView,
+    pub depth_rt: gpu::Texture,
+    pub depth_view: gpu::TextureView,
 
     /// Dummy G-buffer attachments for the user-material probe pass.
     /// Opaque-profile material pipelines target the full 4-attachment
@@ -67,12 +68,12 @@ pub struct PlanarReflectionProbe {
     /// wgpu validates pipeline targets against pass attachments
     /// exactly. Only the hdr result is kept; these three are cleared
     /// each frame and their stores discarded.
-    pub aux_material_rt: wgpu::Texture,
-    pub aux_material_view: wgpu::TextureView,
-    pub aux_velocity_rt: wgpu::Texture,
-    pub aux_velocity_view: wgpu::TextureView,
-    pub aux_albedo_rt: wgpu::Texture,
-    pub aux_albedo_view: wgpu::TextureView,
+    pub aux_material_rt: gpu::Texture,
+    pub aux_material_view: gpu::TextureView,
+    pub aux_velocity_rt: gpu::Texture,
+    pub aux_velocity_view: gpu::TextureView,
+    pub aux_albedo_rt: gpu::Texture,
+    pub aux_albedo_view: gpu::TextureView,
 }
 
 impl PlanarReflectionProbe {
@@ -84,40 +85,40 @@ impl PlanarReflectionProbe {
     ///     reflected into the probe doesn't clamp to LDR
     ///   - depth: `Depth32Float` so the mirrored draws can z-test
     ///     against each other without a separate downsample
-    pub fn new(device: &wgpu::Device, plane_y: f32, normal: [f32; 3], resolution: u32) -> Self {
+    pub fn new(device: &gpu::Device, plane_y: f32, normal: [f32; 3], resolution: u32) -> Self {
         // Clamp absurd inputs — a 0-px texture is illegal in wgpu
         // and a 16k-px probe would cost more than the rest of the
         // frame combined. 16..=4096 covers every realistic case.
         let res = resolution.clamp(16, 4096);
 
-        let color_rt = device.create_texture(&wgpu::TextureDescriptor {
+        let color_rt = device.create_texture(&gpu::TextureDescriptor {
             label: Some("planar_reflection_color"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: res,
                 height: res,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: super::formats::HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let color_view = color_rt.create_view(&Default::default());
 
-        let depth_rt = device.create_texture(&wgpu::TextureDescriptor {
+        let depth_rt = device.create_texture(&gpu::TextureDescriptor {
             label: Some("planar_reflection_depth"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: res,
                 height: res,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: super::formats::DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let depth_view = depth_rt.create_view(&Default::default());
@@ -125,19 +126,19 @@ impl PlanarReflectionProbe {
         // Aux G-buffer dummies — see the struct field comment. Formats
         // must byte-match what `Renderer::compile_material` passes to
         // the pipeline descriptors or the probe pass fails validation.
-        let make_aux = |label: &str, format: wgpu::TextureFormat| {
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
+        let make_aux = |label: &str, format: gpu::TextureFormat| {
+            let tex = device.create_texture(&gpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: res,
                     height: res,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: gpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
             let view = tex.create_view(&Default::default());
@@ -153,7 +154,7 @@ impl PlanarReflectionProbe {
         );
         let (aux_albedo_rt, aux_albedo_view) = make_aux(
             "planar_reflection_aux_albedo",
-            wgpu::TextureFormat::Rgba8Unorm,
+            gpu::TextureFormat::Rgba8Unorm,
         );
 
         // Normalise the supplied normal — caller may pass a non-unit
@@ -622,21 +623,21 @@ mod tests {
     /// Headless wgpu device. Mirrors the EN-006 pattern from
     /// `transient.rs` / `impulse_field.rs`. Returns `None` when no GPU
     /// is available so the test skips gracefully on bare CI.
-    fn try_create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::LowPower,
             compatible_surface: None,
             force_fallback_adapter: true,
         }))
         .ok()?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("planar-reflection-test-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_features: gpu::Features::empty(),
+            required_limits: gpu::Limits::downlevel_defaults(),
             ..Default::default()
         }))
         .ok()?;

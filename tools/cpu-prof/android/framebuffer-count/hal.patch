@@ -1,0 +1,108 @@
+diff --git a/native/third_party/wgpu-hal-patched/src/vulkan/device.rs b/native/third_party/wgpu-hal-patched/src/vulkan/device.rs
+index 66810c77..a3d4a2e1 100644
+--- a/native/third_party/wgpu-hal-patched/src/vulkan/device.rs
++++ b/native/third_party/wgpu-hal-patched/src/vulkan/device.rs
+@@ -1076,6 +1076,11 @@ impl crate::Device for super::Device {
+             })?;
+ 
+         let name = desc.label.unwrap_or("Unlabeled texture");
++        {
++            use ash::vk::Handle;
++            extern crate std;
++            super::framebuffer_cache::TEXTURES.lock().unwrap().insert(image.raw.as_raw(), std::string::String::from(name));
++        }
+ 
+         let allocation = self
+             .mem_allocator
+@@ -1182,6 +1187,13 @@ impl crate::Device for super::Device {
+                 unsafe { self.shared.set_object_name(raw, label) };
+             }
+ 
++            {
++                use ash::vk::Handle;
++                extern crate std;
++                super::framebuffer_cache::LABELS.lock().unwrap().insert(raw.as_raw(), std::format!("{:?} {:?} {} layer{}",
++                    desc.label, desc.format, super::framebuffer_cache::TEXTURES.lock().unwrap().get(&texture.raw.as_raw()).map_or("swapchain", |l| l.as_str()),
++                    desc.range.base_array_layer));
++            }
+             let identity = self.shared.texture_view_identity_factory.next();
+             Ok::<_, crate::DeviceError>(super::IdentifiedTextureView { raw, identity })
+         };
+diff --git a/native/third_party/wgpu-hal-patched/src/vulkan/framebuffer_cache.rs b/native/third_party/wgpu-hal-patched/src/vulkan/framebuffer_cache.rs
+index bdbba105..46605724 100644
+--- a/native/third_party/wgpu-hal-patched/src/vulkan/framebuffer_cache.rs
++++ b/native/third_party/wgpu-hal-patched/src/vulkan/framebuffer_cache.rs
+@@ -6,6 +6,21 @@
+ use alloc::vec::Vec;
+ 
+ use ash::vk;
++
++// --- measuring only (count.patch): what is held, what is made, and from which views ---
++extern crate std;
++use std::{collections::BTreeMap, string::String, sync::Mutex as StdMutex, time::Instant};
++pub(super) static LABELS: StdMutex<BTreeMap<u64, String>> = StdMutex::new(BTreeMap::new());
++pub(super) static TEXTURES: StdMutex<BTreeMap<u64, String>> = StdMutex::new(BTreeMap::new());
++#[derive(Default)]
++pub(super) struct Count {
++    since: Option<Instant>,
++    asked: u32,
++    created: u32,
++    destroyed: u32,
++    made: BTreeMap<String, u32>,
++}
++// ---
+ use hashbrown::hash_map::Entry;
+ 
+ use super::{
+@@ -25,6 +40,7 @@ use super::{
+ #[derive(Default)]
+ pub(super) struct FramebufferCache {
+     framebuffers: FastHashMap<FramebufferKey, vk::Framebuffer>,
++    count: Count,
+     by_view: FastHashMap<ResourceIdentity<vk::ImageView>, Vec<FramebufferKey>>,
+     /// 2D views of single slices of 3D textures, which render passes draw into. They belong to the texture.
+     slice_views: FastHashMap<
+@@ -56,12 +72,35 @@ impl FramebufferCache {
+         key: FramebufferKey,
+         create: impl FnOnce(&FramebufferKey) -> Result<vk::Framebuffer, E>,
+     ) -> Result<vk::Framebuffer, E> {
++        self.count.asked += 1;
++        let now = Instant::now();
++        let since = *self.count.since.get_or_insert(now);
++        if now.duration_since(since).as_millis() >= 2000 {
++            let c = core::mem::take(&mut self.count);
++            log::warn!(
++                "FBCOUNT held={} views={} swapchain_views={} asked={} created={} destroyed={}",
++                self.framebuffers.len(), self.by_view.len(), self.swapchain_views.values().map(|v| v.len()).sum::<usize>(), c.asked, c.created, c.destroyed
++            );
++            for (what, n) in c.made.iter().filter(|(_, n)| **n >= 1) {
++                log::warn!("FBMADE {n} {what}");
++            }
++            self.count.since = Some(now);
++        }
+         match self.framebuffers.entry(key) {
+             Entry::Occupied(e) => Ok(*e.get()),
+             Entry::Vacant(e) => {
+                 let raw = create(e.key())?;
+                 // counted by bloom-shared's tests/framebuffer_lifetimes.rs
+                 log::trace!("framebuffer created");
++                self.count.created += 1;
++                {
++                    use ash::vk::Handle;
++                    let labels = LABELS.lock().unwrap();
++                    let names: Vec<&str> = e.key().attachment_views.iter()
++                        .map(|v| labels.get(&v.as_raw()).map_or("slice view", |l| l.as_str())).collect();
++                    let x = e.key().extent;
++                    *self.count.made.entry(std::format!("{}x{} {:?}", x.width, x.height, names)).or_default() += 1;
++                }
+                 for &view in &e.key().attachment_identities {
+                     let keys = self.by_view.entry(view).or_default();
+                     // a view can be in one framebuffer twice
+@@ -129,6 +168,7 @@ impl FramebufferCache {
+             }
+             removed.extend(self.framebuffers.remove(&key));
+         }
++        self.count.destroyed += removed.len() as u32;
+         removed
+     }
+ 

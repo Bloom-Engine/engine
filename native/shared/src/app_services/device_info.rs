@@ -37,7 +37,11 @@ pub fn device_metric(what: u32) -> f64 {
 static COUNTER_TOTALS: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 static COUNTER_FRAME: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+#[cfg(bloom_native)]
+fn counters_now() -> Option<[u64; 4]> {
+    Some(crate::gpu::totals())
+}
+#[cfg(all(not(bloom_native), any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
 fn counters_now() -> Option<[u64; 4]> {
     extern "C" {
         fn bloom_wgpu_counters(out: *mut u64);
@@ -46,7 +50,7 @@ fn counters_now() -> Option<[u64; 4]> {
     unsafe { bloom_wgpu_counters(out.as_mut_ptr()) };
     Some(out)
 }
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
+#[cfg(not(any(bloom_native, target_os = "macos", target_os = "ios", target_os = "tvos")))]
 fn counters_now() -> Option<[u64; 4]> {
     None
 }

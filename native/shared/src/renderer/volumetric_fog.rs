@@ -36,6 +36,7 @@
 
 use super::lazy_pipeline::{LazyComputePipeline, LazyRenderPipeline};
 use super::{Renderer, HDR_FORMAT};
+use crate::gpu;
 
 const GRID_X: u32 = 160;
 const GRID_Y: u32 = 90;
@@ -45,7 +46,7 @@ const NEAR: f32 = 0.3;
 /// Share of last frame's value kept per frame.
 const HISTORY_WEIGHT: f32 = 0.9;
 const MAX_LIGHTS: usize = 8;
-const VOLUME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const VOLUME_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 
 /// What the game sets. See `Renderer::set_volumetric_fog`.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -317,19 +318,19 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 ";
 
 struct Gpu {
-    params: wgpu::Buffer,
+    params: gpu::FrameBuffer<FogParams>,
     scatter: LazyComputePipeline,
     integrate: LazyComputePipeline,
     apply: LazyRenderPipeline,
-    apply_layout: wgpu::BindGroupLayout,
+    apply_layout: gpu::BindGroupLayout,
     /// `scatter_bgs[i]` writes volume `i` and reads volume `1 - i`.
-    scatter_bgs: [wgpu::BindGroup; 2],
+    scatter_bgs: [gpu::BindGroup; 2],
     /// `integrate_bgs[i]` reads volume `i`.
-    integrate_bgs: [wgpu::BindGroup; 2],
-    integrated_view: wgpu::TextureView,
-    sampler: wgpu::Sampler,
+    integrate_bgs: [gpu::BindGroup; 2],
+    integrated_view: gpu::TextureView,
+    sampler: gpu::Sampler,
     /// Holds the scene depth view: dropped on resize.
-    apply_bg: Option<wgpu::BindGroup>,
+    apply_bg: Option<gpu::BindGroup>,
 }
 
 pub(super) struct VolumetricFog {
@@ -375,12 +376,12 @@ fn platform_supported() -> bool {
     )))
 }
 
-fn uniform_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn uniform_entry(visibility: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding: 0,
         visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -388,106 +389,101 @@ fn uniform_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn volume_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn volume_entry(binding: u32, visibility: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D3,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: true },
+            view_dimension: gpu::TextureViewDimension::D3,
             multisampled: false,
         },
         count: None,
     }
 }
 
-fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn storage_entry(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::StorageTexture {
-            access: wgpu::StorageTextureAccess::WriteOnly,
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::StorageTexture {
+            access: gpu::StorageTextureAccess::WriteOnly,
             format: VOLUME_FORMAT,
-            view_dimension: wgpu::TextureViewDimension::D3,
+            view_dimension: gpu::TextureViewDimension::D3,
         },
         count: None,
     }
 }
 
-fn sampler_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn sampler_entry(binding: u32, visibility: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
         count: None,
     }
 }
 
 impl Gpu {
-    fn new(device: &wgpu::Device, shadow_map: &crate::shadows::ShadowMap) -> Self {
+    fn new(device: &gpu::Device, shadow_map: &crate::shadows::ShadowMap) -> Self {
         let volume = |label: &str| {
             device
-                .create_texture(&wgpu::TextureDescriptor {
+                .create_texture(&gpu::TextureDescriptor {
                     label: Some(label),
-                    size: wgpu::Extent3d {
+                    size: gpu::Extent3d {
                         width: GRID_X,
                         height: GRID_Y,
                         depth_or_array_layers: GRID_Z,
                     },
                     mip_level_count: 1,
                     sample_count: 1,
-                    dimension: wgpu::TextureDimension::D3,
+                    dimension: gpu::TextureDimension::D3,
                     format: VOLUME_FORMAT,
-                    usage: wgpu::TextureUsages::STORAGE_BINDING
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: gpu::TextureUsages::STORAGE_BINDING
+                        | gpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 })
-                .create_view(&wgpu::TextureViewDescriptor::default())
+                .create_view(&gpu::TextureViewDescriptor::default())
         };
         let scatter_views = [volume("vfog_scatter_0"), volume("vfog_scatter_1")];
         let integrated_view = volume("vfog_integrated");
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("vfog_sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: gpu::AddressMode::ClampToEdge,
+            address_mode_v: gpu::AddressMode::ClampToEdge,
+            address_mode_w: gpu::AddressMode::ClampToEdge,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("vfog_params"),
-            size: std::mem::size_of::<FogParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let params = device.create_frame_buffer::<FogParams>("vfog_params");
         let module = |label: &str, body: &str| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(format!("{COMMON_WGSL}{body}").into()),
+                source: gpu::ShaderSource::Wgsl(format!("{COMMON_WGSL}{body}").into()),
             })
         };
-        let compute = wgpu::ShaderStages::COMPUTE;
+        let compute = gpu::ShaderStages::COMPUTE;
 
         // --- scatter ---
-        let scatter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let scatter_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("vfog_scatter_layout"),
             entries: &[
                 uniform_entry(compute),
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: compute,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Depth,
+                        view_dimension: gpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: compute,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Comparison),
                     count: None,
                 },
                 volume_entry(3, compute),
@@ -496,14 +492,14 @@ impl Gpu {
             ],
         });
         let scatter_module = module("vfog_scatter_shader", SCATTER_WGSL);
-        let scatter_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let scatter_pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("vfog_scatter_pl"),
             bind_group_layouts: &[Some(&scatter_layout)],
             ..Default::default()
         });
         let scatter = LazyComputePipeline::new(
             device,
-            &wgpu::ComputePipelineDescriptor {
+            &gpu::ComputePipelineDescriptor {
                 label: Some("vfog_scatter_pipeline"),
                 layout: Some(&scatter_pl),
                 module: &scatter_module,
@@ -513,33 +509,33 @@ impl Gpu {
             },
         );
         let scatter_bg = |write: usize| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+            device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("vfog_scatter_bg"),
                 layout: &scatter_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: params.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&shadow_map.depth_array_view),
+                        resource: gpu::BindingResource::TextureView(&shadow_map.depth_array_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&shadow_map.sampler),
+                        resource: gpu::BindingResource::Sampler(&shadow_map.sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&scatter_views[1 - write]),
+                        resource: gpu::BindingResource::TextureView(&scatter_views[1 - write]),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
+                        resource: gpu::BindingResource::Sampler(&sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&scatter_views[write]),
+                        resource: gpu::BindingResource::TextureView(&scatter_views[write]),
                     },
                 ],
             })
@@ -547,7 +543,7 @@ impl Gpu {
         let scatter_bgs = [scatter_bg(0), scatter_bg(1)];
 
         // --- integrate ---
-        let integrate_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let integrate_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("vfog_integrate_layout"),
             entries: &[
                 uniform_entry(compute),
@@ -556,14 +552,14 @@ impl Gpu {
             ],
         });
         let integrate_module = module("vfog_integrate_shader", INTEGRATE_WGSL);
-        let integrate_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let integrate_pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("vfog_integrate_pl"),
             bind_group_layouts: &[Some(&integrate_layout)],
             ..Default::default()
         });
         let integrate = LazyComputePipeline::new(
             device,
-            &wgpu::ComputePipelineDescriptor {
+            &gpu::ComputePipelineDescriptor {
                 label: Some("vfog_integrate_pipeline"),
                 layout: Some(&integrate_pl),
                 module: &integrate_module,
@@ -573,21 +569,21 @@ impl Gpu {
             },
         );
         let integrate_bg = |read: usize| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+            device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("vfog_integrate_bg"),
                 layout: &integrate_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: params.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&scatter_views[read]),
+                        resource: gpu::BindingResource::TextureView(&scatter_views[read]),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&integrated_view),
+                        resource: gpu::BindingResource::TextureView(&integrated_view),
                     },
                 ],
             })
@@ -595,17 +591,17 @@ impl Gpu {
         let integrate_bgs = [integrate_bg(0), integrate_bg(1)];
 
         // --- apply ---
-        let fragment = wgpu::ShaderStages::FRAGMENT;
-        let apply_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let fragment = gpu::ShaderStages::FRAGMENT;
+        let apply_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("vfog_apply_layout"),
             entries: &[
                 uniform_entry(fragment),
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: fragment,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Depth,
+                        view_dimension: gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
@@ -615,49 +611,49 @@ impl Gpu {
             ],
         });
         let apply_module = module("vfog_apply_shader", APPLY_WGSL);
-        let apply_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let apply_pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("vfog_apply_pl"),
             bind_group_layouts: &[Some(&apply_layout)],
             ..Default::default()
         });
         let apply = LazyRenderPipeline::new(
             device,
-            &wgpu::RenderPipelineDescriptor {
+            &gpu::RenderPipelineDescriptor {
                 label: Some("vfog_apply_pipeline"),
                 layout: Some(&apply_pl),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &apply_module,
                     entry_point: Some("vs_main"),
                     buffers: &[],
                     compilation_options: Default::default(),
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(gpu::FragmentState {
                     module: &apply_module,
                     entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
+                    targets: &[Some(gpu::ColorTargetState {
                         format: HDR_FORMAT,
                         // colour = in-scatter + colour * transmittance. The
                         // target's alpha carries the scene's indirect-light
                         // share for the final composite: leave it alone.
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::SrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
+                        blend: Some(gpu::BlendState {
+                            color: gpu::BlendComponent {
+                                src_factor: gpu::BlendFactor::One,
+                                dst_factor: gpu::BlendFactor::SrcAlpha,
+                                operation: gpu::BlendOperation::Add,
                             },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::Zero,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
+                            alpha: gpu::BlendComponent {
+                                src_factor: gpu::BlendFactor::Zero,
+                                dst_factor: gpu::BlendFactor::One,
+                                operation: gpu::BlendOperation::Add,
                             },
                         }),
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: gpu::ColorWrites::ALL,
                     })],
                     compilation_options: Default::default(),
                 }),
-                primitive: wgpu::PrimitiveState::default(),
+                primitive: gpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: gpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
             },
@@ -797,7 +793,7 @@ impl Renderer {
     /// fitted and everything (transparent surfaces included) is in the image.
     pub(super) fn record_volumetric_fog(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
         let s = self.volumetric_fog.settings;
@@ -884,34 +880,33 @@ impl Renderer {
         fog.history_valid = true;
 
         let gpu = fog.gpu.as_mut().expect("created above");
-        self.queue
-            .write_buffer(&gpu.params, 0, bytemuck::bytes_of(&params));
+        gpu.params.write(&self.queue, &params);
         if gpu.apply_bg.is_none() {
-            gpu.apply_bg = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            gpu.apply_bg = Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("vfog_apply_bg"),
                 layout: &gpu.apply_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: gpu.params.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                        resource: gpu::BindingResource::TextureView(&self.depth_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&gpu.integrated_view),
+                        resource: gpu::BindingResource::TextureView(&gpu.integrated_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&gpu.sampler),
+                        resource: gpu::BindingResource::Sampler(&gpu.sampler),
                     },
                 ],
             }));
         }
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("vfog_scatter"),
                 timestamp_writes: profiler.compute_pass_timestamp_writes("vfog_scatter"),
             });
@@ -920,7 +915,7 @@ impl Renderer {
             pass.dispatch_workgroups(GRID_X.div_ceil(4), GRID_Y.div_ceil(4), GRID_Z.div_ceil(4));
         }
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("vfog_integrate"),
                 timestamp_writes: profiler.compute_pass_timestamp_writes("vfog_integrate"),
             });
@@ -929,21 +924,15 @@ impl Renderer {
             pass.dispatch_workgroups(GRID_X.div_ceil(8), GRID_Y.div_ceil(8), 1);
         }
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("vfog_apply"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.composed_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("vfog_apply"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.composed_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("vfog_apply"),
             });
             pass.set_pipeline(&gpu.apply);
             pass.set_bind_group(0, gpu.apply_bg.as_ref().expect("built above"), &[]);
@@ -971,11 +960,11 @@ mod tests {
             ("apply", APPLY_WGSL),
         ] {
             let src = format!("{COMMON_WGSL}{body}");
-            let module = wgpu::naga::front::wgsl::parse_str(&src)
+            let module = gpu::naga::front::wgsl::parse_str(&src)
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
-            wgpu::naga::valid::Validator::new(
-                wgpu::naga::valid::ValidationFlags::all(),
-                wgpu::naga::valid::Capabilities::all(),
+            gpu::naga::valid::Validator::new(
+                gpu::naga::valid::ValidationFlags::all(),
+                gpu::naga::valid::Capabilities::all(),
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));

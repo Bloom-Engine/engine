@@ -5,6 +5,7 @@
 //! established scene shader, group-2 layout, GPU-driven record, and draw path.
 
 use super::*;
+use crate::gpu;
 
 const LAYERED_PBR_V3_WGSL: &str = include_str!("../../shaders/layered_pbr_v3.wgsl");
 const SHEEN_ALBEDO_LUT_R16F: &[u8] = include_bytes!("../../shaders/sheen_albedo_lut_r16f.bin");
@@ -624,7 +625,7 @@ fn apply_layered_capture_debug(source: String, mode: Option<&str>) -> String {
 }
 
 pub(crate) struct SceneLayeredPbrResources {
-    pub(crate) material_layout: wgpu::BindGroupLayout,
+    pub(crate) material_layout: gpu::BindGroupLayout,
     opaque: MeshPipelines,
     opaque_prepassed: MeshPipelines,
     opaque_uv1: MeshPipelines,
@@ -644,8 +645,8 @@ pub(crate) struct SceneLayeredPbrResources {
 }
 
 pub(crate) struct SceneSheenAlbedoLut {
-    _texture: wgpu::Texture,
-    pub(crate) view: wgpu::TextureView,
+    _texture: gpu::Texture,
+    pub(crate) view: gpu::TextureView,
 }
 
 impl Renderer {
@@ -658,40 +659,40 @@ impl Renderer {
             SHEEN_ALBEDO_LUT_BYTES,
             "checked sheen LUT dimensions changed"
         );
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.device.create_texture(&gpu::TextureDescriptor {
             label: Some("scene_sheen_albedo_lut"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: SHEEN_ALBEDO_LUT_SIZE,
                 height: SHEEN_ALBEDO_LUT_SIZE,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::R16Float,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
             SHEEN_ALBEDO_LUT_R16F,
-            wgpu::TexelCopyBufferLayout {
+            gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(SHEEN_ALBEDO_LUT_SIZE * 2),
                 rows_per_image: Some(SHEEN_ALBEDO_LUT_SIZE),
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: SHEEN_ALBEDO_LUT_SIZE,
                 height: SHEEN_ALBEDO_LUT_SIZE,
                 depth_or_array_layers: 1,
             },
         );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
         self.scene_sheen_albedo_lut = Some(SceneSheenAlbedoLut {
             _texture: texture,
             view,
@@ -705,7 +706,7 @@ impl SceneLayeredPbrResources {
         secondary_uv: bool,
         prepassed: bool,
         layout: VertexLayout,
-    ) -> &wgpu::RenderPipeline {
+    ) -> &gpu::RenderPipeline {
         match (secondary_uv, prepassed) {
             (false, false) => &self.opaque,
             (false, true) => &self.opaque_prepassed,
@@ -722,7 +723,7 @@ impl SceneLayeredPbrResources {
         reactive: bool,
         weighted: bool,
         layout: VertexLayout,
-    ) -> &wgpu::RenderPipeline {
+    ) -> &gpu::RenderPipeline {
         let pipelines = match (weighted, reactive, secondary_uv, double_sided) {
             (false, false, false, false) => &self.transparent,
             (false, false, false, true) => &self.transparent_double_sided,
@@ -765,34 +766,34 @@ impl SceneLayeredPbrResources {
     }
 }
 
-fn create_layered_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let texture = |binding| wgpu::BindGroupLayoutEntry {
+fn create_layered_material_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let texture = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: true },
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
     };
-    let sampler = |binding| wgpu::BindGroupLayoutEntry {
+    let sampler = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
         count: None,
     };
-    let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
+    let uniform = |binding, visibility| gpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("scene_layered_pbr_material_layout"),
         entries: &[
             texture(0),
@@ -803,7 +804,7 @@ fn create_layered_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
             sampler(5),
             texture(6),
             sampler(7),
-            uniform(8, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            uniform(8, gpu::ShaderStages::VERTEX_FRAGMENT),
             texture(9),
             sampler(10),
             texture(11),
@@ -818,7 +819,7 @@ fn create_layered_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
             texture(20),
             texture(21),
             sampler(22),
-            uniform(23, wgpu::ShaderStages::FRAGMENT),
+            uniform(23, gpu::ShaderStages::FRAGMENT),
         ],
     })
 }
@@ -836,7 +837,7 @@ pub(super) fn strip_prepassed_discard(source: &str) -> String {
     }
 }
 
-fn scene_vertex_buffers(secondary_uv: bool) -> Vec<wgpu::VertexBufferLayout<'static>> {
+fn scene_vertex_buffers(secondary_uv: bool) -> Vec<gpu::VertexBufferLayout<'static>> {
     let mut buffers = vec![Vertex3D::desc()];
     if secondary_uv {
         buffers.push(secondary_uv_desc());
@@ -844,20 +845,20 @@ fn scene_vertex_buffers(secondary_uv: bool) -> Vec<wgpu::VertexBufferLayout<'sta
     buffers
 }
 
-fn scene_main_targets() -> Vec<Option<wgpu::ColorTargetState>> {
+fn scene_main_targets() -> Vec<Option<gpu::ColorTargetState>> {
     #[cfg(lean_mrt)]
     {
         vec![
-            Some(wgpu::ColorTargetState {
+            Some(gpu::ColorTargetState {
                 format: HDR_FORMAT,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
+                blend: Some(gpu::BlendState::ALPHA_BLENDING),
+                write_mask: gpu::ColorWrites::ALL,
             }),
             None,
-            Some(wgpu::ColorTargetState {
+            Some(gpu::ColorTargetState {
                 format: VELOCITY_FORMAT,
                 blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             }),
             None,
         ]
@@ -865,40 +866,40 @@ fn scene_main_targets() -> Vec<Option<wgpu::ColorTargetState>> {
     #[cfg(not(lean_mrt))]
     {
         vec![
-            Some(wgpu::ColorTargetState {
+            Some(gpu::ColorTargetState {
                 format: HDR_FORMAT,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
+                blend: Some(gpu::BlendState::ALPHA_BLENDING),
+                write_mask: gpu::ColorWrites::ALL,
             }),
-            Some(wgpu::ColorTargetState {
+            Some(gpu::ColorTargetState {
                 format: MATERIAL_FORMAT,
                 blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             }),
-            Some(wgpu::ColorTargetState {
+            Some(gpu::ColorTargetState {
                 format: VELOCITY_FORMAT,
                 blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             }),
-            Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba8Unorm,
+            Some(gpu::ColorTargetState {
+                format: gpu::TextureFormat::Rgba8Unorm,
                 blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             }),
         ]
     }
 }
 
 struct LayeredPipelineModules<'a> {
-    scalar: &'a wgpu::ShaderModule,
-    scalar_prepassed: &'a wgpu::ShaderModule,
-    uv1: &'a wgpu::ShaderModule,
-    uv1_prepassed: &'a wgpu::ShaderModule,
+    scalar: &'a gpu::ShaderModule,
+    scalar_prepassed: &'a gpu::ShaderModule,
+    uv1: &'a gpu::ShaderModule,
+    uv1_prepassed: &'a gpu::ShaderModule,
 }
 
 fn create_layered_opaque_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
     modules: &LayeredPipelineModules<'_>,
     secondary_uv: bool,
     prepassed: bool,
@@ -917,20 +918,20 @@ fn create_layered_opaque_pipeline(
         shader,
         secondary_uv.then(secondary_uv_desc),
         prepassed,
-        Some(wgpu::Face::Back),
+        Some(gpu::Face::Back),
         label,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn opaque_material_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    vertex: &wgpu::ShaderModule,
-    fragment: &wgpu::ShaderModule,
-    sidecar: Option<wgpu::VertexBufferLayout<'_>>,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    vertex: &gpu::ShaderModule,
+    fragment: &gpu::ShaderModule,
+    sidecar: Option<gpu::VertexBufferLayout<'_>>,
     prepassed: bool,
-    cull_mode: Option<wgpu::Face>,
+    cull_mode: Option<gpu::Face>,
     label: &'static str,
 ) -> MeshPipelines {
     let mut buffers = vec![Vertex3D::desc()];
@@ -938,42 +939,42 @@ pub(super) fn opaque_material_pipeline(
     let targets = scene_main_targets();
     MeshPipelines::lazy(
         device,
-        &wgpu::RenderPipelineDescriptor {
+        &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: vertex,
                 entry_point: Some("vs_main_scene"),
                 buffers: &buffers,
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: fragment,
                 entry_point: Some("fs_main_scene"),
                 targets: &targets,
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
+                front_face: gpu::FrontFace::Ccw,
                 cull_mode,
-                polygon_mode: wgpu::PolygonMode::Fill,
+                polygon_mode: gpu::PolygonMode::Fill,
                 unclipped_depth: false,
                 conservative: false,
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(!prepassed),
                 depth_compare: Some(if prepassed {
-                    wgpu::CompareFunction::Equal
+                    gpu::CompareFunction::Equal
                 } else {
-                    wgpu::CompareFunction::Less
+                    gpu::CompareFunction::Less
                 }),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
+                stencil: gpu::StencilState::default(),
+                bias: gpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         },
@@ -982,11 +983,11 @@ pub(super) fn opaque_material_pipeline(
 
 #[allow(clippy::too_many_arguments)]
 fn create_layered_transparent_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    shader: &gpu::ShaderModule,
     entry_point: &'static str,
-    targets: &[Option<wgpu::ColorTargetState>],
+    targets: &[Option<gpu::ColorTargetState>],
     secondary_uv: bool,
     double_sided: bool,
     label: &'static str,
@@ -994,38 +995,38 @@ fn create_layered_transparent_pipeline(
     let buffers = scene_vertex_buffers(secondary_uv);
     MeshPipelines::lazy(
         device,
-        &wgpu::RenderPipelineDescriptor {
+        &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_main_scene"),
                 buffers: &buffers,
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: shader,
                 entry_point: Some(entry_point),
                 targets,
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: (!double_sided).then_some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
+                front_face: gpu::FrontFace::Ccw,
+                cull_mode: (!double_sided).then_some(gpu::Face::Back),
+                polygon_mode: gpu::PolygonMode::Fill,
                 unclipped_depth: false,
                 conservative: false,
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
+                depth_compare: Some(gpu::CompareFunction::LessEqual),
+                stencil: gpu::StencilState::default(),
+                bias: gpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         },
@@ -1062,7 +1063,7 @@ impl Renderer {
         let material_layout = create_layered_material_layout(&self.device);
         let pipeline_layout = self
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("scene_layered_pbr_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -1090,27 +1091,27 @@ impl Renderer {
         let uv1_prepassed_source = strip_prepassed_discard(&uv1_source);
         let scalar = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_shader"),
-                source: wgpu::ShaderSource::Wgsl(scalar_source.into()),
+                source: gpu::ShaderSource::Wgsl(scalar_source.into()),
             });
         let scalar_prepassed = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_prepassed_shader"),
-                source: wgpu::ShaderSource::Wgsl(scalar_prepassed_source.into()),
+                source: gpu::ShaderSource::Wgsl(scalar_prepassed_source.into()),
             });
         let uv1 = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_uv1_shader"),
-                source: wgpu::ShaderSource::Wgsl(uv1_source.into()),
+                source: gpu::ShaderSource::Wgsl(uv1_source.into()),
             });
         let uv1_prepassed = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_uv1_prepassed_shader"),
-                source: wgpu::ShaderSource::Wgsl(uv1_prepassed_source.into()),
+                source: gpu::ShaderSource::Wgsl(uv1_prepassed_source.into()),
             });
         let modules = LayeredPipelineModules {
             scalar: &scalar,
@@ -1150,10 +1151,10 @@ impl Renderer {
             true,
             "scene_layered_pbr_prepassed_uv1_pipeline",
         );
-        let transparent_targets = [Some(wgpu::ColorTargetState {
+        let transparent_targets = [Some(gpu::ColorTargetState {
             format: HDR_FORMAT,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
+            blend: Some(gpu::BlendState::ALPHA_BLENDING),
+            write_mask: gpu::ColorWrites::ALL,
         })];
         let transparent = create_layered_transparent_pipeline(
             &self.device,
@@ -1232,10 +1233,10 @@ impl Renderer {
         metallic_roughness_tex_idx: u32,
         emissive_tex_idx: u32,
         occlusion_tex_idx: u32,
-        material_uniform: &wgpu::Buffer,
+        material_uniform: &gpu::Buffer,
         material: crate::models::MaterialLayeredPbr,
         has_secondary_tex_coords: bool,
-    ) -> Option<(wgpu::Buffer, wgpu::BindGroup, bool)> {
+    ) -> Option<(gpu::Buffer, gpu::BindGroup, bool)> {
         if !material.is_active() {
             return None;
         }
@@ -1317,16 +1318,16 @@ impl Renderer {
         let uniforms = SceneLayeredPbrUniforms::new(material, usable);
         let layered_uniform = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("scene_layered_pbr_uniform"),
                 contents: bytemuck::bytes_of(&uniforms),
-                usage: wgpu::BufferUsages::UNIFORM,
+                usage: gpu::BufferUsages::UNIFORM,
             });
         let view_or_white = |index: u32| {
             self.textures
                 .get(index as usize)
                 .unwrap_or(&self.textures[0])
-                .create_view(&wgpu::TextureViewDescriptor::default())
+                .create_view(&gpu::TextureViewDescriptor::default())
         };
         let base_view = view_or_white(base_color_tex_idx);
         let mr_view = view_or_white(metallic_roughness_tex_idx);
@@ -1351,7 +1352,7 @@ impl Renderer {
             .textures
             .get(normal_tex_idx as usize)
             .filter(|_| normal_tex_idx != 0)
-            .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()));
+            .map(|texture| texture.create_view(&gpu::TextureViewDescriptor::default()));
         let normal_view = normal_view_owned
             .as_ref()
             .unwrap_or(&self.default_normal_view);
@@ -1359,7 +1360,7 @@ impl Renderer {
             .textures
             .get(indices[CLEARCOAT_NORMAL_TEXTURE] as usize)
             .filter(|_| usable[CLEARCOAT_NORMAL_TEXTURE])
-            .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()));
+            .map(|texture| texture.create_view(&gpu::TextureViewDescriptor::default()));
         let clearcoat_normal_view = clearcoat_normal_view_owned
             .as_ref()
             .unwrap_or(&self.default_normal_view);
@@ -1368,103 +1369,103 @@ impl Renderer {
             .as_ref()
             .expect("layered resources were initialized")
             .material_layout;
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("scene_layered_pbr_material_bg"),
             layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&base_view),
+                    resource: gpu::BindingResource::TextureView(&base_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(normal_view),
+                    resource: gpu::BindingResource::TextureView(normal_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&mr_view),
+                    resource: gpu::BindingResource::TextureView(&mr_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&emissive_view),
+                    resource: gpu::BindingResource::TextureView(&emissive_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 8,
                     resource: material_uniform.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::TextureView(&occlusion_view),
+                    resource: gpu::BindingResource::TextureView(&occlusion_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 10,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 11,
-                    resource: wgpu::BindingResource::TextureView(&clearcoat_factor_view),
+                    resource: gpu::BindingResource::TextureView(&clearcoat_factor_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 12,
-                    resource: wgpu::BindingResource::TextureView(&clearcoat_roughness_view),
+                    resource: gpu::BindingResource::TextureView(&clearcoat_roughness_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 13,
-                    resource: wgpu::BindingResource::TextureView(clearcoat_normal_view),
+                    resource: gpu::BindingResource::TextureView(clearcoat_normal_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 14,
-                    resource: wgpu::BindingResource::TextureView(&specular_factor_view),
+                    resource: gpu::BindingResource::TextureView(&specular_factor_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 15,
-                    resource: wgpu::BindingResource::TextureView(&specular_color_view),
+                    resource: gpu::BindingResource::TextureView(&specular_color_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 16,
-                    resource: wgpu::BindingResource::TextureView(&sheen_color_view),
+                    resource: gpu::BindingResource::TextureView(&sheen_color_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 17,
-                    resource: wgpu::BindingResource::TextureView(&sheen_roughness_view),
+                    resource: gpu::BindingResource::TextureView(&sheen_roughness_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 18,
-                    resource: wgpu::BindingResource::TextureView(&anisotropy_view),
+                    resource: gpu::BindingResource::TextureView(&anisotropy_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 19,
-                    resource: wgpu::BindingResource::TextureView(&iridescence_factor_view),
+                    resource: gpu::BindingResource::TextureView(&iridescence_factor_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 20,
-                    resource: wgpu::BindingResource::TextureView(&iridescence_thickness_view),
+                    resource: gpu::BindingResource::TextureView(&iridescence_thickness_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 21,
-                    resource: wgpu::BindingResource::TextureView(sheen_albedo_view),
+                    resource: gpu::BindingResource::TextureView(sheen_albedo_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 22,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 23,
                     resource: layered_uniform.as_entire_binding(),
                 },
@@ -1474,7 +1475,7 @@ impl Renderer {
     }
 }
 
-fn layered_pipeline_layout(renderer: &Renderer, label: &'static str) -> wgpu::PipelineLayout {
+fn layered_pipeline_layout(renderer: &Renderer, label: &'static str) -> gpu::PipelineLayout {
     let material_layout = &renderer
         .scene_layered_pbr_resources
         .as_ref()
@@ -1482,7 +1483,7 @@ fn layered_pipeline_layout(renderer: &Renderer, label: &'static str) -> wgpu::Pi
         .material_layout;
     renderer
         .device
-        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &[
                 Some(&renderer.uniform_3d_layout),
@@ -1513,26 +1514,26 @@ impl Renderer {
         };
         let scalar = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_reactive_shader"),
-                source: wgpu::ShaderSource::Wgsl(source(false).into()),
+                source: gpu::ShaderSource::Wgsl(source(false).into()),
             });
         let uv1 = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_reactive_uv1_shader"),
-                source: wgpu::ShaderSource::Wgsl(source(true).into()),
+                source: gpu::ShaderSource::Wgsl(source(true).into()),
             });
         let targets = [
-            Some(wgpu::ColorTargetState {
+            Some(gpu::ColorTargetState {
                 format: HDR_FORMAT,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
+                blend: Some(gpu::BlendState::ALPHA_BLENDING),
+                write_mask: gpu::ColorWrites::ALL,
             }),
-            Some(wgpu::ColorTargetState {
+            Some(gpu::ColorTargetState {
                 format: temporal_reactive::TEMPORAL_REACTIVE_FORMAT,
                 blend: Some(temporal_reactive::reactive_union_blend()),
-                write_mask: wgpu::ColorWrites::RED,
+                write_mask: gpu::ColorWrites::RED,
             }),
         ];
         let reactive = create_layered_transparent_pipeline(
@@ -1604,50 +1605,50 @@ impl Renderer {
         };
         let scalar = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_weighted_shader"),
-                source: wgpu::ShaderSource::Wgsl(source(false).into()),
+                source: gpu::ShaderSource::Wgsl(source(false).into()),
             });
         let uv1 = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_weighted_uv1_shader"),
-                source: wgpu::ShaderSource::Wgsl(source(true).into()),
+                source: gpu::ShaderSource::Wgsl(source(true).into()),
             });
-        let accumulation_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
+        let accumulation_blend = gpu::BlendState {
+            color: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::One,
+                dst_factor: gpu::BlendFactor::One,
+                operation: gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
+            alpha: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::One,
+                dst_factor: gpu::BlendFactor::One,
+                operation: gpu::BlendOperation::Add,
             },
         };
-        let revealage_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
+        let revealage_blend = gpu::BlendState {
+            color: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::Zero,
+                dst_factor: gpu::BlendFactor::OneMinusSrc,
+                operation: gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
+            alpha: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::Zero,
+                dst_factor: gpu::BlendFactor::OneMinusSrc,
+                operation: gpu::BlendOperation::Add,
             },
         };
         let targets = [
-            Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba16Float,
+            Some(gpu::ColorTargetState {
+                format: gpu::TextureFormat::Rgba16Float,
                 blend: Some(accumulation_blend),
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             }),
-            Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::R16Float,
+            Some(gpu::ColorTargetState {
+                format: gpu::TextureFormat::R16Float,
                 blend: Some(revealage_blend),
-                write_mask: wgpu::ColorWrites::RED,
+                write_mask: gpu::ColorWrites::RED,
             }),
         ];
         let weighted = create_layered_transparent_pipeline(
@@ -1724,7 +1725,7 @@ mod tests {
     fn scalar_and_secondary_uv_layered_variants_parse() {
         for secondary_uv in [false, true] {
             let source = scene_layered_shader_source(SCENE_SHADER, secondary_uv);
-            wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
+            gpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
                 panic!("layered scene WGSL (secondary_uv={secondary_uv}) failed: {error}")
             });
             assert_eq!(source.matches("fn shade_layered_pbr(").count(), 1);
@@ -1765,7 +1766,7 @@ mod tests {
             "iridescence-roughness",
         ] {
             let source = apply_layered_capture_debug(production.clone(), Some(mode));
-            wgpu::naga::front::wgsl::parse_str(&source)
+            gpu::naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("layered debug mode {mode} failed: {error}"));
             assert!(!source.contains(LAYERED_FINAL_COMPOSITION));
         }
@@ -1817,7 +1818,7 @@ mod tests {
                         clustered,
                         virtual_shadows,
                     );
-                    wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
+                    gpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
                         panic!(
                             "layered scene WGSL (secondary_uv={secondary_uv}, \
                              clustered={clustered}, virtual_shadows={virtual_shadows}) failed: \
@@ -1842,7 +1843,7 @@ mod tests {
                     scene_weighted_transparency_shader_source(&source),
                 ),
             ] {
-                wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
+                gpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
                     panic!("layered {label} WGSL (secondary_uv={secondary_uv}) failed: {error}")
                 });
             }

@@ -1,0 +1,443 @@
+//! Recording: the encoder and its passes, straight into Metal's commands.
+
+use super::copies::{copy_extent, Image};
+use super::queue::{Open, Shared};
+use super::{
+    BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, TexelCopyBufferInfo,
+    TexelCopyTextureInfo,
+};
+use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
+use crate::gpu::targets::MAX_COLOR_TARGETS;
+use crate::gpu::totals::Drawn;
+use crate::gpu::{Label, RenderTargets};
+use ::wgpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::{ns_string, NSRange, NSString};
+use objc2_metal::*;
+use std::marker::PhantomData;
+use std::ops::Range;
+use std::sync::Arc;
+
+#[derive(Debug)]
+pub struct CommandBuffer {
+    pub(super) raw: metal::CommandBuffer,
+    pub(super) kept: Dropped,
+    pub(super) open: Open,
+}
+
+pub struct CommandEncoder {
+    // Copies in a row share one of Metal's encoders. Ended before anything else begins.
+    blit: Option<Blit>,
+    raw: metal::CommandBuffer,
+    /// Made for these commands alone.
+    kept: Dropped,
+    open: Open,
+}
+
+impl std::fmt::Debug for CommandEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CommandEncoder({:?})", self.raw)
+    }
+}
+
+/// Draws into targets until it is dropped.
+#[derive(Debug)]
+pub struct RenderPass<'encoder>(
+    metal::RenderPass,
+    PhantomData<&'encoder mut CommandEncoder>,
+    Drawn,
+);
+
+/// Dispatches until it is dropped.
+#[derive(Debug)]
+pub struct ComputePass<'encoder>(
+    metal::ComputePass,
+    PhantomData<&'encoder mut CommandEncoder>,
+);
+
+const _: () = {
+    const fn movable<T: Send>() {}
+    movable::<CommandEncoder>();
+    movable::<RenderPass<'static>>();
+    movable::<ComputePass<'static>>();
+};
+
+#[derive(Clone, Debug)]
+pub struct QuerySet(Kept<Samples>);
+
+#[derive(Debug)]
+struct Samples(Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>);
+// As Metal's other objects.
+unsafe impl Send for Samples {}
+unsafe impl Sync for Samples {}
+
+#[derive(Clone, Debug)]
+pub struct RenderPassTimestampWrites<'a> {
+    pub query_set: &'a QuerySet,
+    pub beginning_of_pass_write_index: Option<u32>,
+    pub end_of_pass_write_index: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ComputePassTimestampWrites<'a> {
+    pub query_set: &'a QuerySet,
+    pub beginning_of_pass_write_index: Option<u32>,
+    pub end_of_pass_write_index: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ComputePassDescriptor<'a> {
+    pub label: Label<'a>,
+    pub timestamp_writes: Option<ComputePassTimestampWrites<'a>>,
+}
+
+impl Device {
+    pub fn create_command_encoder(&self, desc: &CommandEncoderDescriptor<'_>) -> CommandEncoder {
+        CommandEncoder {
+            blit: None,
+            raw: self.0.new_commands(desc.label),
+            kept: Vec::new(),
+            open: Open::new(&self.0),
+        }
+    }
+
+    pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        assert!(
+            matches!(desc.ty, ::wgpu::QueryType::Timestamp),
+            "gpu: only timestamps"
+        );
+        let out = MTLCounterSampleBufferDescriptor::new();
+        out.setStorageMode(MTLStorageMode::Shared);
+        unsafe { out.setSampleCount(desc.count as usize) };
+        if let Some(label) = desc.label {
+            out.setLabel(&NSString::from_str(label));
+        }
+        let sets = self.0.raw.counterSets().expect("gpu: counters");
+        let timestamps = sets
+            .iter()
+            .find(|set| &*set.name() == ns_string!("timestamp"));
+        out.setCounterSet(Some(&timestamps.expect("gpu: timestamps")));
+        let samples = self.0.raw.newCounterSampleBufferWithDescriptor_error(&out);
+        let samples = samples.unwrap_or_else(|e| panic!("gpu: {}", e.localizedDescription()));
+        let with = self.0.count(|c| &c.query_sets, None);
+        QuerySet(Kept::with(&self.0.list, Samples(samples), with))
+    }
+}
+
+impl CommandEncoder {
+    pub(super) fn shared(&self) -> &Arc<Shared> {
+        &self.open.0
+    }
+
+    pub(super) fn raw(&mut self) -> &metal::CommandBuffer {
+        self.blit = None;
+        &self.raw
+    }
+
+    /// Keeps it until these commands are done.
+    pub(super) fn keep<T: Send + Sync + 'static>(&mut self, object: T) {
+        self.kept.push(Box::new(object));
+    }
+
+    fn blit(&mut self) -> &Blit {
+        self.blit.get_or_insert_with(|| Blit::new(&self.raw))
+    }
+
+    pub fn finish(mut self) -> CommandBuffer {
+        self.blit = None;
+        CommandBuffer {
+            raw: self.raw,
+            kept: self.kept,
+            open: self.open,
+        }
+    }
+
+    #[inline]
+    pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
+        #[cfg(feature = "unwritten-check")]
+        {
+            super::unwritten::pass(targets.label);
+            let color = targets.color.iter().flatten();
+            let color =
+                color.map(|target| (target.view, matches!(target.load, crate::gpu::LoadOp::Load)));
+            let depth = targets.depth.as_ref();
+            for (view, loads) in
+                color.chain(depth.map(|t| (t.view, matches!(t.load, crate::gpu::LoadOp::Load))))
+            {
+                if loads {
+                    super::unwritten::read(view.raw(), "loaded by");
+                }
+                super::unwritten::written(view.raw());
+            }
+        }
+        let mut color = [const { None }; MAX_COLOR_TARGETS];
+        for (slot, target) in color.iter_mut().zip(targets.color) {
+            *slot = target.as_ref().map(|target| Target {
+                texture: target.view.raw(),
+                load: target.load,
+                store: target.store,
+            });
+        }
+        let depth = targets.depth.as_ref().map(|target| Target {
+            texture: target.view.raw(),
+            load: target.load,
+            store: target.store,
+        });
+        let times = targets.timestamps.as_ref().map(|times| metal::Timestamps {
+            samples: &times.query_set.0 .0,
+            begin: times.beginning_of_pass_write_index,
+            end: times.end_of_pass_write_index,
+        });
+        let color = &color[..targets.color.len()];
+        let pass = metal::RenderPass::begin(self.raw(), targets.label, color, depth, times);
+        RenderPass(pass, PhantomData, Drawn::default())
+    }
+
+    #[inline]
+    pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
+        let times = desc
+            .timestamp_writes
+            .as_ref()
+            .map(|times| metal::Timestamps {
+                samples: &times.query_set.0 .0,
+                begin: times.beginning_of_pass_write_index,
+                end: times.end_of_pass_write_index,
+            });
+        #[cfg(feature = "unwritten-check")]
+        super::unwritten::pass(desc.label);
+        let pass = metal::ComputePass::begin(self.raw(), desc.label, times);
+        crate::gpu::totals::compute_pass();
+        ComputePass(pass, PhantomData)
+    }
+
+    pub fn copy_buffer_to_buffer(
+        &mut self,
+        from: &Buffer,
+        from_at: u64,
+        to: &Buffer,
+        to_at: u64,
+        size: impl Into<Option<u64>>,
+    ) {
+        let size = size.into().unwrap_or(from.size() - from_at) as usize;
+        if size == 0 {
+            return;
+        }
+        unsafe {
+            self.blit()
+                .copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                    from.raw(),
+                    from_at as usize,
+                    to.raw(),
+                    to_at as usize,
+                    size,
+                )
+        };
+    }
+
+    pub fn copy_buffer_to_texture(
+        &mut self,
+        from: TexelCopyBufferInfo<'_>,
+        to: TexelCopyTextureInfo<'_>,
+        size: Extent3d,
+    ) {
+        #[cfg(feature = "unwritten-check")]
+        super::unwritten::written(to.texture.raw());
+        let image = Image::new(to.texture, from.layout, size);
+        let blit = self.blit();
+        copy_extent(&to, size, &image, |to| {
+            blit.buffer_to_texture(from.buffer.raw(), from.layout.offset as usize, &to)
+        });
+    }
+
+    pub fn copy_texture_to_buffer(
+        &mut self,
+        from: TexelCopyTextureInfo<'_>,
+        to: TexelCopyBufferInfo<'_>,
+        size: Extent3d,
+    ) {
+        let image = Image::new(from.texture, to.layout, size);
+        let blit = self.blit();
+        copy_extent(&from, size, &image, |from| {
+            blit.texture_to_buffer(&from, to.buffer.raw(), to.layout.offset as usize)
+        });
+    }
+
+    pub fn copy_texture_to_texture(
+        &mut self,
+        from: TexelCopyTextureInfo<'_>,
+        to: TexelCopyTextureInfo<'_>,
+        size: Extent3d,
+    ) {
+        #[cfg(feature = "unwritten-check")]
+        {
+            super::unwritten::pass(Some("a copy"));
+            super::unwritten::read(from.texture.raw(), "read by");
+            super::unwritten::written(to.texture.raw());
+        }
+        self.blit().texture_to_texture(&from, &to, size);
+    }
+
+    /// Fill with zeros, to the end if there is no size.
+    pub fn clear_buffer(&mut self, buffer: &Buffer, at: u64, size: Option<u64>) {
+        let size = size.unwrap_or(buffer.size() - at) as usize;
+        let range = NSRange::new(at as usize, size);
+        self.blit().fillBuffer_range_value(buffer.raw(), range, 0);
+    }
+
+    pub fn push_debug_group(&mut self, label: &str) {
+        self.raw().pushDebugGroup(&NSString::from_str(label));
+    }
+
+    pub fn pop_debug_group(&mut self) {
+        self.raw().popDebugGroup();
+    }
+
+    pub fn resolve_query_set(
+        &mut self,
+        set: &QuerySet,
+        queries: Range<u32>,
+        to: &Buffer,
+        to_at: u64,
+    ) {
+        unsafe {
+            self.blit()
+                .resolveCounters_inRange_destinationBuffer_destinationOffset(
+                    &set.0 .0,
+                    NSRange::new(queries.start as usize, queries.len()),
+                    to.raw(),
+                    to_at as usize,
+                )
+        };
+    }
+}
+
+impl RenderPass<'_> {
+    #[inline(always)]
+    pub fn set_bind_group<'a>(
+        &mut self,
+        index: u32,
+        group: impl Into<Option<&'a BindGroup>>,
+        offsets: &[u32],
+    ) {
+        if let Some(group) = group.into() {
+            #[cfg(feature = "unwritten-check")]
+            super::unwritten::group(group);
+            self.0.set_bind_group(index, &group.0, offsets);
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+        self.0.set_pipeline(&pipeline.0);
+    }
+
+    #[inline(always)]
+    pub fn set_vertex_buffer(&mut self, slot: u32, part: BufferSlice<'_>) {
+        self.0
+            .set_vertex_buffer(slot, part.buffer.raw(), part.offset);
+    }
+
+    #[inline(always)]
+    pub fn set_index_buffer(&mut self, part: BufferSlice<'_>, format: IndexFormat) {
+        self.0
+            .set_index_buffer(part.buffer.raw(), part.offset, format);
+    }
+
+    #[inline(always)]
+    pub fn set_viewport(&mut self, x: f32, y: f32, w: f32, h: f32, near: f32, far: f32) {
+        self.0.set_viewport(x, y, w, h, near, far);
+    }
+
+    #[inline(always)]
+    pub fn set_scissor_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        self.0.set_scissor_rect(x, y, w, h);
+    }
+
+    #[inline(always)]
+    pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        self.2.draw(&vertices, &instances);
+        self.0.draw(vertices, instances);
+    }
+
+    #[inline(always)]
+    pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
+        self.2.draw(&indices, &instances);
+        self.0.draw_indexed(indices, base_vertex, instances);
+    }
+
+    #[inline(always)]
+    pub fn draw_indirect(&mut self, arguments: &Buffer, at: u64) {
+        self.2.indirect();
+        self.0.draw_indirect(arguments.raw(), at);
+    }
+
+    #[inline(always)]
+    pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
+        self.2.indirect();
+        self.0.draw_indexed_indirect(arguments.raw(), at);
+    }
+
+    pub fn multi_draw_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        self.2.indirect();
+        for draw in 0..u64::from(count) {
+            self.0.draw_indirect(arguments.raw(), at + draw * 16);
+        }
+    }
+
+    pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        self.2.indirect();
+        for draw in 0..u64::from(count) {
+            self.0
+                .draw_indexed_indirect(arguments.raw(), at + draw * 20);
+        }
+    }
+
+    /// Needs `Features::MULTI_DRAW_INDIRECT_COUNT`, which this backend does not have.
+    pub fn multi_draw_indirect_count(&mut self, _: &Buffer, _: u64, _: &Buffer, _: u64, _: u32) {
+        unreachable!("gpu: the device has no counted draws");
+    }
+
+    /// As above.
+    pub fn multi_draw_indexed_indirect_count(
+        &mut self,
+        _: &Buffer,
+        _: u64,
+        _: &Buffer,
+        _: u64,
+        _: u32,
+    ) {
+        unreachable!("gpu: the device has no counted draws");
+    }
+}
+
+impl ComputePass<'_> {
+    #[inline(always)]
+    pub fn set_bind_group<'a>(
+        &mut self,
+        index: u32,
+        group: impl Into<Option<&'a BindGroup>>,
+        offsets: &[u32],
+    ) {
+        if let Some(group) = group.into() {
+            #[cfg(feature = "unwritten-check")]
+            super::unwritten::group(group);
+            self.0.set_bind_group(index, &group.0, offsets);
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
+        self.0.set_pipeline(&pipeline.0);
+    }
+
+    #[inline(always)]
+    pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
+        self.0.dispatch_workgroups(x, y, z);
+    }
+
+    #[inline(always)]
+    pub fn dispatch_workgroups_indirect(&mut self, arguments: &Buffer, at: u64) {
+        self.0.dispatch_workgroups_indirect(arguments.raw(), at);
+    }
+}

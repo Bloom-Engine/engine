@@ -13,6 +13,8 @@
 //! no shader changes: the third split carries the far map's half-extent,
 //! scaled by `FAR_RECEIVER_OFFSET`.
 
+use crate::gpu;
+
 /// The receivers push themselves 1.5 shadow texels off their surface (and bias
 /// their depth by one), sized from the cascade's fit radius. A far texel is
 /// metres wide: 1.5 of them lifted the ground under a 7 m house above its roof
@@ -45,7 +47,7 @@ pub struct FarShadowState {
     /// Per-node shadow uniforms for the far map, which holds far more casters
     /// than a cascade's region of the shared buffer (`SHADOW_MAX_NODES`).
     /// Grown on demand; (buffer, bind group, capacity in nodes).
-    pub uniforms: Option<(wgpu::Buffer, wgpu::BindGroup, usize)>,
+    pub uniforms: Option<(gpu::Buffer, gpu::BindGroup, usize)>,
     /// How many casters the last redraw drew (statistics).
     pub last_casters: usize,
     /// How many redraws so far (statistics).
@@ -56,10 +58,10 @@ impl FarShadowState {
     /// A uniform buffer and bind group holding at least `nodes` per-node slots.
     pub fn uniforms_for(
         &mut self,
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
+        device: &gpu::Device,
+        layout: &gpu::BindGroupLayout,
         nodes: usize,
-    ) -> (&wgpu::Buffer, &wgpu::BindGroup) {
+    ) -> (&gpu::Buffer, &gpu::BindGroup) {
         let need = nodes.max(1);
         let grow = match &self.uniforms {
             Some((_, _, cap)) => *cap < need,
@@ -67,18 +69,18 @@ impl FarShadowState {
         };
         if grow {
             let cap = need.next_power_of_two().max(1024);
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            let buffer = device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("far_shadow_uniform_buf"),
                 size: (crate::shadows::SHADOW_UNIFORM_STRIDE as usize * cap) as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("far_shadow_uniform_bg"),
                 layout,
-                entries: &[wgpu::BindGroupEntry {
+                entries: &[gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                         buffer: &buffer,
                         offset: 0,
                         size: std::num::NonZeroU64::new(std::mem::size_of::<

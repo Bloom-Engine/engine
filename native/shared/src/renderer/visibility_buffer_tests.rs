@@ -1,6 +1,7 @@
 use super::super::{gpu_driven::GpuDrawRecord, Uniforms3D, Vertex3D};
 use super::*;
-use wgpu::util::DeviceExt;
+use crate::gpu;
+use crate::gpu::util::DeviceExt;
 
 fn assert_close(actual: f32, expected: f32) {
     assert!(
@@ -14,7 +15,7 @@ fn packed_record_is_exactly_one_rg32uint_texel() {
     assert_eq!(std::mem::size_of::<VisibilityRecord>(), 8);
     assert_eq!(std::mem::align_of::<VisibilityRecord>(), 4);
     assert_eq!(VISIBILITY_BYTES_PER_PIXEL, 8);
-    assert_eq!(VISIBILITY_FORMAT, wgpu::TextureFormat::Rg32Uint);
+    assert_eq!(VISIBILITY_FORMAT, gpu::TextureFormat::Rg32Uint);
     assert_eq!(target_bytes(1_920, 1_080), Some(16_588_800));
     assert_eq!(target_bytes(u32::MAX, u32::MAX), None);
 
@@ -70,9 +71,9 @@ fn perspective_reconstruction_matches_vertices_and_known_depth_weighting() {
 
 #[test]
 fn shared_reconstruction_header_parses_and_keeps_the_cpu_abi_constants() {
-    wgpu::naga::front::wgsl::parse_str(RECONSTRUCTION_WGSL)
+    gpu::naga::front::wgsl::parse_str(RECONSTRUCTION_WGSL)
         .unwrap_or_else(|error| panic!("visibility reconstruction WGSL failed: {error:?}"));
-    wgpu::naga::front::wgsl::parse_str(GEOMETRY_WGSL)
+    gpu::naga::front::wgsl::parse_str(GEOMETRY_WGSL)
         .unwrap_or_else(|error| panic!("visibility geometry WGSL failed: {error:?}"));
     assert!(
         RECONSTRUCTION_WGSL.contains("const BLOOM_VISIBILITY_FRONT_FACE_BIT: u32 = 0x80000000u")
@@ -92,19 +93,19 @@ fn runtime_modes_request_only_the_explicit_optional_feature() {
     assert_eq!(parse_runtime_mode(Some("pbr")), RuntimeMode::Shade);
     assert!(RuntimeMode::Shade.shades());
 
-    let supported = wgpu::Features::PRIMITIVE_INDEX | wgpu::Features::TIMESTAMP_QUERY;
-    let mut required = wgpu::Features::empty();
+    let supported = gpu::Features::PRIMITIVE_INDEX | gpu::Features::TIMESTAMP_QUERY;
+    let mut required = gpu::Features::empty();
     request_feature_for_mode(RuntimeMode::Off, supported, &mut required);
     assert!(required.is_empty());
     request_feature_for_mode(RuntimeMode::Validate, supported, &mut required);
-    assert_eq!(required, wgpu::Features::PRIMITIVE_INDEX);
+    assert_eq!(required, gpu::Features::PRIMITIVE_INDEX);
     request_feature_for_mode(RuntimeMode::Shade, supported, &mut required);
-    assert_eq!(required, wgpu::Features::PRIMITIVE_INDEX);
+    assert_eq!(required, gpu::Features::PRIMITIVE_INDEX);
 
-    let mut unsupported = wgpu::Features::empty();
+    let mut unsupported = gpu::Features::empty();
     request_feature_for_mode(
         RuntimeMode::Debug,
-        wgpu::Features::TIMESTAMP_QUERY,
+        gpu::Features::TIMESTAMP_QUERY,
         &mut unsupported,
     );
     assert!(unsupported.is_empty());
@@ -121,13 +122,13 @@ fn runtime_raster_reconstruction_and_overlay_shaders_parse() {
         super::super::gpu_driven::make_gpu_scene_shader(super::super::shaders::SCENE_SHADER);
     let raster = make_visibility_raster_shader(&generated);
     let depth = super::super::visibility_shading::make_visibility_depth_shader(&generated);
-    wgpu::naga::front::wgsl::parse_str(&raster)
+    gpu::naga::front::wgsl::parse_str(&raster)
         .unwrap_or_else(|error| panic!("visibility runtime raster WGSL failed: {error:?}"));
-    wgpu::naga::front::wgsl::parse_str(&depth)
+    gpu::naga::front::wgsl::parse_str(&depth)
         .unwrap_or_else(|error| panic!("visibility depth WGSL failed: {error:?}"));
-    wgpu::naga::front::wgsl::parse_str(RUNTIME_RECONSTRUCT_WGSL)
+    gpu::naga::front::wgsl::parse_str(RUNTIME_RECONSTRUCT_WGSL)
         .unwrap_or_else(|error| panic!("visibility runtime reconstruction WGSL failed: {error:?}"));
-    wgpu::naga::front::wgsl::parse_str(DEBUG_OVERLAY_WGSL)
+    gpu::naga::front::wgsl::parse_str(DEBUG_OVERLAY_WGSL)
         .unwrap_or_else(|error| panic!("visibility debug overlay WGSL failed: {error:?}"));
     assert!(raster.starts_with("enable primitive_index;"));
     assert!(raster.contains("out.draw_id = draw_index"));
@@ -139,7 +140,7 @@ fn runtime_raster_reconstruction_and_overlay_shaders_parse() {
 
 #[test]
 fn large_vertex_arenas_split_at_aligned_storage_binding_boundaries() {
-    let mut limits = wgpu::Limits::downlevel_defaults();
+    let mut limits = gpu::Limits::downlevel_defaults();
     limits.max_storage_buffer_binding_size = 128 * 1024 * 1024;
     limits.min_storage_buffer_offset_alignment = 256;
     // The arena's 64-byte static vertices: windows of lcm(64, 256) bytes.
@@ -158,35 +159,35 @@ fn large_vertex_arenas_split_at_aligned_storage_binding_boundaries() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn try_device(required_features: wgpu::Features) -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+fn try_device(required_features: gpu::Features) -> Option<(gpu::Device, gpu::Queue)> {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::all(),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
     if !adapter.features().contains(required_features) {
         eprintln!("adapter lacks required visibility-oracle features");
         return None;
     }
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("visibility_buffer_oracle_device"),
         required_features,
-        required_limits: wgpu::Limits::downlevel_defaults(),
+        required_limits: gpu::Limits::downlevel_defaults(),
         ..Default::default()
     }))
     .ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn readback(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
+fn readback(device: &gpu::Device, buffer: &gpu::Buffer) -> Vec<u8> {
     let slice = buffer.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
+    slice.map_async(gpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -208,7 +209,7 @@ fn gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle() {
     const HEIGHT: u32 = 16;
     const VISIBILITY_ROW_BYTES: u32 = 256;
     const BARYCENTRIC_ROW_BYTES: u32 = WIDTH * 16;
-    let Some((device, queue)) = try_device(wgpu::Features::PRIMITIVE_INDEX) else {
+    let Some((device, queue)) = try_device(gpu::Features::PRIMITIVE_INDEX) else {
         eprintln!("no GPU adapter — skipping visibility raster oracle");
         return;
     };
@@ -267,46 +268,46 @@ fn gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle() {
                return out;\n\
              }}"
     );
-    wgpu::naga::front::wgsl::parse_str(&shader_source)
+    gpu::naga::front::wgsl::parse_str(&shader_source)
         .unwrap_or_else(|error| panic!("visibility raster oracle WGSL failed: {error:?}"));
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("visibility_buffer_oracle_shader"),
-        source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+        source: gpu::ShaderSource::Wgsl(shader_source.into()),
     });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("visibility_buffer_oracle_pipeline_layout"),
         bind_group_layouts: &[],
         immediate_size: 0,
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some("visibility_buffer_oracle_pipeline"),
         layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
+        vertex: gpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
             buffers: &[],
             compilation_options: Default::default(),
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(gpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[
-                Some(wgpu::ColorTargetState {
+                Some(gpu::ColorTargetState {
                     format: VISIBILITY_FORMAT,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 }),
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba32Float,
+                Some(gpu::ColorTargetState {
+                    format: gpu::TextureFormat::Rgba32Float,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 }),
             ],
             compilation_options: Default::default(),
         }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            front_face: wgpu::FrontFace::Ccw,
+        primitive: gpu::PrimitiveState {
+            topology: gpu::PrimitiveTopology::TriangleList,
+            front_face: gpu::FrontFace::Ccw,
             cull_mode: None,
             ..Default::default()
         },
@@ -317,75 +318,65 @@ fn gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle() {
     });
 
     let make_target = |label, format| {
-        device.create_texture(&wgpu::TextureDescriptor {
+        device.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: WIDTH,
                 height: HEIGHT,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         })
     };
     let visibility = make_target("visibility_buffer_oracle_ids", VISIBILITY_FORMAT);
     let barycentrics = make_target(
         "visibility_buffer_oracle_barycentrics",
-        wgpu::TextureFormat::Rgba32Float,
+        gpu::TextureFormat::Rgba32Float,
     );
     let visibility_view = visibility.create_view(&Default::default());
     let barycentric_view = barycentrics.create_view(&Default::default());
-    let visibility_readback = device.create_buffer(&wgpu::BufferDescriptor {
+    let visibility_readback = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("visibility_buffer_oracle_id_readback"),
         size: (VISIBILITY_ROW_BYTES * HEIGHT) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let barycentric_readback = device.create_buffer(&wgpu::BufferDescriptor {
+    let barycentric_readback = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("visibility_buffer_oracle_barycentric_readback"),
         size: (BARYCENTRIC_ROW_BYTES * HEIGHT) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("visibility_buffer_oracle_encoder"),
     });
     {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("visibility_buffer_oracle_pass"),
-            color_attachments: &[
-                Some(wgpu::RenderPassColorAttachment {
-                    view: &visibility_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: u32::MAX as f64,
-                            g: u32::MAX as f64,
-                            b: 0.0,
-                            a: 0.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: &barycentric_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
+            color: &[
+                Some(gpu::ColorTarget::new(
+                    &visibility_view,
+                    gpu::LoadOp::Clear(gpu::Color {
+                        r: u32::MAX as f64,
+                        g: u32::MAX as f64,
+                        b: 0.0,
+                        a: 0.0,
+                    }),
+                    gpu::StoreOp::Store,
+                )),
+                Some(gpu::ColorTarget::new(
+                    &barycentric_view,
+                    gpu::LoadOp::Clear(gpu::Color::BLACK),
+                    gpu::StoreOp::Store,
+                )),
             ],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            depth: None,
+            timestamps: None,
         });
         pass.set_pipeline(&pipeline);
         pass.draw(0..6, 0..1);
@@ -395,21 +386,21 @@ fn gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle() {
         (&barycentrics, &barycentric_readback, BARYCENTRIC_ROW_BYTES),
     ] {
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bytes_per_row),
                     rows_per_image: Some(HEIGHT),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: WIDTH,
                 height: HEIGHT,
                 depth_or_array_layers: 1,
@@ -480,7 +471,7 @@ fn gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle() {
 #[test]
 fn gpu_pulls_shared_geometry_and_reconstructs_every_vertex_lane() {
     const OUTPUT_WORDS: usize = 100;
-    let Some((device, queue)) = try_device(wgpu::Features::empty()) else {
+    let Some((device, queue)) = try_device(gpu::Features::empty()) else {
         eprintln!("no GPU adapter — skipping shared-geometry oracle");
         return;
     };
@@ -651,13 +642,13 @@ fn cs_main() {
 "#,
     ]
     .concat();
-    wgpu::naga::front::wgsl::parse_str(&shader_source)
+    gpu::naga::front::wgsl::parse_str(&shader_source)
         .unwrap_or_else(|error| panic!("shared-geometry oracle WGSL failed: {error:?}"));
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("visibility_shared_geometry_oracle_shader"),
-        source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+        source: gpu::ShaderSource::Wgsl(shader_source.into()),
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
         label: Some("visibility_shared_geometry_oracle_pipeline"),
         layout: None,
         module: &shader,
@@ -666,34 +657,34 @@ fn cs_main() {
         cache: None,
     });
 
-    let visibility = device.create_texture(&wgpu::TextureDescriptor {
+    let visibility = device.create_texture(&gpu::TextureDescriptor {
         label: Some("visibility_shared_geometry_oracle_ids"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: 1,
             height: 1,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: VISIBILITY_FORMAT,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
+        gpu::TexelCopyTextureInfo {
             texture: &visibility,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
         },
         bytemuck::bytes_of(&visibility_record),
-        wgpu::TexelCopyBufferLayout {
+        gpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(VISIBILITY_BYTES_PER_PIXEL as u32),
             rows_per_image: Some(1),
         },
-        wgpu::Extent3d {
+        gpu::Extent3d {
             width: 1,
             height: 1,
             depth_or_array_layers: 1,
@@ -701,10 +692,10 @@ fn cs_main() {
     );
 
     let make_storage = |label, contents: &[u8]| {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some(label),
             contents,
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: gpu::BufferUsages::STORAGE,
         })
     };
     // The arena stores 64-byte static vertices: every lane but joints and
@@ -729,60 +720,60 @@ fn cs_main() {
         "visibility_shared_geometry_oracle_draws",
         bytemuck::bytes_of(&draw),
     );
-    let point_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let point_buffer = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
         label: Some("visibility_shared_geometry_oracle_point"),
         contents: bytemuck::cast_slice(&point_ndc),
-        usage: wgpu::BufferUsages::UNIFORM,
+        usage: gpu::BufferUsages::UNIFORM,
     });
-    let output_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    let output_buffer = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("visibility_shared_geometry_oracle_output"),
         size: (OUTPUT_WORDS * 4) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let readback_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    let readback_buffer = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("visibility_shared_geometry_oracle_readback"),
         size: (OUTPUT_WORDS * 4) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let visibility_view = visibility.create_view(&Default::default());
     let layout = pipeline.get_bind_group_layout(0);
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("visibility_shared_geometry_oracle_bind_group"),
         layout: &layout,
         entries: &[
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&visibility_view),
+                resource: gpu::BindingResource::TextureView(&visibility_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 1,
                 resource: vertex_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 2,
                 resource: index_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 3,
                 resource: draw_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 4,
                 resource: point_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 5,
                 resource: output_buffer.as_entire_binding(),
             },
         ],
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("visibility_shared_geometry_oracle_encoder"),
     });
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("visibility_shared_geometry_oracle_pass"),
             timestamp_writes: None,
         });

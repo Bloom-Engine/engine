@@ -67,6 +67,9 @@ extern crate wgpu_types as wgt;
 
 mod as_hal;
 pub mod binding_model;
+#[cfg(feature = "bloom-usage-dump")]
+pub mod bloom_dump; // Bloom patch
+
 pub mod command;
 mod conv;
 pub mod device;

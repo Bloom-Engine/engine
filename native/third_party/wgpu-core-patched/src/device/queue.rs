@@ -1416,6 +1416,13 @@ impl Queue {
                 }
             }
 
+            #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+            crate::bloom_dump::states(|| {
+                let mut all = Vec::new();
+                self.device.trackers.lock().textures.bloom_dump(&mut all);
+                all
+            });
+
             match pending_writes.pre_submit(&self.device.command_allocator, &self.device, self) {
                 Ok(Some(pending_execution)) => {
                     active_executions.insert(0, pending_execution);

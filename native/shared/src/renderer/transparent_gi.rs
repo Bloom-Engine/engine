@@ -6,6 +6,7 @@
 //! lanes in `InstanceGiDataCpu`; it allocates no texture or storage buffer.
 
 use super::*;
+use crate::gpu;
 
 pub(super) const TRANSPARENT_GI_SHADER_SWITCH: &str = "const BLOOM_TRANSPARENT_GI: bool = false;";
 const TRANSPARENT_GI_SHADER_ENABLED: &str = "const BLOOM_TRANSPARENT_GI: bool = true;";
@@ -143,19 +144,19 @@ impl Renderer {
             );
             let shader = self
                 .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                .create_shader_module(gpu::ShaderModuleDescriptor {
                     label: Some("probe_trace_sdf_transparent_shader"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                    source: gpu::ShaderSource::Wgsl(source.into()),
                 });
             let layout = self
                 .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("probe_trace_sdf_transparent_pl"),
                     bind_group_layouts: &[Some(&self.probe_trace_sdf_layout)],
                     immediate_size: 0,
                 });
             self.probe_trace_sdf_transparent_pipeline = Some(self.device.create_compute_pipeline(
-                &wgpu::ComputePipelineDescriptor {
+                &gpu::ComputePipelineDescriptor {
                     label: Some("probe_trace_sdf_transparent_pipeline"),
                     layout: Some(&layout),
                     module: &shader,
@@ -176,9 +177,9 @@ impl Renderer {
             );
             let shader = self
                 .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                .create_shader_module(gpu::ShaderModuleDescriptor {
                     label: Some("probe_trace_hw_transparent_shader"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                    source: gpu::ShaderSource::Wgsl(source.into()),
                 });
             let bind_layout = self
                 .probe_trace_hw_layout
@@ -186,13 +187,13 @@ impl Renderer {
                 .expect("HW transparent GI requires the established HW trace layout");
             let layout = self
                 .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("probe_trace_hw_transparent_pl"),
                     bind_group_layouts: &[Some(bind_layout)],
                     immediate_size: 0,
                 });
             self.probe_trace_hw_transparent_pipeline = Some(self.device.create_compute_pipeline(
-                &wgpu::ComputePipelineDescriptor {
+                &gpu::ComputePipelineDescriptor {
                     label: Some("probe_trace_hw_transparent_pipeline"),
                     layout: Some(&layout),
                     module: &shader,
@@ -213,9 +214,9 @@ impl Renderer {
             );
             let shader = self
                 .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                .create_shader_module(gpu::ShaderModuleDescriptor {
                     label: Some("wsrc_bake_hw_transparent_shader"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                    source: gpu::ShaderSource::Wgsl(source.into()),
                 });
             let bind_layout = self
                 .wsrc_bake_hw_layout
@@ -223,13 +224,13 @@ impl Renderer {
                 .expect("HW transparent GI requires the established WSRC layout");
             let layout = self
                 .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("wsrc_bake_hw_transparent_pl"),
                     bind_group_layouts: &[Some(bind_layout)],
                     immediate_size: 0,
                 });
             self.wsrc_bake_hw_transparent_pipeline = Some(self.device.create_compute_pipeline(
-                &wgpu::ComputePipelineDescriptor {
+                &gpu::ComputePipelineDescriptor {
                     label: Some("wsrc_bake_hw_transparent_pipeline"),
                     layout: Some(&layout),
                     module: &shader,
@@ -289,7 +290,7 @@ mod tests {
             format!("{probe_prefix}{WSRC_BAKE_HW_WGSL}"),
             format!("{probe_prefix}{}", transmission_source(WSRC_BAKE_HW_WGSL)),
         ] {
-            wgpu::naga::front::wgsl::parse_str(&source)
+            gpu::naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("transparent-GI WGSL failed: {error:?}"));
         }
     }

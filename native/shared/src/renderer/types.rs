@@ -10,6 +10,7 @@
 //! with `pub use types::*;` so their public paths
 //! (`crate::renderer::Vertex3D`, etc.) stay stable.
 
+use crate::gpu;
 use crate::renderer::IDENTITY_MAT4;
 
 // ============================================================
@@ -353,25 +354,25 @@ pub struct Vertex2D {
 }
 
 impl Vertex2D {
-    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
+    pub fn desc() -> gpu::VertexBufferLayout<'static> {
+        gpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as gpu::BufferAddress,
+            step_mode: gpu::VertexStepMode::Vertex,
             attributes: &[
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 0,
                     shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
+                    format: gpu::VertexFormat::Float32x2,
                 },
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 8,
                     shader_location: 1,
-                    format: wgpu::VertexFormat::Float32x2,
+                    format: gpu::VertexFormat::Float32x2,
                 },
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 16,
                     shader_location: 2,
-                    format: wgpu::VertexFormat::Float32x4,
+                    format: gpu::VertexFormat::Float32x4,
                 },
             ],
         }
@@ -397,45 +398,45 @@ impl Default for Vertex3D {
 }
 
 impl Vertex3D {
-    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
+    pub fn desc() -> gpu::VertexBufferLayout<'static> {
+        gpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as gpu::BufferAddress,
+            step_mode: gpu::VertexStepMode::Vertex,
             attributes: &[
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 0,
                     shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x3,
+                    format: gpu::VertexFormat::Float32x3,
                 }, // position
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 12,
                     shader_location: 1,
-                    format: wgpu::VertexFormat::Float32x3,
+                    format: gpu::VertexFormat::Float32x3,
                 }, // normal
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 24,
                     shader_location: 2,
-                    format: wgpu::VertexFormat::Float32x4,
+                    format: gpu::VertexFormat::Float32x4,
                 }, // color
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 40,
                     shader_location: 3,
-                    format: wgpu::VertexFormat::Float32x2,
+                    format: gpu::VertexFormat::Float32x2,
                 }, // uv
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 48,
                     shader_location: 4,
-                    format: wgpu::VertexFormat::Float32x4,
+                    format: gpu::VertexFormat::Float32x4,
                 }, // joints
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 64,
                     shader_location: 5,
-                    format: wgpu::VertexFormat::Float32x4,
+                    format: gpu::VertexFormat::Float32x4,
                 }, // weights
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 80,
                     shader_location: 6,
-                    format: wgpu::VertexFormat::Float32x4,
+                    format: gpu::VertexFormat::Float32x4,
                 }, // tangent
             ],
         }
@@ -447,14 +448,14 @@ impl Vertex3D {
 /// This is deliberately a separate vertex buffer at slot 1/location 7. It is
 /// allocated and fetched only for physical materials that actually sample
 /// UV1, so `Vertex3D` and every ordinary scene pipeline remain unchanged.
-pub(crate) fn secondary_uv_desc() -> wgpu::VertexBufferLayout<'static> {
-    wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &[wgpu::VertexAttribute {
+pub(crate) fn secondary_uv_desc() -> gpu::VertexBufferLayout<'static> {
+    gpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<[f32; 2]>() as gpu::BufferAddress,
+        step_mode: gpu::VertexStepMode::Vertex,
+        attributes: &[gpu::VertexAttribute {
             offset: 0,
             shader_location: 7,
-            format: wgpu::VertexFormat::Float32x2,
+            format: gpu::VertexFormat::Float32x2,
         }],
     }
 }
@@ -486,35 +487,35 @@ pub struct InstanceData3D {
 }
 
 impl InstanceData3D {
-    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
+    pub fn desc() -> gpu::VertexBufferLayout<'static> {
+        gpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as gpu::BufferAddress,
+            step_mode: gpu::VertexStepMode::Instance,
             attributes: &[
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 0,
                     shader_location: 7,
-                    format: wgpu::VertexFormat::Float32x3,
+                    format: gpu::VertexFormat::Float32x3,
                 }, // position
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 12,
                     shader_location: 8,
-                    format: wgpu::VertexFormat::Float32,
+                    format: gpu::VertexFormat::Float32,
                 }, // rot_y
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 16,
                     shader_location: 9,
-                    format: wgpu::VertexFormat::Float32,
+                    format: gpu::VertexFormat::Float32,
                 }, // scale
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 20,
                     shader_location: 10,
-                    format: wgpu::VertexFormat::Float32x4,
+                    format: gpu::VertexFormat::Float32x4,
                 }, // tint
-                wgpu::VertexAttribute {
+                gpu::VertexAttribute {
                     offset: 36,
                     shader_location: 11,
-                    format: wgpu::VertexFormat::Float32x3,
+                    format: gpu::VertexFormat::Float32x3,
                 }, // extra (EN-026)
             ],
         }
@@ -973,12 +974,12 @@ pub(super) struct ProbeHeaderCpu {
     pub(super) previous_diffuse: [f32; 4],
 }
 
-pub(super) const PROBE_HEADER_RW_LAYOUT_ENTRY: wgpu::BindGroupLayoutEntry =
-    wgpu::BindGroupLayoutEntry {
+pub(super) const PROBE_HEADER_RW_LAYOUT_ENTRY: gpu::BindGroupLayoutEntry =
+    gpu::BindGroupLayoutEntry {
         binding: 4,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: false },
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only: false },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -1080,8 +1081,8 @@ pub(super) struct SdfClipmapBakeJob {
     pub(super) aabb_max: [f32; 4],
     pub(super) scene_version: u64,
     pub(super) transparent_gi: bool,
-    pub(super) uniform: wgpu::Buffer,
-    pub(super) bind_group: wgpu::BindGroup,
+    pub(super) uniform: gpu::Buffer,
+    pub(super) bind_group: gpu::BindGroup,
     pub(super) next_z: u32,
 }
 

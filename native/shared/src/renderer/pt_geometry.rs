@@ -4,6 +4,7 @@
 //! and base-only PT keep their established ABI and bandwidth.
 
 use super::*;
+use crate::gpu;
 
 fn buffer_allocation_size(required: u64, maximum: u64) -> Option<u64> {
     if required > maximum {
@@ -37,7 +38,7 @@ pub(super) struct PtGeometryBudget {
 }
 
 impl PtGeometryBudget {
-    pub(super) fn new(limits: &wgpu::Limits, bound_whole: bool) -> Self {
+    pub(super) fn new(limits: &gpu::Limits, bound_whole: bool) -> Self {
         let binding_bytes = u64::from(limits.max_storage_buffer_binding_size);
         Self {
             buffer_bytes: if bound_whole {
@@ -156,14 +157,12 @@ impl Renderer {
             .is_none_or(|buffer| buffer.size() < index_bytes || buffer.size() > maximum);
         // Dynamic PT windows also serve as BLAS input after pre-skinning.
         let geometry_usage = if self.hw_rt_enabled {
-            wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::BLAS_INPUT
+            gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST | gpu::BufferUsages::BLAS_INPUT
         } else {
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
+            gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST
         };
         if vertex_recreate {
-            self.pt_geo_vertex_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.pt_geo_vertex_buffer = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("pt_geo_vertices"),
                 size: vertex_allocation,
                 usage: geometry_usage,
@@ -171,7 +170,7 @@ impl Renderer {
             }));
         }
         if index_recreate {
-            self.pt_geo_index_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.pt_geo_index_buffer = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("pt_geo_indices"),
                 size: index_allocation,
                 usage: geometry_usage,
@@ -209,10 +208,10 @@ impl Renderer {
             .as_ref()
             .is_none_or(|buffer| buffer.size() < secondary_bytes);
         if secondary_recreate {
-            self.pt_layered.uv1_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.pt_layered.uv1_buffer = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("pt_layered_uv1_vertices"),
                 size: secondary_allocation,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
             self.pt_layered
@@ -232,6 +231,7 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::{append_pt_secondary_uvs, buffer_allocation_size, PtGeometryBudget};
+    use crate::gpu;
 
     fn budget(
         buffer_mib: u64,
@@ -239,7 +239,7 @@ mod tests {
         alignment: u32,
         bound_whole: bool,
     ) -> PtGeometryBudget {
-        let limits = wgpu::Limits {
+        let limits = gpu::Limits {
             max_buffer_size: buffer_mib << 20,
             max_storage_buffer_binding_size: (binding_mib << 20) as _,
             min_storage_buffer_offset_alignment: alignment,

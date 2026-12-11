@@ -1,10 +1,12 @@
 //! Shared allocation/upload primitive for independently lazy PT sidecars.
 
+use crate::gpu;
+
 pub(super) fn ensure_pt_sidecar<T: bytemuck::Pod>(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
     records: &[T],
-    buffer: &mut Option<wgpu::Buffer>,
+    buffer: &mut Option<gpu::Buffer>,
     dirty: &mut bool,
     record_bytes: u64,
     label: &'static str,
@@ -14,10 +16,10 @@ pub(super) fn ensure_pt_sidecar<T: bytemuck::Pod>(
     let recreate = buffer.as_ref().is_none_or(|buffer| buffer.size() < needed);
     if recreate {
         let capacity = records.len().next_power_of_two() as u64;
-        *buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+        *buffer = Some(device.create_buffer(&gpu::BufferDescriptor {
             label: Some(label),
             size: record_bytes * capacity,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }));
         *dirty = true;

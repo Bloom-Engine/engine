@@ -5,15 +5,16 @@
 //! frames compile no pipeline, allocate no target, and execute no pass.
 
 use super::*;
+use crate::gpu;
 
 pub(super) const SSR_TEMPORAL_DIAGNOSTIC_NAMES: [&str; 2] =
     ["ssr-rejection-reason", "ssr-temporal-confidence"];
-const DIAGNOSTIC_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DIAGNOSTIC_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
 
 pub(super) struct SsrTemporalDiagnosticResources {
-    textures: Vec<wgpu::Texture>,
-    views: Vec<wgpu::TextureView>,
-    pipeline: wgpu::RenderPipeline,
+    textures: Vec<gpu::Texture>,
+    views: Vec<gpu::TextureView>,
+    pipeline: gpu::RenderPipeline,
     width: u32,
     height: u32,
 }
@@ -103,35 +104,35 @@ fn fs_diagnostics(in: VsOut) -> SsrTemporalDiagnosticOut {"#;
 }
 
 impl SsrTemporalDiagnosticResources {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, width: u32, height: u32) -> Self {
+    fn new(device: &gpu::Device, layout: &gpu::BindGroupLayout, width: u32, height: u32) -> Self {
         let textures = SSR_TEMPORAL_DIAGNOSTIC_NAMES
             .iter()
             .map(|name| {
-                device.create_texture(&wgpu::TextureDescriptor {
+                device.create_texture(&gpu::TextureDescriptor {
                     label: Some(name),
-                    size: wgpu::Extent3d {
+                    size: gpu::Extent3d {
                         width,
                         height,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
                     sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
+                    dimension: gpu::TextureDimension::D2,
                     format: DIAGNOSTIC_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 })
             })
             .collect::<Vec<_>>();
         let views = textures
             .iter()
-            .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()))
+            .map(|texture| texture.create_view(&gpu::TextureViewDescriptor::default()))
             .collect::<Vec<_>>();
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("ssr_temporal_diagnostic_shader"),
-            source: wgpu::ShaderSource::Wgsl(diagnostic_shader_source().into()),
+            source: gpu::ShaderSource::Wgsl(diagnostic_shader_source().into()),
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("ssr_temporal_diagnostic_pipeline_layout"),
             bind_group_layouts: &[Some(layout)],
             immediate_size: 0,
@@ -139,31 +140,31 @@ impl SsrTemporalDiagnosticResources {
         let targets = SSR_TEMPORAL_DIAGNOSTIC_NAMES
             .iter()
             .map(|_| {
-                Some(wgpu::ColorTargetState {
+                Some(gpu::ColorTargetState {
                     format: DIAGNOSTIC_FORMAT,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 })
             })
             .collect::<Vec<_>>();
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some("ssr_temporal_diagnostic_pipeline"),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 buffers: &[],
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_diagnostics"),
                 targets: &targets,
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: gpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
@@ -180,8 +181,8 @@ impl SsrTemporalDiagnosticResources {
 impl Renderer {
     pub(super) fn record_ssr_temporal_diagnostics(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        bind_group: &wgpu::BindGroup,
+        encoder: &mut gpu::CommandEncoder,
+        bind_group: &gpu::BindGroup,
     ) {
         let size = self.ssr_rt_texture.size();
         let resize = self
@@ -206,31 +207,25 @@ impl Renderer {
             .views
             .iter()
             .map(|view| {
-                Some(wgpu::RenderPassColorAttachment {
+                Some(gpu::ColorTarget::new(
                     view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))
             })
             .collect::<Vec<_>>();
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("ssr_temporal_diagnostic_pass"),
-            color_attachments: &attachments,
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &attachments,
+            depth: None,
+            timestamps: None,
         });
         pass.set_pipeline(&resources.pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 
-    pub(super) fn ssr_temporal_diagnostic_textures(&self) -> Option<&[wgpu::Texture]> {
+    pub(super) fn ssr_temporal_diagnostic_textures(&self) -> Option<&[gpu::Texture]> {
         self.ssr_temporal_diagnostics
             .as_ref()
             .map(|resources| resources.textures.as_slice())
@@ -247,7 +242,7 @@ mod tests {
 
     #[test]
     fn diagnostic_shader_parses_without_modifying_production_ssr() {
-        wgpu::naga::front::wgsl::parse_str(&diagnostic_shader_source())
+        gpu::naga::front::wgsl::parse_str(&diagnostic_shader_source())
             .unwrap_or_else(|error| panic!("SSR temporal diagnostics WGSL failed: {error}"));
         assert!(!SSR_TEMPORAL_SHADER_WGSL.contains("SsrTemporalDiagnosticOut"));
         assert!(!SSR_TEMPORAL_SHADER_WGSL.contains("fs_diagnostics"));

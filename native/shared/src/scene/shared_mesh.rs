@@ -8,6 +8,7 @@
 //! computed once per mesh here.
 
 use super::*;
+use crate::gpu;
 use std::sync::Weak;
 
 struct SharedMeshEntry {
@@ -15,7 +16,7 @@ struct SharedMeshEntry {
     /// even if a new mesh was allocated at the same address.
     mesh: Weak<MeshData>,
     key: Option<SceneGeometryKey>,
-    lod_buffers: Option<(wgpu::Buffer, wgpu::Buffer, VertexLayout)>,
+    lod_buffers: Option<(gpu::Buffer, gpu::Buffer, VertexLayout)>,
 }
 
 #[derive(Default)]
@@ -71,24 +72,24 @@ impl SharedMeshCache {
     /// node after that.
     pub(super) fn lod_buffers(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         mesh: &Arc<MeshData>,
-    ) -> (wgpu::Buffer, wgpu::Buffer, VertexLayout) {
+    ) -> (gpu::Buffer, gpu::Buffer, VertexLayout) {
         let entry = self.entry(mesh);
         entry
             .lod_buffers
             .get_or_insert_with(|| {
                 let layout = VertexLayout::for_store(&mesh.vertices);
                 (
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                         label: Some("scene_shared_lod_vb"),
                         contents: &layout.encode(&mesh.vertices.to_vertices()),
-                        usage: wgpu::BufferUsages::VERTEX,
+                        usage: gpu::BufferUsages::VERTEX,
                     }),
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                         label: Some("scene_shared_lod_ib"),
                         contents: bytemuck::cast_slice(&mesh.indices),
-                        usage: wgpu::BufferUsages::INDEX,
+                        usage: gpu::BufferUsages::INDEX,
                     }),
                     layout,
                 )

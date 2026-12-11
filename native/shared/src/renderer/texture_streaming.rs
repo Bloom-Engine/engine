@@ -41,6 +41,7 @@
 //! transmission or layered-PBR extensions have further bind groups; their
 //! textures are made whole and not streamed (`pin_special_material_textures`).
 
+use crate::gpu;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -339,7 +340,7 @@ struct Upload {
     slot: u32,
     level: u32,
     image: CompressedImage,
-    texture: wgpu::Texture,
+    texture: gpu::Texture,
     /// The level being written and the first block row of it not yet written.
     mip: usize,
     row: u32,
@@ -906,9 +907,9 @@ impl Renderer {
     fn install_compressed_texture(
         &mut self,
         idx: u32,
-        texture: wgpu::Texture,
-        view: wgpu::TextureView,
-        bind_group: wgpu::BindGroup,
+        texture: gpu::Texture,
+        view: gpu::TextureView,
+        bind_group: gpu::BindGroup,
         image: &CompressedImage,
         is_normal: bool,
         srgb_rgb: bool,

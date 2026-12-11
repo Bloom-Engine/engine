@@ -8,57 +8,58 @@
 //! analytic.
 
 use super::shaders::TONEMAP_LUT_BAKE_WGSL;
+use crate::gpu;
 
 /// Texels per axis; `TONEMAP_LUT_SIZE` in `shaders/tonemap_lut.wgsl`.
 pub(super) const TONEMAP_LUT_SIZE: u32 = 64;
-const TONEMAP_LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const TONEMAP_LUT_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 
 pub(super) struct TonemapLut {
-    _texture: wgpu::Texture,
-    pub(super) view: wgpu::TextureView,
+    _texture: gpu::Texture,
+    pub(super) view: gpu::TextureView,
 }
 
 impl TonemapLut {
     /// Create and bake the table (submitted on `queue`).
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+    pub(super) fn new(device: &gpu::Device, queue: &gpu::Queue) -> Self {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("tonemap_lut"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: TONEMAP_LUT_SIZE,
                 height: TONEMAP_LUT_SIZE,
                 depth_or_array_layers: TONEMAP_LUT_SIZE,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D3,
+            dimension: gpu::TextureDimension::D3,
             format: TONEMAP_LUT_FORMAT,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("tonemap_lut_bake"),
-            source: wgpu::ShaderSource::Wgsl(TONEMAP_LUT_BAKE_WGSL.into()),
+            source: gpu::ShaderSource::Wgsl(TONEMAP_LUT_BAKE_WGSL.into()),
         });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("tonemap_lut_bake_layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
+            entries: &[gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::StorageTexture {
-                    access: wgpu::StorageTextureAccess::WriteOnly,
+                visibility: gpu::ShaderStages::COMPUTE,
+                ty: gpu::BindingType::StorageTexture {
+                    access: gpu::StorageTextureAccess::WriteOnly,
                     format: TONEMAP_LUT_FORMAT,
-                    view_dimension: wgpu::TextureViewDimension::D3,
+                    view_dimension: gpu::TextureViewDimension::D3,
                 },
                 count: None,
             }],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("tonemap_lut_bake_pl_layout"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
             label: Some("tonemap_lut_bake"),
             layout: Some(&pipeline_layout),
             module: &shader,
@@ -66,19 +67,19 @@ impl TonemapLut {
             compilation_options: Default::default(),
             cache: None,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("tonemap_lut_bake_bg"),
             layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
+                resource: gpu::BindingResource::TextureView(&view),
             }],
         });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("tonemap_lut_bake"),
         });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("tonemap_lut_bake"),
                 timestamp_writes: None,
             });
@@ -107,18 +108,18 @@ mod tests {
         )));
     }
 
-    fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    fn device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::LowPower,
             compatible_surface: None,
             force_fallback_adapter: false,
         }))
         .ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("tonemap-lut-test-device"),
             ..Default::default()
         }))
@@ -161,11 +162,11 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {{
             include_str!("shaders/tonemap_lut.wgsl"),
             include_str!("shaders/tonemap.wgsl"),
         );
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("tonemap_lut_check"),
-            source: wgpu::ShaderSource::Wgsl(check.into()),
+            source: gpu::ShaderSource::Wgsl(check.into()),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
             label: Some("tonemap_lut_check"),
             layout: None,
             module: &module,
@@ -174,40 +175,40 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {{
             cache: None,
         });
         // The composite's sampler: linear, clamped.
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
+            address_mode_u: gpu::AddressMode::ClampToEdge,
+            address_mode_v: gpu::AddressMode::ClampToEdge,
+            address_mode_w: gpu::AddressMode::ClampToEdge,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
         let lut = TonemapLut::new(&device, &queue);
-        let worst = device.create_buffer(&wgpu::BufferDescriptor {
+        let worst = device.create_buffer(&gpu::BufferDescriptor {
             label: None,
             size: 8,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        let readback = device.create_buffer(&gpu::BufferDescriptor {
             label: None,
             size: 8,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&lut.view),
+                    resource: gpu::BindingResource::TextureView(&lut.view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
+                    resource: gpu::BindingResource::Sampler(&sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
                     resource: worst.as_entire_binding(),
                 },
@@ -222,8 +223,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {{
         }
         encoder.copy_buffer_to_buffer(&worst, 0, &readback, 0, 8);
         queue.submit([encoder.finish()]);
-        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        let _ = device.poll(wgpu::PollType::Wait {
+        readback.slice(..).map_async(gpu::MapMode::Read, |_| {});
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });

@@ -13,6 +13,27 @@ jolt = []
 # the dep tree entirely.
 hot-reload = ["dep:notify"]
 web = ["dep:web-time"]
+# Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
+frame-buffer-check = []
+# Tests only: compares what each graph step declares with what wgpu's usage tracking saw (renderer/graph/check.rs).
+# Needs the patched wgpu-core.
+graph-check = ["dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
+# Tests on a Mac only: wgpu's Vulkan backend over MoltenVK, the reference the
+# native Vulkan backend is compared with. Run with WGPU_BACKEND=vulkan.
+# Bloom's own Vulkan backend, src/gpu/vulkan. Not a backend yet.
+vulkan-native = ["dep:ash"]
+# Vulkan without wgpu (src/gpu/vulkan/native): the backend of the build. Being brought up.
+vulkan-backend = ["shader-cook"]
+# The offline WGSL to SPIR-V cooker, src/gpu/vulkan/cook.rs.
+shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
+# Tests only: wgpu on Vulkan, with the passes named in BLOOM_NATIVE_PASSES recorded by src/gpu/vulkan
+# (src/gpu/vulkan/hybrid.rs). On a Mac add vulkan-reference.
+vulkan-hybrid = ["shader-cook", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
+vulkan-reference = ["wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom-moltenvk"]
+# Tests only, with metal-native: names the textures bound before their first write (src/gpu/metal/native/unwritten.rs).
+unwritten-check = ["metal-native"]
+# On Apple's systems: Metal without wgpu (src/gpu/metal/native).
+metal-native = ["dep:block2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
 # EN-014 — 3D model loading (glTF + DDS) and the ModelManager. Pure-2D
 # games disable this via Perry's `[native-library."<pkg>"]` feature
 # forwarding to drop gltf/gltf_json/image_dds from the binary entirely.
@@ -53,6 +74,8 @@ half = "2"
 bloom-geometry-format = { path = "../../crates/bloom-geometry-format", optional = true }
 bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true }
 wgpu = "29"
+wgpu-core = { version = "29", optional = true }
+ash = { version = "0.38", optional = true }
 naga = { version = "29", features = ["glsl-in", "wgsl-out"] }
 log = "0.4"
 raw-window-handle = "0.6"
@@ -87,6 +110,11 @@ web-time = { version = "0.2", optional = true }
 # (app_services/apple.rs): plain msg_send!, no framework binding crates.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
+block2 = { version = "0.6", optional = true }
+objc2-metal = { version = "0.3", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
+objc2-quartz-core = { version = "0.3", optional = true }
+raw-window-metal = { version = "1.1", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 notify = { version = "6", optional = true }
@@ -99,7 +127,13 @@ notify = { version = "6", optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["console"] }
 
+# AppKit wants the main thread, which the test harness keeps
+[[test]]
+name = "framebuffer_surface"
+harness = false
+
 [dev-dependencies]
+log = "0.4"
 pollster = "0.4"
 # Live GPU-object counters are enabled only while compiling tests. Production
 # builds keep wgpu's counter atomics disabled.
@@ -109,3 +143,6 @@ wgpu = { version = "29", features = ["counters"] }
 # so this crate's own tests exercise the BLAS refit path.
 [patch.crates-io]
 wgpu-core = { path = "../third_party/wgpu-core-patched" }
+# Same patched wgpu-hal the Vulkan platform crates link (third_party/wgpu-hal-patched/BLOOM_PATCH.md);
+# tests/framebuffer_lifetimes.rs is about it.
+wgpu-hal = { path = "../third_party/wgpu-hal-patched" }

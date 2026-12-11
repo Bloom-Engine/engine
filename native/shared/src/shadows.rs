@@ -7,6 +7,7 @@
 //! for each fragment, giving high shadow resolution near the camera and
 //! coverage out to the far plane.
 
+use crate::gpu;
 use crate::renderer::lazy_pipeline::LazyRenderPipeline;
 use crate::renderer::vertex_formats::MeshPipelines;
 use crate::renderer::IDENTITY_MAT4;
@@ -322,11 +323,11 @@ pub struct ShadowUniforms {
 pub struct ShadowMap {
     pub(crate) portrait_range: f32,
     /// The live cascades, one layer each (see `ShadowMap::new`).
-    pub depth_texture: wgpu::Texture,
+    pub depth_texture: gpu::Texture,
     /// Layer `i` of `depth_texture` as a 2D view.
-    pub depth_views: [wgpu::TextureView; NUM_CASCADES],
+    pub depth_views: [gpu::TextureView; NUM_CASCADES],
     /// All the cascades as a 2D array view, the layer being the cascade.
-    pub depth_array_view: wgpu::TextureView,
+    pub depth_array_view: gpu::TextureView,
     /// Cached static-caster depth per cascade ("cached whole-scene
     /// shadows"): scene nodes / cached models / material draws render in
     /// here only when the cascade's VP or static content changes. Every
@@ -334,15 +335,15 @@ pub struct ShadowMap {
     /// dynamic casters (the immediate batch: animated characters,
     /// moving primitives) are drawn on top — so one animated model no
     /// longer forces the whole forest to re-render three times.
-    pub static_depth_textures: [wgpu::Texture; NUM_CASCADES],
-    pub static_depth_views: [wgpu::TextureView; NUM_CASCADES],
+    pub static_depth_textures: [gpu::Texture; NUM_CASCADES],
+    pub static_depth_views: [gpu::TextureView; NUM_CASCADES],
     /// Writes a cascade's static depth into the live layer as the first draw
     /// of its dynamic pass (see `create_static_restore`).
-    pub restore_pipeline: wgpu::RenderPipeline,
-    pub restore_bind_groups: [wgpu::BindGroup; NUM_CASCADES],
-    pub sampler: wgpu::Sampler,
-    pub bind_group_layout: wgpu::BindGroupLayout,
-    pub bind_group: wgpu::BindGroup,
+    pub restore_pipeline: gpu::RenderPipeline,
+    pub restore_bind_groups: [gpu::BindGroup; NUM_CASCADES],
+    pub sampler: gpu::Sampler,
+    pub bind_group_layout: gpu::BindGroupLayout,
+    pub bind_group: gpu::BindGroup,
     /// Per vertex format (vertex_formats.rs), as `pipeline_cutout`.
     pub pipeline: MeshPipelines,
     /// Alpha-tested variant for cutout foliage casters. Opaque casters keep
@@ -355,10 +356,10 @@ pub struct ShadowMap {
     /// Group-1 layout for `pipeline_cutout`: base-colour tex + sampler + a
     /// cutoff uniform. Per-mesh bind groups are built against this in
     /// `cache_model_if_static`.
-    pub cutout_tex_layout: wgpu::BindGroupLayout,
-    pub uniform_buffer: wgpu::Buffer,
-    pub uniform_bind_group: wgpu::BindGroup,
-    pub uniform_layout: wgpu::BindGroupLayout,
+    pub cutout_tex_layout: gpu::BindGroupLayout,
+    pub uniform_buffer: gpu::Buffer,
+    pub uniform_bind_group: gpu::BindGroup,
+    pub uniform_layout: gpu::BindGroupLayout,
     pub light_vps: [[[f32; 4]; 4]; NUM_CASCADES],
     /// View-space Z split distances for each cascade. Cascade i covers
     /// [cascade_splits[i-1], cascade_splits[i]]; cascade 0 starts at near.
@@ -504,65 +505,65 @@ fn fs_restore(@builtin(position) position: vec4<f32>) -> @builtin(frag_depth) f3
 ";
 
 fn create_static_restore(
-    device: &wgpu::Device,
-    static_depth_views: &[wgpu::TextureView; NUM_CASCADES],
-) -> (wgpu::RenderPipeline, [wgpu::BindGroup; NUM_CASCADES]) {
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device: &gpu::Device,
+    static_depth_views: &[gpu::TextureView; NUM_CASCADES],
+) -> (gpu::RenderPipeline, [gpu::BindGroup; NUM_CASCADES]) {
+    let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("shadow_static_restore_layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
+        entries: &[gpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
+            visibility: gpu::ShaderStages::FRAGMENT,
+            ty: gpu::BindingType::Texture {
+                sample_type: gpu::TextureSampleType::Depth,
+                view_dimension: gpu::TextureViewDimension::D2,
                 multisampled: false,
             },
             count: None,
         }],
     });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("shadow_static_restore_shader"),
-        source: wgpu::ShaderSource::Wgsl(STATIC_RESTORE_SHADER.into()),
+        source: gpu::ShaderSource::Wgsl(STATIC_RESTORE_SHADER.into()),
     });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("shadow_static_restore_pipeline_layout"),
         bind_group_layouts: &[Some(&layout)],
         immediate_size: 0,
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some("shadow_static_restore_pipeline"),
         layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
+        vertex: gpu::VertexState {
             module: &shader,
             entry_point: Some("vs_restore"),
             buffers: &[],
             compilation_options: Default::default(),
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(gpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_restore"),
             targets: &[],
             compilation_options: Default::default(),
         }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
+        primitive: gpu::PrimitiveState::default(),
+        depth_stencil: Some(gpu::DepthStencilState {
+            format: gpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Always),
+            depth_compare: Some(gpu::CompareFunction::Always),
             stencil: Default::default(),
-            bias: wgpu::DepthBiasState::default(),
+            bias: gpu::DepthBiasState::default(),
         }),
         multisample: Default::default(),
         multiview_mask: None,
         cache: None,
     });
     let bind_groups = std::array::from_fn(|i| {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("shadow_static_restore_bg"),
             layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&static_depth_views[i]),
+                resource: gpu::BindingResource::TextureView(&static_depth_views[i]),
             }],
         })
     });
@@ -571,9 +572,9 @@ fn create_static_restore(
 
 impl ShadowMap {
     pub fn new(
-        device: &wgpu::Device,
-        vertex_layout: wgpu::VertexBufferLayout<'static>,
-        joint_layout: &wgpu::BindGroupLayout,
+        device: &gpu::Device,
+        vertex_layout: gpu::VertexBufferLayout<'static>,
+        joint_layout: &gpu::BindGroupLayout,
     ) -> Self {
         // The live cascades are the layers of one depth texture: the scene
         // shader samples them through one array view with the cascade as the
@@ -584,148 +585,148 @@ impl ShadowMap {
         // own views, for rendering and for the consumers that bind cascades
         // one by one. The static caches are separate copy sources.
         CASCADE_SIZE_LOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
-        let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let depth_texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("shadow_depth_cascades"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: cascade_map_size(),
                 height: cascade_map_size(),
                 depth_or_array_layers: NUM_CASCADES as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::Depth32Float,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_SRC
                 // Refreshed from the static cache before dynamic
                 // casters draw on top.
-                | wgpu::TextureUsages::COPY_DST,
+                | gpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let depth_views: [wgpu::TextureView; NUM_CASCADES] = std::array::from_fn(|i| {
-            depth_texture.create_view(&wgpu::TextureViewDescriptor {
+        let depth_views: [gpu::TextureView; NUM_CASCADES] = std::array::from_fn(|i| {
+            depth_texture.create_view(&gpu::TextureViewDescriptor {
                 label: Some(&format!("shadow_depth_cascade_{}", i)),
-                dimension: Some(wgpu::TextureViewDimension::D2),
+                dimension: Some(gpu::TextureViewDimension::D2),
                 base_array_layer: i as u32,
                 array_layer_count: Some(1),
                 ..Default::default()
             })
         });
-        let depth_array_view = depth_texture.create_view(&wgpu::TextureViewDescriptor {
+        let depth_array_view = depth_texture.create_view(&gpu::TextureViewDescriptor {
             label: Some("shadow_depth_cascades"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let static_depth_textures: [wgpu::Texture; NUM_CASCADES] = std::array::from_fn(|i| {
-            device.create_texture(&wgpu::TextureDescriptor {
+        let static_depth_textures: [gpu::Texture; NUM_CASCADES] = std::array::from_fn(|i| {
+            device.create_texture(&gpu::TextureDescriptor {
                 label: Some(&format!("shadow_static_depth_cascade_{}", i)),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: cascade_map_size(),
                     height: cascade_map_size(),
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Depth32Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::COPY_SRC
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Depth32Float,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                    | gpu::TextureUsages::COPY_SRC
                     // Read by the restore draw at the head of the dynamic pass.
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | gpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
         });
-        let static_depth_views: [wgpu::TextureView; NUM_CASCADES] = std::array::from_fn(|i| {
-            static_depth_textures[i].create_view(&wgpu::TextureViewDescriptor::default())
+        let static_depth_views: [gpu::TextureView; NUM_CASCADES] = std::array::from_fn(|i| {
+            static_depth_textures[i].create_view(&gpu::TextureViewDescriptor::default())
         });
         let (restore_pipeline, restore_bind_groups) =
             create_static_restore(device, &static_depth_views);
 
         // Comparison sampler for PCF
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("shadow_sampler"),
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(gpu::CompareFunction::LessEqual),
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
 
         // Bind group layout for sampling shadow maps in the main pass:
         // 3 depth textures (bindings 0,1,2) + 1 comparison sampler (binding 3)
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let bind_group_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("shadow_sample_layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Depth,
+                        view_dimension: gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Depth,
+                        view_dimension: gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Depth,
+                        view_dimension: gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Comparison),
                     count: None,
                 },
             ],
         });
 
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("shadow_sample_bg"),
             layout: &bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&depth_views[0]),
+                    resource: gpu::BindingResource::TextureView(&depth_views[0]),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&depth_views[1]),
+                    resource: gpu::BindingResource::TextureView(&depth_views[1]),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&depth_views[2]),
+                    resource: gpu::BindingResource::TextureView(&depth_views[2]),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
+                    resource: gpu::BindingResource::Sampler(&sampler),
                 },
             ],
         });
 
         // Shadow pass uniform layout (dynamic offset for per-node)
-        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let uniform_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("shadow_uniform_layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
+            entries: &[gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                visibility: gpu::ShaderStages::VERTEX,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
                     min_binding_size: std::num::NonZeroU64::new(
                         std::mem::size_of::<ShadowUniforms>() as u64,
@@ -742,19 +743,19 @@ impl ShadowMap {
         // sampled cascades 0/1 (i.e. all near-camera receivers: the player
         // and enemies never had shadows; distant trees kept theirs because
         // cascade 2's write happened to be the surviving one).
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("shadow_uniform_buf"),
             size: (SHADOW_UNIFORM_STRIDE * SHADOW_MAX_NODES * NUM_CASCADES as u32) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let uniform_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("shadow_uniform_bg"),
             layout: &uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                     buffer: &uniform_buffer,
                     offset: 0,
                     size: std::num::NonZeroU64::new(std::mem::size_of::<ShadowUniforms>() as u64),
@@ -763,12 +764,12 @@ impl ShadowMap {
         });
 
         // Shadow depth-only pipeline
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("shadow_shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER.into()),
+            source: gpu::ShaderSource::Wgsl(SHADOW_SHADER.into()),
         });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("shadow_pipeline_layout"),
             bind_group_layouts: &[Some(&uniform_layout)],
             immediate_size: 0,
@@ -776,28 +777,28 @@ impl ShadowMap {
 
         let pipeline = MeshPipelines::lazy(
             device,
-            &wgpu::RenderPipelineDescriptor {
+            &gpu::RenderPipelineDescriptor {
                 label: Some("shadow_pipeline"),
                 layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_shadow"),
                     buffers: &[vertex_layout.clone()],
                     compilation_options: Default::default(),
                 },
                 fragment: None, // depth only
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleList,
+                    front_face: gpu::FrontFace::Ccw,
                     cull_mode: None,
                     ..Default::default()
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
+                depth_stencil: Some(gpu::DepthStencilState {
+                    format: gpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    depth_compare: Some(gpu::CompareFunction::Less),
                     stencil: Default::default(),
-                    bias: wgpu::DepthBiasState {
+                    bias: gpu::DepthBiasState {
                         constant: 1,
                         slope_scale: 1.0,
                         clamp: 0.0,
@@ -813,34 +814,34 @@ impl ShadowMap {
         // above is untouched. Adds a group-1 texture/sampler/cutoff layout and
         // a fragment stage that discards below the alpha cutoff. Still depth-
         // only (no colour targets).
-        let cutout_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let cutout_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("shadow_shader_cutout"),
-            source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER_CUTOUT.into()),
+            source: gpu::ShaderSource::Wgsl(SHADOW_SHADER_CUTOUT.into()),
         });
-        let cutout_tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let cutout_tex_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("shadow_cutout_tex_layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -848,40 +849,40 @@ impl ShadowMap {
                 },
             ],
         });
-        let cutout_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let cutout_pl_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("shadow_cutout_pipeline_layout"),
             bind_group_layouts: &[Some(&uniform_layout), Some(&cutout_tex_layout)],
             immediate_size: 0,
         });
         let pipeline_cutout = MeshPipelines::lazy(
             device,
-            &wgpu::RenderPipelineDescriptor {
+            &gpu::RenderPipelineDescriptor {
                 label: Some("shadow_pipeline_cutout"),
                 layout: Some(&cutout_pl_layout),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &cutout_shader,
                     entry_point: Some("vs_shadow_cutout"),
                     buffers: &[vertex_layout.clone()],
                     compilation_options: Default::default(),
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(gpu::FragmentState {
                     module: &cutout_shader,
                     entry_point: Some("fs_shadow_cutout"),
                     targets: &[], // depth only
                     compilation_options: Default::default(),
                 }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleList,
+                    front_face: gpu::FrontFace::Ccw,
                     cull_mode: None,
                     ..Default::default()
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
+                depth_stencil: Some(gpu::DepthStencilState {
+                    format: gpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    depth_compare: Some(gpu::CompareFunction::Less),
                     stencil: Default::default(),
-                    bias: wgpu::DepthBiasState {
+                    bias: gpu::DepthBiasState {
                         constant: 1,
                         slope_scale: 1.0,
                         clamp: 0.0,
@@ -896,39 +897,39 @@ impl ShadowMap {
         // Skinned (animated-character) shadow pipeline. Group 0 = the shared
         // shadow uniforms (light_vp + model, dynamic offset); group 1 = the
         // joint-matrix buffer. Depth-only, same bias as the opaque path.
-        let skinned_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let skinned_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("shadow_shader_skinned"),
-            source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER_SKINNED.into()),
+            source: gpu::ShaderSource::Wgsl(SHADOW_SHADER_SKINNED.into()),
         });
-        let skinned_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let skinned_pl_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("shadow_skinned_pipeline_layout"),
             bind_group_layouts: &[Some(&uniform_layout), Some(joint_layout)],
             immediate_size: 0,
         });
         let pipeline_skinned = LazyRenderPipeline::new(
             device,
-            &wgpu::RenderPipelineDescriptor {
+            &gpu::RenderPipelineDescriptor {
                 label: Some("shadow_pipeline_skinned"),
                 layout: Some(&skinned_pl_layout),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &skinned_shader,
                     entry_point: Some("vs_shadow_skinned"),
                     buffers: &[vertex_layout],
                     compilation_options: Default::default(),
                 },
                 fragment: None, // depth only
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleList,
+                    front_face: gpu::FrontFace::Ccw,
                     cull_mode: None,
                     ..Default::default()
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
+                depth_stencil: Some(gpu::DepthStencilState {
+                    format: gpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    depth_compare: Some(gpu::CompareFunction::Less),
                     stencil: Default::default(),
-                    bias: wgpu::DepthBiasState {
+                    bias: gpu::DepthBiasState {
                         constant: 1,
                         slope_scale: 1.0,
                         clamp: 0.0,
@@ -1349,6 +1350,7 @@ impl ShadowMap {
 #[cfg(test)]
 mod shader_tests {
     use super::{SHADOW_MAX_DYNAMIC, SHADOW_MAX_NODES, SHADOW_SHADER_CUTOUT};
+    use crate::gpu;
 
     #[test]
     fn shadow_uniform_arena_retains_bistro_class_static_caster_counts() {
@@ -1364,7 +1366,7 @@ mod shader_tests {
 
     #[test]
     fn coverage_preserving_cutout_shadow_shader_parses() {
-        wgpu::naga::front::wgsl::parse_str(SHADOW_SHADER_CUTOUT)
+        gpu::naga::front::wgsl::parse_str(SHADOW_SHADER_CUTOUT)
             .unwrap_or_else(|error| panic!("cutout shadow WGSL failed to parse: {error:?}"));
     }
 

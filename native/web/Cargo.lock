@@ -156,6 +156,7 @@ dependencies = [
  "libc",
  "log",
  "naga",
+ "objc2",
  "raw-window-handle",
  "serde_json",
  "sha2",

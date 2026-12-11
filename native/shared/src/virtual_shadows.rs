@@ -3,6 +3,7 @@
 //! Owns bounded virtual-to-physical mapping, invalidation, and page tables.
 //! CSM remains the fallback for absent, dirty, over-budget, or unrendered pages.
 
+use crate::gpu;
 use std::collections::HashMap;
 #[path = "directional_shadow_clipmap.rs"]
 mod clipmap;
@@ -566,7 +567,7 @@ pub struct DirectionalVirtualShadowMap {
 }
 
 impl DirectionalVirtualShadowMap {
-    pub fn new(device: &wgpu::Device, shadow_uniform_layout: &wgpu::BindGroupLayout) -> Self {
+    pub fn new(device: &gpu::Device, shadow_uniform_layout: &gpu::BindGroupLayout) -> Self {
         let selection = virtual_shadow_selection();
         let requested_capacity = if selection.enabled {
             env_u16(
@@ -753,9 +754,9 @@ impl DirectionalVirtualShadowMap {
 
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
         level_vps: [[[f32; 4]; 4]; VSM_CLIP_LEVELS as usize],
         clipmap_keys: Option<[DirectionalClipmapCacheKey; VSM_CLIP_LEVELS as usize]>,
         content_signatures: [u64; VSM_CLIP_LEVELS as usize],
@@ -1019,7 +1020,7 @@ impl DirectionalVirtualShadowMap {
 
     pub fn finish_rendered_pages(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         rendered: &[(VirtualShadowPage, u64)],
     ) {
         for &(page, signature) in rendered {
@@ -1092,30 +1093,30 @@ impl DirectionalVirtualShadowMap {
         self.enabled
     }
 
-    pub fn physical_page_view(&self, physical_page: u16) -> Option<&wgpu::TextureView> {
+    pub fn physical_page_view(&self, physical_page: u16) -> Option<&gpu::TextureView> {
         self.gpu
             .as_ref()?
             .physical_page_views
             .get(physical_page as usize)
     }
 
-    pub fn render_uniform_buffer(&self) -> Option<&wgpu::Buffer> {
+    pub fn render_uniform_buffer(&self) -> Option<&gpu::Buffer> {
         self.gpu.as_ref().map(|gpu| &gpu.render_uniform_buffer)
     }
 
-    pub fn render_uniform_bind_group(&self) -> Option<&wgpu::BindGroup> {
+    pub fn render_uniform_bind_group(&self) -> Option<&gpu::BindGroup> {
         self.gpu.as_ref().map(|gpu| &gpu.render_uniform_bind_group)
     }
 
-    pub fn physical_array_view(&self) -> Option<&wgpu::TextureView> {
+    pub fn physical_array_view(&self) -> Option<&gpu::TextureView> {
         self.gpu.as_ref().map(|gpu| &gpu.physical_array_view)
     }
 
-    pub fn page_table_view(&self) -> Option<&wgpu::TextureView> {
+    pub fn page_table_view(&self) -> Option<&gpu::TextureView> {
         self.gpu.as_ref().map(|gpu| &gpu.page_table_view)
     }
 
-    pub fn sampling_params_buffer(&self) -> Option<&wgpu::Buffer> {
+    pub fn sampling_params_buffer(&self) -> Option<&gpu::Buffer> {
         self.gpu.as_ref().map(|gpu| &gpu.sampling_params_buffer)
     }
 
@@ -1128,7 +1129,7 @@ impl DirectionalVirtualShadowMap {
         }
     }
 
-    fn upload_page_table_if_changed(&mut self, queue: &wgpu::Queue) {
+    fn upload_page_table_if_changed(&mut self, queue: &gpu::Queue) {
         if !self.sampling_active {
             return;
         }
@@ -1188,7 +1189,7 @@ impl DirectionalVirtualShadowMap {
         }
     }
 
-    fn sync_sampling_params(&mut self, queue: &wgpu::Queue) {
+    fn sync_sampling_params(&mut self, queue: &gpu::Queue) {
         let params = self.sampling_params();
         if self.uploaded_sampling_params.as_ref() == Some(&params) {
             return;
@@ -1248,90 +1249,90 @@ impl DirectionalVirtualShadowMap {
 }
 
 struct GpuVirtualShadowResources {
-    _physical_texture: wgpu::Texture,
-    physical_array_view: wgpu::TextureView,
-    physical_page_views: Vec<wgpu::TextureView>,
-    page_table_texture: wgpu::Texture,
-    page_table_view: wgpu::TextureView,
-    render_uniform_buffer: wgpu::Buffer,
-    render_uniform_bind_group: wgpu::BindGroup,
-    sampling_params_buffer: wgpu::Buffer,
+    _physical_texture: gpu::Texture,
+    physical_array_view: gpu::TextureView,
+    physical_page_views: Vec<gpu::TextureView>,
+    page_table_texture: gpu::Texture,
+    page_table_view: gpu::TextureView,
+    render_uniform_buffer: gpu::Buffer,
+    render_uniform_bind_group: gpu::BindGroup,
+    sampling_params_buffer: gpu::Buffer,
     receiver_demand: gpu_receiver::GpuReceiverDemand,
 }
 
 impl GpuVirtualShadowResources {
     fn new(
-        device: &wgpu::Device,
-        shadow_uniform_layout: &wgpu::BindGroupLayout,
+        device: &gpu::Device,
+        shadow_uniform_layout: &gpu::BindGroupLayout,
         physical_pages: u16,
         render_budget: usize,
     ) -> Self {
-        let physical_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let physical_texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("vsm_physical_depth_pages"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: VSM_PHYSICAL_PAGE_SIZE as u32,
                 height: VSM_PHYSICAL_PAGE_SIZE as u32,
                 depth_or_array_layers: physical_pages as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::Depth32Float,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let physical_array_view = physical_texture.create_view(&wgpu::TextureViewDescriptor {
+        let physical_array_view = physical_texture.create_view(&gpu::TextureViewDescriptor {
             label: Some("vsm_physical_depth_array"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
         let physical_page_views = (0..physical_pages as u32)
             .map(|physical_page| {
-                physical_texture.create_view(&wgpu::TextureViewDescriptor {
+                physical_texture.create_view(&gpu::TextureViewDescriptor {
                     label: Some("vsm_physical_depth_page"),
-                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    dimension: Some(gpu::TextureViewDimension::D2),
                     base_array_layer: physical_page,
                     array_layer_count: Some(1),
                     ..Default::default()
                 })
             })
             .collect();
-        let page_table_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let page_table_texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("vsm_directional_page_table"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: VSM_VIRTUAL_PAGES_PER_AXIS as u32,
                 height: VSM_VIRTUAL_PAGES_PER_AXIS as u32,
                 depth_or_array_layers: VSM_CLIP_LEVELS as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R32Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::R32Uint,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let page_table_view = page_table_texture.create_view(&wgpu::TextureViewDescriptor {
+        let page_table_view = page_table_texture.create_view(&gpu::TextureViewDescriptor {
             label: Some("vsm_directional_page_table_array"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
         // Queue writes become visible at submit, not at encode time. VSM page
         // matrices therefore cannot share the CSM uniform buffer: doing so
         // would replace matrices referenced by already-encoded cascade draws.
-        let render_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let render_uniform_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("vsm_render_uniforms"),
             size: crate::shadows::SHADOW_UNIFORM_STRIDE as u64
                 * crate::shadows::SHADOW_MAX_NODES as u64
                 * render_budget as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let render_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let render_uniform_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("vsm_render_uniform_bg"),
             layout: shadow_uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                     buffer: &render_uniform_buffer,
                     offset: 0,
                     size: std::num::NonZeroU64::new(std::mem::size_of::<
@@ -1340,10 +1341,10 @@ impl GpuVirtualShadowResources {
                 }),
             }],
         });
-        let sampling_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let sampling_params_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("vsm_sampling_params"),
             size: VSM_SAMPLING_PARAMS_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -1359,7 +1360,7 @@ impl GpuVirtualShadowResources {
         }
     }
 
-    fn upload_page_table(&self, queue: &wgpu::Queue, table: &[u32]) {
+    fn upload_page_table(&self, queue: &gpu::Queue, table: &[u32]) {
         let axis = VSM_VIRTUAL_PAGES_PER_AXIS as usize;
         let layers = VSM_CLIP_LEVELS as usize;
         debug_assert_eq!(table.len(), axis * axis * layers);
@@ -1380,12 +1381,12 @@ impl GpuVirtualShadowResources {
         queue.write_texture(
             self.page_table_texture.as_image_copy(),
             bytemuck::cast_slice(&padded),
-            wgpu::TexelCopyBufferLayout {
+            gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(PADDED_ROW_BYTES as u32),
                 rows_per_image: Some(axis as u32),
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: axis as u32,
                 height: axis as u32,
                 depth_or_array_layers: layers as u32,
@@ -1393,7 +1394,7 @@ impl GpuVirtualShadowResources {
         );
     }
 
-    fn upload_sampling_params(&self, queue: &wgpu::Queue, params: &DirectionalVsmSamplingParams) {
+    fn upload_sampling_params(&self, queue: &gpu::Queue, params: &DirectionalVsmSamplingParams) {
         queue.write_buffer(&self.sampling_params_buffer, 0, bytemuck::bytes_of(params));
     }
 }
@@ -1523,32 +1524,32 @@ pub(crate) fn directional_material_shader(source: String) -> String {
 /// Placeholder page table and sampling parameters for the material system's
 /// first per-view bind group, built before the renderer's own exist.
 pub(crate) fn material_stub_resources(
-    device: &wgpu::Device,
-) -> Option<(wgpu::Texture, wgpu::TextureView, wgpu::Buffer)> {
+    device: &gpu::Device,
+) -> Option<(gpu::Texture, gpu::TextureView, gpu::Buffer)> {
     virtual_shadows_requested().then(|| {
-        let page_table = device.create_texture(&wgpu::TextureDescriptor {
+        let page_table = device.create_texture(&gpu::TextureDescriptor {
             label: Some("material_stub_vsm_page_table"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: VSM_VIRTUAL_PAGES_PER_AXIS as u32,
                 height: VSM_VIRTUAL_PAGES_PER_AXIS as u32,
                 depth_or_array_layers: VSM_CLIP_LEVELS as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R32Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::R32Uint,
+            usage: gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let page_table_view = page_table.create_view(&wgpu::TextureViewDescriptor {
+        let page_table_view = page_table.create_view(&gpu::TextureViewDescriptor {
             label: Some("material_stub_vsm_page_table_view"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
+        let params = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("material_stub_vsm_params"),
             size: VSM_SAMPLING_PARAMS_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: gpu::BufferUsages::UNIFORM,
             mapped_at_creation: false,
         });
         (page_table, page_table_view, params)

@@ -21,6 +21,7 @@ pub mod ffi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffi_core;
 pub mod file_map;
+pub mod gpu;
 pub mod handles;
 pub mod input;
 pub mod locale;

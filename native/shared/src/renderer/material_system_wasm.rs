@@ -4,6 +4,8 @@
 //! module is gated `#[cfg(fold_scene_inputs)]` at its declaration in
 //! `renderer/mod.rs`, so nothing here compiles on native.
 
+use crate::gpu;
+
 /// EN-063 — wasm32-only per_frame bind group builder: the PerFrame UBO
 /// at binding 0 plus the seven folded SceneInputs resources at
 /// `WASM_SCENE_INPUTS_BASE..+6` (order and types mirror
@@ -12,53 +14,53 @@
 /// `abi_per_frame` layout — that layout requires all eight entries.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_per_frame_bg_wasm(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    per_frame_buffer: &wgpu::Buffer,
-    scene_color_view: &wgpu::TextureView,
-    scene_color_samp: &wgpu::Sampler,
-    scene_depth_view: &wgpu::TextureView,
-    scene_depth_samp: &wgpu::Sampler,
-    impulse_view: &wgpu::TextureView,
-    impulse_samp: &wgpu::Sampler,
-    motion_vectors_view: &wgpu::TextureView,
-) -> wgpu::BindGroup {
+    device: &gpu::Device,
+    layout: &gpu::BindGroupLayout,
+    per_frame_buffer: &gpu::FrameBuffer<super::material_system::PerFrameUniforms>,
+    scene_color_view: &gpu::TextureView,
+    scene_color_samp: &gpu::Sampler,
+    scene_depth_view: &gpu::TextureView,
+    scene_depth_samp: &gpu::Sampler,
+    impulse_view: &gpu::TextureView,
+    impulse_samp: &gpu::Sampler,
+    motion_vectors_view: &gpu::TextureView,
+) -> gpu::BindGroup {
     use super::material_pipeline::WASM_SCENE_INPUTS_BASE as B;
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
+    device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("material_per_frame_bg"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 0,
                 resource: per_frame_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: B,
-                resource: wgpu::BindingResource::TextureView(scene_color_view),
+                resource: gpu::BindingResource::TextureView(scene_color_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: B + 1,
-                resource: wgpu::BindingResource::Sampler(scene_color_samp),
+                resource: gpu::BindingResource::Sampler(scene_color_samp),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: B + 2,
-                resource: wgpu::BindingResource::TextureView(scene_depth_view),
+                resource: gpu::BindingResource::TextureView(scene_depth_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: B + 3,
-                resource: wgpu::BindingResource::Sampler(scene_depth_samp),
+                resource: gpu::BindingResource::Sampler(scene_depth_samp),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: B + 4,
-                resource: wgpu::BindingResource::TextureView(impulse_view),
+                resource: gpu::BindingResource::TextureView(impulse_view),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: B + 5,
-                resource: wgpu::BindingResource::Sampler(impulse_samp),
+                resource: gpu::BindingResource::Sampler(impulse_samp),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: B + 6,
-                resource: wgpu::BindingResource::TextureView(motion_vectors_view),
+                resource: gpu::BindingResource::TextureView(motion_vectors_view),
             },
         ],
     })

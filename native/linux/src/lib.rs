@@ -1,3 +1,4 @@
+use bloom_shared::gpu;
 use bloom_shared::audio::{parse_mp3, parse_ogg, parse_wav};
 use bloom_shared::engine::EngineState;
 use bloom_shared::renderer::Renderer;
@@ -624,9 +625,9 @@ pub extern "C" fn bloom_init_window(
 
         let (phys_w, phys_h) = x11_impl::create_window(width, height, title, headless);
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::VULKAN | gpu::Backends::GL,
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
 
         let surface = unsafe {
@@ -640,14 +641,14 @@ pub extern "C" fn bloom_init_window(
                 ),
             );
             instance
-                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                .create_surface_unsafe(gpu::SurfaceTargetUnsafe::RawHandle {
                     raw_display_handle: Some(raw_display),
                     raw_window_handle: raw_window,
                 })
                 .expect("Failed to create surface")
         };
 
-        let adapter = pollster_block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let adapter = pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             ..Default::default()
         }))
@@ -681,15 +682,15 @@ pub extern "C" fn bloom_init_window(
         // from XDisplayWidth/MM; renderer is told the caller's
         // logical size separately so screenWidth() etc. stay
         // DPI-independent.
-        let surface_config = wgpu::SurfaceConfiguration {
+        let surface_config = gpu::SurfaceConfiguration {
             // COPY_SRC: bloom_take_screenshot reads the swapchain back;
             // without it the readback copy is a validation error that
             // aborts the process the first time a game calls it.
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
             format,
             width: phys_w,
             height: phys_h,
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode: gpu::PresentMode::Fifo,
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,

@@ -4,6 +4,7 @@
 //! prep). When disabled, clears ssgi_rt to transparent.
 
 use super::*;
+use crate::gpu;
 
 // Average a finite ring of sixteen complete diffuse estimates while the
 // SSGI-owned angular sequence rotates its 32 directions. This preserves 512
@@ -55,7 +56,7 @@ impl Renderer {
 
     pub(super) fn record_ssgi_passes(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         surf_w: u32,
         surf_h: u32,
@@ -129,30 +130,26 @@ impl Renderer {
                     0.0,
                 ],
             };
-            self.queue.write_buffer(
-                &self.probe_place_uniform,
-                0,
-                bytemuck::bytes_of(&place_params),
-            );
+            self.probe_place_uniform.write(&self.queue, &place_params);
             if self.probe_place_bg_cache.is_none() {
                 self.probe_place_bg_cache =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("probe_place_bg"),
                         layout: &self.probe_place_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.probe_place_uniform.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(&self.hiz_views[0]),
+                                resource: gpu::BindingResource::TextureView(&self.hiz_views[0]),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.hiz_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.hiz_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
                                 resource: self.probe_header_buffer.as_entire_binding(),
                             },
@@ -161,7 +158,7 @@ impl Renderer {
             }
             {
                 let ts = profiler.compute_pass_timestamp_writes("probe_place_pass");
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("probe_place_pass"),
                     timestamp_writes: ts,
                 });
@@ -295,69 +292,63 @@ impl Renderer {
                     self.tlas_instance_data_count as f32,
                 ],
             };
-            self.queue.write_buffer(
-                &self.probe_trace_uniform,
-                0,
-                bytemuck::bytes_of(&trace_params),
-            );
+            self.probe_trace_uniform.write(&self.queue, &trace_params);
             // V3 — trace BG now binds the prev-frame history view at
             // binding 11. `prev_idx` ping-pongs every frame so we
             // cache both slots independently.
             if self.probe_trace_bg_cache[prev_idx].is_none() {
                 self.probe_trace_bg_cache[prev_idx] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("probe_trace_bg"),
                         layout: &self.probe_trace_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.probe_trace_uniform.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
                                 resource: self.probe_header_buffer.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::TextureView(&self.hiz_views[0]),
+                                resource: gpu::BindingResource::TextureView(&self.hiz_views[0]),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(&self.hiz_views[1]),
+                                resource: gpu::BindingResource::TextureView(&self.hiz_views[1]),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::TextureView(&self.hiz_views[2]),
+                                resource: gpu::BindingResource::TextureView(&self.hiz_views[2]),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 5,
-                                resource: wgpu::BindingResource::TextureView(&self.hiz_views[3]),
+                                resource: gpu::BindingResource::TextureView(&self.hiz_views[3]),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 6,
-                                resource: wgpu::BindingResource::TextureView(&self.hiz_views[4]),
+                                resource: gpu::BindingResource::TextureView(&self.hiz_views[4]),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 7,
-                                resource: wgpu::BindingResource::Sampler(&self.hiz_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.hiz_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 8,
-                                resource: wgpu::BindingResource::TextureView(&self.hdr_rt_view),
+                                resource: gpu::BindingResource::TextureView(&self.hdr_rt_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 9,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 10,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.probe_trace_view,
-                                ),
+                                resource: gpu::BindingResource::TextureView(&self.probe_trace_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 11,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.probe_history_views[prev_idx],
                                 ),
                             },
@@ -402,23 +393,23 @@ impl Renderer {
                 if self.probe_trace_hw_bg_cache[prev_idx].is_none() {
                     let tlas = self.tlas.as_ref().unwrap();
                     self.probe_trace_hw_bg_cache[prev_idx] = Some(
-                        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        self.device.create_bind_group(&gpu::BindGroupDescriptor {
                             label: Some("probe_trace_hw_bg"),
                             layout: self.probe_trace_hw_layout.as_ref().unwrap(),
                             entries: &[
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 0,
                                     resource: self.probe_trace_uniform.as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 1,
                                     resource: self.probe_header_buffer.as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 2,
-                                    resource: tlas.as_binding(),
+                                    resource: gpu::BindingResource::AccelerationStructure(tlas),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 3,
                                     resource: self
                                         .tlas_instance_data_buffer
@@ -426,9 +417,9 @@ impl Renderer {
                                         .unwrap()
                                         .as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 4,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.probe_trace_view,
                                     ),
                                 },
@@ -436,71 +427,71 @@ impl Renderer {
                                 // card material data and traces its own sun
                                 // visibility. The CSM-lit atlas is reserved
                                 // for the software fallback.
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 5,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.mesh_card_atlas_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 6,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.mesh_card_atlas_sampler,
                                     ),
                                 },
                                 // V7/V10 — WSRC atlas + linear sampler.
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 7,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.wsrc_atlas_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 8,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.wsrc_atlas_sampler,
                                     ),
                                 },
                                 // V3 — prev-frame probe history.
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 9,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.probe_history_views[prev_idx],
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 10,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.shadow_map.depth_views[0],
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 11,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.shadow_map.depth_views[1],
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 12,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.shadow_map.depth_views[2],
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 13,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.shadow_map.sampler,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 14,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.mesh_card_emissive_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 15,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.mesh_card_radiance_view,
                                     ),
                                 },
@@ -509,7 +500,7 @@ impl Renderer {
                     );
                 }
                 let ts = profiler.compute_pass_timestamp_writes("probe_trace_hw_pass");
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("probe_trace_hw_pass"),
                     timestamp_writes: ts,
                 });
@@ -532,14 +523,14 @@ impl Renderer {
                 // V3 (ticket 016) uses a per-prev_idx slot for the
                 // prev-frame history binding.
                 if self.probe_trace_sdf_bg_cache[prev_idx].is_none() {
-                    let nf_samp = self.device.create_sampler(&wgpu::SamplerDescriptor {
+                    let nf_samp = self.device.create_sampler(&gpu::SamplerDescriptor {
                         label: Some("clipmap_nonfiltering_sampler"),
-                        address_mode_u: wgpu::AddressMode::ClampToEdge,
-                        address_mode_v: wgpu::AddressMode::ClampToEdge,
-                        address_mode_w: wgpu::AddressMode::ClampToEdge,
-                        mag_filter: wgpu::FilterMode::Nearest,
-                        min_filter: wgpu::FilterMode::Nearest,
-                        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                        address_mode_u: gpu::AddressMode::ClampToEdge,
+                        address_mode_v: gpu::AddressMode::ClampToEdge,
+                        address_mode_w: gpu::AddressMode::ClampToEdge,
+                        mag_filter: gpu::FilterMode::Nearest,
+                        min_filter: gpu::FilterMode::Nearest,
+                        mipmap_filter: gpu::MipmapFilterMode::Nearest,
                         ..Default::default()
                     });
                     let instance_buf = self
@@ -547,67 +538,67 @@ impl Renderer {
                         .as_ref()
                         .expect("V4: instance_data buffer must exist before SDF dispatch");
                     self.probe_trace_sdf_bg_cache[prev_idx] =
-                        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                             label: Some("probe_trace_sdf_bg"),
                             layout: &self.probe_trace_sdf_layout,
                             entries: &[
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 0,
                                     resource: self.probe_trace_uniform.as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 1,
                                     resource: self.probe_header_buffer.as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 2,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.scene_sdf_clipmap_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 3,
-                                    resource: wgpu::BindingResource::Sampler(&nf_samp),
+                                    resource: gpu::BindingResource::Sampler(&nf_samp),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 4,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.probe_trace_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 5,
                                     resource: instance_buf.as_entire_binding(),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 6,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.mesh_card_radiance_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 7,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.mesh_card_atlas_sampler,
                                     ),
                                 },
                                 // V6/V10 — WSRC atlas + linear sampler.
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 8,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.wsrc_atlas_view,
                                     ),
                                 },
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 9,
-                                    resource: wgpu::BindingResource::Sampler(
+                                    resource: gpu::BindingResource::Sampler(
                                         &self.wsrc_atlas_sampler,
                                     ),
                                 },
                                 // V3 — prev-frame probe history.
-                                wgpu::BindGroupEntry {
+                                gpu::BindGroupEntry {
                                     binding: 10,
-                                    resource: wgpu::BindingResource::TextureView(
+                                    resource: gpu::BindingResource::TextureView(
                                         &self.probe_history_views[prev_idx],
                                     ),
                                 },
@@ -615,7 +606,7 @@ impl Renderer {
                         }));
                 }
                 let ts = profiler.compute_pass_timestamp_writes("probe_trace_sdf_pass");
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("probe_trace_sdf_pass"),
                     timestamp_writes: ts,
                 });
@@ -637,7 +628,7 @@ impl Renderer {
                 }
             } else {
                 let ts = profiler.compute_pass_timestamp_writes("probe_trace_pass");
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("probe_trace_pass"),
                     timestamp_writes: ts,
                 });
@@ -724,58 +715,51 @@ impl Renderer {
                     u32::from(cache_writes_allowed),
                 ],
             };
-            self.queue.write_buffer(
-                &self.probe_temporal_uniform,
-                0,
-                bytemuck::bytes_of(&temporal_params),
-            );
+            self.probe_temporal_uniform
+                .write(&self.queue, &temporal_params);
             // Bind group indexed by write_idx: each direction of the
             // ping-pong (read prev, write write) gets its own cached BG.
             if self.probe_temporal_bg_cache[write_idx].is_none() {
                 self.probe_temporal_bg_cache[write_idx] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("probe_temporal_bg"),
                         layout: &self.probe_temporal_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.probe_temporal_uniform.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.probe_trace_view,
-                                ),
+                                resource: gpu::BindingResource::TextureView(&self.probe_trace_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.probe_history_views[prev_idx],
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.probe_history_views[write_idx],
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                                     buffer: &self.probe_header_buffer,
                                     offset: 0,
                                     size: std::num::NonZeroU64::new(probe_header_bytes),
                                 }),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 5,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.velocity_rt_view,
-                                ),
+                                resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 6,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                                     buffer: &self.probe_header_buffer,
                                     offset: probe_world_cache_offset,
                                     size: std::num::NonZeroU64::new(probe_world_cache_bytes),
@@ -786,7 +770,7 @@ impl Renderer {
             }
             {
                 let ts = profiler.compute_pass_timestamp_writes("probe_temporal_pass");
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("probe_temporal_pass"),
                     timestamp_writes: ts,
                 });
@@ -802,7 +786,7 @@ impl Renderer {
             }
             {
                 let ts = profiler.compute_pass_timestamp_writes("probe_spatial_pass");
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("probe_spatial_pass"),
                     timestamp_writes: ts,
                 });
@@ -855,11 +839,8 @@ impl Renderer {
                     0.0,
                 ],
             };
-            self.queue.write_buffer(
-                &self.probe_resolve_uniform,
-                0,
-                bytemuck::bytes_of(&resolve_params),
-            );
+            self.probe_resolve_uniform
+                .write(&self.queue, &resolve_params);
             #[cfg(not(target_arch = "wasm32"))]
             if self.pending_quality_capture_dir.is_some() {
                 self.record_ssgi_temporal_diagnostics(encoder, write_idx, gw, gh, half_w, half_h);
@@ -867,51 +848,49 @@ impl Renderer {
             }
             if self.probe_resolve_bg_cache[write_idx].is_none() {
                 self.probe_resolve_bg_cache[write_idx] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("probe_resolve_bg"),
                         layout: &self.probe_resolve_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.probe_resolve_uniform.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
                                 resource: self.probe_header_buffer.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.probe_history_views[write_idx],
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::TextureView(&self.hiz_views[0]),
+                                resource: gpu::BindingResource::TextureView(&self.hiz_views[0]),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 5,
-                                resource: wgpu::BindingResource::Sampler(&self.hiz_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.hiz_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 6,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.ssgi_rt_views[prev_idx],
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 7,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.velocity_rt_view,
-                                ),
+                                resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 8,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.ssgi_rt_views[write_idx],
                                 ),
                             },
@@ -919,7 +898,7 @@ impl Renderer {
                     }));
             }
             let ts = profiler.compute_pass_timestamp_writes("probe_resolve_pass");
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("probe_resolve_pass"),
                 timestamp_writes: ts,
             });
@@ -938,21 +917,15 @@ impl Renderer {
             self.probe_history_valid = false;
             // SSGI disabled — clear the resolve target so downstream
             // composite reads contribute zero.
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("ssgi_clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.ssgi_rt_views[write_idx],
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: profiler.pass_timestamp_writes("ssgi_apply_pass"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.ssgi_rt_views[write_idx],
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("ssgi_apply_pass"),
             });
             drop(pass);
         }

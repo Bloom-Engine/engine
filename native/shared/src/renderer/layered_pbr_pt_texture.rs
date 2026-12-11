@@ -4,29 +4,30 @@
 //! grow or bind the scalar-only ABI.
 
 use super::*;
+use crate::gpu;
 
 const PT_LAYERED_TEXTURE_RECORD_VERSION: u32 = 1;
 const PT_LAYERED_FACTOR_UV1: u32 = 1 << 16;
 const PT_LAYERED_COLOR_UV1: u32 = 1 << 17;
 
 pub(in crate::renderer) struct PtLayeredRuntimeState {
-    pub(in crate::renderer) pipelines: Vec<Option<wgpu::ComputePipeline>>,
-    pub(in crate::renderer) layouts: Vec<Option<wgpu::BindGroupLayout>>,
-    pub(in crate::renderer) bind_groups: Vec<Option<wgpu::BindGroup>>,
-    pub(in crate::renderer) instance_buffer: Option<wgpu::Buffer>,
+    pub(in crate::renderer) pipelines: Vec<Option<gpu::ComputePipeline>>,
+    pub(in crate::renderer) layouts: Vec<Option<gpu::BindGroupLayout>>,
+    pub(in crate::renderer) bind_groups: Vec<Option<gpu::BindGroup>>,
+    pub(in crate::renderer) instance_buffer: Option<gpu::Buffer>,
     pub(in crate::renderer) records: Vec<PtLayeredMaterialCpu>,
-    pub(in crate::renderer) texture_buffer: Option<wgpu::Buffer>,
-    pub(in crate::renderer) uv1_buffer: Option<wgpu::Buffer>,
+    pub(in crate::renderer) texture_buffer: Option<gpu::Buffer>,
+    pub(in crate::renderer) uv1_buffer: Option<gpu::Buffer>,
     pub(in crate::renderer) texture_records: Vec<PtLayeredTextureCpu>,
-    pub(in crate::renderer) clearcoat_texture_buffer: Option<wgpu::Buffer>,
+    pub(in crate::renderer) clearcoat_texture_buffer: Option<gpu::Buffer>,
     pub(in crate::renderer) clearcoat_texture_records: Vec<PtClearcoatTextureCpu>,
-    pub(in crate::renderer) clearcoat_normal_buffer: Option<wgpu::Buffer>,
+    pub(in crate::renderer) clearcoat_normal_buffer: Option<gpu::Buffer>,
     pub(in crate::renderer) clearcoat_normal_records: Vec<PtClearcoatNormalCpu>,
-    pub(in crate::renderer) sheen_texture_buffer: Option<wgpu::Buffer>,
+    pub(in crate::renderer) sheen_texture_buffer: Option<gpu::Buffer>,
     pub(in crate::renderer) sheen_texture_records: Vec<PtSheenTextureCpu>,
-    pub(in crate::renderer) iridescence_texture_buffer: Option<wgpu::Buffer>,
+    pub(in crate::renderer) iridescence_texture_buffer: Option<gpu::Buffer>,
     pub(in crate::renderer) iridescence_texture_records: Vec<PtIridescenceTextureCpu>,
-    pub(in crate::renderer) anisotropy_texture_buffer: Option<wgpu::Buffer>,
+    pub(in crate::renderer) anisotropy_texture_buffer: Option<gpu::Buffer>,
     pub(in crate::renderer) anisotropy_texture_records: Vec<PtAnisotropyTextureCpu>,
     pub(in crate::renderer) dirty: bool,
     pub(in crate::renderer) texture_dirty: bool,
@@ -677,7 +678,7 @@ mod tests {
                     PT_LAYERED_SHEEN_DISABLED_WGSL
                 },
             );
-            wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
+            gpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
                 panic!(
                     "layered PT WGSL (specular={textures}, clearcoat={clearcoat_textures}, \
                      clearcoat_normal={clearcoat_normals}, \

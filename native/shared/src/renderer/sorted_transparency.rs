@@ -7,6 +7,7 @@
 //! sorted translucency one depth/source/stable-ID order and one dispatcher.
 
 use super::*;
+use crate::gpu;
 
 pub(super) fn sorted_interleaving_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -67,7 +68,7 @@ impl material_system::MaterialSystem {
 
     /// Compile attachment-compatible siblings only for custom materials that
     /// actually enter a mixed imported/custom TAA-reactive sorted frame.
-    pub(crate) fn ensure_translucent_reactive_pipelines(&mut self, device: &wgpu::Device) {
+    pub(crate) fn ensure_translucent_reactive_pipelines(&mut self, device: &gpu::Device) {
         for command_index in 0..self.translucent_commands.len() {
             let material = self.translucent_commands[command_index].material;
             let Some(index) = material.checked_sub(1).map(|value| value as usize) else {
@@ -95,7 +96,7 @@ impl material_system::MaterialSystem {
     /// imported draw between them resets the caller's state key.
     pub(crate) fn dispatch_translucent_command<'pass>(
         &'pass self,
-        pass: &mut wgpu::RenderPass<'pass>,
+        pass: &mut gpu::RenderPass<'pass>,
         command: &material_system::MaterialDrawCommand,
         mesh: MeshDrawRef<'pass>,
         reactive_compatible: bool,
@@ -126,7 +127,7 @@ impl material_system::MaterialSystem {
                 }
             }
         }
-        pass.set_bind_group(3, &self.per_draw_bgs[command.draw_slot], &[]);
+        self.bind_per_draw(pass, command.draw_slot);
         pass.set_vertex_buffer(0, mesh.vertex.slice(..));
         super::vertex_formats::bind_skin_zero(
             pass,
@@ -134,7 +135,7 @@ impl material_system::MaterialSystem {
             super::vertex_formats::zero_slot(u32::from(material.wants_instancing)),
             &self.skin_zero,
         );
-        pass.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(mesh.index.slice(..), gpu::IndexFormat::Uint32);
         let instance_range = self.bind_instance_buffer(pass, &command.instance);
         if instance_range.end > instance_range.start {
             match self.kept_instance_ranges(command.instance.as_ref()) {
@@ -151,7 +152,7 @@ impl material_system::MaterialSystem {
 
     pub(crate) fn dispatch_translucent_reactive<'pass, F>(
         &'pass self,
-        pass: &mut wgpu::RenderPass<'pass>,
+        pass: &mut gpu::RenderPass<'pass>,
         mut mesh_fetch: F,
     ) where
         F: FnMut(u64, usize) -> Option<MeshDrawRef<'pass>>,
@@ -270,7 +271,7 @@ impl Renderer {
     /// composition and therefore does not use the conventional sort list.
     pub(super) fn draw_imported_transparency<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         scene: &'a crate::scene::SceneGraph,
         weighted: bool,
         reactive: bool,
@@ -354,7 +355,7 @@ impl Renderer {
             );
             pass.set_index_buffer(
                 draw.mesh.index.slice(draw.index_byte_offset..),
-                wgpu::IndexFormat::Uint32,
+                gpu::IndexFormat::Uint32,
             );
             pass.draw_indexed(draw.mesh.index_range(), draw.mesh.base_vertex, 0..1);
         }
@@ -366,7 +367,7 @@ impl Renderer {
     /// custom attachment-compatible siblings leave that target untouched.
     pub(super) fn draw_sorted_transparency<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         scene: &'a crate::scene::SceneGraph,
         reactive: bool,
     ) {
@@ -473,7 +474,7 @@ impl Renderer {
                 );
                 pass.set_index_buffer(
                     draw.mesh.index.slice(draw.index_byte_offset..),
-                    wgpu::IndexFormat::Uint32,
+                    gpu::IndexFormat::Uint32,
                 );
                 pass.draw_indexed(draw.mesh.index_range(), draw.mesh.base_vertex, 0..1);
             } else {

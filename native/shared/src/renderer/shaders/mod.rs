@@ -2,6 +2,7 @@
 // everything re-exports from here so call sites keep `shaders::NAME`.
 
 mod core;
+use crate::gpu;
 pub(super) use core::SCENE_SHADER;
 mod core_refractive;
 pub(super) use core_refractive::scene_refractive_shader_source;
@@ -46,12 +47,12 @@ pub(super) use pt::{pt_fault_constants, pt_kernel_variant, PT_ATROUS_WGSL, PT_SK
 /// Naga's Metal lowering completes a query in `rayQueryInitialize`; its
 /// non-modern `rayQueryProceed` only reads a `ready` flag that never clears.
 /// Metal must skip that loop, while DX12/Vulkan retain canonical WGSL flow.
-pub(super) fn ray_query_backend_variant(device: &wgpu::Device) -> &'static str {
+pub(super) fn ray_query_backend_variant(device: &gpu::Device) -> &'static str {
     ray_query_backend_variant_for(device.adapter_info().backend)
 }
 
-fn ray_query_backend_variant_for(backend: wgpu::Backend) -> &'static str {
-    if backend == wgpu::Backend::Metal {
+fn ray_query_backend_variant_for(backend: gpu::Backend) -> &'static str {
+    if backend == gpu::Backend::Metal {
         "const BLOOM_RAY_QUERY_NEEDS_PROCEED: bool = false;\n"
     } else {
         "const BLOOM_RAY_QUERY_NEEDS_PROCEED: bool = true;\n"
@@ -64,9 +65,9 @@ mod ray_query_variant_tests {
 
     #[test]
     fn metal_skips_proceed_and_explicit_query_backends_keep_it() {
-        assert!(ray_query_backend_variant_for(wgpu::Backend::Metal).contains("false"));
-        assert!(ray_query_backend_variant_for(wgpu::Backend::Dx12).contains("true"));
-        assert!(ray_query_backend_variant_for(wgpu::Backend::Vulkan).contains("true"));
+        assert!(ray_query_backend_variant_for(gpu::Backend::Metal).contains("false"));
+        assert!(ray_query_backend_variant_for(gpu::Backend::Dx12).contains("true"));
+        assert!(ray_query_backend_variant_for(gpu::Backend::Vulkan).contains("true"));
     }
 
     #[test]
@@ -98,21 +99,21 @@ mod ray_query_variant_tests {
         }
 
         let software = format!("{PROBE_HELPERS_WGSL}{WSRC_BAKE_WGSL}");
-        wgpu::naga::front::wgsl::parse_str(&software)
+        gpu::naga::front::wgsl::parse_str(&software)
             .unwrap_or_else(|error| panic!("software WSRC WGSL failed: {error:?}"));
         let hardware = format!(
             "enable wgpu_ray_query;\n\
              const BLOOM_RAY_QUERY_NEEDS_PROCEED: bool = false;\n\
              {PROBE_HELPERS_WGSL}{WSRC_BAKE_HW_WGSL}"
         );
-        wgpu::naga::front::wgsl::parse_str(&hardware)
+        gpu::naga::front::wgsl::parse_str(&hardware)
             .unwrap_or_else(|error| panic!("hardware WSRC WGSL failed: {error:?}"));
         let card_light_hardware = format!(
             "enable wgpu_ray_query;\n\
              const BLOOM_RAY_QUERY_NEEDS_PROCEED: bool = false;\n\
              {CARD_LIGHT_HW_WGSL}"
         );
-        wgpu::naga::front::wgsl::parse_str(&card_light_hardware)
+        gpu::naga::front::wgsl::parse_str(&card_light_hardware)
             .unwrap_or_else(|error| panic!("hardware card-light WGSL failed: {error:?}"));
     }
 
@@ -364,7 +365,7 @@ mod ray_query_variant_tests {
             format!("{PROBE_HELPERS_WGSL}{SSGI_PROBE_RESOLVE_WGSL}"),
             format!("{PROBE_HELPERS_WGSL}{CARD_LIGHT_WGSL}"),
         ] {
-            wgpu::naga::front::wgsl::parse_str(&source)
+            gpu::naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("stable SSGI WGSL failed: {error:?}"));
         }
         let hardware = format!(
@@ -372,13 +373,13 @@ mod ray_query_variant_tests {
              const BLOOM_RAY_QUERY_NEEDS_PROCEED: bool = false;\n\
              {PROBE_HELPERS_WGSL}{SSGI_PROBE_TRACE_HW_WGSL}"
         );
-        wgpu::naga::front::wgsl::parse_str(&hardware)
+        gpu::naga::front::wgsl::parse_str(&hardware)
             .unwrap_or_else(|error| panic!("stable hardware SSGI WGSL failed: {error:?}"));
     }
 
     #[test]
     fn ssr_derivative_normal_faces_the_camera() {
-        wgpu::naga::front::wgsl::parse_str(SSR_SHADER_WGSL)
+        gpu::naga::front::wgsl::parse_str(SSR_SHADER_WGSL)
             .unwrap_or_else(|error| panic!("SSR WGSL failed: {error:?}"));
         assert!(SSR_SHADER_WGSL.contains("let n_raw = normalize(cross(dy, dx));"));
         assert!(!SSR_SHADER_WGSL.contains("let n = normalize(cross(dx, dy));"));
@@ -387,13 +388,13 @@ mod ray_query_variant_tests {
 
     #[test]
     fn ssr_uses_stable_roughness_ownership_and_hit_provenance() {
-        wgpu::naga::front::wgsl::parse_str(SSR_SHADER_WGSL)
+        gpu::naga::front::wgsl::parse_str(SSR_SHADER_WGSL)
             .unwrap_or_else(|error| panic!("SSR WGSL failed: {error:?}"));
-        let temporal = wgpu::naga::front::wgsl::parse_str(SSR_TEMPORAL_SHADER_WGSL)
+        let temporal = gpu::naga::front::wgsl::parse_str(SSR_TEMPORAL_SHADER_WGSL)
             .unwrap_or_else(|error| panic!("SSR temporal WGSL failed: {error:?}"));
-        wgpu::naga::valid::Validator::new(
-            wgpu::naga::valid::ValidationFlags::all(),
-            wgpu::naga::valid::Capabilities::all(),
+        gpu::naga::valid::Validator::new(
+            gpu::naga::valid::ValidationFlags::all(),
+            gpu::naga::valid::Capabilities::all(),
         )
         .validate(&temporal)
         .unwrap_or_else(|error| panic!("SSR temporal WGSL validation failed: {error:?}"));

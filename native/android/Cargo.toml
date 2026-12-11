@@ -31,3 +31,8 @@ oboe = "0.6"
 # logcat so the Adreno Vulkan material-compile failures are diagnosable.
 log = "0.4"
 android_logger = "0.14"
+
+# wgpu-hal 29 destroys and creates every Vulkan framebuffer every frame. The patched copy keeps them
+# (third_party/wgpu-hal-patched/BLOOM_PATCH.md).
+[patch.crates-io]
+wgpu-hal = { path = "../third_party/wgpu-hal-patched" }

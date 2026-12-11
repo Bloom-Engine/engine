@@ -7,6 +7,7 @@
 
 use super::residency::{group_containing, group_lod, group_pages, parent_group};
 use super::{ClusterGroup, ResidencyError, ResolvedClusterGroup, VirtualGeometryAsset};
+use crate::gpu;
 use crate::renderer::material_indirection::{GpuCompletionTracker, StableResourceId};
 use bloom_geometry_format::{sha256, MAX_PAGE_BYTES, MIN_PAGE_BYTES};
 use std::collections::{BTreeMap, BTreeSet};
@@ -307,10 +308,10 @@ struct Counters {
 pub struct GpuVirtualGeometryPool {
     id: u64,
     config: GpuVirtualGeometryConfig,
-    physical_buffer: wgpu::Buffer,
-    mesh_table_buffer: wgpu::Buffer,
-    page_table_buffer: wgpu::Buffer,
-    cluster_table_buffer: wgpu::Buffer,
+    physical_buffer: gpu::Buffer,
+    mesh_table_buffer: gpu::Buffer,
+    page_table_buffer: gpu::Buffer,
+    cluster_table_buffer: gpu::Buffer,
     mesh_entries: Vec<GpuVirtualMeshEntry>,
     page_entries: Vec<GpuVirtualPageEntry>,
     cluster_entries: Vec<GpuVirtualClusterEntry>,
@@ -327,7 +328,7 @@ pub struct GpuVirtualGeometryPool {
 
 impl GpuVirtualGeometryPool {
     pub fn new(
-        device: &wgpu::Device,
+        device: &gpu::Device,
         config: GpuVirtualGeometryConfig,
     ) -> Result<Self, VirtualGeometryGpuError> {
         validate_config(device, config)?;
@@ -405,7 +406,7 @@ impl GpuVirtualGeometryPool {
     /// returning its ID. The operation is planned completely before mutation.
     pub fn register_mesh(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         asset: Arc<VirtualGeometryAsset>,
     ) -> Result<VirtualMeshId, VirtualGeometryGpuError> {
         let archive = asset.archive();
@@ -540,7 +541,7 @@ impl GpuVirtualGeometryPool {
     /// GPU metadata changes; queue ordering keeps a rebind behind older draws.
     pub fn bind_mesh_materials(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         mesh_id: VirtualMeshId,
         bindings: &[VirtualMaterialBinding],
     ) -> Result<(), VirtualGeometryGpuError> {
@@ -609,7 +610,7 @@ impl GpuVirtualGeometryPool {
 
     pub fn make_group_resident(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         mesh_id: VirtualMeshId,
         cluster_index: u32,
     ) -> Result<GpuPageTransition, VirtualGeometryGpuError> {
@@ -625,7 +626,7 @@ impl GpuVirtualGeometryPool {
 
     pub(crate) fn make_group_resident_for_streaming(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         mesh_id: VirtualMeshId,
         cluster_index: u32,
         priority_bits: u32,
@@ -683,7 +684,7 @@ impl GpuVirtualGeometryPool {
     /// or corrupt worker result cannot partially replace resident geometry.
     pub(crate) fn make_group_resident_with_pages_for_streaming(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         mesh_id: VirtualMeshId,
         cluster_index: u32,
         payloads: &BTreeMap<u32, Vec<u8>>,
@@ -703,7 +704,7 @@ impl GpuVirtualGeometryPool {
 
     fn make_group_resident_with_pages_admission(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         mesh_id: VirtualMeshId,
         cluster_index: u32,
         payloads: &BTreeMap<u32, Vec<u8>>,
@@ -870,7 +871,7 @@ impl GpuVirtualGeometryPool {
     /// until queue completion proves no older GPU command can reference them.
     pub fn retire_mesh(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         mesh_id: VirtualMeshId,
     ) -> Result<u64, VirtualGeometryGpuError> {
         let mesh_slot_index = self.live_mesh_slot_index(mesh_id)?;
@@ -1036,19 +1037,19 @@ impl GpuVirtualGeometryPool {
         telemetry
     }
 
-    pub fn physical_buffer(&self) -> &wgpu::Buffer {
+    pub fn physical_buffer(&self) -> &gpu::Buffer {
         &self.physical_buffer
     }
 
-    pub fn mesh_table_buffer(&self) -> &wgpu::Buffer {
+    pub fn mesh_table_buffer(&self) -> &gpu::Buffer {
         &self.mesh_table_buffer
     }
 
-    pub fn page_table_buffer(&self) -> &wgpu::Buffer {
+    pub fn page_table_buffer(&self) -> &gpu::Buffer {
         &self.page_table_buffer
     }
 
-    pub fn cluster_table_buffer(&self) -> &wgpu::Buffer {
+    pub fn cluster_table_buffer(&self) -> &gpu::Buffer {
         &self.cluster_table_buffer
     }
 
@@ -1125,7 +1126,7 @@ impl GpuVirtualGeometryPool {
 
     fn replace_physical_page(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         physical_slot: u32,
         page_id: VirtualPageId,
         pinned: bool,
@@ -1142,7 +1143,7 @@ impl GpuVirtualGeometryPool {
 
     fn replace_physical_page_with_payload(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         physical_slot: u32,
         page_id: VirtualPageId,
         pinned: bool,
@@ -1451,7 +1452,7 @@ impl GpuVirtualGeometryPool {
         release_table_range(&mut self.free_cluster_ranges, start, count);
     }
 
-    fn write_mesh_entry(&mut self, queue: &wgpu::Queue, index: usize, entry: GpuVirtualMeshEntry) {
+    fn write_mesh_entry(&mut self, queue: &gpu::Queue, index: usize, entry: GpuVirtualMeshEntry) {
         self.mesh_entries[index] = entry;
         queue.write_buffer(
             &self.mesh_table_buffer,
@@ -1460,7 +1461,7 @@ impl GpuVirtualGeometryPool {
         );
     }
 
-    fn write_page_entry(&mut self, queue: &wgpu::Queue, index: u32, entry: GpuVirtualPageEntry) {
+    fn write_page_entry(&mut self, queue: &gpu::Queue, index: u32, entry: GpuVirtualPageEntry) {
         self.page_entries[index as usize] = entry;
         queue.write_buffer(
             &self.page_table_buffer,
@@ -1471,7 +1472,7 @@ impl GpuVirtualGeometryPool {
 
     fn write_cluster_entries(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         first: u32,
         entries: &[GpuVirtualClusterEntry],
     ) {
@@ -1525,7 +1526,7 @@ impl GpuVirtualGeometryPool {
 }
 
 fn validate_config(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     config: GpuVirtualGeometryConfig,
 ) -> Result<(), VirtualGeometryGpuError> {
     let stride = config.page_stride_bytes;
@@ -1717,18 +1718,18 @@ fn release_table_range(ranges: &mut Vec<FreeRange>, start: u32, count: u32) {
     *ranges = merged;
 }
 
-fn create_zeroed_buffer(device: &wgpu::Device, label: &'static str, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+fn create_zeroed_buffer(device: &gpu::Device, label: &'static str, size: u64) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some(label),
         size,
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC,
+        usage: gpu::BufferUsages::STORAGE
+            | gpu::BufferUsages::COPY_DST
+            | gpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
 }
 
-fn write_buffer_padded(queue: &wgpu::Queue, buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
+fn write_buffer_padded(queue: &gpu::Queue, buffer: &gpu::Buffer, offset: u64, bytes: &[u8]) {
     if bytes.len().is_multiple_of(4) {
         queue.write_buffer(buffer, offset, bytes);
     } else {

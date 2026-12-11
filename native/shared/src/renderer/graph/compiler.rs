@@ -2,6 +2,7 @@
 //! physical allocation planning for [`GraphBuilder`](super::GraphBuilder).
 
 use super::model::*;
+use crate::gpu;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
@@ -723,7 +724,7 @@ fn descriptor_size_bytes(
             let (block_width, block_height) = desc.format.block_dimensions();
             let block_bytes = desc
                 .format
-                .block_copy_size(Some(wgpu::TextureAspect::All))
+                .block_copy_size(Some(gpu::TextureAspect::All))
                 .or_else(|| desc.format.block_copy_size(None))
                 .unwrap_or(4) as u64;
             let mut total = 0u64;
@@ -787,7 +788,7 @@ fn stable_plan_id(
 mod tests {
     use super::*;
 
-    fn color_desc(format: wgpu::TextureFormat) -> TextureDesc {
+    fn color_desc(format: gpu::TextureFormat) -> TextureDesc {
         TextureDesc::color(
             format,
             Extent::RenderRelative {
@@ -813,10 +814,8 @@ mod tests {
     #[test]
     fn missing_producer_is_rejected() {
         let mut graph = GraphBuilder::new("missing-producer");
-        let texture = graph.create_texture(
-            "uninitialized",
-            color_desc(wgpu::TextureFormat::Rgba16Float),
-        );
+        let texture =
+            graph.create_texture("uninitialized", color_desc(gpu::TextureFormat::Rgba16Float));
         let pass = graph.add_pass("reader");
         graph.read_texture(pass, texture, TextureUsage::SAMPLED);
         assert!(matches!(
@@ -828,7 +827,7 @@ mod tests {
     #[test]
     fn divergent_writers_of_one_version_are_rejected() {
         let mut graph = GraphBuilder::new("writers");
-        let texture = graph.create_texture("color", color_desc(wgpu::TextureFormat::Rgba16Float));
+        let texture = graph.create_texture("color", color_desc(gpu::TextureFormat::Rgba16Float));
         let first = graph.add_pass("first");
         let second = graph.add_pass("second");
         let _first_version = graph.write_texture(first, texture, TextureUsage::COLOR_ATTACHMENT);
@@ -867,7 +866,7 @@ mod tests {
         let mut graph = GraphBuilder::new("persistent");
         let history = graph.import_texture(
             "taa-history",
-            color_desc(wgpu::TextureFormat::Rgba16Float),
+            color_desc(gpu::TextureFormat::Rgba16Float),
             imported_origin(),
         );
         let pass = graph.add_pass("taa");
@@ -897,7 +896,7 @@ mod tests {
     #[test]
     fn compatible_non_overlapping_textures_alias() {
         let mut graph = GraphBuilder::new("alias");
-        let desc = color_desc(wgpu::TextureFormat::Rgba16Float);
+        let desc = color_desc(gpu::TextureFormat::Rgba16Float);
         let first_texture = graph.create_texture("first-texture", desc.clone());
         let first_write = graph.add_pass("first-write");
         let first_texture =
@@ -934,8 +933,8 @@ mod tests {
     #[test]
     fn overlapping_or_incompatible_textures_do_not_alias() {
         let mut graph = GraphBuilder::new("no-alias");
-        let first = graph.create_texture("rgba16", color_desc(wgpu::TextureFormat::Rgba16Float));
-        let second = graph.create_texture("rgba8", color_desc(wgpu::TextureFormat::Rgba8Unorm));
+        let first = graph.create_texture("rgba16", color_desc(gpu::TextureFormat::Rgba16Float));
+        let second = graph.create_texture("rgba8", color_desc(gpu::TextureFormat::Rgba8Unorm));
         let write_first = graph.add_pass("write-first");
         let first = graph.write_texture(write_first, first, TextureUsage::COLOR_ATTACHMENT);
         let write_second = graph.add_pass("write-second");
@@ -975,7 +974,7 @@ mod tests {
         let texture = graph.create_texture(
             "sample-only",
             TextureDesc::color(
-                wgpu::TextureFormat::Rgba8Unorm,
+                gpu::TextureFormat::Rgba8Unorm,
                 Extent::Fixed {
                     width: 1,
                     height: 1,
@@ -997,7 +996,7 @@ mod tests {
         fn build() -> CompiledGraph {
             let mut graph = GraphBuilder::new("deterministic");
             let texture =
-                graph.create_texture("color", color_desc(wgpu::TextureFormat::Rgba16Float));
+                graph.create_texture("color", color_desc(gpu::TextureFormat::Rgba16Float));
             let late = graph.add_pass("late");
             let root = graph.add_pass("root");
             let texture = graph.write_texture(root, texture, TextureUsage::COLOR_ATTACHMENT);

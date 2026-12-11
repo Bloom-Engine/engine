@@ -1,8 +1,9 @@
 use super::*;
+use crate::gpu;
 
 #[test]
 fn traversal_shader_parses_and_uses_bounded_depth_and_branch_contracts() {
-    wgpu::naga::front::wgsl::parse_str(TRAVERSAL_SHADER)
+    gpu::naga::front::wgsl::parse_str(TRAVERSAL_SHADER)
         .unwrap_or_else(|error| panic!("virtual hierarchy WGSL failed: {error:?}"));
     assert!(TRAVERSAL_SHADER.contains("depth >= params.limits.x"));
     assert!(TRAVERSAL_SHADER

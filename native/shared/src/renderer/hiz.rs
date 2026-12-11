@@ -8,11 +8,40 @@ use super::formats::halton;
 use super::formats::HIZ_MIP_COUNT;
 use super::Renderer;
 use super::{HizDownsampleParams, HizLinearizeParams, SsaoBlurParams, SsaoParams};
+use crate::gpu;
+
+/// Where the steps of the Hi-Z chain are recorded.
+// One of these on the stack for each frame: a box would cost more than its size.
+#[allow(clippy::large_enum_variant)]
+enum ChainSteps<'a> {
+    OnePass(gpu::ComputePass<'a>),
+    PassEach(&'a mut gpu::CommandEncoder),
+}
+
+impl ChainSteps<'_> {
+    /// One step, timed under `label` if it has a pass of its own.
+    fn record(
+        &mut self,
+        profiler: &mut crate::profiler::Profiler,
+        label: &'static str,
+        step: impl FnOnce(&mut gpu::ComputePass<'_>),
+    ) {
+        match self {
+            Self::OnePass(pass) => step(pass),
+            Self::PassEach(encoder) => step(&mut encoder.begin_compute_pass(
+                &gpu::ComputePassDescriptor {
+                    label: Some(label),
+                    timestamp_writes: profiler.compute_pass_timestamp_writes(label),
+                },
+            )),
+        }
+    }
+}
 
 impl Renderer {
     pub(super) fn record_hiz_chain(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         half_w: u32,
         half_h: u32,
@@ -22,70 +51,54 @@ impl Renderer {
     ) {
         // The chain's steps share one compute pass (each pass is a command
         // buffer of its own in wgpu), unless the profiler times them apart.
-        let mut chain_pass =
-            (!profiler.is_enabled() && super::perf_ab::enabled("hiz_merge")).then(|| {
-                encoder
-                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("hiz_chain_pass"),
-                        timestamp_writes: None,
-                    })
-                    .forget_lifetime()
-            });
+        let mut steps = if !profiler.is_enabled() && super::perf_ab::enabled("hiz_merge") {
+            ChainSteps::OnePass(encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
+                label: Some("hiz_chain_pass"),
+                timestamp_writes: None,
+            }))
+        } else {
+            ChainSteps::PassEach(encoder)
+        };
 
         // --- Hi-Z build: linearize depth into mip 0 -----------------
         let lin_params = HizLinearizeParams {
             params: [1.0 / half_w as f32, 1.0 / half_h as f32, p22, p32],
             size: [half_w, half_h, 0, 0],
         };
-        self.queue.write_buffer(
-            &self.hiz_linearize_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&lin_params),
-        );
+        self.hiz_linearize_uniform_buffer
+            .write(&self.queue, &lin_params);
         if self.hiz_linearize_bg_cache.is_none() {
             self.hiz_linearize_bg_cache =
-                Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("hiz_linearize_bg"),
                     layout: &self.hiz_linearize_layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
                             resource: self.hiz_linearize_uniform_buffer.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                            resource: gpu::BindingResource::TextureView(&self.depth_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.ssao_depth_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.ssao_depth_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::TextureView(&self.hiz_views[0]),
+                            resource: gpu::BindingResource::TextureView(&self.hiz_views[0]),
                         },
                     ],
                 }));
         }
         {
             let bg = self.hiz_linearize_bg_cache.as_ref().unwrap();
-            let mut own_pass;
-            let pass = match chain_pass.as_mut() {
-                Some(pass) => pass,
-                None => {
-                    let ts = profiler.compute_pass_timestamp_writes("hiz_linearize_pass");
-                    own_pass = encoder
-                        .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                            label: Some("hiz_linearize_pass"),
-                            timestamp_writes: ts,
-                        })
-                        .forget_lifetime();
-                    &mut own_pass
-                }
-            };
-            pass.set_pipeline(&self.hiz_linearize_pipeline);
-            pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups((half_w + 7) / 8, (half_h + 7) / 8, 1);
+            steps.record(profiler, "hiz_linearize_pass", |pass| {
+                pass.set_pipeline(&self.hiz_linearize_pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups((half_w + 7) / 8, (half_h + 7) / 8, 1);
+            });
         }
 
         if !build_downsamples {
@@ -99,31 +112,25 @@ impl Renderer {
             let ds_params = HizDownsampleParams {
                 size: [dst_w, dst_h, 0, 0],
             };
-            self.queue.write_buffer(
-                &self.hiz_downsample_uniform_buffers[i],
-                0,
-                bytemuck::bytes_of(&ds_params),
-            );
+            self.hiz_downsample_uniform_buffers[i].write(&self.queue, &ds_params);
             if self.hiz_downsample_bg_cache[i].is_none() {
                 self.hiz_downsample_bg_cache[i] =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("hiz_downsample_bg"),
                         layout: &self.hiz_downsample_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource:
                                     self.hiz_downsample_uniform_buffers[i].as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(&self.hiz_views[i]),
+                                resource: gpu::BindingResource::TextureView(&self.hiz_views[i]),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.hiz_views[i + 1],
-                                ),
+                                resource: gpu::BindingResource::TextureView(&self.hiz_views[i + 1]),
                             },
                         ],
                     }));
@@ -135,23 +142,11 @@ impl Renderer {
                 2 => "hiz_downsample_pass_3",
                 _ => "hiz_downsample_pass_4",
             };
-            let mut own_pass;
-            let pass = match chain_pass.as_mut() {
-                Some(pass) => pass,
-                None => {
-                    let ts = profiler.compute_pass_timestamp_writes(ts_label);
-                    own_pass = encoder
-                        .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                            label: Some(ts_label),
-                            timestamp_writes: ts,
-                        })
-                        .forget_lifetime();
-                    &mut own_pass
-                }
-            };
-            pass.set_pipeline(&self.hiz_downsample_pipeline);
-            pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups((dst_w + 7) / 8, (dst_h + 7) / 8, 1);
+            steps.record(profiler, ts_label, |pass| {
+                pass.set_pipeline(&self.hiz_downsample_pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups((dst_w + 7) / 8, (dst_h + 7) / 8, 1);
+            });
         }
     }
 }
@@ -163,7 +158,7 @@ impl Renderer {
     /// end_frame_with_scene (2000-line file policy).
     pub(super) fn record_ssao_blur(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         surf_w: u32,
         surf_h: u32,
     ) {
@@ -183,55 +178,48 @@ impl Renderer {
             let bp = SsaoBlurParams {
                 params: [1.0 / ao_w, 1.0 / ao_h, 0.05, 0.0],
             };
-            self.queue
-                .write_buffer(&self.ssao_blur_uniform_buffer, 0, bytemuck::bytes_of(&bp));
+            self.ssao_blur_uniform_buffer.write(&self.queue, &bp);
 
             if self.ssao_blur_bg_cache.is_none() {
                 self.ssao_blur_bg_cache =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("ssao_blur_bg"),
                         layout: &self.ssao_blur_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.ssao_blur_uniform_buffer.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(&self.ssao_rt_view),
+                                resource: gpu::BindingResource::TextureView(&self.ssao_rt_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(&self.depth_view),
+                                resource: gpu::BindingResource::TextureView(&self.depth_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::Sampler(&self.ssao_depth_sampler),
+                                resource: gpu::BindingResource::Sampler(&self.ssao_depth_sampler),
                             },
                         ],
                     }));
             }
             let bg = self.ssao_blur_bg_cache.as_ref().unwrap();
 
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("ssao_blur_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.ssao_blur_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.ssao_blur_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::WHITE),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
             pass.set_pipeline(&self.ssao_blur_pipeline);
             pass.set_bind_group(0, bg, &[]);
@@ -243,21 +231,15 @@ impl Renderer {
             // SSAO disabled — clear the blur RT to WHITE so the
             // composite pass samples "no occlusion". Cheaper than a
             // full blur pass; the clear is the only GPU work.
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            encoder.begin_render(&gpu::RenderTargets {
                 label: Some("ssao_blur_disabled_clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.ssao_blur_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &self.ssao_blur_rt_view,
+                    gpu::LoadOp::Clear(gpu::Color::WHITE),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
         }
     }
@@ -270,7 +252,7 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_gtao(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         half_w: u32,
         half_h: u32,
@@ -321,64 +303,63 @@ impl Renderer {
             size: [half_w, half_h, frame_phase, force_refresh],
             temporal: [alpha, halton5, self.lighting_uniforms.probe_step[3], 0.0],
         };
-        self.queue
-            .write_buffer(&self.ssao_uniform_buffer, 0, bytemuck::bytes_of(&sp));
+        self.ssao_uniform_buffer.write(&self.queue, &sp);
 
         if self.ssao_bg_cache[write_idx].is_none() {
             self.ssao_bg_cache[write_idx] =
-                Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("ssao_bg"),
                     layout: &self.ssao_layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
                             resource: self.ssao_uniform_buffer.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&self.ssao_rt_view),
+                            resource: gpu::BindingResource::TextureView(&self.ssao_rt_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.hiz_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.hiz_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::TextureView(&self.hiz_views[0]),
+                            resource: gpu::BindingResource::TextureView(&self.hiz_views[0]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 4,
-                            resource: wgpu::BindingResource::TextureView(&self.hiz_views[1]),
+                            resource: gpu::BindingResource::TextureView(&self.hiz_views[1]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 5,
-                            resource: wgpu::BindingResource::TextureView(&self.hiz_views[2]),
+                            resource: gpu::BindingResource::TextureView(&self.hiz_views[2]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 6,
-                            resource: wgpu::BindingResource::TextureView(&self.hiz_views[3]),
+                            resource: gpu::BindingResource::TextureView(&self.hiz_views[3]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 7,
-                            resource: wgpu::BindingResource::TextureView(&self.hiz_views[4]),
+                            resource: gpu::BindingResource::TextureView(&self.hiz_views[4]),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 8,
-                            resource: wgpu::BindingResource::TextureView(&self.velocity_rt_view),
+                            resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 9,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 &self.ssao_history_views[read_idx],
                             ),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 10,
-                            resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                            resource: gpu::BindingResource::Sampler(&self.composite_sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 11,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 &self.ssao_history_views[write_idx],
                             ),
                         },
@@ -388,7 +369,7 @@ impl Renderer {
         let bg = self.ssao_bg_cache[write_idx].as_ref().unwrap();
 
         let ssao_ts = profiler.compute_pass_timestamp_writes("ssao_pass");
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("ssao_pass"),
             timestamp_writes: ssao_ts,
         });

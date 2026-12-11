@@ -17,13 +17,14 @@
 //! 0, never samples it.
 
 use super::Renderer;
+use crate::gpu;
 
 /// Largest table edge accepted.
 pub(super) const GRADE_LUT_MAX: u32 = 64;
 
 pub(super) struct ColorGrade {
-    _texture: wgpu::Texture,
-    pub(super) view: wgpu::TextureView,
+    _texture: gpu::Texture,
+    pub(super) view: gpu::TextureView,
     /// Texels per axis of the bound table.
     pub(super) size: u32,
     /// 0 = off (the table is not sampled), 1 = the grade as authored.
@@ -101,35 +102,35 @@ pub fn write_neutral(path: &str, n: u32) -> bool {
 }
 
 impl ColorGrade {
-    fn from_texels(device: &wgpu::Device, queue: &wgpu::Queue, texels: &[u8], n: u32) -> Self {
-        let size = wgpu::Extent3d {
+    fn from_texels(device: &gpu::Device, queue: &gpu::Queue, texels: &[u8], n: u32) -> Self {
+        let size = gpu::Extent3d {
             width: n,
             height: n,
             depth_or_array_layers: n,
         };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("color_grade_lut"),
             size,
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D3,
+            dimension: gpu::TextureDimension::D3,
             // Unorm, not sRGB: the table's values ARE display-encoded and the
             // shader wants them as stored.
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            format: gpu::TextureFormat::Rgba8Unorm,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         queue.write_texture(
             texture.as_image_copy(),
             texels,
-            wgpu::TexelCopyBufferLayout {
+            gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(n * 4),
                 rows_per_image: Some(n),
             },
             size,
         );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
         Self {
             _texture: texture,
             view,
@@ -139,7 +140,7 @@ impl ColorGrade {
     }
 
     /// The identity, unsampled: what a renderer starts with.
-    pub(super) fn identity(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub(super) fn identity(device: &gpu::Device, queue: &gpu::Queue) -> Self {
         Self::from_texels(device, queue, &identity_texels(2), 2)
     }
 }

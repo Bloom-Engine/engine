@@ -1,3 +1,4 @@
+use bloom_shared::gpu;
 use bloom_shared::engine::EngineState;
 use bloom_shared::renderer::Renderer;
 use bloom_shared::string_header::str_from_header;
@@ -714,9 +715,9 @@ unsafe extern "C" fn scene_will_connect(
     UI_WINDOW = Some(window);
 
     // Create wgpu surface and engine on the main thread (like iOS)
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::METAL,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::METAL,
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
 
     let view_ptr = Retained::as_ptr(&view) as *mut c_void;
@@ -725,7 +726,7 @@ unsafe extern "C" fn scene_will_connect(
     );
     let raw = RawWindowHandle::UiKit(handle);
     std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-visionos] creating wgpu surface\n").ok();
-    let surface = match instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+    let surface = match instance.create_surface_unsafe(gpu::SurfaceTargetUnsafe::RawHandle {
         raw_display_handle: Some(RawDisplayHandle::UiKit(UiKitDisplayHandle::new())),
         raw_window_handle: raw,
     }) {
@@ -733,9 +734,9 @@ unsafe extern "C" fn scene_will_connect(
         Err(e) => panic!("[bloom-visionos] Failed to create wgpu surface: {e}"),
     };
 
-    let adapter = match pollster_block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let adapter = match pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
         compatible_surface: Some(&surface),
-        power_preference: wgpu::PowerPreference::HighPerformance,
+        power_preference: gpu::PowerPreference::HighPerformance,
         ..Default::default()
     })) {
         Ok(a) => a,
@@ -754,12 +755,12 @@ unsafe extern "C" fn scene_will_connect(
         .find(|f| !f.is_srgb()).copied()
         .unwrap_or(surface_caps.formats[0]);
 
-    let surface_config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+    let surface_config = gpu::SurfaceConfiguration {
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
         format,
         width: pixel_width,
         height: pixel_height,
-        present_mode: wgpu::PresentMode::Fifo,
+        present_mode: gpu::PresentMode::Fifo,
         alpha_mode: surface_caps.alpha_modes[0],
         view_formats: vec![],
         desired_maximum_frame_latency: 2,
@@ -972,19 +973,19 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let _ = std::fs::write("/tmp/bloom_deferred_3.txt", &debug);
 
     // Create wgpu engine using CAMetalLayer
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::METAL,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::METAL,
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
 
     let layer_ptr = Retained::as_ptr(&layer) as *mut c_void;
     let surface = instance.create_surface_unsafe(
-        wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer_ptr)
+        gpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer_ptr)
     ).expect("[bloom-visionos] Failed to create wgpu surface");
 
-    let adapter = pollster_block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let adapter = pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
         compatible_surface: Some(&surface),
-        power_preference: wgpu::PowerPreference::HighPerformance,
+        power_preference: gpu::PowerPreference::HighPerformance,
         ..Default::default()
     })).expect("[bloom-visionos] No GPU adapter found");
 
@@ -999,12 +1000,12 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
         .find(|f| !f.is_srgb()).copied()
         .unwrap_or(surface_caps.formats[0]);
 
-    let surface_config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+    let surface_config = gpu::SurfaceConfiguration {
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
         format,
         width: pixel_width,
         height: pixel_height,
-        present_mode: wgpu::PresentMode::Fifo,
+        present_mode: gpu::PresentMode::Fifo,
         alpha_mode: surface_caps.alpha_modes[0],
         view_formats: vec![],
         desired_maximum_frame_latency: 2,
@@ -1208,7 +1209,7 @@ fn pollster_block_on<F: std::future::Future>(future: F) -> F::Output {
 }
 
 fn request_renderer_device(
-    adapter: &wgpu::Adapter,
+    adapter: &gpu::Adapter,
 ) -> bloom_shared::renderer::device_negotiation::NegotiatedDevice {
     let force_sw_gi = std::env::var("BLOOM_FORCE_SW_GI")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -1482,7 +1483,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
     };
     let target = {
         let h = UiKitWindowHandle::new(view_nn);
-        wgpu::SurfaceTargetUnsafe::RawHandle {
+        gpu::SurfaceTargetUnsafe::RawHandle {
             raw_display_handle: Some(RawDisplayHandle::UiKit(UiKitDisplayHandle::new())),
             raw_window_handle: RawWindowHandle::UiKit(h),
         }
@@ -1491,7 +1492,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
         bloom_shared::attach::attach_engine(
             target,
             bloom_shared::attach::AttachParams {
-                backends: wgpu::Backends::METAL,
+                backends: gpu::Backends::METAL,
                 logical_w: width as u32,
                 logical_h: height as u32,
                 physical_w: (width as u32).max(1),

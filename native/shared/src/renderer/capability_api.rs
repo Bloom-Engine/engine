@@ -5,6 +5,7 @@
 
 use super::capabilities::RendererCapabilities;
 use super::Renderer;
+use crate::gpu;
 
 fn json_string(out: &mut String, value: &str) {
     out.push('"');
@@ -44,10 +45,10 @@ impl Renderer {
             return false;
         }
         let requested = match mode {
-            1 => wgpu::PresentMode::Mailbox,
-            2 => wgpu::PresentMode::Immediate,
-            3 => wgpu::PresentMode::AutoNoVsync,
-            _ => wgpu::PresentMode::Fifo,
+            1 => gpu::PresentMode::Mailbox,
+            2 => gpu::PresentMode::Immediate,
+            3 => gpu::PresentMode::AutoNoVsync,
+            _ => gpu::PresentMode::Fifo,
         };
         if self.surface_config.present_mode == requested {
             return true;
@@ -65,12 +66,12 @@ impl Renderer {
     /// cannot masquerade as unchanged performance.
     pub fn present_mode_code(&self) -> u32 {
         match self.surface_config.present_mode {
-            wgpu::PresentMode::Fifo => 0,
-            wgpu::PresentMode::Mailbox => 1,
-            wgpu::PresentMode::Immediate => 2,
-            wgpu::PresentMode::AutoNoVsync => 3,
-            wgpu::PresentMode::FifoRelaxed => 4,
-            wgpu::PresentMode::AutoVsync => 5,
+            gpu::PresentMode::Fifo => 0,
+            gpu::PresentMode::Mailbox => 1,
+            gpu::PresentMode::Immediate => 2,
+            gpu::PresentMode::AutoNoVsync => 3,
+            gpu::PresentMode::FifoRelaxed => 4,
+            gpu::PresentMode::AutoVsync => 5,
         }
     }
 
@@ -82,25 +83,25 @@ impl Renderer {
         for (feature, enabled) in [
             (
                 "timestamp-query",
-                features.contains(wgpu::Features::TIMESTAMP_QUERY),
+                features.contains(gpu::Features::TIMESTAMP_QUERY),
             ),
             (
                 "ray-query",
-                features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+                features.contains(gpu::Features::EXPERIMENTAL_RAY_QUERY),
             ),
             (
                 "texture-binding-array",
-                features.contains(wgpu::Features::TEXTURE_BINDING_ARRAY),
+                features.contains(gpu::Features::TEXTURE_BINDING_ARRAY),
             ),
             (
                 "non-uniform-indexing",
                 features.contains(
-                    wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+                    gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
                 ),
             ),
             (
                 "texture-compression-bc",
-                features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+                features.contains(gpu::Features::TEXTURE_COMPRESSION_BC),
             ),
         ] {
             if enabled {

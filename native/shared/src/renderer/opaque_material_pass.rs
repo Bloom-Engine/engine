@@ -1,13 +1,14 @@
 //! Opaque user-material recording inside the compiled `hdr_scene` node.
 
 use super::*;
+use crate::gpu;
 
 impl Renderer {
     /// Fallback for frames whose main HDR pass did not run (diagnostic skip):
     /// the same draws in a pass of their own.
     pub(super) fn record_opaque_material_pass(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
         if !self.has_opaque_material_draws() {
@@ -17,81 +18,52 @@ impl Renderer {
         {
             let timestamp_writes = profiler.pass_timestamp_writes("material_pass");
             #[cfg(lean_mrt)]
-            let attachments: &[Option<wgpu::RenderPassColorAttachment<'_>>] = &[
-                Some(wgpu::RenderPassColorAttachment {
-                    view: &self.hdr_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
+            let attachments: &[Option<gpu::ColorTarget<'_>>] = &[
+                Some(gpu::ColorTarget::new(
+                    &self.hdr_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
                 None,
-                Some(wgpu::RenderPassColorAttachment {
-                    view: &self.velocity_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
+                Some(gpu::ColorTarget::new(
+                    &self.velocity_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
                 None,
             ];
             #[cfg(not(lean_mrt))]
-            let attachments: &[Option<wgpu::RenderPassColorAttachment<'_>>] = &[
-                Some(wgpu::RenderPassColorAttachment {
-                    view: &self.hdr_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: &self.material_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: &self.velocity_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: &self.albedo_rt_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
+            let attachments: &[Option<gpu::ColorTarget<'_>>] = &[
+                Some(gpu::ColorTarget::new(
+                    &self.hdr_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
+                Some(gpu::ColorTarget::new(
+                    &self.material_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
+                Some(gpu::ColorTarget::new(
+                    &self.velocity_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
+                Some(gpu::ColorTarget::new(
+                    &self.albedo_rt_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
             ];
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_material_pass"),
-                color_attachments: attachments,
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: attachments,
+                depth: Some(gpu::DepthTarget::new(
+                    &self.depth_view,
+                    gpu::LoadOp::Load,
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: timestamp_writes,
             });
             self.dispatch_opaque_materials(&mut pass);
         }
@@ -110,7 +82,7 @@ impl Renderer {
     /// no extra render pass. A second pass over the same targets is free on
     /// an immediate-mode GPU, but a tile-based one reloads and stores all
     /// four targets and depth for it: 10 ms a frame on an A12Z at 2049x1536.
-    pub(super) fn dispatch_opaque_materials<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    pub(super) fn dispatch_opaque_materials<'a>(&'a self, pass: &mut gpu::RenderPass<'a>) {
         let camera_planes = crate::scene::extract_frustum_planes(&mat4_multiply(
             self.current_proj_matrix_unjittered,
             self.current_view_matrix,

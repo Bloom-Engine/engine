@@ -11,6 +11,7 @@ pub(crate) use super::visibility_ids::{
     VisibilityDraw, VisibilityRecord, DRAW_INDEX_MASK, INVALID_DRAW_ID, PRIMITIVE_ID_MASK,
     VIRTUAL_DRAW_BIT, VISIBILITY_BYTES_PER_PIXEL, VISIBILITY_FORMAT,
 };
+use crate::gpu;
 
 /// Exact allocation size of the packed visibility target, excluding backend
 /// row/heap alignment that must be reported separately by the runtime A/B.
@@ -25,7 +26,7 @@ pub(crate) const fn target_bytes(width: u32, height: u32) -> Option<u64> {
 /// while the experimental path is disabled.
 pub(crate) fn contract_json() -> String {
     let format_name = match VISIBILITY_FORMAT {
-        wgpu::TextureFormat::Rg32Uint => "rg32uint",
+        gpu::TextureFormat::Rg32Uint => "rg32uint",
         _ => "invalid",
     };
     let background = VisibilityRecord::BACKGROUND;
@@ -70,11 +71,11 @@ const SHADE_FRAGMENT_STORAGE_BUFFERS: u32 = 9;
 /// Whether the device can run the PBR shading pass: primitive indices and
 /// enough fragment storage buffers. The GPU-driven renderer asks this before
 /// building shade-mode pipelines, so a fallback leaves both on the forward path.
-pub(crate) fn shading_device_supported(device: &wgpu::Device) -> bool {
-    device.features().contains(wgpu::Features::PRIMITIVE_INDEX) && shading_storage_supported(device)
+pub(crate) fn shading_device_supported(device: &gpu::Device) -> bool {
+    device.features().contains(gpu::Features::PRIMITIVE_INDEX) && shading_storage_supported(device)
 }
 
-fn shading_storage_supported(device: &wgpu::Device) -> bool {
+fn shading_storage_supported(device: &gpu::Device) -> bool {
     device.limits().max_storage_buffers_per_shader_stage >= SHADE_FRAGMENT_STORAGE_BUFFERS
 }
 
@@ -83,7 +84,7 @@ pub(crate) const RECONSTRUCTION_WGSL: &str =
 pub(crate) const GEOMETRY_WGSL: &str =
     include_str!("../../shaders/visibility_buffer/geometry.wgsl");
 
-const DIAGNOSTIC_OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const DIAGNOSTIC_OUTPUT_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 const DIAGNOSTIC_BYTES_PER_PIXEL: u64 = 8;
 const WORKGROUP_SIZE: u32 = 8;
 
@@ -167,20 +168,17 @@ pub(crate) fn requested_mode() -> RuntimeMode {
     })
 }
 
-pub(crate) fn request_feature_if_supported(
-    supported: wgpu::Features,
-    required: &mut wgpu::Features,
-) {
+pub(crate) fn request_feature_if_supported(supported: gpu::Features, required: &mut gpu::Features) {
     request_feature_for_mode(requested_mode(), supported, required);
 }
 
 fn request_feature_for_mode(
     mode: RuntimeMode,
-    supported: wgpu::Features,
-    required: &mut wgpu::Features,
+    supported: gpu::Features,
+    required: &mut gpu::Features,
 ) {
-    if mode.requested() && supported.contains(wgpu::Features::PRIMITIVE_INDEX) {
-        *required |= wgpu::Features::PRIMITIVE_INDEX;
+    if mode.requested() && supported.contains(gpu::Features::PRIMITIVE_INDEX) {
+        *required |= gpu::Features::PRIMITIVE_INDEX;
     }
 }
 
@@ -191,13 +189,13 @@ pub(crate) struct ResourceCreations {
 }
 
 struct RuntimeResources {
-    _visibility_texture: wgpu::Texture,
-    visibility_view: wgpu::TextureView,
-    _diagnostic_texture: Option<wgpu::Texture>,
-    _diagnostic_view: Option<wgpu::TextureView>,
-    reconstruct_bind_group: Option<wgpu::BindGroup>,
-    overlay_bind_group: Option<wgpu::BindGroup>,
-    shade_bind_group: Option<wgpu::BindGroup>,
+    _visibility_texture: gpu::Texture,
+    visibility_view: gpu::TextureView,
+    _diagnostic_texture: Option<gpu::Texture>,
+    _diagnostic_view: Option<gpu::TextureView>,
+    reconstruct_bind_group: Option<gpu::BindGroup>,
+    overlay_bind_group: Option<gpu::BindGroup>,
+    shade_bind_group: Option<gpu::BindGroup>,
     extent: (u32, u32),
     draw_capacity: usize,
     geometry_generation: u64,
@@ -210,13 +208,13 @@ pub(crate) struct VisibilityBufferRuntime {
     disabled_reason: &'static str,
     /// Draws the shared arena, in its vertex format (vertex_formats.rs),
     /// with `skin_zero` as the zero joints/weights of the 64-byte one.
-    raster_pipeline: Option<(wgpu::RenderPipeline, wgpu::Buffer)>,
-    reconstruct_pipeline: Option<wgpu::ComputePipeline>,
-    reconstruct_layout: Option<wgpu::BindGroupLayout>,
-    overlay_pipeline: Option<wgpu::RenderPipeline>,
-    overlay_layout: Option<wgpu::BindGroupLayout>,
-    shade_pipeline: Option<wgpu::RenderPipeline>,
-    shade_layout: Option<wgpu::BindGroupLayout>,
+    raster_pipeline: Option<(gpu::RenderPipeline, gpu::Buffer)>,
+    reconstruct_pipeline: Option<gpu::ComputePipeline>,
+    reconstruct_layout: Option<gpu::BindGroupLayout>,
+    overlay_pipeline: Option<gpu::RenderPipeline>,
+    overlay_layout: Option<gpu::BindGroupLayout>,
+    shade_pipeline: Option<gpu::RenderPipeline>,
+    shade_layout: Option<gpu::BindGroupLayout>,
     resources: Option<RuntimeResources>,
     eligible_draws: u32,
     compatibility_draws: u32,
@@ -235,7 +233,7 @@ fn gcd(mut left: u64, mut right: u64) -> u64 {
 }
 
 fn visibility_vertex_binding_ranges(
-    limits: &wgpu::Limits,
+    limits: &gpu::Limits,
     buffer_bytes: u64,
     used_bytes: u64,
 ) -> [(u64, u64); VISIBILITY_VERTEX_SEGMENTS] {
@@ -275,12 +273,12 @@ fn visibility_vertex_binding_ranges(
 }
 
 fn visibility_vertex_bindings<'a>(
-    device: &wgpu::Device,
-    buffer: &'a wgpu::Buffer,
+    device: &gpu::Device,
+    buffer: &'a gpu::Buffer,
     used_bytes: u64,
-) -> [wgpu::BufferBinding<'a>; VISIBILITY_VERTEX_SEGMENTS] {
+) -> [gpu::BufferBinding<'a>; VISIBILITY_VERTEX_SEGMENTS] {
     visibility_vertex_binding_ranges(&device.limits(), buffer.size(), used_bytes).map(
-        |(offset, size)| wgpu::BufferBinding {
+        |(offset, size)| gpu::BufferBinding {
             buffer,
             offset,
             size: std::num::NonZeroU64::new(size),
@@ -291,12 +289,12 @@ fn visibility_vertex_bindings<'a>(
 impl VisibilityBufferRuntime {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        device: &wgpu::Device,
+        device: &gpu::Device,
         gpu_driven_enabled: bool,
-        draw_layout: &wgpu::BindGroupLayout,
-        lighting_layout: &wgpu::BindGroupLayout,
-        global_material_layout: Option<&wgpu::BindGroupLayout>,
-        joint_layout: &wgpu::BindGroupLayout,
+        draw_layout: &gpu::BindGroupLayout,
+        lighting_layout: &gpu::BindGroupLayout,
+        global_material_layout: Option<&gpu::BindGroupLayout>,
+        joint_layout: &gpu::BindGroupLayout,
         gpu_scene_source: Option<&str>,
     ) -> Self {
         let mode = requested_mode();
@@ -304,7 +302,7 @@ impl VisibilityBufferRuntime {
         if !mode.requested() {
             return runtime;
         }
-        if !device.features().contains(wgpu::Features::PRIMITIVE_INDEX) {
+        if !device.features().contains(gpu::Features::PRIMITIVE_INDEX) {
             runtime.disabled_reason = "primitive-index-unavailable";
             return runtime;
         }
@@ -334,11 +332,11 @@ impl VisibilityBufferRuntime {
         }
 
         let raster_source = make_visibility_raster_shader(gpu_scene_source);
-        let raster_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let raster_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("visibility_buffer_runtime_raster_shader"),
-            source: wgpu::ShaderSource::Wgsl(raster_source.into()),
+            source: gpu::ShaderSource::Wgsl(raster_source.into()),
         });
-        let raster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let raster_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("visibility_buffer_runtime_raster_pipeline_layout"),
             bind_group_layouts: &[
                 Some(draw_layout),
@@ -348,33 +346,33 @@ impl VisibilityBufferRuntime {
             ],
             immediate_size: 0,
         });
-        let raster_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let raster_pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some("visibility_buffer_runtime_raster_pipeline"),
             layout: Some(&raster_layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: &raster_shader,
                 entry_point: Some("vs_main_scene"),
                 buffers: &super::gpu_driven::arena_buffers(),
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: &raster_shader,
                 entry_point: Some("fs_visibility_buffer"),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(gpu::ColorTargetState {
                     format: VISIBILITY_FORMAT,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
+            primitive: gpu::PrimitiveState {
                 cull_mode: None,
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: super::DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Equal),
+                depth_compare: Some(gpu::CompareFunction::Equal),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -385,16 +383,16 @@ impl VisibilityBufferRuntime {
 
         let (reconstruct_layout, reconstruct_pipeline) = if !mode.shades() {
             let layout = create_reconstruct_layout(device);
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("visibility_buffer_runtime_reconstruct_pipeline_layout"),
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("visibility_buffer_runtime_reconstruct_shader"),
-                source: wgpu::ShaderSource::Wgsl(RUNTIME_RECONSTRUCT_WGSL.into()),
+                source: gpu::ShaderSource::Wgsl(RUNTIME_RECONSTRUCT_WGSL.into()),
             });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                 label: Some("visibility_buffer_runtime_reconstruct_pipeline"),
                 layout: Some(&pipeline_layout),
                 module: &shader,
@@ -409,31 +407,31 @@ impl VisibilityBufferRuntime {
 
         let (overlay_layout, overlay_pipeline) = if matches!(mode, RuntimeMode::Debug) {
             let layout = create_overlay_layout(device);
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("visibility_buffer_debug_overlay_pipeline_layout"),
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("visibility_buffer_debug_overlay_shader"),
-                source: wgpu::ShaderSource::Wgsl(DEBUG_OVERLAY_WGSL.into()),
+                source: gpu::ShaderSource::Wgsl(DEBUG_OVERLAY_WGSL.into()),
             });
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
                 label: Some("visibility_buffer_debug_overlay_pipeline"),
                 layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_debug_overlay"),
                     buffers: &[],
                     compilation_options: Default::default(),
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(gpu::FragmentState {
                     module: &shader,
                     entry_point: Some("fs_debug_overlay"),
-                    targets: &[Some(wgpu::ColorTargetState {
+                    targets: &[Some(gpu::ColorTargetState {
                         format: super::HDR_FORMAT,
                         blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: gpu::ColorWrites::ALL,
                     })],
                     compilation_options: Default::default(),
                 }),
@@ -451,7 +449,7 @@ impl VisibilityBufferRuntime {
         let (shade_layout, shade_pipeline) = if mode.shades() {
             let shade_layout = super::visibility_shading::create_layout(device);
             let shade_pipeline_layout =
-                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("visibility_buffer_pbr_pipeline_layout"),
                     bind_group_layouts: &[
                         Some(draw_layout),
@@ -463,9 +461,9 @@ impl VisibilityBufferRuntime {
                     immediate_size: 0,
                 });
             let shade_source = super::visibility_shading::make_shader(gpu_scene_source);
-            let shade_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shade_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("visibility_buffer_pbr_shader"),
-                source: wgpu::ShaderSource::Wgsl(shade_source.into()),
+                source: gpu::ShaderSource::Wgsl(shade_source.into()),
             });
             let shade_pipeline = super::visibility_shading::create_pipeline(
                 device,
@@ -555,12 +553,12 @@ impl VisibilityBufferRuntime {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure_resources(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         extent: (u32, u32),
-        vertex_buffer: &wgpu::Buffer,
+        vertex_buffer: &gpu::Buffer,
         vertex_bytes: u64,
-        index_buffer: &wgpu::Buffer,
-        draw_buffer: &wgpu::Buffer,
+        index_buffer: &gpu::Buffer,
+        draw_buffer: &gpu::Buffer,
         draw_capacity: usize,
         geometry_generation: u64,
     ) -> ResourceCreations {
@@ -578,32 +576,32 @@ impl VisibilityBufferRuntime {
             return ResourceCreations::default();
         }
 
-        let texture_size = wgpu::Extent3d {
+        let texture_size = gpu::Extent3d {
             width: extent.0,
             height: extent.1,
             depth_or_array_layers: 1,
         };
-        let visibility_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let visibility_texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("visibility_buffer_runtime_ids"),
             size: texture_size,
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: VISIBILITY_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let visibility_view = visibility_texture.create_view(&Default::default());
         let vertex_bindings = visibility_vertex_bindings(device, vertex_buffer, vertex_bytes);
         let diagnostic_texture = self.reconstruction_enabled().then(|| {
-            device.create_texture(&wgpu::TextureDescriptor {
+            device.create_texture(&gpu::TextureDescriptor {
                 label: Some("visibility_buffer_runtime_reconstruction"),
                 size: texture_size,
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: gpu::TextureDimension::D2,
                 format: DIAGNOSTIC_OUTPUT_FORMAT,
-                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
         });
@@ -611,55 +609,55 @@ impl VisibilityBufferRuntime {
             .as_ref()
             .map(|texture| texture.create_view(&Default::default()));
         let reconstruct_bind_group = diagnostic_view.as_ref().map(|diagnostic_view| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+            device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("visibility_buffer_runtime_reconstruct_bind_group"),
                 layout: self
                     .reconstruct_layout
                     .as_ref()
                     .expect("enabled visibility runtime owns reconstruct layout"),
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&visibility_view),
+                        resource: gpu::BindingResource::TextureView(&visibility_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Buffer(vertex_bindings[0].clone()),
+                        resource: gpu::BindingResource::Buffer(vertex_bindings[0].clone()),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
                         resource: index_buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 3,
                         resource: draw_buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::TextureView(diagnostic_view),
+                        resource: gpu::BindingResource::TextureView(diagnostic_view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 5,
-                        resource: wgpu::BindingResource::Buffer(vertex_bindings[1].clone()),
+                        resource: gpu::BindingResource::Buffer(vertex_bindings[1].clone()),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 6,
-                        resource: wgpu::BindingResource::Buffer(vertex_bindings[2].clone()),
+                        resource: gpu::BindingResource::Buffer(vertex_bindings[2].clone()),
                     },
                 ],
             })
         });
         let overlay_bind_group = if self.debug_overlay_enabled() {
             diagnostic_view.as_ref().map(|diagnostic_view| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("visibility_buffer_debug_overlay_bind_group"),
                     layout: self
                         .overlay_layout
                         .as_ref()
                         .expect("enabled visibility runtime owns overlay layout"),
-                    entries: &[wgpu::BindGroupEntry {
+                    entries: &[gpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(diagnostic_view),
+                        resource: gpu::BindingResource::TextureView(diagnostic_view),
                     }],
                 })
             })
@@ -668,36 +666,36 @@ impl VisibilityBufferRuntime {
         };
         let shade_bind_group = if self.mode.shades() {
             Some(
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("visibility_buffer_pbr_bind_group"),
                     layout: self
                         .shade_layout
                         .as_ref()
                         .expect("visibility shade mode owns its layout"),
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&visibility_view),
+                            resource: gpu::BindingResource::TextureView(&visibility_view),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::Buffer(vertex_bindings[0].clone()),
+                            resource: gpu::BindingResource::Buffer(vertex_bindings[0].clone()),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
                             resource: index_buffer.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 3,
                             resource: draw_buffer.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 4,
-                            resource: wgpu::BindingResource::Buffer(vertex_bindings[1].clone()),
+                            resource: gpu::BindingResource::Buffer(vertex_bindings[1].clone()),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 5,
-                            resource: wgpu::BindingResource::Buffer(vertex_bindings[2].clone()),
+                            resource: gpu::BindingResource::Buffer(vertex_bindings[2].clone()),
                         },
                     ],
                 }),
@@ -733,26 +731,22 @@ impl VisibilityBufferRuntime {
         self.compatibility_draws = compatibility;
     }
 
-    pub(crate) fn raster_attachment(&self) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+    pub(crate) fn raster_attachment(&self) -> Option<gpu::ColorTarget<'_>> {
         let resources = self.resources.as_ref()?;
-        Some(wgpu::RenderPassColorAttachment {
-            view: &resources.visibility_view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    r: u32::MAX as f64,
-                    g: u32::MAX as f64,
-                    b: 0.0,
-                    a: 0.0,
-                }),
-                store: wgpu::StoreOp::Store,
-            },
-        })
+        Some(gpu::ColorTarget::new(
+            &resources.visibility_view,
+            gpu::LoadOp::Clear(gpu::Color {
+                r: u32::MAX as f64,
+                g: u32::MAX as f64,
+                b: 0.0,
+                a: 0.0,
+            }),
+            gpu::StoreOp::Store,
+        ))
     }
 
     #[cfg(feature = "models3d")]
-    pub(crate) fn visibility_texture(&self) -> Option<&wgpu::Texture> {
+    pub(crate) fn visibility_texture(&self) -> Option<&gpu::Texture> {
         self.resources
             .as_ref()
             .map(|resources| &resources._visibility_texture)
@@ -761,15 +755,15 @@ impl VisibilityBufferRuntime {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_raster<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        draw_bind_group: &'a wgpu::BindGroup,
-        lighting: &'a wgpu::BindGroup,
-        global_materials: &'a wgpu::BindGroup,
-        joints: &'a wgpu::BindGroup,
-        vertex_buffer: &'a wgpu::Buffer,
-        index_buffer: &'a wgpu::Buffer,
-        indirect_buffer: &'a wgpu::Buffer,
-        counter_buffer: &'a wgpu::Buffer,
+        pass: &mut gpu::RenderPass<'a>,
+        draw_bind_group: &'a gpu::BindGroup,
+        lighting: &'a gpu::BindGroup,
+        global_materials: &'a gpu::BindGroup,
+        joints: &'a gpu::BindGroup,
+        vertex_buffer: &'a gpu::Buffer,
+        index_buffer: &'a gpu::Buffer,
+        indirect_buffer: &'a gpu::Buffer,
+        counter_buffer: &'a gpu::Buffer,
         draw_count: u32,
         count_supported: bool,
     ) {
@@ -784,7 +778,7 @@ impl VisibilityBufferRuntime {
         pass.set_bind_group(3, joints, &[]);
         pass.set_vertex_buffer(0, vertex_buffer.slice(..));
         super::vertex_formats::bind_skin_zero(pass, super::VertexLayout::arena(), 1, skin_zero);
-        pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(index_buffer.slice(..), gpu::IndexFormat::Uint32);
         if count_supported {
             pass.multi_draw_indexed_indirect_count(
                 indirect_buffer,
@@ -805,37 +799,32 @@ impl VisibilityBufferRuntime {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_raster(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        depth_view: &wgpu::TextureView,
-        draw_bind_group: &wgpu::BindGroup,
-        lighting: &wgpu::BindGroup,
-        global_materials: &wgpu::BindGroup,
-        joints: &wgpu::BindGroup,
-        vertex_buffer: &wgpu::Buffer,
-        index_buffer: &wgpu::Buffer,
-        indirect_buffer: &wgpu::Buffer,
-        counter_buffer: &wgpu::Buffer,
+        encoder: &mut gpu::CommandEncoder,
+        depth_view: &gpu::TextureView,
+        draw_bind_group: &gpu::BindGroup,
+        lighting: &gpu::BindGroup,
+        global_materials: &gpu::BindGroup,
+        joints: &gpu::BindGroup,
+        vertex_buffer: &gpu::Buffer,
+        index_buffer: &gpu::Buffer,
+        indirect_buffer: &gpu::Buffer,
+        counter_buffer: &gpu::Buffer,
         draw_count: u32,
         count_supported: bool,
-        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        timestamp_writes: Option<gpu::RenderPassTimestampWrites<'_>>,
     ) {
         let Some(attachment) = self.raster_attachment() else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("visibility_buffer_runtime_raster_pass"),
-            color_attachments: &[Some(attachment)],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(attachment)],
+            depth: Some(gpu::DepthTarget::new(
+                depth_view,
+                gpu::LoadOp::Load,
+                gpu::StoreOp::Store,
+            )),
+            timestamps: timestamp_writes,
         });
         self.draw_raster(
             &mut pass,
@@ -856,8 +845,8 @@ impl VisibilityBufferRuntime {
 
     pub(crate) fn record_reconstruct(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        encoder: &mut gpu::CommandEncoder,
+        timestamp_writes: Option<gpu::ComputePassTimestampWrites<'_>>,
     ) {
         if !self.reconstruction_enabled() {
             return;
@@ -865,7 +854,7 @@ impl VisibilityBufferRuntime {
         let Some(resources) = self.resources.as_ref() else {
             return;
         };
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("visibility_buffer_runtime_reconstruct_pass"),
             timestamp_writes,
         });
@@ -892,9 +881,9 @@ impl VisibilityBufferRuntime {
 
     pub(crate) fn record_debug_overlay(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
-        hdr_view: &wgpu::TextureView,
-        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        encoder: &mut gpu::CommandEncoder,
+        hdr_view: &gpu::TextureView,
+        timestamp_writes: Option<gpu::RenderPassTimestampWrites<'_>>,
     ) {
         if !self.debug_overlay_enabled() || !self.frame_recorded {
             return;
@@ -902,21 +891,15 @@ impl VisibilityBufferRuntime {
         let Some(resources) = self.resources.as_ref() else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("visibility_buffer_debug_overlay_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: hdr_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(gpu::ColorTarget::new(
+                hdr_view,
+                gpu::LoadOp::Load,
+                gpu::StoreOp::Store,
+            ))],
+            depth: None,
+            timestamps: timestamp_writes,
         });
         pass.set_pipeline(
             self.overlay_pipeline
@@ -936,11 +919,11 @@ impl VisibilityBufferRuntime {
 
     pub(crate) fn draw_shading<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        draw_bind_group: &'a wgpu::BindGroup,
-        lighting: &'a wgpu::BindGroup,
-        global_materials: &'a wgpu::BindGroup,
-        joints: &'a wgpu::BindGroup,
+        pass: &mut gpu::RenderPass<'a>,
+        draw_bind_group: &'a gpu::BindGroup,
+        lighting: &'a gpu::BindGroup,
+        global_materials: &'a gpu::BindGroup,
+        joints: &'a gpu::BindGroup,
     ) {
         if !self.shading_active() {
             return;
@@ -1077,26 +1060,26 @@ fn fs_visibility_buffer(
     )
 }
 
-fn create_reconstruct_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+fn create_reconstruct_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let storage = |binding, read_only| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("visibility_buffer_runtime_reconstruct_layout"),
         entries: &[
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Uint,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::COMPUTE,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Uint,
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
@@ -1104,13 +1087,13 @@ fn create_reconstruct_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             storage(1, true),
             storage(2, true),
             storage(3, true),
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 4,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::StorageTexture {
-                    access: wgpu::StorageTextureAccess::WriteOnly,
+                visibility: gpu::ShaderStages::COMPUTE,
+                ty: gpu::BindingType::StorageTexture {
+                    access: gpu::StorageTextureAccess::WriteOnly,
                     format: DIAGNOSTIC_OUTPUT_FORMAT,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: gpu::TextureViewDimension::D2,
                 },
                 count: None,
             },
@@ -1120,15 +1103,15 @@ fn create_reconstruct_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-fn create_overlay_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+fn create_overlay_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("visibility_buffer_debug_overlay_layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
+        entries: &[gpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
+            visibility: gpu::ShaderStages::FRAGMENT,
+            ty: gpu::BindingType::Texture {
+                sample_type: gpu::TextureSampleType::Float { filterable: false },
+                view_dimension: gpu::TextureViewDimension::D2,
                 multisampled: false,
             },
             count: None,

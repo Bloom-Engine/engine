@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 
 fn multi_source_mesh_hierarchy_archive() -> GeometryArchive {
     let mut archive = hierarchy_archive();
@@ -87,7 +88,7 @@ fn gpu_hierarchy_selector_filters_shared_archives_by_source_mesh_placement() {
 
     let all_sources = GpuVirtualInstance::identity(mesh, 45);
     let mut rejected_encoder =
-        device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        device.create_command_encoder(&gpu::CommandEncoderDescriptor::default());
     assert_eq!(
         selector
             .record(
