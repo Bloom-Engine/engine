@@ -451,19 +451,31 @@ mod dxc {
         library().map(|library| library.version)
     }
 
-    thread_local! {
-        /// One compiler per thread: DXC's compilers are not to be shared.
-        static COMPILER: std::cell::RefCell<Option<IDxcCompiler3>> = const { std::cell::RefCell::new(None) };
-    }
+    /// Compilers not in use. DXC's compilers are not to be shared, so a compile takes one of
+    /// its own, and gives it back. Never released: not in a thread's locals either, whose
+    /// destructors run when the process ends, after `dxcompiler.dll` may be gone (`0xC0000409`
+    /// at exit). As many are made as compile at once.
+    static COMPILERS: std::sync::Mutex<Vec<Compiler>> = std::sync::Mutex::new(Vec::new());
+
+    struct Compiler(IDxcCompiler3);
+    // SAFETY: one thread at a time uses it; DXC's objects are not bound to a thread.
+    unsafe impl Send for Compiler {}
 
     /// HLSL to signed DXIL, with wgpu's arguments.
     pub fn compile(source: &str, entry: &str, profile: &str) -> Result<Vec<u8>, String> {
         let library = library()?;
-        COMPILER.with_borrow_mut(|compiler| {
-            if compiler.is_none() {
-                *compiler = Some(instance(library.create)?);
-            }
-            let compiler = compiler.as_ref().expect("made above");
+        let taken = COMPILERS.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let compiler = match taken {
+            Some(compiler) => compiler,
+            None => Compiler(instance(library.create)?),
+        };
+        let compiled = run(&compiler.0, source, entry, profile);
+        COMPILERS.lock().unwrap_or_else(|e| e.into_inner()).push(compiler);
+        compiled
+    }
+
+    fn run(compiler: &IDxcCompiler3, source: &str, entry: &str, profile: &str) -> Result<Vec<u8>, String> {
+        {
             let (entry, profile) = (super::dxc::wide(entry), super::dxc::wide(profile));
             let arguments = [
                 windows::core::w!("-E"),
@@ -505,7 +517,7 @@ mod dxc {
                 )
             };
             Ok(bytes.to_vec())
-        })
+        }
     }
 }
 
