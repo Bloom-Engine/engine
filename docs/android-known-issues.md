@@ -80,3 +80,21 @@ Android recreate it was not traced; the manifest's `configChanges` covers orient
 **To go on:** reproduce it on demand first (fresh install, or a forced recreate) and show the two lines. The likely
 fix is a process-wide guard (companion object) in place of the field. Mind the case where the old Activity finished
 and its `main()` is still returning when a new one starts. Other games built on the same template may share the code.
+
+## 3. On the folded tier an imported refractive material sees black behind it (open design choice)
+
+**On:** Android and the web, the tiers built with `fold_scene_inputs` (`native/shared/build.rs`), where the seven scene
+inputs live in the per-frame group 0.
+
+**What happens:** there, an imported refractive material gets no snapshot of the scene behind it:
+`frame_graph_runtime.rs` keeps `imported_refraction` out of `FRAME_FEATURE_SCENE_SNAPSHOTS` when the inputs are
+folded. In a frame with no other scene-reading material its scene-colour input is the black 1×1 stub, so it refracts
+black. Until 11 December 2026 that slot held `hdr_rt` itself, the texture the pass draws to: wgpu refused the pass,
+and Bloom's Vulkan backend sampled the image in an undefined layout.
+
+**The choice:** to show the scene through such a material on these tiers, take the snapshot there too: one copy of
+`hdr_rt` (and of depth, if the material reads it) per frame that draws one. Not built; on the owner's list.
+
+**How to see the folded tier off a phone:** `RUSTFLAGS="--cfg fold_scene_inputs" cargo test --release --test
+golden_render` in `native/shared`, with a target folder of its own (`CARGO_TARGET_DIR`), runs the goldens with the
+inputs folded, on any computer.
