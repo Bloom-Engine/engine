@@ -26,6 +26,17 @@
 //! Nothing here touches the GPU and nothing reads it yet: the plan's order and
 //! allocations do not depend on steps.
 
+// A default build plans no steps (`compiler.rs`), so most of this is unused there.
+#![cfg_attr(
+    not(any(
+        test,
+        feature = "graph-check",
+        feature = "vulkan-hybrid",
+        feature = "vulkan-backend"
+    )),
+    allow(dead_code, unused_imports)
+)]
+
 use super::model::{GraphBuilder, PassId, ResourceDesc, ResourceId, Usage};
 
 /// Shader stages an access is made from. Empty for attachments and copies.

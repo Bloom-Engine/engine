@@ -454,7 +454,44 @@ fn compile(builder: GraphBuilder, options: CompileOptions) -> Result<CompiledGra
 
     let allocations = plan_allocations(&mut compiled_resources, options.aliasing);
     let transitions = plan_transitions(&builder, &order);
-    let steps = super::steps::plan_steps(&builder, &order).map_err(CompileError::Step)?;
+    // Only in builds where something may read the steps: the checks of test builds, the hybrid,
+    // and the Vulkan backend (which does not take its barriers from them yet). A default build
+    // plans none: a slip in a declaration must not stop a game for steps nothing follows.
+    #[cfg(any(
+        test,
+        feature = "graph-check",
+        feature = "vulkan-hybrid",
+        feature = "vulkan-backend"
+    ))]
+    let steps = match super::steps::plan_steps(&builder, &order) {
+        Ok(steps) => steps,
+        // A build that checks stops at a wrong declaration.
+        #[cfg(any(
+            test,
+            feature = "graph-check",
+            feature = "vulkan-hybrid",
+            feature = "vulkan-check"
+        ))]
+        Err(error) => return Err(CompileError::Step(error)),
+        // A game says so and goes on without steps: the layout tracker does the work.
+        #[cfg(not(any(
+            test,
+            feature = "graph-check",
+            feature = "vulkan-hybrid",
+            feature = "vulkan-check"
+        )))]
+        Err(error) => {
+            eprintln!("bloom: render graph steps not planned, the frame goes on: {error:?}");
+            Vec::new()
+        }
+    };
+    #[cfg(not(any(
+        test,
+        feature = "graph-check",
+        feature = "vulkan-hybrid",
+        feature = "vulkan-backend"
+    )))]
+    let steps = Vec::new();
 
     let mut compiled_passes = Vec::with_capacity(pass_count);
     let mut pass_position = HashMap::with_capacity(pass_count);

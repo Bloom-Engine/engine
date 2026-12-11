@@ -8,6 +8,17 @@
 //! A step's name is the text the recording code marks it with (`graph_step!`).
 //! Nodes not listed are not described yet.
 
+// A default build plans no steps (`compiler.rs`), so most of this is unused there.
+#![cfg_attr(
+    not(any(
+        test,
+        feature = "graph-check",
+        feature = "vulkan-hybrid",
+        feature = "vulkan-backend"
+    )),
+    allow(dead_code, unused_imports)
+)]
+
 use super::{
     AliasClass, Extent, FramePlanKey, GraphBuilder, Ownership, ResourceId, ResourceOrigin, Stages,
     StepKind, TextureDesc, TextureUsage, Usage, FRAME_FEATURE_SSAO, FRAME_FEATURE_SSGI,
