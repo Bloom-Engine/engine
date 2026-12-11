@@ -599,3 +599,35 @@ The declared steps are what removes it (see "Barriers" above).
 
 **Not done here:** a window (the Linux crate builds with `vulkan-backend`; no game ran on it), and a GPU with a
 discrete driver (NVIDIA's, or RADV on a discrete Radeon).
+
+## After the desktop commit (4a01e625): what the Mac and the phone say, 2026-12-11
+
+**One more missing barrier, found on the Mac.** With synchronization validation on, the layer over MoltenVK
+reported `WRITE_AFTER_READ` at `vkQueueSubmit` four times in the golden suite (`cooked_bc7_texture_matches_raw` and
+one more test): a copy of `Queue::write_buffer` writes a buffer that a draw of the submission before reads. The
+recorder of queue writes is the first command buffer of a submission and had no barrier before its first copy;
+every other recorder begins with one. Now the first copy into a buffer in a recorder that has had no barrier yet
+gets the full one: one barrier per submission that writes buffers. After it: 0 hazards, frames unchanged. The run
+on RADV did not report these; why not is not known (the layer checks at submit only against submissions the
+driver has not finished).
+
+**What was read in the commit and holds:** the set of copied ranges is cleared by every barrier, and the other
+writers of the writes recorder (zeroing a buffer, texture writes) each write a full barrier, so no overlap is
+missed. Bounds are left to the device only where it has `robustBufferAccess2` *and* robust image access; a device
+with one of the two keeps the shaders' checks for both (wgpu decides the two apart, so it may be faster there).
+A pack made before is refused: the cooker's key holds a hash of `cook.rs`. Tried in strict mode: 0 modules taken
+from the old pack. A new pack of the suite in the six variants: 858 modules, 0 refused by spirv-val, and the suite
+drawn from it in strict mode is frame for frame the suite cooked in the process.
+
+**`BLOOM_VULKAN_INFO=1`** prints what a device picked: `bloom vulkan: zeroing Polyfill, checks InShader, arrays
+false` on the Pixel 4a (as before the commit), `zeroing None, checks InShader` on a Mac.
+
+**Pixel 4a, one run per backend on this tip:** native's 1,530 frames are this morning's (1,524 identical, the same
+6 unstable, 0 differ), no crash, no hang. `end_frame` p50, native against wgpu: 30.1 against 30.4 and 30.2 ms,
+32.2 against 38.0 and 37.7, 19.6 against 19.8 and 19.8: as this morning. wgpu-Vulkan had one new failure, once:
+`static_decal_zero_velocity_opt_out_rejects_spawn_and_expiry` ended with its validation error "Buffer with
+'screenshot_staging' label has been destroyed" in `buffer_unmap`, and its four frames are not its own of this
+morning. Native passed that test with this morning's frames. Not chased.
+
+**Not mine, seen:** clippy with CI's flags and the feature `vulkan-backend` on stops at
+`src/renderer/occlusion.rs:264` (`drop` of a value without `Drop`); CI runs it without the feature.
