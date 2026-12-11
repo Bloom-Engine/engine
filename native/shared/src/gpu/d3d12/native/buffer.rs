@@ -1,0 +1,294 @@
+//! Buffers. Committed resources: one heap each, as many as the engine makes (a few hundred).
+//!
+//! Memory the GPU alone sees is made without the zeroing the system would do
+//! (`D3D12_HEAP_FLAG_CREATE_NOT_ZEROED`) and is zeroed by the next submission
+//! (`uploads.rs`), as wgpu does it. Memory the CPU sees is zeroed by the CPU.
+
+use super::core::{must, Com, Core, Kept};
+use super::device::Shared;
+use crate::gpu::descriptors::{BindingResource, BufferBinding};
+use crate::gpu::types::{BufferDescriptor, BufferUsages};
+use ::wgpu::MapMode;
+use std::ops::{Bound, Deref, RangeBounds};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Weak};
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+
+/// Where a buffer's memory is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heap {
+    /// The GPU's.
+    Device,
+    /// The CPU writes, the GPU reads.
+    Upload,
+    /// The GPU writes, the CPU reads.
+    Readback,
+}
+
+/// The Direct3D 12 buffer and its memory, released together.
+#[derive(Debug)]
+pub struct RawBuffer {
+    core: Arc<Core>,
+    pub raw: Com<ID3D12Resource>,
+    /// Its address for the GPU.
+    pub address: u64,
+    /// Its address for the CPU, if the CPU sees it: mapped while it lives.
+    pub mapped: Mapping,
+    /// Bytes, a multiple of 256.
+    pub size: u64,
+}
+
+#[derive(Debug)]
+pub struct Mapping(pub *mut u8);
+// SAFETY: memory of the buffer, which is shared as the buffer is.
+unsafe impl Send for Mapping {}
+unsafe impl Sync for Mapping {}
+
+impl Drop for RawBuffer {
+    fn drop(&mut self) {
+        self.core.count(|c| &c.buffers, -1);
+        self.core.count(|c| &c.buffer_memory, -(self.size as isize));
+    }
+}
+
+pub fn resource_desc(size: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC1 {
+    D3D12_RESOURCE_DESC1 {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Alignment: 0,
+        Width: size,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_UNKNOWN,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: flags,
+        SamplerFeedbackMipRegion: Default::default(),
+    }
+}
+
+pub fn heap_properties(kind: D3D12_HEAP_TYPE) -> D3D12_HEAP_PROPERTIES {
+    D3D12_HEAP_PROPERTIES {
+        Type: kind,
+        ..Default::default()
+    }
+}
+
+impl RawBuffer {
+    /// `storage`: shaders write it.
+    pub fn new(core: &Arc<Core>, size: u64, heap: Heap, storage: bool) -> Self {
+        let size = size.max(4).next_multiple_of(256);
+        let flags = match storage && heap == Heap::Device {
+            true => D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            false => D3D12_RESOURCE_FLAG_NONE,
+        };
+        let kind = match heap {
+            Heap::Device => D3D12_HEAP_TYPE_DEFAULT,
+            Heap::Upload => D3D12_HEAP_TYPE_UPLOAD,
+            Heap::Readback => D3D12_HEAP_TYPE_READBACK,
+        };
+        let mut raw: Option<ID3D12Resource> = None;
+        must(
+            unsafe {
+                core.raw.CreateCommittedResource3(
+                    &heap_properties(kind),
+                    D3D12_HEAP_FLAG_CREATE_NOT_ZEROED,
+                    &resource_desc(size, flags),
+                    D3D12_BARRIER_LAYOUT_UNDEFINED,
+                    None,
+                    None,
+                    None,
+                    &mut raw,
+                )
+            },
+            "a buffer",
+        );
+        let raw = raw.expect("made");
+        let mapped = match heap {
+            Heap::Device => std::ptr::null_mut(),
+            _ => {
+                let mut at = std::ptr::null_mut();
+                must(
+                    unsafe { raw.Map(0, None, Some(&mut at)) },
+                    "a buffer mapped",
+                );
+                at.cast()
+            }
+        };
+        core.count(|c| &c.buffers, 1);
+        core.count(|c| &c.buffer_memory, size as isize);
+        Self {
+            core: core.clone(),
+            address: unsafe { raw.GetGPUVirtualAddress() },
+            raw: Com(raw),
+            mapped: Mapping(mapped),
+            size,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Buffer(Kept<RawBuffer>, Arc<Info>);
+
+#[derive(Debug)]
+pub(super) struct Info {
+    /// False until its memory is zeroed or written all over.
+    zeroed: AtomicBool,
+    /// For `map_async`. Not counted: an object must not keep its device's owner alive from
+    /// the list of dropped objects.
+    shared: Weak<Shared>,
+    size: u64,
+    usage: BufferUsages,
+}
+
+impl PartialEq for Buffer {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same(&other.0)
+    }
+}
+impl Eq for Buffer {}
+
+impl Buffer {
+    /// Zeroed if the CPU sees its memory; if not, that is the caller's.
+    pub(super) fn new(shared: &Arc<Shared>, desc: &BufferDescriptor<'_>) -> Self {
+        let heap = if desc.usage.contains(BufferUsages::MAP_READ) {
+            Heap::Readback
+        } else if desc.usage.contains(BufferUsages::MAP_WRITE) {
+            Heap::Upload
+        } else {
+            Heap::Device
+        };
+        let storage = desc.usage.contains(BufferUsages::STORAGE);
+        let raw = RawBuffer::new(&shared.core, desc.size, heap, storage);
+        let seen = !raw.mapped.0.is_null();
+        if seen {
+            unsafe { std::ptr::write_bytes(raw.mapped.0, 0, raw.size as usize) };
+        }
+        Self(
+            Kept::new(&shared.core, raw),
+            Arc::new(Info {
+                zeroed: AtomicBool::new(seen),
+                shared: Arc::downgrade(shared),
+                size: desc.size,
+                usage: desc.usage,
+            }),
+        )
+    }
+
+    #[inline(always)]
+    pub(super) fn raw(&self) -> &Kept<RawBuffer> {
+        &self.0
+    }
+
+    pub(super) fn take_unzeroed(&self) -> bool {
+        !self.1.zeroed.load(Relaxed) && !self.1.zeroed.swap(true, Relaxed)
+    }
+
+    pub(super) fn unzeroed(&self) -> bool {
+        !self.1.zeroed.load(Relaxed)
+    }
+
+    pub(super) fn info(&self) -> Weak<Info> {
+        Arc::downgrade(&self.1)
+    }
+
+    #[inline(always)]
+    pub fn size(&self) -> u64 {
+        self.1.size
+    }
+
+    pub fn usage(&self) -> BufferUsages {
+        self.1.usage
+    }
+
+    #[inline(always)]
+    pub fn as_entire_binding(&self) -> BindingResource<'_> {
+        BindingResource::Buffer(BufferBinding {
+            buffer: self,
+            offset: 0,
+            size: None,
+        })
+    }
+
+    #[inline(always)]
+    pub fn slice(&self, range: impl RangeBounds<u64>) -> BufferSlice<'_> {
+        let from = match range.start_bound() {
+            Bound::Included(at) => *at,
+            Bound::Excluded(at) => at + 1,
+            Bound::Unbounded => 0,
+        };
+        let to = match range.end_bound() {
+            Bound::Included(to) => to + 1,
+            Bound::Excluded(to) => *to,
+            Bound::Unbounded => self.1.size,
+        };
+        assert!(
+            from <= to && to <= self.1.size,
+            "gpu: {from}..{to} of {self:?}"
+        );
+        BufferSlice {
+            buffer: self,
+            offset: from,
+            size: to - from,
+        }
+    }
+
+    /// The memory stays mapped, so there is nothing to do.
+    pub fn unmap(&self) {}
+}
+
+/// Part of a buffer, to draw from or to map.
+#[derive(Clone, Copy, Debug)]
+pub struct BufferSlice<'a> {
+    pub(super) buffer: &'a Buffer,
+    pub(super) offset: u64,
+    pub(super) size: u64,
+}
+
+impl<'a> BufferSlice<'a> {
+    /// Calls back in the first poll after all that is submitted now is done.
+    pub fn map_async(
+        &self,
+        _mode: MapMode,
+        callback: impl FnOnce(Result<(), ::wgpu::BufferAsyncError>) + Send + 'static,
+    ) {
+        match self.buffer.1.shared.upgrade() {
+            Some(shared) => shared.when_done(Box::new(move || callback(Ok(())))),
+            None => callback(Err(::wgpu::BufferAsyncError)),
+        }
+    }
+
+    /// After `map_async` has called back.
+    pub fn get_mapped_range(&self) -> Mapped<'a> {
+        let usage = self.buffer.1.usage;
+        assert!(
+            usage.contains(BufferUsages::MAP_READ),
+            "gpu: {usage:?} cannot be read"
+        );
+        let start = self.buffer.0.mapped.0;
+        Mapped(unsafe {
+            std::slice::from_raw_parts(start.add(self.offset as usize), self.size as usize)
+        })
+    }
+}
+
+/// Bytes of a buffer the GPU is done with.
+#[derive(Debug)]
+pub struct Mapped<'a>(&'a [u8]);
+
+impl Deref for Mapped<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.0
+    }
+}
+
+impl Info {
+    pub(super) fn take_unzeroed(&self) -> bool {
+        !self.zeroed.swap(true, Relaxed)
+    }
+}

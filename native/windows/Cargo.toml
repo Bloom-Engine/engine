@@ -29,6 +29,9 @@ image-extras = ["bloom-shared/image-extras"]
 # Bloom's own Vulkan backend in place of wgpu (docs/vulkan-backend-known-issues.md). Off by
 # default: a build without it is what it was.
 vulkan-backend = ["bloom-shared/vulkan-backend"]
+# Bloom's own Direct3D 12 backend in place of wgpu (docs/d3d12-backend-known-issues.md). Off
+# by default: a build without it is what it was.
+d3d12-backend = ["bloom-shared/d3d12-backend"]
 
 # Match perry-runtime's panic strategy so perry's final lld-link doesn't see
 # two copies of `rust_eh_personality` (and friends) from two independent Rust

@@ -848,7 +848,9 @@ unsafe fn init_engine_for_hwnd(
         // shader, so every draw reads record 0: roads, car bodies, wheels
         // and most props vanish or land in the wrong place. Use the classic
         // path there unless BLOOM_GPU_DRIVEN is set explicitly. #162 is the
-        // fuller fix (bounded multi-draw fallback on DX12).
+        // fuller fix (bounded multi-draw fallback on DX12). Bloom's own
+        // Direct3D 12 backend passes first_instance (#269): not there.
+        #[cfg(not(feature = "d3d12-backend"))]
         if info.backend == gpu::Backend::Dx12 && std::env::var_os("BLOOM_GPU_DRIVEN").is_none() {
             std::env::set_var("BLOOM_GPU_DRIVEN", "0");
             eprintln!("bloom: DX12: GPU-driven submission off (first_instance does not reach the shader)");
@@ -936,7 +938,7 @@ unsafe fn init_engine_for_hwnd(
     renderer.set_device_negotiation_report(negotiation_report);
     let _ = ENGINE.set(EngineState::new(renderer));
     // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
-    #[cfg(feature = "vulkan-backend")]
+    #[cfg(any(feature = "vulkan-backend", feature = "d3d12-backend"))]
     unsafe {
         engine().renderer.stop_prewarm_at_exit();
     }
@@ -989,7 +991,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
                     let _ = ENGINE.set(es);
                 }
                 // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
-                #[cfg(feature = "vulkan-backend")]
+                #[cfg(any(feature = "vulkan-backend", feature = "d3d12-backend"))]
                 unsafe {
                     engine().renderer.stop_prewarm_at_exit();
                 }

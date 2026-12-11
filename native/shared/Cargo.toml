@@ -33,6 +33,13 @@ shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
 # (src/gpu/vulkan/hybrid.rs). On a Mac add vulkan-reference.
 vulkan-hybrid = ["shader-cook", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
 vulkan-reference = ["wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom-moltenvk"]
+# Bloom's own Direct3D 12 backend without wgpu (src/gpu/d3d12), Windows only. Being brought up; off by default.
+d3d12-backend = ["d3d12-cook", "dep:windows"]
+# WGSL to HLSL to DXIL, for the Direct3D 12 backend and its offline cooker (src/gpu/d3d12/cook.rs).
+d3d12-cook = ["naga/wgsl-in", "naga/hlsl-out", "dep:windows"]
+# Tests only, with d3d12-backend: new memory is filled with garbage rather than zeroed by the
+# system, to prove that nothing reads what was never written (src/gpu/d3d12/native/uploads.rs).
+d3d12-garbage = ["d3d12-backend"]
 # Tests only, with metal-native: names the textures bound before their first write (src/gpu/metal/native/unwritten.rs).
 unwritten-check = ["metal-native"]
 # On Apple's systems: Metal without wgpu (src/gpu/metal/native).
@@ -118,6 +125,20 @@ objc2-metal = { version = "0.3", optional = true }
 objc2-foundation = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 raw-window-metal = { version = "1.1", optional = true }
+
+# The Direct3D 12 backend (feature d3d12-backend): the crate wgpu-hal already takes.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Direct3D_Dxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 notify = { version = "6", optional = true }

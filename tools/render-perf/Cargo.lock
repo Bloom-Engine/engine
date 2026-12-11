@@ -136,6 +136,7 @@ dependencies = [
  "bloom-shared",
  "pollster",
  "wgpu",
+ "windows",
 ]
 
 [[package]]
@@ -171,6 +172,7 @@ dependencies = [
  "web-sys",
  "wgpu",
  "wgpu-core",
+ "windows",
 ]
 
 [[package]]
