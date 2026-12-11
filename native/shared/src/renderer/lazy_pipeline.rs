@@ -132,6 +132,10 @@ const COMPILE_ATTEMPTS: u32 = 4;
 #[cfg(not(target_arch = "wasm32"))]
 fn create_checked<P>(device: &gpu::Device, label: Option<&str>, create: impl Fn() -> P) -> P {
     let name = label.unwrap_or("(unlabeled)");
+    // Before, too: a driver that dies in its compiler never gets to "compiled in".
+    if log_enabled() {
+        eprintln!("bloom: pipeline {name} compiling");
+    }
     for attempt in 1..=COMPILE_ATTEMPTS {
         // error scopes are per thread, so a prewarm thread only catches its own pipeline's errors
         let oom = device.push_error_scope(gpu::ErrorFilter::OutOfMemory);
@@ -491,6 +495,9 @@ pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
     // Apple TV: one at a time. The Apple TV HD has 2 GB, and each compile in flight adds to
     // the memory of Metal's compiler service (see `create_checked`).
     let most = if cfg!(target_os = "tvos") { 1 } else { 8 };
+    // BLOOM_PREWARM_WORKERS=<n>: to find out whether a driver's fault needs compiles in parallel.
+    let asked = std::env::var("BLOOM_PREWARM_WORKERS").ok().and_then(|n| n.parse().ok());
+    let most = asked.unwrap_or(most);
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
