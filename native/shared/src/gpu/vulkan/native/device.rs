@@ -377,7 +377,11 @@ impl Queue {
     /// Nanoseconds per tick of a timestamp.
     pub fn get_timestamp_period(&self) -> f32 {
         let core = &self.0.core;
-        let properties = unsafe { core.loaded.raw.get_physical_device_properties(core.physical) };
+        let properties = unsafe {
+            core.loaded
+                .raw
+                .get_physical_device_properties(core.physical)
+        };
         properties.limits.timestamp_period
     }
 }

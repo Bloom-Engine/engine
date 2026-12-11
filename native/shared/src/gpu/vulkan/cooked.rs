@@ -71,7 +71,8 @@ fn cooker() -> &'static [u8; 33] {
             for (stage, entry) in stages {
                 let constants = [("scale".to_owned(), 2.0)];
                 let size = |_, _| Some(4);
-                match cook::cook_entry(CANARY, stage, Some(entry), &constants, checks, zero, &size) {
+                match cook::cook_entry(CANARY, stage, Some(entry), &constants, checks, zero, &size)
+                {
                     Ok((_, words)) => written.extend(words.iter().flat_map(|w| w.to_le_bytes())),
                     // Still the same on every run of this build.
                     Err(error) => written.extend(error.as_bytes()),
@@ -108,7 +109,10 @@ fn variant_name(checks: Checks, zero: bool) -> String {
 /// As SPIR-V, and the entry point's name.
 fn spirv(request: &Request<'_>, checks: Checks, zero: bool) -> Result<(String, Vec<u32>), String> {
     let array_size = |group: u32, binding: u32| {
-        let found = request.arrays.iter().find(|(g, b, _)| (*g, *b) == (group, binding));
+        let found = request
+            .arrays
+            .iter()
+            .find(|(g, b, _)| (*g, *b) == (group, binding));
         found.map(|(_, _, length)| *length)
     };
     let stage = match request.stage {
@@ -117,7 +121,15 @@ fn spirv(request: &Request<'_>, checks: Checks, zero: bool) -> Result<(String, V
         Stage::Compute => naga::ShaderStage::Compute,
     };
     let (wgsl, entry) = (request.wgsl, request.entry);
-    cook::cook_entry(wgsl, stage, entry, &request.constants, checks, zero, &array_size)
+    cook::cook_entry(
+        wgsl,
+        stage,
+        entry,
+        &request.constants,
+        checks,
+        zero,
+        &array_size,
+    )
 }
 
 /// The module for a request: from the pack if there is one, else cooked now.
@@ -158,7 +170,10 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{entry} {checks:?} {zero}: {error}"));
             }
         }
-        assert_ne!(variant(Checks::InShader, false), variant(Checks::InShader, true));
+        assert_ne!(
+            variant(Checks::InShader, false),
+            variant(Checks::InShader, true)
+        );
         println!("cooker {:02x?}", cooker());
     }
 
@@ -172,7 +187,8 @@ mod tests {
     #[test]
     #[ignore = "needs BLOOM_COOK_REQUESTS, BLOOM_COOK_PACK and spirv-val"]
     fn pack_requests() {
-        let from = PathBuf::from(std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS"));
+        let from =
+            PathBuf::from(std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS"));
         let to = PathBuf::from(std::env::var("BLOOM_COOK_PACK").expect("BLOOM_COOK_PACK"));
         let all = "checked,robust,checked-zero,robust-zero".to_owned();
         let wanted = std::env::var("BLOOM_COOK_VARIANTS").unwrap_or(all);
@@ -180,7 +196,10 @@ mod tests {
             .split(',')
             .map(|name| {
                 let checks = Checks::ALL.into_iter().find(|c| name.starts_with(c.name()));
-                (checks.unwrap_or_else(|| panic!("no variant {name}")), name.ends_with("-zero"))
+                (
+                    checks.unwrap_or_else(|| panic!("no variant {name}")),
+                    name.ends_with("-zero"),
+                )
             })
             .collect();
         let mut files: Vec<_> = std::fs::read_dir(&from)
@@ -194,8 +213,8 @@ mod tests {
         let mut known = 0;
         for file in &files {
             let written = std::fs::read(file).unwrap();
-            let request =
-                cooked::read(&written).unwrap_or_else(|| panic!("{}: not a request", file.display()));
+            let request = cooked::read(&written)
+                .unwrap_or_else(|| panic!("{}: not a request", file.display()));
             if request.tag != TAG {
                 continue;
             }
@@ -233,7 +252,11 @@ mod tests {
                     }
                 }
                 bytes += raw.len();
-                modules.push((request.key(text, &super::variant(*checks, *zero)), name, raw));
+                modules.push((
+                    request.key(text, &super::variant(*checks, *zero)),
+                    name,
+                    raw,
+                ));
             }
         }
         let _ = std::fs::remove_file(&scratch);

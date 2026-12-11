@@ -4,9 +4,7 @@ use super::copies::{TexelCopyBufferInfo, TexelCopyTextureInfo};
 use super::device::{Open, Shared};
 use super::objects::Group;
 use super::recorder::{Recorded, Recorder};
-use super::{
-    BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline,
-};
+use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::targets::{LoadOp, RenderTargets, StoreOp};
 use crate::gpu::vulkan::{convert, record};
 use crate::gpu::Label;
@@ -62,7 +60,10 @@ impl Drop for CommandBuffer {
 
 impl CommandBuffer {
     pub(super) fn into_parts(mut self) -> (Recorded, Open) {
-        let recorded = self.recorded.take().expect("gpu: commands not yet submitted");
+        let recorded = self
+            .recorded
+            .take()
+            .expect("gpu: commands not yet submitted");
         let open = Open::new(&self.shared.core);
         (recorded, std::mem::replace(&mut self.open, open))
     }
@@ -179,7 +180,9 @@ impl Device {
 
 impl CommandEncoder {
     pub(super) fn recorder(&mut self) -> &mut Recorder {
-        self.recorder.as_mut().expect("gpu: an encoder not finished")
+        self.recorder
+            .as_mut()
+            .expect("gpu: an encoder not finished")
     }
 
     pub fn finish(mut self) -> CommandBuffer {
@@ -195,7 +198,10 @@ impl CommandEncoder {
     #[inline]
     pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
         let core = &self.shared.core;
-        let recorder = self.recorder.as_mut().expect("gpu: an encoder not finished");
+        let recorder = self
+            .recorder
+            .as_mut()
+            .expect("gpu: an encoder not finished");
         let commands = recorder.begin_pass();
         let stamp = targets.timestamps.as_ref().and_then(|t| {
             let (first, last) = (t.beginning_of_pass_write_index, t.end_of_pass_write_index);
@@ -209,8 +215,17 @@ impl CommandEncoder {
         let mut target = |view: &super::TextureView, clear, store, layout| {
             let raw = view.raw();
             #[cfg(feature = "vulkan-check")]
-            attached.push((view.state().raw, raw.mips.start..raw.mips.start + 1, raw.layers.clone()));
-            recorder.require(view.state(), raw.mips.start..raw.mips.start + 1, raw.layers.clone(), layout);
+            attached.push((
+                view.state().raw,
+                raw.mips.start..raw.mips.start + 1,
+                raw.layers.clone(),
+            ));
+            recorder.require(
+                view.state(),
+                raw.mips.start..raw.mips.start + 1,
+                raw.layers.clone(),
+                layout,
+            );
             extent = (raw.width, raw.height, raw.layers.end - raw.layers.start);
             samples = view.texture().sample_count();
             record::Target {
@@ -240,8 +255,15 @@ impl CommandEncoder {
         });
         let colors = &colors[..targets.color.len()];
         let mut passes = super::core::lock(&core.passes);
-        let pass =
-            record::RenderPass::begin(&core.raw, commands, &mut passes, colors, depth, extent, samples);
+        let pass = record::RenderPass::begin(
+            &core.raw,
+            commands,
+            &mut passes,
+            colors,
+            depth,
+            extent,
+            samples,
+        );
         RenderPass {
             pass: ManuallyDrop::new(pass),
             recorder,
@@ -255,7 +277,10 @@ impl CommandEncoder {
     #[inline]
     pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
         let core = &self.shared.core;
-        let recorder = self.recorder.as_mut().expect("gpu: an encoder not finished");
+        let recorder = self
+            .recorder
+            .as_mut()
+            .expect("gpu: an encoder not finished");
         let commands = recorder.commands_for_dispatches();
         let stamp = desc.timestamp_writes.as_ref().and_then(|t| {
             let (first, last) = (t.beginning_of_pass_write_index, t.end_of_pass_write_index);
@@ -288,7 +313,12 @@ impl CommandEncoder {
             .dst_offset(to_at)
             .size(size)];
         let (from, to) = (from.raw().raw, to.raw().raw);
-        unsafe { recorder.core.raw.cmd_copy_buffer(commands, from, to, &regions) };
+        unsafe {
+            recorder
+                .core
+                .raw
+                .cmd_copy_buffer(commands, from, to, &regions)
+        };
     }
 
     pub fn copy_buffer_to_texture(
@@ -297,7 +327,8 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
-        self.recorder().buffer_to_texture(from.buffer.raw().raw, from.layout, &to, size);
+        self.recorder()
+            .buffer_to_texture(from.buffer.raw().raw, from.layout, &to, size);
     }
 
     pub fn copy_texture_to_buffer(
@@ -306,7 +337,8 @@ impl CommandEncoder {
         to: TexelCopyBufferInfo<'_>,
         size: Extent3d,
     ) {
-        self.recorder().texture_to_buffer(&from, to.buffer.raw().raw, to.layout, size);
+        self.recorder()
+            .texture_to_buffer(&from, to.buffer.raw().raw, to.layout, size);
     }
 
     pub fn copy_texture_to_texture(
@@ -323,7 +355,12 @@ impl CommandEncoder {
         let size = size.unwrap_or(buffer.size() - at);
         let recorder = self.recorder();
         let commands = recorder.flush();
-        unsafe { recorder.core.raw.cmd_fill_buffer(commands, buffer.raw().raw, at, size, 0) };
+        unsafe {
+            recorder
+                .core
+                .raw
+                .cmd_fill_buffer(commands, buffer.raw().raw, at, size, 0)
+        };
     }
 
     pub fn push_debug_group(&mut self, _label: &str) {}
@@ -342,7 +379,14 @@ impl CommandEncoder {
         let (pool, count) = (set.0 .1, range.end - range.start);
         unsafe {
             recorder.core.raw.cmd_copy_query_pool_results(
-                commands, pool, range.start, count, to.raw().raw, at, 8, flags,
+                commands,
+                pool,
+                range.start,
+                count,
+                to.raw().raw,
+                at,
+                8,
+                flags,
             )
         };
     }
@@ -389,7 +433,10 @@ impl RenderPass<'_> {
                         let meet = |a: &std::ops::Range<u32>, b: &std::ops::Range<u32>| {
                             a.start < b.end && b.start < a.end
                         };
-                        if *image == shown.image.raw && meet(mips, &shown.mips) && meet(layers, &shown.layers) {
+                        if *image == shown.image.raw
+                            && meet(mips, &shown.mips)
+                            && meet(layers, &shown.layers)
+                        {
                             FEEDBACK.fetch_add(1, Relaxed);
                             eprintln!(
                                 "gpu check: a texture is bound to a shader ({:?}, mips {:?}, layers {:?}) \
@@ -402,7 +449,8 @@ impl RenderPass<'_> {
                         self.recorder.require_whole(&shown.image, shown.layout);
                     } else {
                         let (mips, layers) = (shown.mips.clone(), shown.layers.clone());
-                        self.recorder.require(&shown.image, mips, layers, shown.layout);
+                        self.recorder
+                            .require(&shown.image, mips, layers, shown.layout);
                     }
                 }
             }
@@ -412,18 +460,21 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
-        self.pass.set_pipeline(pipeline.0.as_ref().expect("gpu: a pipeline that was made"));
+        self.pass
+            .set_pipeline(pipeline.0.as_ref().expect("gpu: a pipeline that was made"));
     }
 
     #[inline(always)]
     pub fn set_vertex_buffer(&mut self, slot: u32, part: BufferSlice<'_>) {
-        self.pass.set_vertex_buffer(slot, part.buffer.raw().raw, part.offset);
+        self.pass
+            .set_vertex_buffer(slot, part.buffer.raw().raw, part.offset);
     }
 
     #[inline(always)]
     pub fn set_index_buffer(&mut self, part: BufferSlice<'_>, format: IndexFormat) {
         let wide = format == IndexFormat::Uint32;
-        self.pass.set_index_buffer(part.buffer.raw().raw, part.offset, wide);
+        self.pass
+            .set_index_buffer(part.buffer.raw().raw, part.offset, wide);
     }
 
     #[inline(always)]
@@ -453,7 +504,8 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
-        self.pass.draw_indexed_indirect(arguments.raw().raw, at, 1, 20);
+        self.pass
+            .draw_indexed_indirect(arguments.raw().raw, at, 1, 20);
     }
 
     #[inline(always)]
@@ -463,7 +515,8 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
-        self.pass.draw_indexed_indirect(arguments.raw().raw, at, count, 20);
+        self.pass
+            .draw_indexed_indirect(arguments.raw().raw, at, count, 20);
     }
 
     pub fn multi_draw_indirect_count(&mut self, _: &Buffer, _: u64, _: &Buffer, _: u64, _: u32) {
@@ -498,7 +551,8 @@ impl ComputePass<'_> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
-        self.pass.set_pipeline(pipeline.0.as_ref().expect("gpu: a pipeline that was made"));
+        self.pass
+            .set_pipeline(pipeline.0.as_ref().expect("gpu: a pipeline that was made"));
     }
 
     /// The layouts and the barrier this dispatch needs: one dispatch may read what the one
@@ -507,7 +561,8 @@ impl ComputePass<'_> {
         for group in self.groups.iter().flatten() {
             for shown in &group.shown {
                 let (mips, layers) = (shown.mips.clone(), shown.layers.clone());
-                self.recorder.require(&shown.image, mips, layers, shown.layout);
+                self.recorder
+                    .require(&shown.image, mips, layers, shown.layout);
             }
         }
         self.recorder.flush();
@@ -522,6 +577,7 @@ impl ComputePass<'_> {
     #[inline(always)]
     pub fn dispatch_workgroups_indirect(&mut self, arguments: &Buffer, at: u64) {
         self.before_dispatch();
-        self.pass.dispatch_workgroups_indirect(arguments.raw().raw, at);
+        self.pass
+            .dispatch_workgroups_indirect(arguments.raw().raw, at);
     }
 }

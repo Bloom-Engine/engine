@@ -225,7 +225,10 @@ impl BindGroup {
         while at < entries.len() {
             // Entries of one binding that follow each other are the elements of its array.
             let (binding, resource) = &entries[at];
-            let run = entries[at..].iter().take_while(|(b, _)| b == binding).count();
+            let run = entries[at..]
+                .iter()
+                .take_while(|(b, _)| b == binding)
+                .count();
             at += run;
             let ty = convert::descriptor_type(&layout.entry(*binding).ty);
             let write = vk::WriteDescriptorSet::default()

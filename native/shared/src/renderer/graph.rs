@@ -49,7 +49,8 @@ pub use runtime::{
 };
 
 pub use steps::{
-    AccessState, Barrier, CompiledStep, Layers, Mips, Stages, StepAccess, StepError, StepId, StepKind,
+    AccessState, Barrier, CompiledStep, Layers, Mips, Stages, StepAccess, StepError, StepId,
+    StepKind,
 };
 
 use std::collections::{HashMap, HashSet};

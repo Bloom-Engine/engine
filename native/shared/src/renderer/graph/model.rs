@@ -645,7 +645,10 @@ impl GraphBuilder {
     }
 
     pub fn pass_id(&self, name: &str) -> Option<PassId> {
-        self.passes.iter().find(|pass| pass.name == name).map(|pass| pass.id)
+        self.passes
+            .iter()
+            .find(|pass| pass.name == name)
+            .map(|pass| pass.id)
     }
 
     pub fn pass_name(&self, pass: PassId) -> Option<&str> {

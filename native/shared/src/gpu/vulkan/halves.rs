@@ -573,9 +573,16 @@ impl Stage {
         // MoltenVK cannot translate the zeroing (docs/vulkan-backend-known-issues.md).
         let zero = !cfg!(target_vendor = "apple");
         let entry = self.entry.as_deref();
-        let (name, words) =
-            cook::cook_entry(&self.shader.0, stage, entry, &self.constants, checks, zero, &|_, _| None)
-                .unwrap_or_else(|error| panic!("vulkan-hybrid: cooking {label}: {error}"));
+        let (name, words) = cook::cook_entry(
+            &self.shader.0,
+            stage,
+            entry,
+            &self.constants,
+            checks,
+            zero,
+            &|_, _| None,
+        )
+        .unwrap_or_else(|error| panic!("vulkan-hybrid: cooking {label}: {error}"));
         // To look at what a native pass ran: BLOOM_COOKED_DUMP_DIR gets every module.
         if let Some(dir) = std::env::var_os("BLOOM_COOKED_DUMP_DIR") {
             let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();

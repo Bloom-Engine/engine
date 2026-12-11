@@ -89,7 +89,10 @@ mod surface {
                 else {
                     panic!("no image for frame {frame} at {size}");
                 };
-                assert_eq!((output.texture.width(), output.texture.height()), (size, size / 2));
+                assert_eq!(
+                    (output.texture.width(), output.texture.height()),
+                    (size, size / 2)
+                );
                 let view = output.texture.create_view(&Default::default());
                 let mut encoder = device.create_command_encoder(&Default::default());
                 // two passes, as the engine's picture and the 2D on top of it
@@ -115,7 +118,10 @@ mod surface {
         config.height = 0;
         surface.configure(&device, &config);
         let none = surface.get_current_texture();
-        assert!(matches!(none, gpu::CurrentSurfaceTexture::Outdated), "{none:?}");
+        assert!(
+            matches!(none, gpu::CurrentSurfaceTexture::Outdated),
+            "{none:?}"
+        );
         config.width = SIZE;
         config.height = SIZE;
         surface.configure(&device, &config);

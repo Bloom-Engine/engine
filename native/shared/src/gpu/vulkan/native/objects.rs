@@ -154,8 +154,9 @@ fn cooked(
     }
     arrays.sort_unstable();
     let constants = options.constants.iter();
-    let mut constants: Vec<_> =
-        constants.map(|(name, value)| (name.to_string(), *value)).collect();
+    let mut constants: Vec<_> = constants
+        .map(|(name, value)| (name.to_string(), *value))
+        .collect();
     constants.sort_by(|a, b| a.0.cmp(&b.0));
     // wgpu decides by the device's features; the pictures are the same either way.
     let checks = match std::env::var("BLOOM_COOK_CHECKS").as_deref() {
@@ -304,7 +305,10 @@ impl Device {
             _named: named,
         };
         let core = &self.0.core;
-        BindGroup(Kept::new(core, Counted::new(core, |c| &c.bind_groups, group)))
+        BindGroup(Kept::new(
+            core,
+            Counted::new(core, |c| &c.bind_groups, group),
+        ))
     }
 
     fn layout_of(&self, layouts: &Layouts) -> Kept<Arc<pipeline::PipelineLayout>> {
@@ -316,7 +320,10 @@ impl Device {
                 None => Arc::clone(&self.0.empty(|| self.group_layout(&[]))),
             })
             .collect();
-        Kept::new(core, pipeline::PipelineLayout::new(core.raw.clone(), &groups))
+        Kept::new(
+            core,
+            pipeline::PipelineLayout::new(core.raw.clone(), &groups),
+        )
     }
 
     pub fn create_pipeline_layout(&self, desc: &PipelineLayoutDescriptor<'_>) -> PipelineLayout {
@@ -332,10 +339,14 @@ impl Device {
         let layout = match desc.layout {
             Some(layout) => layout.0.clone(),
             None => {
-                let mut used = used_by(vertex.module, naga::ShaderStage::Vertex, vertex.entry_point);
+                let mut used =
+                    used_by(vertex.module, naga::ShaderStage::Vertex, vertex.entry_point);
                 if let Some(fragment) = &desc.fragment {
                     let stage = naga::ShaderStage::Fragment;
-                    merge(&mut used, used_by(fragment.module, stage, fragment.entry_point));
+                    merge(
+                        &mut used,
+                        used_by(fragment.module, stage, fragment.entry_point),
+                    );
                 }
                 self.layout_of(&self.layouts_of(used))
             }
@@ -377,13 +388,23 @@ impl Device {
                     primitive: desc.primitive,
                     depth_stencil: desc.depth_stencil.clone(),
                     multisample: desc.multisample,
-                    targets: desc.fragment.as_ref().map_or(&[], |fragment| fragment.targets),
+                    targets: desc
+                        .fragment
+                        .as_ref()
+                        .map_or(&[], |fragment| fragment.targets),
                 };
                 let mut passes = super::core::lock(&core.passes);
-                Some(pipeline::RenderPipeline::new(core.raw.clone(), &mut passes, &source))
+                Some(pipeline::RenderPipeline::new(
+                    core.raw.clone(),
+                    &mut passes,
+                    &source,
+                ))
             }
         };
-        RenderPipeline(Kept::new(core, Counted::new(core, |c| &c.render_pipelines, made)))
+        RenderPipeline(Kept::new(
+            core,
+            Counted::new(core, |c| &c.render_pipelines, made),
+        ))
     }
 
     pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {
@@ -409,7 +430,9 @@ impl Device {
                     entry_point: &entry_point,
                 };
                 let device = core.raw.clone();
-                Some(pipeline::ComputePipeline::new(device, desc.label, &layout, &stage))
+                Some(pipeline::ComputePipeline::new(
+                    device, desc.label, &layout, &stage,
+                ))
             }
         };
         let made = Counted::new(core, |c| &c.compute_pipelines, made);

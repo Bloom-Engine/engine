@@ -24,7 +24,8 @@ impl Drop for RawBuffer {
         unsafe { self.core.raw.destroy_buffer(self.raw, None) };
         lock(&self.core.memory).free(&self.core.raw, &self.allocation);
         self.core.count(|c| &c.buffers, -1);
-        self.core.count(|c| &c.buffer_memory, -(self.allocation.size as isize));
+        self.core
+            .count(|c| &c.buffer_memory, -(self.allocation.size as isize));
     }
 }
 
@@ -89,7 +90,10 @@ fn usage(usage: BufferUsages) -> vk::BufferUsageFlags {
         (BufferUsages::VERTEX, vk::BufferUsageFlags::VERTEX_BUFFER),
         (BufferUsages::UNIFORM, vk::BufferUsageFlags::UNIFORM_BUFFER),
         (BufferUsages::STORAGE, vk::BufferUsageFlags::STORAGE_BUFFER),
-        (BufferUsages::INDIRECT, vk::BufferUsageFlags::INDIRECT_BUFFER),
+        (
+            BufferUsages::INDIRECT,
+            vk::BufferUsageFlags::INDIRECT_BUFFER,
+        ),
     ] {
         if usage.contains(ours) {
             out |= theirs;
@@ -212,7 +216,10 @@ impl<'a> BufferSlice<'a> {
             "gpu: {usage:?} cannot be read"
         );
         let start = self.buffer.0.allocation.mapped;
-        assert!(!start.is_null(), "gpu: a buffer to read, in memory the CPU sees");
+        assert!(
+            !start.is_null(),
+            "gpu: a buffer to read, in memory the CPU sees"
+        );
         Mapped(unsafe {
             std::slice::from_raw_parts(start.add(self.offset as usize), self.size as usize)
         })

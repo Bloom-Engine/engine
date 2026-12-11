@@ -496,7 +496,9 @@ pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
     // the memory of Metal's compiler service (see `create_checked`).
     let most = if cfg!(target_os = "tvos") { 1 } else { 8 };
     // BLOOM_PREWARM_WORKERS=<n>: to find out whether a driver's fault needs compiles in parallel.
-    let asked = std::env::var("BLOOM_PREWARM_WORKERS").ok().and_then(|n| n.parse().ok());
+    let asked = std::env::var("BLOOM_PREWARM_WORKERS")
+        .ok()
+        .and_then(|n| n.parse().ok());
     let most = asked.unwrap_or(most);
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -811,7 +813,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let began = Instant::now();
         assert_eq!(owner.stop_within(Duration::from_millis(100)), 1);
-        assert!(began.elapsed() < Duration::from_millis(600), "{:?}", began.elapsed());
+        assert!(
+            began.elapsed() < Duration::from_millis(600),
+            "{:?}",
+            began.elapsed()
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

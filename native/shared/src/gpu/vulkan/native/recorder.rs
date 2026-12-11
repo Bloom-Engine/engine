@@ -45,7 +45,10 @@ const MEASURE_NO_TRACKER: bool =
     MEASURE_NO_BARRIERS || option_env!("BLOOM_MEASURE_NO_TRACKER").is_some();
 // A real driver needs every one of them.
 #[cfg(not(target_vendor = "apple"))]
-const _: () = assert!(!MEASURE_NO_TRACKER, "BLOOM_MEASURE_NO_TRACKER is for a Mac only");
+const _: () = assert!(
+    !MEASURE_NO_TRACKER,
+    "BLOOM_MEASURE_NO_TRACKER is for a Mac only"
+);
 
 impl ImageState {
     pub fn new(raw: vk::Image, aspect: vk::ImageAspectFlags, mips: u32, layers: u32) -> Arc<Self> {
@@ -237,7 +240,9 @@ impl Recorder {
             });
             self.tracked.len() - 1
         });
-        image.slot.store((self.number as u64) << 32 | at as u64, Relaxed);
+        image
+            .slot
+            .store((self.number as u64) << 32 | at as u64, Relaxed);
         at
     }
 
@@ -258,7 +263,8 @@ impl Recorder {
                 tracked.first = layout;
             } else {
                 let (mips, layers) = (0..image.mips, 0..image.layers);
-                self.pending.push(image.barrier(mips, layers, tracked.now, layout));
+                self.pending
+                    .push(image.barrier(mips, layers, tracked.now, layout));
             }
             tracked.now = layout;
             return;
@@ -317,7 +323,8 @@ impl Recorder {
                         parts.now[row + l as usize] = layout;
                     }
                     if was != NONE {
-                        self.pending.push(image.barrier(mip..mip + 1, layer..end, was, layout));
+                        self.pending
+                            .push(image.barrier(mip..mip + 1, layer..end, was, layout));
                     }
                 }
                 layer = end;
@@ -440,7 +447,9 @@ impl Recorded {
                     &[],
                     &barriers,
                 );
-                core.raw.end_command_buffer(commands).expect("gpu: commands ended");
+                core.raw
+                    .end_command_buffer(commands)
+                    .expect("gpu: commands ended");
             }
             out.push(commands);
         }

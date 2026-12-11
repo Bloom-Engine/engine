@@ -958,7 +958,11 @@ impl Renderer {
     pub(super) fn graph_check_fog(&self) -> Option<[&gpu::TextureView; 3]> {
         let gpu = self.volumetric_fog.gpu.as_ref()?;
         let write = (self.volumetric_fog.frame & 1) as usize;
-        Some([&gpu.scatter_views[write], &gpu.scatter_views[1 - write], &gpu.integrated_view])
+        Some([
+            &gpu.scatter_views[write],
+            &gpu.scatter_views[1 - write],
+            &gpu.integrated_view,
+        ])
     }
 }
 

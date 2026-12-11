@@ -95,7 +95,12 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Core {
-    pub fn new(loaded: Arc<Loaded>, physical: vk::PhysicalDevice, raw: ash::Device, family: u32) -> Self {
+    pub fn new(
+        loaded: Arc<Loaded>,
+        physical: vk::PhysicalDevice,
+        raw: ash::Device,
+        family: u32,
+    ) -> Self {
         let queue = unsafe { raw.get_device_queue(family, 0) };
         Self {
             dispatch_apart: dispatch_apart(&loaded.raw, physical),

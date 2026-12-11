@@ -47,8 +47,8 @@ pub const MUTABLE: [&CStr; 3] = [
 
 /// The device has all of `MUTABLE`, and so, made for an instance with surfaces, has them on.
 fn mutable(loaded: &Loaded, physical: vk::PhysicalDevice) -> bool {
-    let has = unsafe { loaded.raw.enumerate_device_extension_properties(physical) }
-        .unwrap_or_default();
+    let has =
+        unsafe { loaded.raw.enumerate_device_extension_properties(physical) }.unwrap_or_default();
     let named = |name: &&CStr| has.iter().any(|e| e.extension_name_as_c_str() == Ok(*name));
     MUTABLE.iter().all(|name| named(&name))
 }
@@ -193,7 +193,9 @@ unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::Sur
             raw_display_handle: Some(D::Xlib(display)),
             raw_window_handle: W::Xlib(window),
         } => {
-            let display = display.display.ok_or("gpu: an X window without its display")?;
+            let display = display
+                .display
+                .ok_or("gpu: an X window without its display")?;
             let info = vk::XlibSurfaceCreateInfoKHR::default()
                 .dpy(display.as_ptr() as _)
                 .window(window.window as _);
@@ -205,7 +207,9 @@ unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::Sur
             raw_display_handle: Some(D::Xcb(display)),
             raw_window_handle: W::Xcb(window),
         } => {
-            let connection = display.connection.ok_or("gpu: an X window without its connection")?;
+            let connection = display
+                .connection
+                .ok_or("gpu: an X window without its connection")?;
             let info = vk::XcbSurfaceCreateInfoKHR::default()
                 .connection(connection.as_ptr() as _)
                 .window(window.window.get());
@@ -258,7 +262,8 @@ impl Device {
 impl Adapter {
     /// The adapter's queue can show pictures on the surface.
     pub fn is_surface_supported(&self, surface: &Surface<'_>) -> bool {
-        self.family().is_some_and(|family| surface.shown_by(self.physical, family))
+        self.family()
+            .is_some_and(|family| surface.shown_by(self.physical, family))
     }
 }
 
@@ -300,10 +305,22 @@ fn format_of(format: vk::Format) -> Option<TextureFormat> {
 }
 
 const ALPHA: [(vk::CompositeAlphaFlagsKHR, CompositeAlphaMode); 4] = [
-    (vk::CompositeAlphaFlagsKHR::OPAQUE, CompositeAlphaMode::Opaque),
-    (vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED, CompositeAlphaMode::PreMultiplied),
-    (vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED, CompositeAlphaMode::PostMultiplied),
-    (vk::CompositeAlphaFlagsKHR::INHERIT, CompositeAlphaMode::Inherit),
+    (
+        vk::CompositeAlphaFlagsKHR::OPAQUE,
+        CompositeAlphaMode::Opaque,
+    ),
+    (
+        vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+        CompositeAlphaMode::PreMultiplied,
+    ),
+    (
+        vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+        CompositeAlphaMode::PostMultiplied,
+    ),
+    (
+        vk::CompositeAlphaFlagsKHR::INHERIT,
+        CompositeAlphaMode::Inherit,
+    ),
 ];
 
 /// How long the window system has to hand over an image it has named: five seconds.
@@ -318,13 +335,21 @@ const MODES: [(vk::PresentModeKHR, PresentMode); 4] = [
 
 impl Surface<'_> {
     fn modes(&self, physical: vk::PhysicalDevice) -> Vec<vk::PresentModeKHR> {
-        unsafe { self.window.surfaces.get_physical_device_surface_present_modes(physical, self.window.raw) }
-            .unwrap_or_default()
+        unsafe {
+            self.window
+                .surfaces
+                .get_physical_device_surface_present_modes(physical, self.window.raw)
+        }
+        .unwrap_or_default()
     }
 
     fn raw_capabilities(&self, physical: vk::PhysicalDevice) -> vk::SurfaceCapabilitiesKHR {
-        unsafe { self.window.surfaces.get_physical_device_surface_capabilities(physical, self.window.raw) }
-            .unwrap_or_default()
+        unsafe {
+            self.window
+                .surfaces
+                .get_physical_device_surface_capabilities(physical, self.window.raw)
+        }
+        .unwrap_or_default()
     }
 
     /// The queue family can show pictures on this surface.
@@ -338,10 +363,14 @@ impl Surface<'_> {
     /// if the adapter's queue cannot show pictures on this surface.
     pub fn get_capabilities(&self, adapter: &Adapter) -> SurfaceCapabilities {
         let physical = adapter.physical;
-        let shown = adapter.family().is_some_and(|family| self.shown_by(physical, family));
+        let shown = adapter
+            .family()
+            .is_some_and(|family| self.shown_by(physical, family));
         let formats = match shown {
             true => unsafe {
-                self.window.surfaces.get_physical_device_surface_formats(physical, self.window.raw)
+                self.window
+                    .surfaces
+                    .get_physical_device_surface_formats(physical, self.window.raw)
             }
             .unwrap_or_default(),
             false => Vec::new(),
@@ -349,10 +378,16 @@ impl Surface<'_> {
         let srgb = |f: &&vk::SurfaceFormatKHR| f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR;
         let modes = self.modes(physical);
         let has = self.raw_capabilities(physical);
-        let alpha = ALPHA.iter().filter(|(theirs, _)| has.supported_composite_alpha.contains(*theirs));
+        let alpha = ALPHA
+            .iter()
+            .filter(|(theirs, _)| has.supported_composite_alpha.contains(*theirs));
         let present = MODES.iter().filter(|(theirs, _)| modes.contains(theirs));
         SurfaceCapabilities {
-            formats: formats.iter().filter(srgb).filter_map(|f| format_of(f.format)).collect(),
+            formats: formats
+                .iter()
+                .filter(srgb)
+                .filter_map(|f| format_of(f.format))
+                .collect(),
             present_modes: present.map(|(_, ours)| *ours).collect(),
             alpha_modes: alpha.map(|(_, ours)| *ours).collect(),
             usages: TextureUsages::RENDER_ATTACHMENT,
@@ -415,18 +450,26 @@ impl Surface<'_> {
             has.supported_composite_alpha.contains(*theirs)
         };
         let alpha = ALPHA.iter().filter(supported);
-        let alpha = alpha.clone().find(|(_, ours)| *ours == wanted_alpha).or(alpha.clone().next());
+        let alpha = alpha
+            .clone()
+            .find(|(_, ours)| *ours == wanted_alpha)
+            .or(alpha.clone().next());
         let alpha = alpha.map_or(vk::CompositeAlphaFlagsKHR::OPAQUE, |(theirs, _)| *theirs);
         // The size asked for, held to what the surface allows, as wgpu does. Where the window
         // system fixes the size the limits are that size; a minimised window allows only zero.
         let extent = vk::Extent2D {
-            width: config.width.clamp(has.min_image_extent.width, has.max_image_extent.width),
+            width: config
+                .width
+                .clamp(has.min_image_extent.width, has.max_image_extent.width),
             height: config
                 .height
                 .clamp(has.min_image_extent.height, has.max_image_extent.height),
         };
         if std::env::var_os("BLOOM_VULKAN_SURFACE_LOG").is_some() {
-            eprintln!("gpu surface: asked {}x{}, surface {has:?}", config.width, config.height);
+            eprintln!(
+                "gpu surface: asked {}x{}, surface {has:?}",
+                config.width, config.height
+            );
         }
         // A minimised window has no size and can have no swapchain: there is none until the
         // next configuration, and taking an image says `Outdated` meanwhile.
@@ -436,7 +479,12 @@ impl Surface<'_> {
         }
         // Views in other formats must be announced.
         let mut formats = vec![convert::format(config.format)];
-        formats.extend(config.view_formats.iter().map(|format| convert::format(*format)));
+        formats.extend(
+            config
+                .view_formats
+                .iter()
+                .map(|format| convert::format(*format)),
+        );
         formats.dedup();
         let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
         let views = formats.len() > 1;
@@ -445,7 +493,11 @@ impl Surface<'_> {
             "gpu: this device has no views of a swapchain's images in another format ({:?})",
             config.view_formats
         );
-        let most = if has.max_image_count == 0 { u32::MAX } else { has.max_image_count };
+        let most = if has.max_image_count == 0 {
+            u32::MAX
+        } else {
+            has.max_image_count
+        };
         let count = (config.desired_maximum_frame_latency + 1).clamp(has.min_image_count, most);
         let transfers = vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
         let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | (transfers & has.supported_usage_flags);
@@ -472,12 +524,17 @@ impl Surface<'_> {
             .composite_alpha(alpha)
             .present_mode(present_mode)
             .clipped(true)
-            .old_swapchain(before.as_ref().map_or(vk::SwapchainKHR::null(), |old| old.raw));
+            .old_swapchain(
+                before
+                    .as_ref()
+                    .map_or(vk::SwapchainKHR::null(), |old| old.raw),
+            );
         let swapchains = ash::khr::swapchain::Device::new(&self.window.loaded.raw, &core.raw);
         let raw = unsafe { swapchains.create_swapchain(&info, None) }
             .unwrap_or_else(|error| panic!("gpu: no swapchain {config:?}: {error}"));
         drop((old, before));
-        let images = unsafe { swapchains.get_swapchain_images(raw) }.expect("gpu: a swapchain's images");
+        let images =
+            unsafe { swapchains.get_swapchain_images(raw) }.expect("gpu: a swapchain's images");
         let semaphore = vk::SemaphoreCreateInfo::default();
         let drawn = images.iter().map(|_| {
             unsafe { core.raw.create_semaphore(&semaphore, None) }.expect("gpu: a semaphore")
@@ -528,11 +585,17 @@ impl Surface<'_> {
         let device = &chain.shared.core.raw;
         let second = 1_000_000_000;
         let none = vk::Semaphore::null();
-        let taken =
-            unsafe { chain.swap.swapchains.acquire_next_image(chain.swap.raw, second, none, chain.taken) };
+        let taken = unsafe {
+            chain
+                .swap
+                .swapchains
+                .acquire_next_image(chain.swap.raw, second, none, chain.taken)
+        };
         let (index, suboptimal) = match taken {
             Ok(taken) => taken,
-            Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => return CurrentSurfaceTexture::Timeout,
+            Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {
+                return CurrentSurfaceTexture::Timeout
+            }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return CurrentSurfaceTexture::Outdated,
             Err(_) => return CurrentSurfaceTexture::Lost,
         };

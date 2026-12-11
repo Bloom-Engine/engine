@@ -74,7 +74,9 @@ fn load(flags: InstanceFlags) -> Option<Loaded> {
         let layers = entry.enumerate_instance_layer_properties().ok()?;
         let validation = c"VK_LAYER_KHRONOS_validation";
         let validate = flags.contains(InstanceFlags::VALIDATION)
-            && layers.iter().any(|l| l.layer_name_as_c_str() == Ok(validation));
+            && layers
+                .iter()
+                .any(|l| l.layer_name_as_c_str() == Ok(validation));
         let debug = (validate || flags.contains(InstanceFlags::DEBUG))
             && has(&extensions, ash::ext::debug_utils::NAME);
         let mut names = Vec::new();
@@ -160,11 +162,18 @@ impl Instance {
             return Vec::new();
         };
         let mut devices = unsafe { loaded.raw.enumerate_physical_devices() }.unwrap_or_default();
-        let wanted = std::env::var("BLOOM_VULKAN_ADAPTER").ok().filter(|name| !name.is_empty());
+        let wanted = std::env::var("BLOOM_VULKAN_ADAPTER")
+            .ok()
+            .filter(|name| !name.is_empty());
         devices.sort_by_key(|physical| {
             let properties = unsafe { loaded.raw.get_physical_device_properties(*physical) };
-            let name = properties.device_name_as_c_str().unwrap_or_default().to_string_lossy();
-            let named = wanted.as_ref().is_some_and(|wanted| name.contains(wanted.as_str()));
+            let name = properties
+                .device_name_as_c_str()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let named = wanted
+                .as_ref()
+                .is_some_and(|wanted| name.contains(wanted.as_str()));
             let kind = match properties.device_type {
                 vk::PhysicalDeviceType::DISCRETE_GPU => 0,
                 vk::PhysicalDeviceType::INTEGRATED_GPU => 1,
@@ -197,7 +206,11 @@ impl Instance {
 
 impl Adapter {
     fn properties(&self) -> vk::PhysicalDeviceProperties {
-        unsafe { self.loaded.raw.get_physical_device_properties(self.physical) }
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_properties(self.physical)
+        }
     }
 
     fn supported(&self) -> vk::PhysicalDeviceFeatures {
@@ -208,12 +221,19 @@ impl Adapter {
     fn indexing(&self) -> Option<vk::PhysicalDeviceDescriptorIndexingFeatures<'static>> {
         let name = ash::ext::descriptor_indexing::NAME;
         let extensions = self.extensions();
-        if !extensions.iter().any(|e| e.extension_name_as_c_str() == Ok(name)) {
+        if !extensions
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(name))
+        {
             return None;
         }
         let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
         let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut indexing);
-        unsafe { self.loaded.raw.get_physical_device_features2(self.physical, &mut all) };
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_features2(self.physical, &mut all)
+        };
         Some(vk::PhysicalDeviceDescriptorIndexingFeatures {
             p_next: std::ptr::null_mut(),
             ..indexing
@@ -245,8 +265,12 @@ impl Adapter {
     }
 
     pub(super) fn extensions(&self) -> Vec<vk::ExtensionProperties> {
-        unsafe { self.loaded.raw.enumerate_device_extension_properties(self.physical) }
-            .unwrap_or_default()
+        unsafe {
+            self.loaded
+                .raw
+                .enumerate_device_extension_properties(self.physical)
+        }
+        .unwrap_or_default()
     }
 
     pub fn get_info(&self) -> AdapterInfo {
@@ -289,7 +313,11 @@ impl Adapter {
         if self.features().contains(Features::TEXTURE_BINDING_ARRAY) {
             let mut indexing = vk::PhysicalDeviceDescriptorIndexingProperties::default();
             let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut indexing);
-            unsafe { self.loaded.raw.get_physical_device_properties2(self.physical, &mut all) };
+            unsafe {
+                self.loaded
+                    .raw
+                    .get_physical_device_properties2(self.physical, &mut all)
+            };
             array_elements = indexing
                 .max_descriptor_set_update_after_bind_sampled_images
                 .min(indexing.max_descriptor_set_update_after_bind_storage_images)
@@ -347,7 +375,9 @@ impl Adapter {
     ) -> Ready<Result<(Device, Queue), RequestDeviceError>> {
         let missing = desc.required_features - self.features();
         if !missing.is_empty() {
-            return ready(Err(RequestDeviceError(format!("the GPU lacks {missing:?}"))));
+            return ready(Err(RequestDeviceError(format!(
+                "the GPU lacks {missing:?}"
+            ))));
         }
         let limits = self.limits();
         if !desc.required_limits.check_limits(&limits) {
@@ -361,12 +391,16 @@ impl Adapter {
             unsafe { instance.get_physical_device_queue_family_properties(self.physical) };
         let both = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE;
         let Some(family) = families.iter().position(|f| f.queue_flags.contains(both)) else {
-            return ready(Err(RequestDeviceError("no queue draws and computes".into())));
+            return ready(Err(RequestDeviceError(
+                "no queue draws and computes".into(),
+            )));
         };
         let available = self.extensions();
         let mut extensions = Vec::new();
         // The swapchain's extension comes with the surface (`surface.rs`).
-        let arrays = desc.required_features.contains(Features::TEXTURE_BINDING_ARRAY);
+        let arrays = desc
+            .required_features
+            .contains(Features::TEXTURE_BINDING_ARRAY);
         let indexing = ash::ext::descriptor_indexing::NAME;
         let surfaces = self.loaded.surfaces;
         let wanted = [
@@ -377,12 +411,20 @@ impl Adapter {
         // Views of a swapchain's images in another format: all three or none.
         let mutable = super::surface::MUTABLE;
         let mutable_too = surfaces
-            && mutable
-                .iter()
-                .all(|name| available.iter().any(|e| e.extension_name_as_c_str() == Ok(*name)));
-        let wanted = wanted.into_iter().chain(mutable.iter().map(|name| (*name, mutable_too)));
+            && mutable.iter().all(|name| {
+                available
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str() == Ok(*name))
+            });
+        let wanted = wanted
+            .into_iter()
+            .chain(mutable.iter().map(|name| (*name, mutable_too)));
         for (name, wanted) in wanted {
-            if wanted && available.iter().any(|e| e.extension_name_as_c_str() == Ok(name)) {
+            if wanted
+                && available
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str() == Ok(name))
+            {
                 extensions.push(name.as_ptr());
             }
         }
@@ -419,13 +461,19 @@ impl Adapter {
 fn info(loaded: &Loaded, physical: vk::PhysicalDevice) -> AdapterInfo {
     let properties = unsafe { loaded.raw.get_physical_device_properties(physical) };
     let text = |chars: &[std::ffi::c_char]| {
-        unsafe { CStr::from_ptr(chars.as_ptr()) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(chars.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
     };
     // The driver's name and version, from Vulkan 1.2 on.
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     if properties.api_version >= vk::API_VERSION_1_2 {
         let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
-        unsafe { loaded.raw.get_physical_device_properties2(physical, &mut all) };
+        unsafe {
+            loaded
+                .raw
+                .get_physical_device_properties2(physical, &mut all)
+        };
     }
     AdapterInfo {
         name: text(&properties.device_name),

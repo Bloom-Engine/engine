@@ -73,7 +73,9 @@ fn cloth_moves_in_wind_and_hangs_still_without_it() {
     eng.target_fps = 0.0;
 
     // Held along its top edge (local y = 0), hanging two metres down.
-    let hanging = cloth_mesh(12, [0.85, 0.2, 0.15, 1.0], |u, v| [u * 2.0 - 1.0, -2.0 * v, 0.0]);
+    let hanging = cloth_mesh(12, [0.85, 0.2, 0.15, 1.0], |u, v| {
+        [u * 2.0 - 1.0, -2.0 * v, 0.0]
+    });
     // Held at its four edges, its belly sagging below the frame.
     let stretched = cloth_mesh(12, [0.9, 0.8, 0.3, 1.0], |u, v| {
         let sag = (u * (1.0 - u) * 4.0) * (v * (1.0 - v) * 4.0);
@@ -103,7 +105,9 @@ fn cloth_moves_in_wind_and_hangs_still_without_it() {
     };
     let moved = |frames: &[Vec<u8>]| {
         let pairs = frames.windows(2);
-        pairs.map(|pair| calculate_diff_metrics(&pair[0], &pair[1], W, H).mean_rgb).sum::<f64>()
+        pairs
+            .map(|pair| calculate_diff_metrics(&pair[0], &pair[1], W, H).mean_rgb)
+            .sum::<f64>()
             / (frames.len() - 1) as f64
     };
 

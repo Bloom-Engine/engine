@@ -105,7 +105,11 @@ impl Allocator {
                 .find_map(|(b, block)| fit(block).map(|r| (b, r)));
         }
         let (b, r) = found.unwrap_or_else(|| {
-            let size = if needs.size < DEDICATED { BLOCK } else { needs.size };
+            let size = if needs.size < DEDICATED {
+                BLOCK
+            } else {
+                needs.size
+            };
             let info = vk::MemoryAllocateInfo::default()
                 .allocation_size(size)
                 .memory_type_index(memory_type);

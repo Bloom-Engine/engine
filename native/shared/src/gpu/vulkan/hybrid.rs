@@ -581,7 +581,11 @@ pub mod declared {
             layers: used.layers.clone(),
             layout: used.layout,
         });
-        let pass = Recorded { label, step, uses: uses.collect() };
+        let pass = Recorded {
+            label,
+            step,
+            uses: uses.collect(),
+        };
         PASSES.with(|passes| passes.borrow_mut().push(pass));
     }
 
@@ -593,7 +597,9 @@ pub mod declared {
     /// What `Used::image` is for this texture; 0 on a device that is not Vulkan's.
     pub fn texture_id(texture: &crate::gpu::Texture) -> usize {
         let hal = unsafe { texture.as_hal::<::wgpu::hal::api::Vulkan>() };
-        hal.map_or(0, |texture| unsafe { texture.raw_handle() }.as_raw() as usize)
+        hal.map_or(0, |texture| {
+            unsafe { texture.raw_handle() }.as_raw() as usize
+        })
     }
 }
 
@@ -1185,7 +1191,8 @@ impl<'encoder> ComputePass<'encoder> {
     /// A step marked inside the pass (`graph_step!` on a pass): a native pass is checked
     /// against it. Of several steps in one pass the last one stays.
     pub fn mark(&mut self, text: &str) {
-        if let (ComputeKind::Native(native), Some(step)) = (&mut self.kind, declared::step_of(text)) {
+        if let (ComputeKind::Native(native), Some(step)) = (&mut self.kind, declared::step_of(text))
+        {
             *native.step = Some(step.to_owned());
         }
     }

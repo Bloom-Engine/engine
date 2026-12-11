@@ -48,7 +48,6 @@ mod totals;
 mod types;
 // Its folder comes with the Vulkan backend; until then rustfmt must not look for it.
 #[cfg(feature = "vulkan-native")]
-#[rustfmt::skip]
 mod vulkan;
 #[cfg(feature = "vulkan-hybrid")]
 use vulkan::{halves as metal, hybrid};

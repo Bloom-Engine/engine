@@ -199,13 +199,18 @@ fn open(path: &Path) -> std::io::Result<Pack> {
     let about = cursor.text().ok_or_else(bad)?.to_owned();
     let mut places = HashMap::new();
     for _ in 0..cursor.u32().ok_or_else(bad)? {
-        let tag: [u8; 4] = cursor.take(4).and_then(|tag| tag.try_into().ok()).ok_or_else(bad)?;
+        let tag: [u8; 4] = cursor
+            .take(4)
+            .and_then(|tag| tag.try_into().ok())
+            .ok_or_else(bad)?;
         for _ in 0..cursor.u32().ok_or_else(bad)? {
             let key = [cursor.u64().ok_or_else(bad)?, cursor.u64().ok_or_else(bad)?];
             let name = cursor.u32().ok_or_else(bad)?;
             let payload = cursor.u32().ok_or_else(bad)?;
             let place = (all.len() - cursor.0.len()) as u64;
-            cursor.take(name as usize + payload as usize).ok_or_else(bad)?;
+            cursor
+                .take(name as usize + payload as usize)
+                .ok_or_else(bad)?;
             places.insert((tag, key), (place, name, payload));
         }
     }
@@ -379,7 +384,10 @@ mod tests {
         let back = read(&bytes).expect("a request");
         let text = hash(asked.wgsl.as_bytes());
         assert_eq!(back.key(text, &[1, 0]), asked.key(text, &[1, 0]));
-        assert_eq!((back.tag, back.stage, &back.own), (asked.tag, asked.stage, &asked.own));
+        assert_eq!(
+            (back.tag, back.stage, &back.own),
+            (asked.tag, asked.stage, &asked.own)
+        );
         let mut other = request(2.0);
         other.own = vec![5, 7];
         let keys = [
@@ -394,12 +402,21 @@ mod tests {
         }
 
         let path = std::env::temp_dir().join(format!("bloom-pack-{}.test", std::process::id()));
-        let modules = [(keys[0], "main".to_owned(), vec![1, 2, 3, 4]), (keys[3], "other".to_owned(), vec![7])];
+        let modules = [
+            (keys[0], "main".to_owned(), vec![1, 2, 3, 4]),
+            (keys[3], "other".to_owned(), vec![7]),
+        ];
         write_pack(&path, "a test", *b"TEST", &modules).unwrap();
         let pack = open(&path).unwrap();
         assert_eq!(pack.about, "a test");
-        assert_eq!(pack.get(*b"TEST", keys[0]), Some(("main".to_owned(), vec![1, 2, 3, 4])));
-        assert_eq!(pack.get(*b"TEST", keys[3]), Some(("other".to_owned(), vec![7])));
+        assert_eq!(
+            pack.get(*b"TEST", keys[0]),
+            Some(("main".to_owned(), vec![1, 2, 3, 4]))
+        );
+        assert_eq!(
+            pack.get(*b"TEST", keys[3]),
+            Some(("other".to_owned(), vec![7]))
+        );
         assert_eq!(pack.get(*b"TEST", keys[1]), None);
         assert_eq!(pack.get(*b"ELSE", keys[0]), None);
         let _ = std::fs::remove_file(path);

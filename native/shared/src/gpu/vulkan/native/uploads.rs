@@ -40,7 +40,8 @@ impl Staging {
     /// `size` bytes: the buffer, where in it, and the address.
     fn take(&mut self, core: &Arc<Core>, size: u64) -> (vk::Buffer, u64, *mut u8) {
         // Texel blocks are at most 16 bytes, and a copy starts at a multiple of them.
-        let fits = |(block, at): &(Block, u64)| at.next_multiple_of(16) + size <= block.allocation.size;
+        let fits =
+            |(block, at): &(Block, u64)| at.next_multiple_of(16) + size <= block.allocation.size;
         if !self.current.as_ref().is_some_and(fits) {
             let block = match self.free.iter().position(|b| b.allocation.size >= size) {
                 Some(at) => self.free.swap_remove(at),
@@ -56,7 +57,9 @@ impl Staging {
         let (block, at) = self.current.as_mut().expect("set above");
         let start = at.next_multiple_of(16);
         *at = start + size;
-        (block.raw, start, unsafe { block.allocation.mapped.add(start as usize) })
+        (block.raw, start, unsafe {
+            block.allocation.mapped.add(start as usize)
+        })
     }
 
     fn filled(&mut self, core: &Arc<Core>, data: &[u8]) -> (vk::Buffer, u64) {
@@ -67,7 +70,8 @@ impl Staging {
 
     /// The blocks the submission being made reads.
     pub fn submitted(&mut self) -> Vec<Block> {
-        self.used.extend(self.current.take().map(|(block, _)| block));
+        self.used
+            .extend(self.current.take().map(|(block, _)| block));
         std::mem::take(&mut self.used)
     }
 
@@ -107,7 +111,12 @@ impl State {
     fn zero_buffer(&mut self, shared: &Shared, raw: vk::Buffer) {
         let writes = self.writes(&shared.core);
         let commands = writes.commands();
-        unsafe { shared.core.raw.cmd_fill_buffer(commands, raw, 0, vk::WHOLE_SIZE, 0) };
+        unsafe {
+            shared
+                .core
+                .raw
+                .cmd_fill_buffer(commands, raw, 0, vk::WHOLE_SIZE, 0)
+        };
         // A write to it may follow in these commands.
         writes.flush();
     }
@@ -158,7 +167,10 @@ impl Queue {
             .src_offset(from_at)
             .dst_offset(offset)
             .size(size)];
-        unsafe { core.raw.cmd_copy_buffer(commands, from, buffer.raw().raw, &regions) };
+        unsafe {
+            core.raw
+                .cmd_copy_buffer(commands, from, buffer.raw().raw, &regions)
+        };
     }
 
     pub fn write_texture(
@@ -185,13 +197,18 @@ impl Queue {
             offset: from_at,
             ..layout
         };
-        state.writes(core).buffer_to_texture(from, layout, &to, size);
+        state
+            .writes(core)
+            .buffer_to_texture(from, layout, &to, size);
     }
 }
 
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
-        assert!(!desc.mapped_at_creation, "gpu: no buffer is mapped when made");
+        assert!(
+            !desc.mapped_at_creation,
+            "gpu: no buffer is mapped when made"
+        );
         let buffer = Buffer::new(&self.0, desc);
         if buffer.unzeroed() {
             let zero = Zero::Buffer(buffer.info(), buffer.raw().raw);

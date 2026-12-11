@@ -29,7 +29,11 @@ fn part(
         .aspect_mask(aspect(texture, at.aspect))
         .mip_level(at.mip_level)
         .base_array_layer(if volume { 0 } else { at.origin.z })
-        .layer_count(if volume { 1 } else { size.depth_or_array_layers });
+        .layer_count(if volume {
+            1
+        } else {
+            size.depth_or_array_layers
+        });
     let offset = vk::Offset3D {
         x: at.origin.x as i32,
         y: at.origin.y as i32,
@@ -39,7 +43,11 @@ fn part(
     let extent = vk::Extent3D {
         width: size.width.min(mip.width - at.origin.x),
         height: size.height.min(mip.height - at.origin.y),
-        depth: if volume { size.depth_or_array_layers } else { 1 },
+        depth: if volume {
+            size.depth_or_array_layers
+        } else {
+            1
+        },
     };
     (layers, offset, extent)
 }
@@ -52,11 +60,17 @@ pub fn region(
 ) -> vk::BufferImageCopy {
     let format = at.texture.format();
     let (block_width, block_height) = format.block_dimensions();
-    let block_bytes = format.block_copy_size(Some(at.aspect)).expect("gpu: a format to copy");
+    let block_bytes = format
+        .block_copy_size(Some(at.aspect))
+        .expect("gpu: a format to copy");
     let (layers, offset, extent) = part(at, size);
     vk::BufferImageCopy::default()
         .buffer_offset(layout.offset)
-        .buffer_row_length(layout.bytes_per_row.map_or(0, |b| b / block_bytes * block_width))
+        .buffer_row_length(
+            layout
+                .bytes_per_row
+                .map_or(0, |b| b / block_bytes * block_width),
+        )
         .buffer_image_height(layout.rows_per_image.map_or(0, |rows| rows * block_height))
         .image_subresource(layers)
         .image_offset(offset)

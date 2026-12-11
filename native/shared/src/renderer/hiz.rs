@@ -33,11 +33,12 @@ impl ChainSteps<'_> {
             }
             Self::PassEach(encoder) => {
                 crate::graph_step!(encoder, label);
-                step(&mut encoder.begin_compute_pass(
-                &gpu::ComputePassDescriptor {
-                    label: Some(label),
-                    timestamp_writes: profiler.compute_pass_timestamp_writes(label),
-                }))
+                step(
+                    &mut encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
+                        label: Some(label),
+                        timestamp_writes: profiler.compute_pass_timestamp_writes(label),
+                    }),
+                )
             }
         }
     }

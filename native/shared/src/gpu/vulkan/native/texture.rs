@@ -35,7 +35,8 @@ impl Drop for RawTexture {
         if let Some(allocation) = &self.allocation {
             unsafe { self.core.raw.destroy_image(self.raw, None) };
             lock(&self.core.memory).free(&self.core.raw, allocation);
-            self.core.count(|c| &c.texture_memory, -(allocation.size as isize));
+            self.core
+                .count(|c| &c.texture_memory, -(allocation.size as isize));
         }
     }
 }

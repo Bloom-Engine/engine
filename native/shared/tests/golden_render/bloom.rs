@@ -40,7 +40,10 @@ fn bloom_spreads_a_bright_surface_over_the_dark_beside_it() {
     };
     let (middle, beside) = ((width / 2, height / 2), (width / 2 - width / 5, height / 2));
     let cube = at(&plain, middle.0, middle.1);
-    let (dark, lit) = (at(&plain, beside.0, beside.1), at(&bloomed, beside.0, beside.1));
+    let (dark, lit) = (
+        at(&plain, beside.0, beside.1),
+        at(&bloomed, beside.0, beside.1),
+    );
     let changed = plain
         .chunks_exact(4)
         .zip(bloomed.chunks_exact(4))
@@ -51,6 +54,9 @@ fn bloom_spreads_a_bright_surface_over_the_dark_beside_it() {
         plain.len() / 4
     );
     assert!(cube > 600, "the cube is not bright: {cube}");
-    assert_eq!(dark, 0, "the background beside the cube is not black without bloom");
+    assert_eq!(
+        dark, 0,
+        "the background beside the cube is not black without bloom"
+    );
     assert!(lit >= 6, "bloom spreads no light beside the cube: {lit}");
 }
