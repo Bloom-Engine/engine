@@ -172,6 +172,8 @@ pub struct Recorder {
     tracked: Vec<Tracked>,
     index: HashMap<vk::Image, usize>,
     pending: Vec<vk::ImageMemoryBarrier<'static>>,
+    /// What copies have written into each buffer since the last barrier: sorted, disjoint.
+    copied: HashMap<vk::Buffer, Vec<Range<u64>>>,
 }
 
 /// What a recorder leaves to be submitted.
@@ -194,6 +196,7 @@ impl Recorder {
             tracked: Vec::new(),
             index: HashMap::new(),
             pending: Vec::new(),
+            copied: HashMap::new(),
         }
     }
 
@@ -354,6 +357,47 @@ impl Recorder {
             );
         }
         self.pending.clear();
+        self.copied.clear();
+    }
+
+    /// Where a copy into `range` of `buffer` goes. Copies are not ordered among themselves
+    /// without a barrier: one that overlaps a write since the last barrier gets one, from
+    /// copies to copies only (a later queue write must win, as in wgpu). Copies to ranges
+    /// apart need none and may run together.
+    pub fn commands_for_copy_into(
+        &mut self,
+        buffer: vk::Buffer,
+        range: Range<u64>,
+    ) -> vk::CommandBuffer {
+        let commands = self.commands();
+        let ranges = self.copied.entry(buffer).or_default();
+        // Disjoint and sorted by start, so sorted by end too.
+        let at = ranges.partition_point(|r| r.end <= range.start);
+        if ranges.get(at).is_some_and(|r| r.start < range.end) {
+            if !MEASURE_NO_BARRIERS {
+                let write = [vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
+                let transfer = vk::PipelineStageFlags::TRANSFER;
+                let flags = vk::DependencyFlags::empty();
+                unsafe {
+                    self.core.raw.cmd_pipeline_barrier(
+                        commands,
+                        transfer,
+                        transfer,
+                        flags,
+                        &write,
+                        &[],
+                        &[],
+                    )
+                };
+            }
+            self.copied.clear();
+            self.copied.insert(buffer, vec![range]);
+        } else {
+            ranges.insert(at, range);
+        }
+        commands
     }
 
     /// Before a copy or a dispatch: its barriers, here.

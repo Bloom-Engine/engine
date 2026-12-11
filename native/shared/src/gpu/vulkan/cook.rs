@@ -17,8 +17,12 @@
 //! - Bindings keep the numbers the WGSL gives them. wgpu renumbers them 0, 1,
 //!   2... in the order of the bind group layout, which is not known here; the
 //!   backend's layouts use the WGSL's numbers instead.
-//! - Workgroup memory is zeroed by assignments in the shader. wgpu lets the
-//!   driver do it where Vulkan 1.3 or the extension allows.
+//! - `Zeroing`: workgroup memory is zeroed by assignments in the shader
+//!   (`Polyfill`), by the driver where the device has
+//!   `VK_KHR_zero_initialize_workgroup_memory` (`ByDevice`, as wgpu does), or
+//!   not at all (`None`: MoltenVK, which cannot translate the assignments).
+//!   The assignments cost: `probe_temporal` took 0.27 ms on a Radeon 760M
+//!   (RADV) with them and 0.10 ms with the driver's zeroing.
 //! - No names on varyings (`LABEL_VARYINGS`): wgpu writes them except on
 //!   Qualcomm, and they are names only.
 //! - One module per entry point, as wgpu compiles one per pipeline stage.
@@ -43,6 +47,36 @@ impl Checks {
         match self {
             Self::InShader => "checked",
             Self::ByDevice => "robust",
+        }
+    }
+}
+
+/// Who zeroes workgroup memory, as WGSL wants it zeroed. The numbers are part of a pack's keys.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Zeroing {
+    /// Nobody: for MoltenVK only, which cannot translate the shader's assignments.
+    None = 0,
+    /// Assignments at the top of the shader, and a barrier.
+    Polyfill = 1,
+    /// The driver: the device has `shaderZeroInitializeWorkgroupMemory` on.
+    ByDevice = 2,
+}
+
+impl Zeroing {
+    /// As a variant's name ends: "", "-zero", "-zero-device".
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Polyfill => "-zero",
+            Self::ByDevice => "-zero-device",
+        }
+    }
+
+    fn mode(self) -> spv::ZeroInitializeWorkgroupMemoryMode {
+        match self {
+            Self::None => spv::ZeroInitializeWorkgroupMemoryMode::None,
+            Self::Polyfill => spv::ZeroInitializeWorkgroupMemoryMode::Polyfill,
+            Self::ByDevice => spv::ZeroInitializeWorkgroupMemoryMode::Native,
         }
     }
 }
@@ -91,7 +125,7 @@ pub fn cook(wgsl: &str, array_size: Option<u32>) -> Result<Vec<Cooked>, String> 
         for (name, value) in &overrides {
             constants.insert(name.clone(), f64::from(u8::from(*value)));
         }
-        let options = options(binding_map.clone(), checks, true);
+        let options = options(binding_map.clone(), checks, Zeroing::Polyfill);
         for entry in &module.entry_points {
             let pipeline = spv::PipelineOptions {
                 shader_stage: entry.stage,
@@ -152,7 +186,7 @@ fn binding_map(
 fn options(
     binding_map: spv::BindingMap,
     checks: Checks,
-    zero_workgroup_memory: bool,
+    zeroing: Zeroing,
 ) -> spv::Options<'static> {
     let access = match checks {
         Checks::InShader => BoundsCheckPolicy::Restrict,
@@ -168,11 +202,7 @@ fn options(
             image_load: access,
             binding_array: BoundsCheckPolicy::Unchecked,
         },
-        zero_initialize_workgroup_memory: if zero_workgroup_memory {
-            spv::ZeroInitializeWorkgroupMemoryMode::Polyfill
-        } else {
-            spv::ZeroInitializeWorkgroupMemoryMode::None
-        },
+        zero_initialize_workgroup_memory: zeroing.mode(),
         force_loop_bounding: true,
         ray_query_initialization_tracking: true,
         use_storage_input_output_16: false,
@@ -186,8 +216,8 @@ fn options(
 
 /// One entry point of `wgsl` with a pipeline's constants: what a pipeline made while the
 /// program runs needs. Only the hybrid of tests makes pipelines so; a game loads what `cook`
-/// made. `entry_point` may be left out if the stage has one. `zero_workgroup_memory` off is for
-/// MoltenVK, which cannot translate the zeroing (`docs/vulkan-backend-known-issues.md`).
+/// made. `entry_point` may be left out if the stage has one. `zeroing` is what the device
+/// allows (`Zeroing`).
 /// `array_size` says, by group and binding, how long an array without a length is: what the
 /// pipeline's layout has there.
 pub fn cook_entry(
@@ -196,7 +226,7 @@ pub fn cook_entry(
     entry_point: Option<&str>,
     constants: &[(String, f64)],
     checks: Checks,
-    zero_workgroup_memory: bool,
+    zeroing: Zeroing,
     array_size: &dyn Fn(u32, u32) -> Option<u32>,
 ) -> Result<(String, Vec<u32>), String> {
     let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
@@ -218,11 +248,7 @@ pub fn cook_entry(
             .name
             .clone(),
     };
-    let options = options(
-        binding_map(&module, array_size),
-        checks,
-        zero_workgroup_memory,
-    );
+    let options = options(binding_map(&module, array_size), checks, zeroing);
     let pipeline = spv::PipelineOptions {
         shader_stage: stage,
         entry_point: name.clone(),

@@ -123,6 +123,9 @@ def messages(name):
     kinds = {}
     for kind in re.findall(r"VUID-[A-Za-z0-9_-]+|UNASSIGNED-[A-Za-z0-9_-]+|WARNING-[A-Za-z0-9_-]+", log):
         kinds[kind] = kinds.get(kind, 0) + 1
+    # Synchronization validation names no VUID in the text the callbacks print: its kind is in the sentence.
+    for kind in re.findall(r"\b([A-Z]+(?:_[A-Z]+)*) hazard detected", log):
+        kinds[f"SYNC-HAZARD-{kind}"] = kinds.get(f"SYNC-HAZARD-{kind}", 0) + 1
     kinds.pop("VUID-StandaloneSpirv-None-10684", None)
     hidden = re.findall(r"gpu validation: (\d+) messages of VUID-StandaloneSpirv-None-10684", log)
     lines = [f"{count:8} {kind}" for kind, count in sorted(kinds.items())]
@@ -160,7 +163,7 @@ def first():
     code = run([*test, "--", "golden_lit_primitives_3d", "--exact", "--nocapture"], SHARED, "first-golden.log",
                VALIDATION)
     log = read("first-golden.log")
-    print("     ", tail("first-golden.log", r"golden adapter"))
+    print("     ", tail("first-golden.log", r"^golden adapter:"))
     said = [l for l in log.splitlines() if "gpu validation:" in l and "were not shown" not in l]
     print(f"      validation layer: {len(said)} lines" + ("" if said else " (silent, or not installed: see the sheet)"))
     for line in said[:5]:
@@ -219,15 +222,15 @@ def main():
 
     print("1. golden frames: wgpu's Vulkan twice, Bloom's Vulkan once")
     a = goldens("wgpu-a", WGPU)
-    print("     ", tail("golden-wgpu-a.log", r"golden adapter"))
+    print("     ", tail("golden-wgpu-a.log", r"^golden adapter:"))
     b = goldens("wgpu-b", WGPU)
     # On a computer with two GPUs both backends must draw on one: Bloom's takes the one wgpu took.
-    took = re.search(r"golden adapter: (.+?) \(", read("golden-wgpu-a.log"))
+    took = re.search(r"^golden adapter: (.+?) \(", read("golden-wgpu-a.log"), re.M)
     global ADAPTER
     ADAPTER = {"BLOOM_VULKAN_ADAPTER": took.group(1).strip()} if took else {}
     n = goldens("native", NATIVE, ADAPTER)
-    print("     ", tail("golden-native.log", r"golden adapter"))
-    theirs, ours = (tail(f"golden-{name}.log", r"golden adapter").split(" (")[0] for name in ("wgpu-a", "native"))
+    print("     ", tail("golden-native.log", r"^golden adapter:"))
+    theirs, ours = (tail(f"golden-{name}.log", r"^golden adapter:").split(" (")[0] for name in ("wgpu-a", "native"))
     if theirs != ours:
         notes.append(f"THE TWO BACKENDS DREW ON DIFFERENT GPUS: {theirs!r} and {ours!r}; the comparison means nothing")
         print("      *** different GPUs: the comparison below means nothing ***")
@@ -238,8 +241,12 @@ def main():
     print("     ", compare.splitlines()[0])
 
     print("2. the same with the validation layer")
-    goldens("wgpu-validation", WGPU, VALIDATION, "1")
-    goldens("native-validation", NATIVE, dict(VALIDATION, **ADAPTER), "1")
+    # With synchronization validation too: a missing barrier is a hazard, which the default checks do not see.
+    settings = OUT / "vk_layer_settings.txt"
+    settings.write_text("khronos_validation.validate_sync = true\n", encoding="utf-8")
+    synced = dict(VALIDATION, VK_LAYER_SETTINGS_PATH=str(settings))
+    goldens("wgpu-validation", WGPU, synced, "1")
+    goldens("native-validation", NATIVE, dict(synced, **ADAPTER), "1")
     for name in ("wgpu-validation", "native-validation"):
         print("     ", name)
         for line in messages(name):

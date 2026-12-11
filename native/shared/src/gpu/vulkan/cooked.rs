@@ -3,9 +3,10 @@
 //! run by hand, below).
 //!
 //! The variants are those of `cook.rs`: bounds checked in the shader or by the device, and
-//! workgroup memory zeroed by the shader or not (MoltenVK cannot translate the zeroing).
+//! workgroup memory zeroed by the shader, by the driver, or not (MoltenVK cannot translate the
+//! shader's zeroing).
 
-use super::cook::{self, Checks};
+use super::cook::{self, Checks, Zeroing};
 use crate::gpu::cooked::{self, Key, Request, Stage};
 
 /// This backend's section of a pack: SPIR-V for Vulkan 1.1.
@@ -89,25 +90,31 @@ fn cooker() -> &'static [u8; 33] {
 }
 
 /// Every variant a Vulkan device may want.
-const VARIANTS: [(Checks, bool); 4] = [
-    (Checks::InShader, false),
-    (Checks::ByDevice, false),
-    (Checks::InShader, true),
-    (Checks::ByDevice, true),
+const VARIANTS: [(Checks, Zeroing); 6] = [
+    (Checks::InShader, Zeroing::None),
+    (Checks::ByDevice, Zeroing::None),
+    (Checks::InShader, Zeroing::Polyfill),
+    (Checks::ByDevice, Zeroing::Polyfill),
+    (Checks::InShader, Zeroing::ByDevice),
+    (Checks::ByDevice, Zeroing::ByDevice),
 ];
 
-fn variant(checks: Checks, zero: bool) -> Vec<u8> {
-    let mut bytes = vec![checks as u8, u8::from(zero)];
+fn variant(checks: Checks, zero: Zeroing) -> Vec<u8> {
+    let mut bytes = vec![checks as u8, zero as u8];
     bytes.extend(cooker());
     bytes
 }
 
-fn variant_name(checks: Checks, zero: bool) -> String {
-    format!("{}{}", checks.name(), if zero { "-zero" } else { "" })
+fn variant_name(checks: Checks, zero: Zeroing) -> String {
+    format!("{}{}", checks.name(), zero.suffix())
 }
 
 /// As SPIR-V, and the entry point's name.
-fn spirv(request: &Request<'_>, checks: Checks, zero: bool) -> Result<(String, Vec<u32>), String> {
+fn spirv(
+    request: &Request<'_>,
+    checks: Checks,
+    zero: Zeroing,
+) -> Result<(String, Vec<u32>), String> {
     let array_size = |group: u32, binding: u32| {
         let found = request
             .arrays
@@ -137,7 +144,7 @@ pub fn module(
     request: &Request<'_>,
     text: Key,
     checks: Checks,
-    zero: bool,
+    zero: Zeroing,
 ) -> Result<(String, Vec<u32>), String> {
     let name = variant_name(checks, zero);
     match cooked::find(request, text, &variant(checks, zero), &name)? {
@@ -167,12 +174,16 @@ mod tests {
                 let constants = [("scale".to_owned(), 2.0)];
                 let size = |_, _| Some(4);
                 cook::cook_entry(CANARY, stage, Some(entry), &constants, checks, zero, &size)
-                    .unwrap_or_else(|error| panic!("{entry} {checks:?} {zero}: {error}"));
+                    .unwrap_or_else(|error| panic!("{entry} {checks:?} {zero:?}: {error}"));
             }
         }
         assert_ne!(
-            variant(Checks::InShader, false),
-            variant(Checks::InShader, true)
+            variant(Checks::InShader, Zeroing::None),
+            variant(Checks::InShader, Zeroing::Polyfill)
+        );
+        assert_ne!(
+            variant(Checks::InShader, Zeroing::Polyfill),
+            variant(Checks::InShader, Zeroing::ByDevice)
         );
         println!("cooker {:02x?}", cooker());
     }
@@ -180,7 +191,7 @@ mod tests {
     /// Cooks the requests of a folder (`BLOOM_COOK_RECORD` of a run wrote it) in every variant,
     /// has spirv-val judge every module, and writes the pack:
     ///
-    /// `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked: no names of people, computers or folders, it ships>" [BLOOM_COOK_VARIANTS=checked,robust,checked-zero,robust-zero]
+    /// `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked: no names of people, computers or folders, it ships>" [BLOOM_COOK_VARIANTS=checked,robust,checked-zero,robust-zero,checked-zero-device,robust-zero-device]
     /// cargo test --release --features vulkan-backend --lib pack_requests -- --ignored --nocapture`
     ///
     /// A module spirv-val refuses is left out and named, and the test fails; but see 10684.
@@ -190,16 +201,17 @@ mod tests {
         let from =
             PathBuf::from(std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS"));
         let to = PathBuf::from(std::env::var("BLOOM_COOK_PACK").expect("BLOOM_COOK_PACK"));
-        let all = "checked,robust,checked-zero,robust-zero".to_owned();
+        let all = VARIANTS
+            .map(|(checks, zero)| variant_name(checks, zero))
+            .join(",");
         let wanted = std::env::var("BLOOM_COOK_VARIANTS").unwrap_or(all);
-        let variants: Vec<(Checks, bool)> = wanted
+        let variants: Vec<(Checks, Zeroing)> = wanted
             .split(',')
             .map(|name| {
-                let checks = Checks::ALL.into_iter().find(|c| name.starts_with(c.name()));
-                (
-                    checks.unwrap_or_else(|| panic!("no variant {name}")),
-                    name.ends_with("-zero"),
-                )
+                let found = VARIANTS
+                    .into_iter()
+                    .find(|(c, z)| variant_name(*c, *z) == name);
+                found.unwrap_or_else(|| panic!("no variant {name}"))
             })
             .collect();
         let mut files: Vec<_> = std::fs::read_dir(&from)

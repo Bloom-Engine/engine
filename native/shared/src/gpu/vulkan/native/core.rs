@@ -54,6 +54,10 @@ pub struct Core {
     pub family: u32,
     /// A dispatch must not follow a render pass in one command buffer: see `dispatch_apart`.
     pub dispatch_apart: bool,
+    /// Who zeroes the shaders' workgroup memory: the driver where the device has it on.
+    pub zeroing: crate::gpu::vulkan::cook::Zeroing,
+    /// Who checks the shaders' buffer and image accesses: the device where it can.
+    pub checks: crate::gpu::vulkan::cook::Checks,
     /// Vulkan wants one thread at a time on a queue.
     pub queue: Mutex<vk::Queue>,
     pub memory: Mutex<Allocator>,
@@ -100,10 +104,14 @@ impl Core {
         physical: vk::PhysicalDevice,
         raw: ash::Device,
         family: u32,
+        zeroing: crate::gpu::vulkan::cook::Zeroing,
+        checks: crate::gpu::vulkan::cook::Checks,
     ) -> Self {
         let queue = unsafe { raw.get_device_queue(family, 0) };
         Self {
             dispatch_apart: dispatch_apart(&loaded.raw, physical),
+            zeroing,
+            checks,
             memory: Mutex::new(Allocator::new(&loaded.raw, physical)),
             passes: Mutex::new(Passes::new(raw.clone())),
             counters: Default::default(),

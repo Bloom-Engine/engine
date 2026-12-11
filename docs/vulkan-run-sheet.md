@@ -26,8 +26,9 @@ send back.
     development package and run the command again; if that does not settle it, send the message.
 - Python 3. With `numpy` and `Pillow` (`pip install numpy Pillow`) a frame that differs is also measured;
   without them the frames are compared as files and the output says so. Either is enough.
-- The Vulkan SDK, for the validation layer: <https://vulkan.lunarg.com>. `vulkaninfo --summary` must list the GPU
-  and `VK_LAYER_KHRONOS_validation`.
+- The Vulkan SDK, for the validation layer: <https://vulkan.lunarg.com>, or the distribution's packages (Debian
+  and Ubuntu: `vulkan-tools vulkan-validationlayers`; Fedora: `vulkan-tools vulkan-validation-layers`).
+  `vulkaninfo --summary` must list the GPU and `VK_LAYER_KHRONOS_validation`.
 - About 8 GB of free disk. Nothing else using the GPU while it runs.
 
 ## Run
@@ -68,8 +69,8 @@ say `Vulkan`, or the native run does not say `2 passed`. The full run would meas
 by the script from wgpu's `golden adapter:` line), and the script says in capitals if the two still differ. To
 choose the GPU yourself, make it the one wgpu takes (the system's preferred GPU for the terminal's program).
 
-**The script was run on a Mac only** (`--first` and `--quick`, over MoltenVK). Paths, the `.exe` suffix and the
-name `vulkaninfoSDK` on Windows are written from knowledge, not from a run. All files are read and written as
+**The script has run on a Mac** (`--first` and `--quick`, over MoltenVK) **and on Linux** (all three modes, Fedora
+43, RADV). The `.exe` suffix and the name `vulkaninfoSDK` on Windows are written from knowledge, not from a run. All files are read and written as
 UTF-8. If it stops with a Python error, send the error text.
 
 ## What it does
@@ -77,8 +78,9 @@ UTF-8. If it stops with a Python error, send the error text.
 1. **Golden frames.** The golden tests on wgpu's Vulkan twice (`wgpu-a`, `wgpu-b`) and on Bloom's Vulkan once
    (`native`), every frame saved; then `native` against `wgpu-a`, with `wgpu-b` telling which frames differ
    between two runs of wgpu itself.
-2. **Validation.** The golden tests once more on each backend with the validation layer on, one test at a time,
-   and a count of the messages of each kind.
+2. **Validation.** The golden tests once more on each backend with the validation layer on, synchronization
+   validation included (a missing barrier is a hazard, which the layer's default checks do not report), one test
+   at a time, and a count of the messages of each kind. Hazards are counted as `SYNC-HAZARD-<kind>`.
 3. **Frame times.** `bloom-render-perf` built for each backend, three workloads, three rounds, the builds in turn:
    wgpu on the tier Bloom's backend runs (`BLOOM_FORCE_RENDER_TIER=modern`), Bloom's, and wgpu as it picks.
 

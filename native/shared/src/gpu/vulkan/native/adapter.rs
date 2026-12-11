@@ -3,6 +3,7 @@
 use super::core::{Core, Loaded};
 use super::device::Shared;
 use super::{Device, Queue, Surface};
+use crate::gpu::vulkan::cook::{Checks, Zeroing};
 use ::wgpu::wgt::AdapterInfo;
 use ::wgpu::{
     Backends, DeviceDescriptor, Features, InstanceDescriptor, InstanceFlags, Limits,
@@ -240,6 +241,77 @@ impl Adapter {
         })
     }
 
+    /// Whether the driver can zero workgroup memory (`VK_KHR_zero_initialize_workgroup_memory`,
+    /// core in Vulkan 1.3), as wgpu-hal has it do. The shader's own zeroing is a loop of
+    /// stores and a barrier in every dispatch that has workgroup memory, which costs time
+    /// (`cook::Zeroing`). `BLOOM_VULKAN_ZERO_IN_SHADER=1` keeps the shader's, to compare.
+    fn zero_by_device(&self) -> bool {
+        if std::env::var("BLOOM_VULKAN_ZERO_IN_SHADER").as_deref() == Ok("1") {
+            return false;
+        }
+        let name = ash::khr::zero_initialize_workgroup_memory::NAME;
+        if !self
+            .extensions()
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(name))
+        {
+            return false;
+        }
+        let mut zero = vk::PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures::default();
+        let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut zero);
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_features2(self.physical, &mut all)
+        };
+        zero.shader_zero_initialize_workgroup_memory == vk::TRUE
+    }
+
+    /// Whether the device checks the shaders' buffer and image accesses itself, as wgpu-hal
+    /// relies on when it can: `robustBufferAccess2` (`VK_EXT_robustness2`) and robust image
+    /// access (`robustImageAccess2`, or `VK_EXT_image_robustness`). The shaders are then cooked
+    /// without clamps of their own (`cook::Checks::ByDevice`): on a Radeon 760M (RADV) the
+    /// clamps cost the shadow and TAA passes 2 to 5 %. `Some(true)` if image access comes from
+    /// `VK_EXT_image_robustness` rather than robustness2. `BLOOM_COOK_CHECKS=checked` keeps
+    /// the shaders' clamps, to compare.
+    fn robust(&self) -> Option<bool> {
+        if std::env::var("BLOOM_COOK_CHECKS").as_deref() == Ok("checked")
+            || self.supported().robust_buffer_access != vk::TRUE
+        {
+            return None;
+        }
+        let extensions = self.extensions();
+        let has = |name: &CStr| {
+            extensions
+                .iter()
+                .any(|e| e.extension_name_as_c_str() == Ok(name))
+        };
+        if !has(ash::ext::robustness2::NAME) {
+            return None;
+        }
+        let image_extension = has(ash::ext::image_robustness::NAME);
+        let mut robustness2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
+        let mut image = vk::PhysicalDeviceImageRobustnessFeatures::default();
+        let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut robustness2);
+        if image_extension {
+            all = all.push_next(&mut image);
+        }
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_features2(self.physical, &mut all)
+        };
+        if robustness2.robust_buffer_access2 != vk::TRUE {
+            None
+        } else if robustness2.robust_image_access2 == vk::TRUE {
+            Some(false)
+        } else if image.robust_image_access == vk::TRUE {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     /// Arrays of textures and samplers indexed by any value, as wgpu-hal asks: every kind of
     /// binding at once, or none.
     fn arrays(&self) -> bool {
@@ -428,10 +500,29 @@ impl Adapter {
                 extensions.push(name.as_ptr());
             }
         }
+        let zero_by_device = !cfg!(target_vendor = "apple") && self.zero_by_device();
+        if zero_by_device {
+            extensions.push(ash::khr::zero_initialize_workgroup_memory::NAME.as_ptr());
+        }
+        let mut zero = vk::PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures::default()
+            .shader_zero_initialize_workgroup_memory(true);
+        let robust = self.robust();
+        if let Some(image_extension) = robust {
+            extensions.push(ash::ext::robustness2::NAME.as_ptr());
+            if image_extension {
+                extensions.push(ash::ext::image_robustness::NAME.as_ptr());
+            }
+        }
+        let mut robustness2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default()
+            .robust_buffer_access2(true)
+            .robust_image_access2(robust == Some(false));
+        let mut image_robustness =
+            vk::PhysicalDeviceImageRobustnessFeatures::default().robust_image_access(true);
         let mut indexing = self.indexing().filter(|_| arrays).unwrap_or_default();
-        // Everything the GPU has, but the checks the shaders make for themselves.
+        // Everything the GPU has. Robust buffer access only where the device makes the checks
+        // the shaders would otherwise make for themselves (`robust`).
         let mut features = self.supported();
-        features.robust_buffer_access = vk::FALSE;
+        features.robust_buffer_access = vk::Bool32::from(robust.is_some());
         let priorities = [1.0];
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family as u32)
@@ -443,11 +534,37 @@ impl Adapter {
         if arrays {
             info = info.push_next(&mut indexing);
         }
+        if zero_by_device {
+            info = info.push_next(&mut zero);
+        }
+        if let Some(image_extension) = robust {
+            info = info.push_next(&mut robustness2);
+            if image_extension {
+                info = info.push_next(&mut image_robustness);
+            }
+        }
         let raw = match unsafe { instance.create_device(self.physical, &info, None) } {
             Ok(raw) => raw,
             Err(error) => return ready(Err(RequestDeviceError(format!("no device: {error}")))),
         };
-        let core = Core::new(self.loaded.clone(), self.physical, raw, family as u32);
+        // MoltenVK cannot translate the shader's zeroing (docs/vulkan-backend-known-issues.md).
+        let zeroing = match (cfg!(target_vendor = "apple"), zero_by_device) {
+            (true, _) => Zeroing::None,
+            (false, true) => Zeroing::ByDevice,
+            (false, false) => Zeroing::Polyfill,
+        };
+        let checks = match robust {
+            Some(_) => Checks::ByDevice,
+            None => Checks::InShader,
+        };
+        let core = Core::new(
+            self.loaded.clone(),
+            self.physical,
+            raw,
+            family as u32,
+            zeroing,
+            checks,
+        );
         let shared = Arc::new(Shared::new(
             Arc::new(core),
             desc.required_features,

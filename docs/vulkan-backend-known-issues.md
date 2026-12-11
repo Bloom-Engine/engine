@@ -536,3 +536,66 @@ commands are: begin a command buffer, a render pass in it, end the pass, bind a 
 
 **Not done on the phone:** the validation layer (left, by decision: a process from `adb shell` on a stock phone has
 no folder the loader takes layers from); the game.
+## First run on a desktop driver: Linux, Radeon 760M (RADV, Mesa 25.3.6), 2026-12-11
+
+Fedora 43, AMD Phoenix (Radeon 760M, integrated), `radv Mesa 25.3.6`, validation layer 1.4.341, through
+`tools/vulkan_run.py` in all three modes (issue #277). The adapter has ray queries, so wgpu runs the 14 ray-query
+tests and the native backend does not: their 147 frames are "missing on one side".
+
+**Frames:** of the 1,667 frames both backends drew, **0 differ**; 1,657 are identical and 10 also differ between
+two runs of wgpu (the foliage wind and transmission tests, as on the Mac and the phone). Tests: wgpu 96 passed,
+2 failed; native 82 passed, 16 failed: the 14 without ray queries, `golden_many_point_lights_clustered_scene`, and
+`ssgi_hiz_immediate_scene_produces_finite_indirect_radiance`, which fails on wgpu too with the same numbers
+("temporally rotated rays destabilized settled SSGI"): this driver's, not the backend's.
+
+**Validation, with synchronization validation:** native nothing but `VUID-StandaloneSpirv-None-10684` (42); wgpu
+129 `WARNING-Shader-OutputNotConsumed`. The layer's default checks were silent from the first run; synchronization
+validation (`khronos_validation.validate_sync`, which the run script now turns on) was not:
+
+### Found and fixed: two queue writes to one buffer raced (`WRITE_AFTER_WRITE`)
+
+366 hazards, all one kind: `vkCmdCopyBuffer` writing a buffer an earlier `vkCmdCopyBuffer` of the same
+submission wrote. `Queue::write_buffer` put its copies into the writes recorder with no barrier between them,
+and copies are not ordered among themselves: two writes to the same bytes before a submission (wgpu orders them,
+the later wins) could land in either order on a GPU that overlaps transfers, as AMD's does. The recorder now keeps
+the ranges copied into each buffer since the last barrier (`Recorder::commands_for_copy_into`); a copy that
+overlaps one gets a `TRANSFER_WRITE` to `TRANSFER_WRITE` barrier first, copies to ranges apart get none. After it:
+0 hazards in the whole suite. MoltenVK could not have shown it; neither could the phone, which ran no layer.
+
+### GPU time: two shader options wgpu takes from the device, the backend did not
+
+`bloom-render-perf --profile-passes` (1280x720, 300 frames, three rounds; GPU frame p50, ms; wgpu with
+`BLOOM_FORCE_SW_GI=1` and as it picks gave the same numbers, both run `hiz-screen` or `sdf-clipmap` here):
+
+| workload | native before | zeroing by the driver | and checks by the device | wgpu |
+|---|---|---|---|---|
+| static-ultra | 3.551 | 3.539 | 3.493 | 3.486 to 3.504 |
+| visibility-layered-overdraw | 4.800 | 4.647 | 4.615 | 4.575 |
+| material-draws | 1.482 | 1.438 | 1.431 | 1.424 |
+
+1. **Workgroup memory zeroed by the shader.** naga's polyfill (stores and a barrier at the top of every dispatch
+   with workgroup memory) made `probe_temporal_pass` 0.273 ms against wgpu's 0.111. wgpu-hal has the driver zero
+   it where the device allows. Now so here: `VK_KHR_zero_initialize_workgroup_memory` is enabled where the
+   device has `shaderZeroInitializeWorkgroupMemory`, and the shaders are cooked with naga's `Native` mode
+   (`cook::Zeroing::ByDevice`, pack variants `checked-zero-device` and `robust-zero-device`). MoltenVK keeps none.
+   `BLOOM_VULKAN_ZERO_IN_SHADER=1` keeps the shader's zeroing, to compare.
+2. **Bounds clamped in the shader.** wgpu-hal leaves buffer and image accesses unclamped where the device has
+   `robustBufferAccess2` and robust image access, and enables them; the backend clamped always and turned
+   `robustBufferAccess` off. The clamps cost the shadow pass (1.487 against 1.457) and TAA (1.277 against
+   1.253). Now the backend enables `VK_EXT_robustness2` (and `VK_EXT_image_robustness` where robustness2 has no
+   image access) and cooks `Checks::ByDevice` when the device has them, as wgpu does. `BLOOM_COOK_CHECKS=checked`
+   keeps the clamps.
+
+Frames after both: identical to wgpu's as before (the full run above was made with them). A pack cooked in all
+six variants from a recorded run passes `spirv-val` (0 refused) and loads under `BLOOM_COOK_STRICT`.
+
+**What is left, 0.04 ms a frame on the overdraw workload (0.9 %), 0.007 on material-draws:** spread over every
+small compute pass, 1 to 5 microseconds each, none in the large passes. That is the cost of the barrier for all
+memory before each pass (`ALL_COMMANDS`, every access: on RADV a flush and invalidation of the caches each time).
+The declared steps are what removes it (see "Barriers" above).
+
+**CPU:** `end_frame` p50 on the native backend against wgpu as picked: 3.83 against 3.81 ms (static-ultra),
+**2.65 against 2.94** (overdraw), 1.84 against 1.81 (material-draws).
+
+**Not done here:** a window (the Linux crate builds with `vulkan-backend`; no game ran on it), and a GPU with a
+discrete driver (NVIDIA's, or RADV on a discrete Radeon).

@@ -5,7 +5,7 @@
 //! (`docs/vulkan-backend-known-issues.md`).
 
 use super::buffer::Buffer;
-use super::core::Kept;
+use super::core::{Core, Kept};
 use super::counts::Counted;
 use super::errors;
 use super::recorder::ImageState;
@@ -15,7 +15,7 @@ use crate::gpu::descriptors::{
     RenderPipelineDescriptor,
 };
 use crate::gpu::vulkan::group::{self, GroupLayout, Resource};
-use crate::gpu::vulkan::{convert, cook, cooked, pipeline};
+use crate::gpu::vulkan::{convert, cooked, pipeline};
 use ::wgpu::{BindGroupLayoutDescriptor, BindGroupLayoutEntry, SamplerDescriptor};
 use ash::vk;
 use std::any::Any;
@@ -138,6 +138,7 @@ fn stage_of(stage: naga::ShaderStage) -> ::wgpu::ShaderStages {
 /// One entry point as SPIR-V, and its name there. `layout` gives arrays without a length
 /// theirs.
 fn cooked(
+    core: &Core,
     module: &ShaderModule,
     stage: naga::ShaderStage,
     entry: Option<&str>,
@@ -158,13 +159,8 @@ fn cooked(
         .map(|(name, value)| (name.to_string(), *value))
         .collect();
     constants.sort_by(|a, b| a.0.cmp(&b.0));
-    // wgpu decides by the device's features; the pictures are the same either way.
-    let checks = match std::env::var("BLOOM_COOK_CHECKS").as_deref() {
-        Ok("robust") => cook::Checks::ByDevice,
-        _ => cook::Checks::InShader,
-    };
-    // MoltenVK cannot translate the zeroing (docs/vulkan-backend-known-issues.md).
-    let zero = !cfg!(target_vendor = "apple");
+    // By the device's features, as wgpu decides (`adapter.rs`: `robust`, `zero_by_device`).
+    let (checks, zeroing) = (core.checks, core.zeroing);
     let request = crate::gpu::cooked::Request {
         tag: cooked::TAG,
         wgsl: &module.0.text,
@@ -179,7 +175,7 @@ fn cooked(
         own: Vec::new(),
     };
     // From the pack of cooked shaders if there is one (`cooked.rs`), else cooked now.
-    cooked::module(&request, module.0.hash, checks, zero)
+    cooked::module(&request, module.0.hash, checks, zeroing)
 }
 
 impl Device {
@@ -351,16 +347,31 @@ impl Device {
                 self.layout_of(&self.layouts_of(used))
             }
         };
+        let core = &*self.0.core;
         let cook = || -> Result<_, String> {
             let stage = naga::ShaderStage::Vertex;
             let options = &vertex.compilation_options;
-            let vertex = cooked(vertex.module, stage, vertex.entry_point, options, &layout)?;
+            let vertex = cooked(
+                core,
+                vertex.module,
+                stage,
+                vertex.entry_point,
+                options,
+                &layout,
+            )?;
             let fragment = match &desc.fragment {
                 Some(fragment) => {
                     let stage = naga::ShaderStage::Fragment;
                     let options = &fragment.compilation_options;
                     let entry = fragment.entry_point;
-                    Some(cooked(fragment.module, stage, entry, options, &layout)?)
+                    Some(cooked(
+                        core,
+                        fragment.module,
+                        stage,
+                        entry,
+                        options,
+                        &layout,
+                    )?)
                 }
                 None => None,
             };
@@ -419,7 +430,7 @@ impl Device {
         };
         let core = &self.0.core;
         let options = &desc.compilation_options;
-        let made = match cooked(desc.module, stage, desc.entry_point, options, &layout) {
+        let made = match cooked(core, desc.module, stage, desc.entry_point, options, &layout) {
             Err(error) => {
                 errors::invalid(format!("{label}: {error}"));
                 None

@@ -571,7 +571,10 @@ impl Stage {
             _ => cook::Checks::InShader,
         };
         // MoltenVK cannot translate the zeroing (docs/vulkan-backend-known-issues.md).
-        let zero = !cfg!(target_vendor = "apple");
+        let zero = match cfg!(target_vendor = "apple") {
+            true => cook::Zeroing::None,
+            false => cook::Zeroing::Polyfill,
+        };
         let entry = self.entry.as_deref();
         let (name, words) = cook::cook_entry(
             &self.shader.0,

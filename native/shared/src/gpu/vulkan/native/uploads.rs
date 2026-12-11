@@ -162,15 +162,15 @@ impl Queue {
             state.zero_buffer(shared, buffer.raw().raw);
         }
         let (from, from_at) = state.staging.filled(core, data);
-        let commands = state.writes(core).commands();
+        let to = buffer.raw().raw;
+        let commands = state
+            .writes(core)
+            .commands_for_copy_into(to, offset..offset + size);
         let regions = [vk::BufferCopy::default()
             .src_offset(from_at)
             .dst_offset(offset)
             .size(size)];
-        unsafe {
-            core.raw
-                .cmd_copy_buffer(commands, from, buffer.raw().raw, &regions)
-        };
+        unsafe { core.raw.cmd_copy_buffer(commands, from, to, &regions) };
     }
 
     pub fn write_texture(
