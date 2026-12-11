@@ -8,6 +8,7 @@ use super::{
 };
 use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
 use crate::gpu::targets::MAX_COLOR_TARGETS;
+use crate::gpu::totals::Drawn;
 use crate::gpu::{Label, RenderTargets};
 use ::wgpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
 use objc2::rc::Retained;
@@ -42,7 +43,11 @@ impl std::fmt::Debug for CommandEncoder {
 
 /// Draws into targets until it is dropped.
 #[derive(Debug)]
-pub struct RenderPass<'encoder>(metal::RenderPass, PhantomData<&'encoder mut CommandEncoder>);
+pub struct RenderPass<'encoder>(
+    metal::RenderPass,
+    PhantomData<&'encoder mut CommandEncoder>,
+    Drawn,
+);
 
 /// Dispatches until it is dropped.
 #[derive(Debug)]
@@ -154,9 +159,12 @@ impl CommandEncoder {
         {
             super::unwritten::pass(targets.label);
             let color = targets.color.iter().flatten();
-            let color = color.map(|target| (target.view, matches!(target.load, crate::gpu::LoadOp::Load)));
+            let color =
+                color.map(|target| (target.view, matches!(target.load, crate::gpu::LoadOp::Load)));
             let depth = targets.depth.as_ref();
-            for (view, loads) in color.chain(depth.map(|t| (t.view, matches!(t.load, crate::gpu::LoadOp::Load)))) {
+            for (view, loads) in
+                color.chain(depth.map(|t| (t.view, matches!(t.load, crate::gpu::LoadOp::Load))))
+            {
                 if loads {
                     super::unwritten::read(view.raw(), "loaded by");
                 }
@@ -183,7 +191,7 @@ impl CommandEncoder {
         });
         let color = &color[..targets.color.len()];
         let pass = metal::RenderPass::begin(self.raw(), targets.label, color, depth, times);
-        RenderPass(pass, PhantomData)
+        RenderPass(pass, PhantomData, Drawn::default())
     }
 
     #[inline]
@@ -199,6 +207,7 @@ impl CommandEncoder {
         #[cfg(feature = "unwritten-check")]
         super::unwritten::pass(desc.label);
         let pass = metal::ComputePass::begin(self.raw(), desc.label, times);
+        crate::gpu::totals::compute_pass();
         ComputePass(pass, PhantomData)
     }
 
@@ -347,31 +356,37 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        self.2.draw(&vertices, &instances);
         self.0.draw(vertices, instances);
     }
 
     #[inline(always)]
     pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
+        self.2.draw(&indices, &instances);
         self.0.draw_indexed(indices, base_vertex, instances);
     }
 
     #[inline(always)]
     pub fn draw_indirect(&mut self, arguments: &Buffer, at: u64) {
+        self.2.indirect();
         self.0.draw_indirect(arguments.raw(), at);
     }
 
     #[inline(always)]
     pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
+        self.2.indirect();
         self.0.draw_indexed_indirect(arguments.raw(), at);
     }
 
     pub fn multi_draw_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        self.2.indirect();
         for draw in 0..u64::from(count) {
             self.0.draw_indirect(arguments.raw(), at + draw * 16);
         }
     }
 
     pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        self.2.indirect();
         for draw in 0..u64::from(count) {
             self.0
                 .draw_indexed_indirect(arguments.raw(), at + draw * 20);

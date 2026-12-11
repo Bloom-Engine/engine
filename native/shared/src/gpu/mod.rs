@@ -40,6 +40,8 @@ mod frame_buffer;
 #[cfg(feature = "metal-native")]
 mod metal;
 mod targets;
+#[cfg(bloom_native)]
+mod totals;
 mod types;
 #[cfg(feature = "vulkan-native")]
 mod vulkan;
@@ -66,6 +68,8 @@ pub use metal::native::*;
 #[cfg(feature = "vulkan-backend")]
 pub use vulkan::native::*;
 pub use targets::*;
+#[cfg(bloom_native)]
+pub use totals::totals;
 pub use types::*;
 #[cfg(not(bloom_native))]
 pub use wgpu_backend::*;
