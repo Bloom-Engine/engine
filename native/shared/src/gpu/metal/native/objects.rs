@@ -1,5 +1,6 @@
 //! What draws and dispatches are made with.
 
+use super::fresh::FreshGroup;
 use super::queue::Shared;
 use super::{errors, Device};
 use crate::gpu::descriptors::*;
@@ -146,7 +147,10 @@ pub struct ShaderModule(Arc<ShaderSource>);
 pub struct BindGroupLayout(Arc<GroupLayout>);
 
 #[derive(Clone, Debug)]
-pub struct BindGroup(pub(super) Kept<metal::BindGroup>);
+pub struct BindGroup(
+    pub(super) Kept<metal::BindGroup>,
+    pub(super) Option<Arc<FreshGroup>>,
+);
 
 #[derive(Clone, Debug)]
 pub struct PipelineLayout(Arc<[Option<Arc<GroupLayout>>]>);
@@ -233,6 +237,16 @@ impl Device {
 
     pub fn create_bind_group(&self, desc: &BindGroupDescriptor<'_>) -> BindGroup {
         use BindingResource as R;
+        let mut fresh = Vec::new();
+        for entry in desc.entries {
+            let views = match &entry.resource {
+                R::TextureView(view) => std::slice::from_ref(view),
+                R::TextureViewArray(views) => *views,
+                _ => continue,
+            };
+            let textures = views.iter().map(|view| view.texture());
+            fresh.extend(textures.filter(|texture| texture.is_fresh()).cloned());
+        }
         let entries = desc.entries.iter().map(|entry| {
             let resource = match &entry.resource {
                 R::Buffer(binding) => Resource::Buffer {
@@ -258,7 +272,10 @@ impl Device {
         // For another index with fewer slots it may be made again, when first set there.
         objc2::rc::autoreleasepool(|_| group.encoded(0));
         let with = self.0.count(|c| &c.bind_groups, None);
-        BindGroup(Kept::with(&self.0.list, group, with))
+        BindGroup(
+            Kept::with(&self.0.list, group, with),
+            FreshGroup::new(fresh),
+        )
     }
 
     pub fn create_pipeline_layout(&self, desc: &PipelineLayoutDescriptor<'_>) -> PipelineLayout {

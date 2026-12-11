@@ -1,6 +1,7 @@
 //! Recording: the encoder and its passes, straight into Metal's commands.
 
 use super::copies::{copy_extent, Image};
+use super::fresh::{First, FirstUses};
 use super::queue::{Open, Shared};
 use super::{
     BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, TexelCopyBufferInfo,
@@ -15,7 +16,6 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{ns_string, NSRange, NSString};
 use objc2_metal::*;
-use std::marker::PhantomData;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -23,6 +23,7 @@ use std::sync::Arc;
 pub struct CommandBuffer {
     pub(super) raw: metal::CommandBuffer,
     pub(super) kept: Dropped,
+    pub(super) fresh: FirstUses,
     pub(super) open: Open,
 }
 
@@ -32,6 +33,7 @@ pub struct CommandEncoder {
     raw: metal::CommandBuffer,
     /// Made for these commands alone.
     kept: Dropped,
+    fresh: FirstUses,
     open: Open,
 }
 
@@ -43,18 +45,11 @@ impl std::fmt::Debug for CommandEncoder {
 
 /// Draws into targets until it is dropped.
 #[derive(Debug)]
-pub struct RenderPass<'encoder>(
-    metal::RenderPass,
-    PhantomData<&'encoder mut CommandEncoder>,
-    Drawn,
-);
+pub struct RenderPass<'encoder>(metal::RenderPass, &'encoder mut FirstUses, Drawn);
 
 /// Dispatches until it is dropped.
 #[derive(Debug)]
-pub struct ComputePass<'encoder>(
-    metal::ComputePass,
-    PhantomData<&'encoder mut CommandEncoder>,
-);
+pub struct ComputePass<'encoder>(metal::ComputePass, &'encoder mut FirstUses);
 
 const _: () = {
     const fn movable<T: Send>() {}
@@ -98,6 +93,7 @@ impl Device {
             blit: None,
             raw: self.0.new_commands(desc.label),
             kept: Vec::new(),
+            fresh: FirstUses::default(),
             open: Open::new(&self.0),
         }
     }
@@ -125,6 +121,17 @@ impl Device {
     }
 }
 
+pub(super) fn first_of_copy(to: &TexelCopyTextureInfo<'_>, size: Extent3d) -> First {
+    let all = to.texture.is_one_image()
+        && to.origin == ::wgpu::Origin3d::ZERO
+        && size == to.texture.size();
+    if all {
+        First::WriteAll
+    } else {
+        First::Use
+    }
+}
+
 impl CommandEncoder {
     pub(super) fn shared(&self) -> &Arc<Shared> {
         &self.open.0
@@ -149,6 +156,7 @@ impl CommandEncoder {
         CommandBuffer {
             raw: self.raw,
             kept: self.kept,
+            fresh: self.fresh,
             open: self.open,
         }
     }
@@ -171,7 +179,16 @@ impl CommandEncoder {
                 super::unwritten::written(view.raw());
             }
         }
+        self.blit = None;
         let mut color = [const { None }; MAX_COLOR_TARGETS];
+        for target in targets.color.iter().flatten() {
+            self.fresh
+                .add_target(target.view, target.load, target.store);
+        }
+        if let Some(target) = &targets.depth {
+            self.fresh
+                .add_target(target.view, target.load, target.store);
+        }
         for (slot, target) in color.iter_mut().zip(targets.color) {
             *slot = target.as_ref().map(|target| Target {
                 texture: target.view.raw(),
@@ -190,8 +207,8 @@ impl CommandEncoder {
             end: times.end_of_pass_write_index,
         });
         let color = &color[..targets.color.len()];
-        let pass = metal::RenderPass::begin(self.raw(), targets.label, color, depth, times);
-        RenderPass(pass, PhantomData, Drawn::default())
+        let pass = metal::RenderPass::begin(&self.raw, targets.label, color, depth, times);
+        RenderPass(pass, &mut self.fresh, Drawn::default())
     }
 
     #[inline]
@@ -206,9 +223,10 @@ impl CommandEncoder {
             });
         #[cfg(feature = "unwritten-check")]
         super::unwritten::pass(desc.label);
-        let pass = metal::ComputePass::begin(self.raw(), desc.label, times);
+        self.blit = None;
+        let pass = metal::ComputePass::begin(&self.raw, desc.label, times);
         crate::gpu::totals::compute_pass();
-        ComputePass(pass, PhantomData)
+        ComputePass(pass, &mut self.fresh)
     }
 
     pub fn copy_buffer_to_buffer(
@@ -243,6 +261,7 @@ impl CommandEncoder {
     ) {
         #[cfg(feature = "unwritten-check")]
         super::unwritten::written(to.texture.raw());
+        self.fresh.add(to.texture, first_of_copy(&to, size));
         let image = Image::new(to.texture, from.layout, size);
         let blit = self.blit();
         copy_extent(&to, size, &image, |to| {
@@ -256,6 +275,7 @@ impl CommandEncoder {
         to: TexelCopyBufferInfo<'_>,
         size: Extent3d,
     ) {
+        self.fresh.add(from.texture, First::Use);
         let image = Image::new(from.texture, to.layout, size);
         let blit = self.blit();
         copy_extent(&from, size, &image, |from| {
@@ -275,6 +295,8 @@ impl CommandEncoder {
             super::unwritten::read(from.texture.raw(), "read by");
             super::unwritten::written(to.texture.raw());
         }
+        self.fresh.add(from.texture, First::Use);
+        self.fresh.add(to.texture, first_of_copy(&to, size));
         self.blit().texture_to_texture(&from, &to, size);
     }
 
@@ -323,6 +345,7 @@ impl RenderPass<'_> {
         if let Some(group) = group.into() {
             #[cfg(feature = "unwritten-check")]
             super::unwritten::group(group);
+            self.1.add_group(&group.1);
             self.0.set_bind_group(index, &group.0, offsets);
         }
     }
@@ -422,6 +445,7 @@ impl ComputePass<'_> {
         if let Some(group) = group.into() {
             #[cfg(feature = "unwritten-check")]
             super::unwritten::group(group);
+            self.1.add_group(&group.1);
             self.0.set_bind_group(index, &group.0, offsets);
         }
     }

@@ -4,7 +4,8 @@
 //! next, as with wgpu: writes are recorded into commands of their own, which a
 //! submission commits first (`uploads.rs`).
 
-use super::uploads::{Staging, Uploads, Zero};
+use super::fresh::{FirstUses, Zero};
+use super::uploads::{Staging, Uploads};
 use crate::gpu::metal::{self, Dropped, List};
 use ::wgpu::{Features, Limits};
 use objc2_metal::*;
@@ -151,16 +152,20 @@ impl Shared {
         })
     }
 
-    /// Commits the writes so far, then `commands`. `kept` is freed when they are done.
+    /// Commits the writes so far, then `commands`, which are the first to use `fresh`. `kept` is freed when they are done.
     pub fn submit(
         &self,
         commands: impl IntoIterator<Item = metal::CommandBuffer>,
+        fresh: impl IntoIterator<Item = FirstUses>,
         kept: Dropped,
         opened: Vec<Open>,
     ) -> SubmissionIndex {
         let mut state = self.state();
         let mut list = Vec::with_capacity(2);
-        state.zero_all(self);
+        state.zero_buffers(self);
+        for uses in fresh {
+            state.settle(self, uses);
+        }
         if let Some(uploads) = state.uploads.take() {
             list.push(uploads.finish());
         }
@@ -312,7 +317,7 @@ impl Device {
             } => {
                 // Writes nothing was submitted after hold what they write to.
                 if submission_index.is_none() && self.0.state().uploads.is_some() {
-                    self.0.submit([], Dropped::new(), Vec::new());
+                    self.0.submit([], [], Dropped::new(), Vec::new());
                 }
                 if !self.0.wait(submission_index.map(|i| i.0), timeout) {
                     return Err(PollError::Timeout);
@@ -334,12 +339,14 @@ impl Queue {
         commands: impl IntoIterator<Item = super::CommandBuffer>,
     ) -> SubmissionIndex {
         let (mut raw, mut kept, mut open) = (Vec::with_capacity(1), Vec::new(), Vec::new());
+        let mut fresh = Vec::new();
         for commands in commands {
             raw.push(commands.raw);
+            fresh.push(commands.fresh);
             kept.extend(commands.kept);
             open.push(commands.open);
         }
-        self.0.submit(raw, kept, open)
+        self.0.submit(raw, fresh, kept, open)
     }
 
     pub fn on_submitted_work_done(&self, callback: impl FnOnce() + Send + 'static) {

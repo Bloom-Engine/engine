@@ -8,6 +8,7 @@ mod commands;
 mod copies;
 mod counts;
 mod errors;
+mod fresh;
 mod objects;
 mod queue;
 mod rays;
