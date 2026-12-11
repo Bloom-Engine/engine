@@ -266,7 +266,7 @@ What it taught:
 - **The engine relies on zeros.** `scene_compose_pass` samples a texture that no pass has written. Without them 85 of 89 test frames came out wrong. Hence the rule in section 1.
 - wgpu panics when one encoder records both ways, clears what it has not seen written, and does not keep alive what only a native pass uses. A hybrid has to work around all three.
 - `occlusion_reduce_pass` is left out of a frame while its last readback is under way, so its count depends on timing, with wgpu as well.
-- Never run by any test: `vfog_scatter`, `vfog_integrate`, `sdf_bake` (dead code).
+- Never run by any test: `sdf_bake` (dead code).
 - On the A12Z, 71 of the 94 compute pipelines of section 5c build. The 23 others trace rays or index arrays of textures. They fail with direct bindings too, and the capability tiers do not start them there.
 
 ## 5d. The native Metal backend
@@ -280,8 +280,12 @@ objects) and naga. It cannot be combined with `vulkan-hybrid`, `graph-check` or 
 - **Writes** are copied to blocks of shared memory and recorded into one command buffer of their own, committed before the next submission's.
 - **Zeros.** New memory is zeroed in that command buffer, when something is submitted, not when it is made. What is gone by then costs nothing. Zeroing at creation kept the targets a
   renderer makes and at once replaces: 230 MB more at startup.
-- **Small groups are direct.** A group with at most 3 buffers (4 if only compute sees it), 12 textures and as many samplers as its index has slots (7, 3, 2, 2, 2) sets each member itself;
-  the others are argument buffers. An argument buffer must be fetched before a shader starts, about 1 us for each dispatch or fullscreen pass. Direct groups cost the CPU -0.3 to +0.6%.
+- **Most groups are direct:** each member is set itself, at slots that depend on the group's index only. Limits: 3 buffers (4 if only compute sees the group); 12, 12, 24, 6 and 12 textures; 8, 3, 10, 0 and 3
+  samplers, where groups 0 and 2 share ten slots and a pipeline in which they would overlap is refused. What is larger is an argument buffer. Measured reasons:
+  - An argument buffer is fetched before a shader starts, about 1 us for each dispatch or fullscreen pass.
+  - Many buffers are better in one: the static scene's main pass takes 303 us with the lighting group (5 buffers) in an argument buffer and 361 without.
+  - **On the A12Z an argument buffer in a scene shader changes its rounding** against direct bindings: 23 golden frames differed from wgpu's by 1/255 in one to three pixels. So GPUs with tier 1 argument
+    buffers may have 5 buffers in a direct group. Tier 2 phones (A13 and later) were not tested.
 - Buffers the shader only reads are declared immutable in the pipeline, and shaders use the newest language version the system has, as wgpu does.
 
 ```
@@ -290,27 +294,51 @@ tools/device_goldens.py                                               # the same
 tools/render-perf/gputrace/passes.py                                  # GPU time, per frame and pass, of unmodified builds in turns
 ```
 
-**Pictures, M1 Max.** 1,778 golden frames: 1,767 bit-identical to wgpu's, 11 differ that also differ between runs of one wgpu build, none else. API validation is silent. All unit tests pass, and the
+**Pictures, M1 Max.** 1,780 golden frames: 1,769 bit-identical to wgpu's, 11 differ that also differ between runs of one wgpu build, none else. API validation is silent. All unit tests pass, and the
 other GPU tests have the same outcome, except that `dropping_a_renderer_releases_its_textures`, which cannot check anything on wgpu (its counters are off), passes.
-`local_light_shadows` does its work only when run alone: 4 of 4 frames identical.
 
-**Pictures, iPad Pro A12Z** (argument buffers tier 1). 1,631 frames on each backend: 1,599 bit-identical, 9 differ that also differ between two runs of wgpu there, 23 differ in one to three
-pixels by one step of 255. Two runs of wgpu do not show those 23, so they are the backend's. Cause not looked for. API validation is silent.
+**Pictures, iPad Pro A12Z** (argument buffers tier 1). 1,631 frames on each backend: 1,622 bit-identical, 9 differ that also differ between two runs of wgpu there, none else. API validation is silent. iOS ends
+the test app every 20 seconds, on either backend: its launch watchdog (0x8BADF00D), because a test harness never finishes launching. `device_goldens.py` starts it again.
 
 **Cost, M1 Max, 1280x720.** Instructions of the render thread per frame (`end_frame`, median of 4 runs). GPU time: the time some pass ran, 5th percentile of 200 frames, mean of the best 3 of 8 runs, the two
 builds and a second run of wgpu in turns, other work on the Mac at the same time. Memory: peak footprint of the process, median of 3.
 
 | Workload | Instructions, wgpu | Metal | | GPU, wgpu | Metal | | wgpu again | Peak, wgpu | Metal |
 |---|---|---|---|---|---|---|---|---|---|
-| Static scene | 2.70 M | 1.43 M | -47% | 1,753 us | 1,655 us | -5.6% | +0.1% | 510 MB | 506 MB |
-| 600 material draws | 8.84 M | 3.09 M | -65% | 898 us | 910 us | +1.4% | +3.4% | 504 MB | 521 MB |
-| 4,608 draws in two passes, GPU-driven | 34.1 M | 30.1 M | -12% | 1,417 us | 1,261 us | -11.0% | +0.7% | 785 MB | 580 MB |
+| Static scene | 2.68 M | 1.43 M | -47% | 1,488 us | 1,413 us | -5.1% | +0.2% | 508 MB | 509 MB |
+| 600 material draws | 8.85 M | 3.09 M | -65% | 855 us | 827 us | -3.4% | -1.3% | 481 MB | 521 MB |
+| 4,608 draws in two passes, GPU-driven | 34.3 M | 30.2 M | -12% | 1,337 us | 1,244 us | -6.9% | +0.3% | 723 MB | 575 MB |
 
+- **Zeros are most of the difference in memory.** Without them the static scene peaks at 318 MB, not 509: 190 MB are textures that were only ever zeroed. Zeroing at first use would save most of it. Not done.
 - `hiz_chain_pass` was 28.8 us with argument buffers against wgpu's 20.6, and 21.7 with direct groups in the same build. Now it is within the noise.
-- `bloom_depth_prepass` of the third workload is 2 to 8% slower than wgpu's in every measurement, all of it in the fragment part. Not explained.
+- `bloom_depth_prepass` reads 2 to 8% slower than wgpu's because it shares the GPU: the main pass's vertices overlap its fragments. On wgpu they wait for its check of indirect draws. From the prepass's start to the
+  main pass's end it is 700 us against 970 in the third workload, and 3,330 against 3,420 in the game. **Compare spans, not passes, when passes overlap.**
 - The GPU's clock follows the load of the machine: one binary against itself gave -38% before the tool kept the GPU busy between frames. Never compare runs made one after the other.
 
-**Not verified:** frame times in ms, the real game, presentation beyond the surface test's frames, iPhone, Apple TV, more than one frame in flight, the passes no test runs (`vfog_*`, `sdf_bake`).
+**The real game.** One Night in Bethlehem, a snapshot of its source of 10 December, M1 Max, a real window, 2560x1440 pixels.
+- Five scenes (`noroom`, `wolf`, `star`, `hill`, `journey`), 1,800 to 2,400 frames each, four pictures each. The game is not deterministic: two wgpu runs never give the same picture. Native differs from wgpu by about as much as
+  wgpu from itself. API validation is silent.
+- GPU time per frame, the same frames of each run, runs in turns: `noroom` at medium 7.80 ms on wgpu, 7.63 on Metal (-2.2%, wgpu again +0.3%). `hill` at high 47.1 and 46.9 (-0.4%, +1.0%), which is the same.
+- With hardware ray queries the two order work differently: Metal builds the ray scene beside the depth and main passes, wgpu before them.
+- The game's own profiler, `noroom` at medium, mean of two runs each, a loaded machine: frame 15.7 ms on wgpu and 14.0 on Metal, the engine's CPU part 3.7 and 1.8. Its GPU figure says the opposite of the one above, 8.6 and 9.2 ms.
+  Not explained; the GPU's clock is not held in that measurement.
+- Memory over ten minutes of `journey` is flat: 4,802 MB after two minutes and 4,813 after ten. wgpu 4,629 and 4,638. Metal's is 175 MB more.
+- One native run of `star` crashed in macOS's LaunchServices while it handled an input event (`copyApplicationInformationDictionaryGivenASN`). Six more native runs of it did not, one of them with malloc scribbling. Not explained.
+- The profiler's counts of draws, triangles and passes are 0: the patched wgpu-core makes them. Open.
+- Perry did not pass `metal-native` on from `perry.toml`, so the test build made it a default feature of `native/macos`.
+
+**Textures bound before their first write** (`--features unwritten-check`, over the golden tests). They read as zero, which the engine relies on. A known issue, not to be hunted:
+
+| Texture | Bound in |
+|---|---|
+| `ssr_rt`, `ssgi_rt`, `bloom_mip_tex`, `aerial_perspective_lut` | `scene_compose_pass`; `ssgi_rt` also in `probe_resolve_pass` |
+| `exposure_a` | `exposure_pass`, `bloom_composite_pass` |
+| `taa_b`, `taa_depth_history_b`, `ssr_history`, `ssao_history_b`, `probe_history_1`, `vfog_scatter_0`, `impulse_field_a` | their own passes, first frame |
+| `shadow_depth_cascades` | every pass with the lighting group, when nothing has cast a shadow yet |
+| `morph_prev_displacement` | every pass with the joints, without morphs |
+| `wsrc_atlas`, `mesh_card_radiance_atlas` | `probe_trace_hw_pass` |
+
+**Not verified:** iPhone, Apple TV, tier 2 phones, `sdf_bake`, which no test runs.
 
 ## 5c. The Metal prototype
 
