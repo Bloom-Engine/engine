@@ -55,6 +55,12 @@ It prints what it runs, one line per result, and at the end the file to send bac
 `vulkan-results-<system>.zip` in the top folder (`-quick` or `-first` in the name for those modes). Send that one file. It holds the logs, the comparison, the
 validation counts, the timings, `vulkaninfo --summary`, and only those frames that differ.
 
+**What the result files hold, since they may be attached to a public issue:** the GPU's name, the driver and
+system versions, the Rust version, the commit, the build and test output, the timings, and the frames that
+differ. Before packing, and in what it prints, the script replaces the checkout's path with `<checkout>`, the home
+folder with `<home>`, and the user's and the computer's names with `<user>` and `<computer>`. It writes no
+environment variables. `vulkaninfo --summary` is included as the tool prints it, with the same replacements.
+
 **Stop after `--quick` and send its file if** the line `golden adapter:` does not name the GPU meant, or does not
 say `Vulkan`, or the native run does not say `2 passed`. The full run would measure the wrong thing.
 

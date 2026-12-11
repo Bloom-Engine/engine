@@ -8,7 +8,7 @@
 
 Run from a checkout of the branch, nothing else using the GPU. Send back the one .zip it names at the end.
 docs/vulkan-run-sheet.md says what must be installed and what the answers settle."""
-import json, os, platform, re, shutil, statistics, subprocess, sys, zipfile
+import builtins, json, os, platform, re, shutil, statistics, subprocess, sys, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +25,34 @@ WORKLOADS = ["static-ultra", "visibility-layered-overdraw", "material-draws"]
 VALIDATION = {"WGPU_VALIDATION": "1", "WGPU_DEBUG": "1"}
 notes = []
 ADAPTER = {}
+
+
+def private():
+    """What the results must not carry, since they are attached to public issues: where the checkout and the
+    home folder are, the user's name and the computer's. Longest first, in both spellings of a path."""
+    found = []
+    for value, stands in ((str(ROOT), "<checkout>"), (str(Path.home()), "<home>")):
+        for spelling in {value, value.replace("\\", "/"), value.replace("\\", "\\\\")}:
+            found.append((spelling, stands))
+    for value, stands in ((Path.home().name, "<user>"), (platform.node(), "<computer>"),
+                          (platform.node().split(".")[0], "<computer>")):
+        if len(value) >= 3:
+            found.append((value, stands))
+    return sorted(set(found), key=lambda pair: -len(pair[0]))
+
+
+PRIVATE = private()
+
+
+def plain(content):
+    for value, stands in PRIVATE:
+        content = re.sub(re.escape(value), lambda _: stands, content, flags=re.IGNORECASE)
+    return content
+
+
+def print(*args, **options):
+    """Everything said on screen may be pasted into an issue too."""
+    builtins.print(*(plain(str(arg)) for arg in args), **options)
 
 
 def run(args, cwd, log, env=None):
@@ -106,6 +134,11 @@ def messages(name):
 def pack():
     """One file to send back. Named by the system, not by the computer."""
     write("notes.txt", "\n".join(notes) + "\n")
+    for file in OUT.rglob("*"):
+        if file.is_file() and file.suffix != ".png":
+            content = file.read_text(encoding="utf-8", errors="replace")
+            if plain(content) != content:
+                file.write_text(plain(content), encoding="utf-8")
     kind = "-first" if FIRST else "-quick" if QUICK else ""
     packed = ROOT / f"vulkan-results-{platform.system().lower() or 'computer'}{kind}.zip"
     with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
