@@ -494,6 +494,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_draw_shadow_casting(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_light_config(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_max_texture_size(_p0: f64) -> f64 {
     0.0
 }

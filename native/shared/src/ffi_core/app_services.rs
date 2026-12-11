@@ -173,11 +173,16 @@ macro_rules! __bloom_ffi_app_services {
         // bloom_asset_pack_declare — a pack: id, comma-separated asset-path prefixes, size in bytes. Returns its state
         // (0 absent, 1 downloading, 2 ready, 3 failed).
         #[no_mangle]
-        pub extern "C" fn bloom_asset_pack_declare(id_ptr: *const u8, prefixes_ptr: *const u8, bytes: f64) -> f64 {
+        pub extern "C" fn bloom_asset_pack_declare(
+            id_ptr: *const u8,
+            prefixes_ptr: *const u8,
+            bytes: f64,
+        ) -> f64 {
             $crate::ffi::guard("bloom_asset_pack_declare", move || {
                 let id = $crate::string_header::str_from_header(id_ptr);
                 let prefixes = $crate::string_header::str_from_header(prefixes_ptr);
-                $crate::app_services::asset_packs::declare(id, prefixes, bytes.max(0.0) as u64) as f64
+                $crate::app_services::asset_packs::declare(id, prefixes, bytes.max(0.0) as u64)
+                    as f64
             })
         }
 
@@ -212,7 +217,11 @@ macro_rules! __bloom_ffi_app_services {
         pub extern "C" fn bloom_asset_pack_simulate(spec_ptr: *const u8) -> f64 {
             $crate::ffi::guard("bloom_asset_pack_simulate", move || {
                 let spec = $crate::string_header::str_from_header(spec_ptr);
-                if $crate::app_services::asset_packs::simulate(spec) { 1.0 } else { 0.0 }
+                if $crate::app_services::asset_packs::simulate(spec) {
+                    1.0
+                } else {
+                    0.0
+                }
             })
         }
     };

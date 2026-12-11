@@ -114,8 +114,16 @@ static LOG: OnceLock<Option<Mutex<AssetLog>>> = OnceLock::new();
 fn log_path(rel: &str) {
     let log = LOG.get_or_init(|| {
         let p = std::env::var("BLOOM_ASSET_LOG").ok()?;
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(p).ok()?;
-        Some(Mutex::new(AssetLog { file, seen: Default::default(), t0: Instant::now() }))
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .ok()?;
+        Some(Mutex::new(AssetLog {
+            file,
+            seen: Default::default(),
+            t0: Instant::now(),
+        }))
     });
     if let Some(m) = log {
         let mut l = m.lock().unwrap_or_else(|p| p.into_inner());
@@ -129,7 +137,9 @@ fn log_path(rel: &str) {
 // ---- declaring and asking ------------------------------------------------------
 
 fn matches(prefixes: &[String], rel: &str) -> bool {
-    prefixes.iter().any(|p| !p.is_empty() && rel.starts_with(p.as_str()))
+    prefixes
+        .iter()
+        .any(|p| !p.is_empty() && rel.starts_with(p.as_str()))
 }
 
 /// Declare a pack: its id, the comma-separated asset-path prefixes it holds,
@@ -143,7 +153,11 @@ pub fn declare(id: &str, prefixes: &str, bytes: u64) -> u8 {
         .collect();
     let simulated = sim_on();
     // (read before the packs' lock: the simulation's lock is always taken first)
-    let saved = if simulated { sim_saved(id) } else { (0.0, false) };
+    let saved = if simulated {
+        sim_saved(id)
+    } else {
+        (0.0, false)
+    };
     let st;
     {
         let mut ps = packs();
@@ -193,7 +207,9 @@ pub fn request(id: &str) -> u8 {
     let simulated = sim_on();
     let (state, bytes) = {
         let mut ps = packs();
-        let Some(p) = ps.iter_mut().find(|p| p.id == id) else { return ST_ABSENT };
+        let Some(p) = ps.iter_mut().find(|p| p.id == id) else {
+            return ST_ABSENT;
+        };
         if p.state == ST_READY || p.state == ST_DOWNLOADING {
             return p.state;
         }
@@ -207,7 +223,10 @@ pub fn request(id: &str) -> u8 {
         (p.state, p.bytes)
     };
     if simulated {
-        let kind = sim().as_ref().map(|s| (s.fail_at, s.fail_kind)).unwrap_or((None, 0));
+        let kind = sim()
+            .as_ref()
+            .map(|s| (s.fail_at, s.fail_kind))
+            .unwrap_or((None, 0));
         // "not enough space" is known before a byte comes (as the device's check)
         if kind.0 == Some(0.0) && kind.1 == ERR_SPACE {
             let mut ps = packs();
@@ -227,7 +246,11 @@ pub fn request(id: &str) -> u8 {
     } else {
         set_ready(id, None);
     }
-    packs().iter().find(|p| p.id == id).map(|p| p.state).unwrap_or(ST_ABSENT)
+    packs()
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.state)
+        .unwrap_or(ST_ABSENT)
 }
 
 fn with_pack<T>(id: &str, f: impl FnOnce(&Pack) -> T, none: T) -> T {
@@ -319,7 +342,9 @@ pub fn resolve<'a>(rel: &str, primary: Cow<'a, str>) -> Cow<'a, str> {
         tick();
     }
     let ps = packs();
-    let Some(p) = ps.iter().find(|p| matches(&p.prefixes, rel_clean)) else { return primary };
+    let Some(p) = ps.iter().find(|p| matches(&p.prefixes, rel_clean)) else {
+        return primary;
+    };
     if simulated {
         if p.state == ST_READY {
             return primary;
@@ -347,7 +372,10 @@ pub fn resolve<'a>(rel: &str, primary: Cow<'a, str>) -> Cow<'a, str> {
 ///   reset              forget the state file's progress first
 /// Packs declared before this call keep their state; call it first.
 pub fn simulate(spec: &str) -> bool {
-    let mut s = Sim { rate: 80.0, ..Default::default() };
+    let mut s = Sim {
+        rate: 80.0,
+        ..Default::default()
+    };
     let mut reset = false;
     for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let (k, v) = part.split_once('=').unwrap_or((part, ""));
@@ -384,7 +412,9 @@ fn sim_saved(id: &str) -> (f64, bool) {
         Some(s) if !s.state_file.is_empty() => s.state_file.clone(),
         _ => return (0.0, false),
     };
-    let Ok(text) = std::fs::read_to_string(file) else { return (0.0, false) };
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return (0.0, false);
+    };
     for line in text.lines() {
         let mut it = line.split_whitespace();
         if it.next() == Some(id) {
@@ -402,7 +432,11 @@ fn sim_save(ps: &[Pack], s: &mut Sim) {
     }
     let mut out = String::new();
     for p in ps {
-        let st = if p.state == ST_READY { "ready" } else { "partial" };
+        let st = if p.state == ST_READY {
+            "ready"
+        } else {
+            "partial"
+        };
         out.push_str(&format!("{} {:.6} {}\n", p.id, p.done, st));
     }
     let tmp = format!("{}.tmp", s.state_file);
@@ -453,7 +487,10 @@ fn tick() {
             busy = false;
         }
     }
-    let due = s.last_save.map(|t| t.elapsed().as_secs_f64() > 0.25).unwrap_or(true);
+    let due = s
+        .last_save
+        .map(|t| t.elapsed().as_secs_f64() > 0.25)
+        .unwrap_or(true);
     if changed || due {
         sim_save(&ps, s);
     }
@@ -510,29 +547,49 @@ mod tests {
     #[test]
     fn nothing_declared_resolves_unchanged() {
         let _g = turn();
-        assert_eq!(resolve("assets/a/b.glb", Cow::Borrowed("/bundle/assets/a/b.glb")), "/bundle/assets/a/b.glb");
+        assert_eq!(
+            resolve("assets/a/b.glb", Cow::Borrowed("/bundle/assets/a/b.glb")),
+            "/bundle/assets/a/b.glb"
+        );
     }
 
     #[test]
     fn desktop_without_simulation_is_ready_at_once() {
         let _g = turn();
         assert_eq!(declare("town", "assets/town/", 1000), ST_READY);
-        assert_eq!(resolve("assets/town/x.glb", Cow::Borrowed("assets/town/x.glb")), "assets/town/x.glb");
+        assert_eq!(
+            resolve("assets/town/x.glb", Cow::Borrowed("assets/town/x.glb")),
+            "assets/town/x.glb"
+        );
     }
 
     #[test]
     fn simulated_pack_hides_its_files_until_downloaded_then_shows_them() {
         let _g = turn();
         simulate("rate=1");
-        assert_eq!(declare("town", "assets/town/,assets/extra.glb", 20_000), ST_ABSENT);
+        assert_eq!(
+            declare("town", "assets/town/,assets/extra.glb", 20_000),
+            ST_ABSENT
+        );
         // under the pack: hidden; outside it: as it was
-        assert!(resolve("assets/town/x.glb", Cow::Borrowed("assets/town/x.glb")).starts_with(HIDDEN));
+        assert!(
+            resolve("assets/town/x.glb", Cow::Borrowed("assets/town/x.glb")).starts_with(HIDDEN)
+        );
         assert!(resolve("assets/extra.glb", Cow::Borrowed("assets/extra.glb")).starts_with(HIDDEN));
-        assert_eq!(resolve("assets/hills/h.glb", Cow::Borrowed("assets/hills/h.glb")), "assets/hills/h.glb");
+        assert_eq!(
+            resolve("assets/hills/h.glb", Cow::Borrowed("assets/hills/h.glb")),
+            "assets/hills/h.glb"
+        );
         assert_eq!(request("town"), ST_DOWNLOADING);
-        assert!(wait_until("town", ST_READY, 2.0), "20 kB at 1 MB/s is 20 ms");
+        assert!(
+            wait_until("town", ST_READY, 2.0),
+            "20 kB at 1 MB/s is 20 ms"
+        );
         assert_eq!(progress("town"), 1.0);
-        assert_eq!(resolve("assets/town/x.glb", Cow::Borrowed("assets/town/x.glb")), "assets/town/x.glb");
+        assert_eq!(
+            resolve("assets/town/x.glb", Cow::Borrowed("assets/town/x.glb")),
+            "assets/town/x.glb"
+        );
     }
 
     #[test]
@@ -543,7 +600,11 @@ mod tests {
         request("p");
         assert!(wait_until("p", ST_FAILED, 2.0));
         assert_eq!(error("p"), ERR_NETWORK);
-        assert!((progress("p") - 0.5).abs() < 1e-6, "stopped where it failed: {}", progress("p"));
+        assert!(
+            (progress("p") - 0.5).abs() < 1e-6,
+            "stopped where it failed: {}",
+            progress("p")
+        );
         assert_eq!(request("p"), ST_DOWNLOADING);
         assert!(progress("p") >= 0.5, "a retry starts where it stopped");
         assert!(wait_until("p", ST_READY, 2.0));
@@ -570,7 +631,7 @@ mod tests {
         let file = dir.join("packs.state");
         let spec = format!("rate=0.5,state={},reset", file.display());
         simulate(&spec);
-        declare("big", "assets/big/", 1_000_000);   // 2 s at 0.5 MB/s
+        declare("big", "assets/big/", 1_000_000); // 2 s at 0.5 MB/s
         declare("small", "assets/small/", 1_000);
         request("small");
         assert!(wait_until("small", ST_READY, 1.0));
@@ -578,12 +639,16 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
         let before = progress("big");
         assert!(before > 0.1 && before < 0.9, "partway: {before}");
-        std::thread::sleep(Duration::from_millis(300));   // a save is due every 0.25 s
+        std::thread::sleep(Duration::from_millis(300)); // a save is due every 0.25 s
         progress("big");
         // the run dies here; a new one reads the file
         reset_all();
         simulate(&format!("rate=0.5,state={}", file.display()));
-        assert_eq!(declare("small", "assets/small/", 1_000), ST_READY, "a finished pack stays finished");
+        assert_eq!(
+            declare("small", "assets/small/", 1_000),
+            ST_READY,
+            "a finished pack stays finished"
+        );
         assert_eq!(declare("big", "assets/big/", 1_000_000), ST_ABSENT);
         let resumed = progress("big");
         assert!(resumed >= before, "resumes at {resumed}, had {before}");

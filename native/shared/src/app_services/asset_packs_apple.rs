@@ -26,8 +26,8 @@ use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::sel;
 
 use super::asset_packs::{
-    set_bytes, set_failed, set_progress, set_ready, ERR_NETWORK, ERR_NOT_FOUND, ERR_OTHER, ERR_SPACE,
-    ERR_UNSUPPORTED,
+    set_bytes, set_failed, set_progress, set_ready, ERR_NETWORK, ERR_NOT_FOUND, ERR_OTHER,
+    ERR_SPACE, ERR_UNSUPPORTED,
 };
 
 extern "C" {
@@ -96,7 +96,9 @@ unsafe fn path_of_fd(fd: i32) -> Option<String> {
     if r < 0 {
         return None;
     }
-    let s = CStr::from_ptr(buf.as_ptr() as *const c_char).to_string_lossy().into_owned();
+    let s = CStr::from_ptr(buf.as_ptr() as *const c_char)
+        .to_string_lossy()
+        .into_owned();
     Some(s)
 }
 
@@ -159,7 +161,9 @@ unsafe fn kind_of(err: *mut AnyObject) -> u8 {
         if info.is_null() {
             break;
         }
-        let Some(key) = ns("NSUnderlyingError") else { break };
+        let Some(key) = ns("NSUnderlyingError") else {
+            break;
+        };
         e = msg_send![&*info, objectForKey: &*key];
     }
     ERR_OTHER
@@ -190,7 +194,12 @@ extern "C" fn d_paused(_this: *mut AnyObject, _cmd: Sel, pack: *mut AnyObject) {
         }
     }
 }
-extern "C" fn d_progress(_this: *mut AnyObject, _cmd: Sel, pack: *mut AnyObject, progress: *mut AnyObject) {
+extern "C" fn d_progress(
+    _this: *mut AnyObject,
+    _cmd: Sel,
+    pack: *mut AnyObject,
+    progress: *mut AnyObject,
+) {
     unsafe {
         if let Some(id) = pack_id(pack) {
             if !progress.is_null() {
@@ -208,7 +217,12 @@ extern "C" fn d_finished(_this: *mut AnyObject, _cmd: Sel, pack: *mut AnyObject)
         }
     }
 }
-extern "C" fn d_failed(_this: *mut AnyObject, _cmd: Sel, pack: *mut AnyObject, err: *mut AnyObject) {
+extern "C" fn d_failed(
+    _this: *mut AnyObject,
+    _cmd: Sel,
+    pack: *mut AnyObject,
+    err: *mut AnyObject,
+) {
     unsafe {
         if let Some(id) = pack_id(pack) {
             set_failed(&id, kind_of(err));
@@ -229,11 +243,26 @@ fn install_delegate(m: &AnyObject) {
         if let Some(p) = AnyProtocol::get(c"BAManagedAssetPackDownloadDelegate") {
             b.add_protocol(p);
         }
-        b.add_method(sel!(downloadOfAssetPackBegan:), d_began as extern "C" fn(_, _, _));
-        b.add_method(sel!(downloadOfAssetPackPaused:), d_paused as extern "C" fn(_, _, _));
-        b.add_method(sel!(downloadOfAssetPack:hasProgress:), d_progress as extern "C" fn(_, _, _, _));
-        b.add_method(sel!(downloadOfAssetPackFinished:), d_finished as extern "C" fn(_, _, _));
-        b.add_method(sel!(downloadOfAssetPack:failedWithError:), d_failed as extern "C" fn(_, _, _, _));
+        b.add_method(
+            sel!(downloadOfAssetPackBegan:),
+            d_began as extern "C" fn(_, _, _),
+        );
+        b.add_method(
+            sel!(downloadOfAssetPackPaused:),
+            d_paused as extern "C" fn(_, _, _),
+        );
+        b.add_method(
+            sel!(downloadOfAssetPack:hasProgress:),
+            d_progress as extern "C" fn(_, _, _, _),
+        );
+        b.add_method(
+            sel!(downloadOfAssetPackFinished:),
+            d_finished as extern "C" fn(_, _, _),
+        );
+        b.add_method(
+            sel!(downloadOfAssetPack:failedWithError:),
+            d_failed as extern "C" fn(_, _, _, _),
+        );
         let cls = b.register();
         let obj: Allocated<AnyObject> = msg_send![cls, alloc];
         let obj: Retained<AnyObject> = msg_send![obj, init];
@@ -252,7 +281,8 @@ fn free_bytes() -> Option<u64> {
         let fm: *mut AnyObject = msg_send![fm_cls, defaultManager];
         let home = ns(&std::env::var("HOME").ok()?)?;
         let mut err: *mut AnyObject = std::ptr::null_mut();
-        let attrs: *mut AnyObject = msg_send![&*fm, attributesOfFileSystemForPath: &*home, error: &mut err];
+        let attrs: *mut AnyObject =
+            msg_send![&*fm, attributesOfFileSystemForPath: &*home, error: &mut err];
         if attrs.is_null() {
             return None;
         }
@@ -295,7 +325,14 @@ pub fn start(id: &str, bytes: u64) {
     let got = RcBlock::new(move |pack: *mut AnyObject, err: *mut AnyObject| unsafe {
         let id = owned.clone();
         if pack.is_null() {
-            set_failed(&id, if err.is_null() { ERR_NOT_FOUND } else { kind_of(err) });
+            set_failed(
+                &id,
+                if err.is_null() {
+                    ERR_NOT_FOUND
+                } else {
+                    kind_of(err)
+                },
+            );
             return;
         }
         let size: isize = msg_send![&*pack, downloadSize];
@@ -314,7 +351,8 @@ pub fn start(id: &str, bytes: u64) {
                 None => set_failed(&id2, ERR_OTHER),
             }
         });
-        let _: () = msg_send![m, ensureLocalAvailabilityOfAssetPack: &*pack, completionHandler: &*done];
+        let _: () =
+            msg_send![m, ensureLocalAvailabilityOfAssetPack: &*pack, completionHandler: &*done];
     });
     unsafe {
         let _: () = msg_send![m, getAssetPackWithIdentifier: &*pid, completionHandler: &*got];
