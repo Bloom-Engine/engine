@@ -5,6 +5,7 @@
 //! released after readback.
 
 use super::*;
+use crate::gpu;
 
 pub(super) const TAA_DIAGNOSTIC_NAMES: [&str; 8] = [
     "taa-rejection-reason",
@@ -16,14 +17,14 @@ pub(super) const TAA_DIAGNOSTIC_NAMES: [&str; 8] = [
     "taa-reconstruction-footprint",
     "taa-detail-lock",
 ];
-pub(super) const TAA_DIAGNOSTIC_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(super) const TAA_DIAGNOSTIC_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
 const TAA_DIAGNOSTIC_BATCHES: [(usize, usize); 2] = [(0, 4), (4, 8)];
 
 pub(super) struct TaaDiagnosticResources {
-    textures: Vec<wgpu::Texture>,
-    views: Vec<wgpu::TextureView>,
-    pipelines: Vec<wgpu::RenderPipeline>,
-    reactive_pipelines: Option<Vec<wgpu::RenderPipeline>>,
+    textures: Vec<gpu::Texture>,
+    views: Vec<gpu::TextureView>,
+    pipelines: Vec<gpu::RenderPipeline>,
+    reactive_pipelines: Option<Vec<gpu::RenderPipeline>>,
     width: u32,
     height: u32,
 }
@@ -171,16 +172,16 @@ fn fs_diagnostics(in: VsOut) -> TaaDiagnosticOut {"#
 }
 
 fn create_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
+    device: &gpu::Device,
+    layout: &gpu::BindGroupLayout,
     reactive: bool,
     batch: usize,
-) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+) -> gpu::RenderPipeline {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("taa_diagnostic_shader"),
-        source: wgpu::ShaderSource::Wgsl(diagnostic_shader_source(reactive, batch).into()),
+        source: gpu::ShaderSource::Wgsl(diagnostic_shader_source(reactive, batch).into()),
     });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("taa_diagnostic_pipeline_layout"),
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
@@ -188,69 +189,69 @@ fn create_pipeline(
     let target_count = TAA_DIAGNOSTIC_BATCHES[batch].1 - TAA_DIAGNOSTIC_BATCHES[batch].0;
     let targets = (0..target_count)
         .map(|_| {
-            Some(wgpu::ColorTargetState {
+            Some(gpu::ColorTargetState {
                 format: TAA_DIAGNOSTIC_FORMAT,
                 blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             })
         })
         .collect::<Vec<_>>();
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some("taa_diagnostic_pipeline"),
         layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
+        vertex: gpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
             buffers: &[],
             compilation_options: Default::default(),
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(gpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_diagnostics"),
             targets: &targets,
             compilation_options: Default::default(),
         }),
-        primitive: wgpu::PrimitiveState::default(),
+        primitive: gpu::PrimitiveState::default(),
         depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        multisample: gpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
     })
 }
 
 fn create_targets(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (Vec<wgpu::Texture>, Vec<wgpu::TextureView>) {
+) -> (Vec<gpu::Texture>, Vec<gpu::TextureView>) {
     let textures = TAA_DIAGNOSTIC_NAMES
         .iter()
         .map(|name| {
-            device.create_texture(&wgpu::TextureDescriptor {
+            device.create_texture(&gpu::TextureDescriptor {
                 label: Some(name),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width,
                     height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: gpu::TextureDimension::D2,
                 format: TAA_DIAGNOSTIC_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             })
         })
         .collect::<Vec<_>>();
     let views = textures
         .iter()
-        .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()))
+        .map(|texture| texture.create_view(&gpu::TextureViewDescriptor::default()))
         .collect();
     (textures, views)
 }
 
 impl TaaDiagnosticResources {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, width: u32, height: u32) -> Self {
+    fn new(device: &gpu::Device, layout: &gpu::BindGroupLayout, width: u32, height: u32) -> Self {
         let (textures, views) = create_targets(device, width, height);
         Self {
             textures,
@@ -268,8 +269,8 @@ impl TaaDiagnosticResources {
 impl Renderer {
     pub(super) fn record_taa_diagnostics(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        bind_group: &wgpu::BindGroup,
+        encoder: &mut gpu::CommandEncoder,
+        bind_group: &gpu::BindGroup,
         reactive: bool,
     ) {
         // TAA's own extent: the surface's, or the render resolution's when
@@ -315,24 +316,18 @@ impl Renderer {
             let attachments = resources.views[start..end]
                 .iter()
                 .map(|view| {
-                    Some(wgpu::RenderPassColorAttachment {
+                    Some(gpu::ColorTarget::new(
                         view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })
+                        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        gpu::StoreOp::Store,
+                    ))
                 })
                 .collect::<Vec<_>>();
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("taa_diagnostic_pass"),
-                color_attachments: &attachments,
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &attachments,
+                depth: None,
+                timestamps: None,
             });
             let pipelines = if reactive {
                 resources.reactive_pipelines.as_ref().unwrap()
@@ -345,7 +340,7 @@ impl Renderer {
         }
     }
 
-    pub(super) fn taa_diagnostic_textures(&self) -> Option<&[wgpu::Texture]> {
+    pub(super) fn taa_diagnostic_textures(&self) -> Option<&[gpu::Texture]> {
         self.temporal_diagnostics
             .as_ref()
             .map(|resources| resources.textures.as_slice())
@@ -364,7 +359,7 @@ mod tests {
     fn diagnostic_variants_parse_without_modifying_production_taa() {
         for reactive in [false, true] {
             for batch in 0..TAA_DIAGNOSTIC_BATCHES.len() {
-                wgpu::naga::front::wgsl::parse_str(&diagnostic_shader_source(reactive, batch))
+                gpu::naga::front::wgsl::parse_str(&diagnostic_shader_source(reactive, batch))
                     .unwrap_or_else(|error| {
                         panic!("TAA diagnostics WGSL batch {batch} failed: {error}")
                     });

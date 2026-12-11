@@ -39,6 +39,7 @@
 use super::draw2d::FrameTarget;
 use super::types::Uniforms3D;
 use super::{mat4_multiply, Renderer, MODEL_UNIFORM_STRIDE};
+use crate::gpu;
 
 pub const MAX_SPLIT_VIEWS: usize = 4;
 
@@ -234,8 +235,8 @@ impl Renderer {
     }
 
     /// Recompute the camera-dependent words of every staged draw uniform for
-    /// the current view: cached models (pool scratch, flushed in
-    /// end_frame_with_scene) and material draws (one buffer per slot).
+    /// the current view: cached models and material draws (pool scratches,
+    /// flushed in end_frame_with_scene).
     fn split_rebake_draws(&mut self) {
         let vp = self.current_vp_matrix;
         let size = std::mem::size_of::<Uniforms3D>();
@@ -257,23 +258,23 @@ impl Renderer {
             self.model_uniform_scratch[off..off + size].copy_from_slice(bytemuck::bytes_of(&u));
         }
         // immediate 3D batch: written by begin_mode_3d above with this view's vp
-        self.material_system.split_rebake(&self.queue, vp);
+        self.material_system.split_rebake(vp);
     }
 }
 
 impl Renderer {
     /// How the final composite opens the window's frame: the first view (and
     /// every unsplit frame) clears it, later views keep what is there.
-    pub(super) fn split_output_load(&self) -> wgpu::LoadOp<wgpu::Color> {
+    pub(super) fn split_output_load(&self) -> gpu::LoadOp<gpu::Color> {
         if self.split.active && self.split.index > 0 {
-            wgpu::LoadOp::Load
+            gpu::LoadOp::Load
         } else {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
         }
     }
 
     /// Confine the final composite to the current view's rectangle (no-op unsplit).
-    pub(super) fn split_output_viewport(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(super) fn split_output_viewport(&self, pass: &mut gpu::RenderPass<'_>) {
         if !self.split.active {
             return;
         }

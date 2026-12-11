@@ -7,6 +7,7 @@
 // native/macos/src/lib.rs.
 #![allow(static_mut_refs)]
 
+use bloom_shared::gpu;
 use bloom_shared::engine::EngineState;
 use bloom_shared::renderer::Renderer;
 use bloom_shared::string_header::str_from_header;
@@ -553,24 +554,24 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     create_haptics();
 
     // Create wgpu surface and engine
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::METAL,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::METAL,
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
 
     let view_ptr = Retained::as_ptr(&view) as *mut c_void;
     let handle = UiKitWindowHandle::new(std::ptr::NonNull::new(view_ptr).unwrap());
     let raw = RawWindowHandle::UiKit(handle);
     let surface = instance
-        .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+        .create_surface_unsafe(gpu::SurfaceTargetUnsafe::RawHandle {
             raw_display_handle: Some(RawDisplayHandle::UiKit(UiKitDisplayHandle::new())),
             raw_window_handle: raw,
         })
         .expect("Failed to create wgpu surface");
 
-    let adapter = pollster_block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let adapter = pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
         compatible_surface: Some(&surface),
-        power_preference: wgpu::PowerPreference::HighPerformance,
+        power_preference: gpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .expect("No GPU adapter found");
@@ -589,15 +590,15 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
         .copied()
         .unwrap_or(surface_caps.formats[0]);
 
-    let surface_config = wgpu::SurfaceConfiguration {
+    let surface_config = gpu::SurfaceConfiguration {
         // COPY_SRC (where the surface offers it, as Metal does): bloom_take_screenshot reads
         // the swapchain back, and without the flag the copy is a validation error that aborts.
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC),
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | (surface_caps.usages & gpu::TextureUsages::COPY_SRC),
         format,
         width: pixel_width,
         height: pixel_height,
-        present_mode: wgpu::PresentMode::Fifo,
+        present_mode: gpu::PresentMode::Fifo,
         alpha_mode: surface_caps.alpha_modes[0],
         view_formats: vec![],
         desired_maximum_frame_latency: 2,
@@ -683,7 +684,7 @@ fn pollster_block_on<F: std::future::Future>(future: F) -> F::Output {
 }
 
 fn request_renderer_device(
-    adapter: &wgpu::Adapter,
+    adapter: &gpu::Adapter,
 ) -> bloom_shared::renderer::device_negotiation::NegotiatedDevice {
     // Some iPhones advertise experimental ray query but reject it during Metal
     // device creation. The shared planner's featureless retry preserves that
@@ -791,7 +792,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
     };
     let target = {
         let h = UiKitWindowHandle::new(view_nn);
-        wgpu::SurfaceTargetUnsafe::RawHandle {
+        gpu::SurfaceTargetUnsafe::RawHandle {
             raw_display_handle: Some(RawDisplayHandle::UiKit(UiKitDisplayHandle::new())),
             raw_window_handle: RawWindowHandle::UiKit(h),
         }
@@ -800,7 +801,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
         bloom_shared::attach::attach_engine(
             target,
             bloom_shared::attach::AttachParams {
-                backends: wgpu::Backends::METAL,
+                backends: gpu::Backends::METAL,
                 logical_w: width as u32,
                 logical_h: height as u32,
                 physical_w: (width as u32).max(1),
@@ -1006,7 +1007,7 @@ pub extern "C" fn bloom_begin_drawing() {
     // the game thread waits here until the app is back in front (app_services::app_state).
     bloom_shared::app_services::app_state::frame_gate_enter(|| {
         if let Some(eng) = unsafe { ENGINE.get_mut() } {
-            let _ = eng.renderer.device.poll(wgpu::PollType::Wait {
+            let _ = eng.renderer.device.poll(gpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(std::time::Duration::from_secs(1)),
             });

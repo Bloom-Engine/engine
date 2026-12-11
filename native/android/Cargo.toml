@@ -14,6 +14,9 @@ jolt = ["bloom-shared/jolt"]
 # unaffected; pure-2D games opt out via Perry feature forwarding.
 models3d = ["bloom-shared/models3d"]
 image-extras = ["bloom-shared/image-extras"]
+# Bloom's own Vulkan backend in place of wgpu (docs/vulkan-backend-known-issues.md). Off by
+# default: a build without it is what it was.
+vulkan-backend = ["bloom-shared/vulkan-backend"]
 
 [dependencies]
 bloom-shared = { path = "../shared", default-features = false, features = ["mp3"] }
@@ -31,3 +34,8 @@ oboe = "0.6"
 # logcat so the Adreno Vulkan material-compile failures are diagnosable.
 log = "0.4"
 android_logger = "0.14"
+
+# wgpu-hal 29 destroys and creates every Vulkan framebuffer every frame. The patched copy keeps them
+# (third_party/wgpu-hal-patched/BLOOM_PATCH.md).
+[patch.crates-io]
+wgpu-hal = { path = "../third_party/wgpu-hal-patched" }

@@ -8,20 +8,21 @@
 //! original targets, shader, bind group, and pass count.
 
 use super::*;
+use crate::gpu;
 
-const IRIDESCENCE_SSR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const IRIDESCENCE_SSR_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
 
 pub(crate) struct SceneIridescenceSsrResources {
-    _metadata_texture: wgpu::Texture,
-    pub(crate) metadata_view: wgpu::TextureView,
+    _metadata_texture: gpu::Texture,
+    pub(crate) metadata_view: gpu::TextureView,
     scalar_metadata_pipeline: MeshPipelines,
     uv1_metadata_pipeline: MeshPipelines,
-    pub(crate) ssr_layout: wgpu::BindGroupLayout,
-    pub(crate) ssr_pipeline: wgpu::RenderPipeline,
+    pub(crate) ssr_layout: gpu::BindGroupLayout,
+    pub(crate) ssr_pipeline: gpu::RenderPipeline,
 }
 
 impl SceneIridescenceSsrResources {
-    fn metadata_pipeline(&self, secondary_uv: bool, layout: VertexLayout) -> &wgpu::RenderPipeline {
+    fn metadata_pipeline(&self, secondary_uv: bool, layout: VertexLayout) -> &gpu::RenderPipeline {
         if secondary_uv {
             self.uv1_metadata_pipeline.get(layout)
         } else {
@@ -131,9 +132,9 @@ fn iridescence_ssr_shader_source(base_ssr_shader: &str) -> String {
 }
 
 fn create_metadata_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    shader: &gpu::ShaderModule,
     secondary_uv: bool,
     label: &'static str,
 ) -> MeshPipelines {
@@ -143,138 +144,138 @@ fn create_metadata_pipeline(
     }
     MeshPipelines::lazy(
         device,
-        &wgpu::RenderPipelineDescriptor {
+        &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_main_scene"),
                 buffers: &buffers,
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: shader,
                 entry_point: Some("fs_transparent_scene"),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(gpu::ColorTargetState {
                     format: IRIDESCENCE_SSR_FORMAT,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
+                front_face: gpu::FrontFace::Ccw,
+                cull_mode: Some(gpu::Face::Back),
+                polygon_mode: gpu::PolygonMode::Fill,
                 unclipped_depth: false,
                 conservative: false,
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Equal),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
+                depth_compare: Some(gpu::CompareFunction::Equal),
+                stencil: gpu::StencilState::default(),
+                bias: gpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         },
     )
 }
 
-fn create_layered_ssr_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+fn create_layered_ssr_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let texture = |binding, sample_type| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Texture {
             sample_type,
-            view_dimension: wgpu::TextureViewDimension::D2,
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
     };
-    let sampler = |binding, kind| wgpu::BindGroupLayoutEntry {
+    let sampler = |binding, kind| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Sampler(kind),
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Sampler(kind),
         count: None,
     };
-    let filterable = wgpu::TextureSampleType::Float { filterable: true };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    let filterable = gpu::TextureSampleType::Float { filterable: true };
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("iridescence_ssr_layout"),
         entries: &[
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },
                 count: None,
             },
-            texture(1, wgpu::TextureSampleType::Depth),
-            sampler(2, wgpu::SamplerBindingType::NonFiltering),
+            texture(1, gpu::TextureSampleType::Depth),
+            sampler(2, gpu::SamplerBindingType::NonFiltering),
             texture(3, filterable),
-            sampler(4, wgpu::SamplerBindingType::Filtering),
+            sampler(4, gpu::SamplerBindingType::Filtering),
             texture(5, filterable),
-            sampler(6, wgpu::SamplerBindingType::Filtering),
+            sampler(6, gpu::SamplerBindingType::Filtering),
             texture(7, filterable),
-            sampler(8, wgpu::SamplerBindingType::Filtering),
+            sampler(8, gpu::SamplerBindingType::Filtering),
             texture(9, filterable),
-            sampler(10, wgpu::SamplerBindingType::Filtering),
+            sampler(10, gpu::SamplerBindingType::Filtering),
             texture(11, filterable),
         ],
     })
 }
 
 fn create_layered_ssr_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
+    device: &gpu::Device,
+    layout: &gpu::BindGroupLayout,
+) -> gpu::RenderPipeline {
     let shader_source = iridescence_ssr_shader_source(SSR_SHADER_WGSL);
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("iridescence_ssr_shader"),
-        source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+        source: gpu::ShaderSource::Wgsl(shader_source.into()),
     });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("iridescence_ssr_pipeline_layout"),
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some("iridescence_ssr_pipeline"),
         layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
+        vertex: gpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
             buffers: &[],
             compilation_options: Default::default(),
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(gpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
+            targets: &[Some(gpu::ColorTargetState {
                 format: HDR_FORMAT,
                 blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             })],
             compilation_options: Default::default(),
         }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
+        primitive: gpu::PrimitiveState {
+            topology: gpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
-            front_face: wgpu::FrontFace::Ccw,
+            front_face: gpu::FrontFace::Ccw,
             cull_mode: None,
-            polygon_mode: wgpu::PolygonMode::Fill,
+            polygon_mode: gpu::PolygonMode::Fill,
             unclipped_depth: false,
             conservative: false,
         },
         depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        multisample: gpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
     })
@@ -295,7 +296,7 @@ impl Renderer {
             .material_layout;
         let metadata_layout = self
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("iridescence_ssr_metadata_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -309,15 +310,15 @@ impl Renderer {
         let uv1_source = iridescence_metadata_shader_source(SCENE_SHADER, true);
         let scalar_shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("iridescence_ssr_metadata_shader"),
-                source: wgpu::ShaderSource::Wgsl(scalar_source.into()),
+                source: gpu::ShaderSource::Wgsl(scalar_source.into()),
             });
         let uv1_shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("iridescence_ssr_metadata_uv1_shader"),
-                source: wgpu::ShaderSource::Wgsl(uv1_source.into()),
+                source: gpu::ShaderSource::Wgsl(uv1_source.into()),
             });
         let scalar_metadata_pipeline = create_metadata_pipeline(
             &self.device,
@@ -334,21 +335,21 @@ impl Renderer {
             "iridescence_ssr_metadata_uv1_pipeline",
         );
         let (width, height) = self.render_extent();
-        let metadata_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let metadata_texture = self.device.create_texture(&gpu::TextureDescriptor {
             label: Some("iridescence_ssr_metadata"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: IRIDESCENCE_SSR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let metadata_view = metadata_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let metadata_view = metadata_texture.create_view(&gpu::TextureViewDescriptor::default());
         let ssr_layout = create_layered_ssr_layout(&self.device);
         let ssr_pipeline = create_layered_ssr_pipeline(&self.device, &ssr_layout);
         self.scene_iridescence_ssr_resources = Some(SceneIridescenceSsrResources {
@@ -469,7 +470,7 @@ impl Renderer {
 
     pub(super) fn record_layered_iridescence_ssr_metadata(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         scene: &crate::scene::SceneGraph,
     ) {
@@ -507,28 +508,19 @@ impl Renderer {
             .scene_iridescence_ssr_resources
             .as_ref()
             .expect("visible iridescence initialized SSR resources");
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("iridescence_ssr_metadata_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &resources.metadata_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(gpu::ColorTarget::new(
+                &resources.metadata_view,
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                gpu::StoreOp::Store,
+            ))],
+            depth: Some(gpu::DepthTarget::new(
+                &self.depth_view,
+                gpu::LoadOp::Load,
+                gpu::StoreOp::Store,
+            )),
+            timestamps: timestamp_writes,
         });
         pass.set_bind_group(1, &self.lighting_bind_group, &[]);
         pass.set_bind_group(3, &self.joint_bind_group, &[]);
@@ -556,7 +548,7 @@ impl Renderer {
             );
             pass.set_index_buffer(
                 draw.mesh.index.slice(draw.index_byte_offset..),
-                wgpu::IndexFormat::Uint32,
+                gpu::IndexFormat::Uint32,
             );
             pass.draw_indexed(draw.mesh.index_range(), draw.mesh.base_vertex, 0..1);
         }
@@ -571,7 +563,7 @@ mod tests {
     use super::*;
 
     fn parse(source: &str) {
-        wgpu::naga::front::wgsl::parse_str(source).unwrap_or_else(|error| {
+        gpu::naga::front::wgsl::parse_str(source).unwrap_or_else(|error| {
             panic!(
                 "generated WGSL failed to parse:\n{}\n{error:?}",
                 error.emit_to_string(source)

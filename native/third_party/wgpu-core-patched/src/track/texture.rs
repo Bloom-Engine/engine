@@ -273,6 +273,35 @@ impl Default for TextureUsageScope {
 }
 
 impl TextureUsageScope {
+    /// Bloom patch (`bloom_dump`): every range the scope holds.
+    #[cfg(feature = "bloom-usage-dump")]
+    pub(crate) fn bloom_dump(&self, out: &mut alloc::vec::Vec<crate::bloom_dump::Use>) {
+        for index in self.metadata.owned_indices() {
+            let texture = unsafe { self.metadata.get_resource_unchecked(index) };
+            match unsafe { self.set.get_unchecked(index) } {
+                SingleOrManyStates::Single(uses) => out.extend(crate::bloom_dump::selected(
+                    texture,
+                    &texture.full_range,
+                    uses,
+                )),
+                SingleOrManyStates::Many(complex) => {
+                    for (mip, layers) in complex.mips.iter().enumerate() {
+                        for (range, uses) in layers.iter() {
+                            if *uses != TextureUses::UNKNOWN {
+                                out.push(crate::bloom_dump::texture(
+                                    texture,
+                                    mip as u32,
+                                    range.clone(),
+                                    *uses,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn tracker_assert_in_bounds(&self, index: usize) {
         self.metadata.tracker_assert_in_bounds(index);
         self.set.tracker_assert_in_bounds(index);
@@ -717,6 +746,36 @@ impl DeviceTextureTracker {
     /// Returns a list of all textures tracked.
     pub fn used_resources(&self) -> impl Iterator<Item = &Weak<Texture>> + '_ {
         self.metadata.owned_resources()
+    }
+
+    /// Bloom patch (`bloom_dump`): the state every texture of the device is in.
+    #[cfg(feature = "bloom-usage-dump")]
+    pub(crate) fn bloom_dump(&self, out: &mut alloc::vec::Vec<crate::bloom_dump::Use>) {
+        for index in self.metadata.owned_indices() {
+            let Some(texture) = unsafe { self.metadata.get_resource_unchecked(index) }.upgrade()
+            else {
+                continue;
+            };
+            match unsafe { self.current_state_set.get_unchecked(index) } {
+                SingleOrManyStates::Single(uses) => out.extend(crate::bloom_dump::selected(
+                    &texture,
+                    &texture.full_range,
+                    uses,
+                )),
+                SingleOrManyStates::Many(complex) => {
+                    for (mip, layers) in complex.mips.iter().enumerate() {
+                        for (range, uses) in layers.iter() {
+                            out.push(crate::bloom_dump::texture(
+                                &texture,
+                                mip as u32,
+                                range.clone(),
+                                *uses,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Inserts a single texture and a state into the resource tracker.

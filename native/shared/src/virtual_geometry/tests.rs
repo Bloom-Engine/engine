@@ -3,6 +3,7 @@ use super::decode::VIRTUAL_GEOMETRY_DECODE_WGSL;
 #[cfg(not(target_arch = "wasm32"))]
 use super::traversal::select_cpu_reference;
 use super::*;
+use crate::gpu;
 use bloom_geometry_format::{
     hex_hash, sha256, CompatibilityReason, GeometryArchive, PageRecord, CLUSTER_RECORD_BYTES,
     COMPATIBILITY_RECORD_BYTES, ENDIAN_TAG, FLAG_ALPHA_MASKED, FLAG_COARSE_ROOT, HEADER_BYTES,
@@ -491,37 +492,37 @@ fn insufficient_budgets_fail_without_mutating_residency() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn try_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+fn try_device() -> Option<(gpu::Device, gpu::Queue)> {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::all(),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("virtual_geometry_pool_test_device"),
-        required_limits: wgpu::Limits::downlevel_defaults(),
+        required_limits: gpu::Limits::downlevel_defaults(),
         ..Default::default()
     }))
     .ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn try_traversal_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+fn try_traversal_device() -> Option<(gpu::Device, gpu::Queue)> {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::all(),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
-    let mut limits = wgpu::Limits::downlevel_defaults();
+    let mut limits = gpu::Limits::downlevel_defaults();
     limits.max_storage_buffers_per_shader_stage = 8;
-    let optional_indirect = wgpu::Features::INDIRECT_FIRST_INSTANCE
-        | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
-        | wgpu::Features::PRIMITIVE_INDEX;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let optional_indirect = gpu::Features::INDIRECT_FIRST_INSTANCE
+        | gpu::Features::MULTI_DRAW_INDIRECT_COUNT
+        | gpu::Features::PRIMITIVE_INDEX;
+    pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("virtual_geometry_traversal_test_device"),
         required_limits: limits,
         required_features: adapter.features() & optional_indirect,
@@ -548,28 +549,28 @@ fn gpu_config(slot_count: u64) -> GpuVirtualGeometryConfig {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_gpu_buffer(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    source: &wgpu::Buffer,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    source: &gpu::Buffer,
     bytes: u64,
 ) -> Vec<u8> {
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+    let readback = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("virtual_geometry_test_readback"),
         size: bytes,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_test_readback_encoder"),
     });
     encoder.copy_buffer_to_buffer(source, 0, &readback, 0, bytes);
     queue.submit(std::iter::once(encoder.finish()));
     let slice = readback.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
+    slice.map_async(gpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -648,8 +649,8 @@ struct GpuVirtualDecodeProbeParams {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn gpu_buffer_binding(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry {
+fn gpu_buffer_binding(binding: u32, buffer: &gpu::Buffer) -> gpu::BindGroupEntry<'_> {
+    gpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
     }
@@ -657,8 +658,8 @@ fn gpu_buffer_binding(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEnt
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_virtual_decode_probe(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
     pool: &GpuVirtualGeometryPool,
     selector: &GpuVirtualHierarchySelector,
     selected_count: u32,
@@ -669,16 +670,16 @@ fn run_virtual_decode_probe(
         .expect("virtual decode probe output count overflow");
     let output_bytes =
         u64::from(output_count) * std::mem::size_of::<GpuDecodedVirtualVertex>() as u64;
-    let output = device.create_buffer(&wgpu::BufferDescriptor {
+    let output = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("virtual_geometry_decode_probe_output"),
         size: output_bytes,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let params = device.create_buffer(&wgpu::BufferDescriptor {
+    let params = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("virtual_geometry_decode_probe_params"),
         size: std::mem::size_of::<GpuVirtualDecodeProbeParams>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     queue.write_buffer(
@@ -698,11 +699,11 @@ fn run_virtual_decode_probe(
         VIRTUAL_GEOMETRY_DECODE_PROBE_WGSL,
     ]
     .concat();
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("virtual_geometry_decode_probe_shader"),
-        source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+        source: gpu::ShaderSource::Wgsl(shader_source.into()),
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
         label: Some("virtual_geometry_decode_probe_pipeline"),
         layout: None,
         module: &shader,
@@ -711,7 +712,7 @@ fn run_virtual_decode_probe(
         cache: None,
     });
     let layout = pipeline.get_bind_group_layout(0);
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("virtual_geometry_decode_probe_bind_group"),
         layout: &layout,
         entries: &[
@@ -723,11 +724,11 @@ fn run_virtual_decode_probe(
             gpu_buffer_binding(5, selector.instance_buffer()),
         ],
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_decode_probe_encoder"),
     });
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("virtual_geometry_decode_probe"),
             timestamp_writes: None,
         });
@@ -803,8 +804,8 @@ fn assert_decoded_test_vertices(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_traversal(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
     pool: &GpuVirtualGeometryPool,
     selector: &GpuVirtualHierarchySelector,
     instances: &[GpuVirtualInstance],
@@ -814,7 +815,7 @@ fn run_traversal(
     Vec<GpuVirtualPageRequest>,
     GpuVirtualTraversalCounters,
 ) {
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_traversal_test_encoder"),
     });
     selector
@@ -858,8 +859,8 @@ fn run_traversal(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn assert_traversal_matches_cpu(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
     pool: &GpuVirtualGeometryPool,
     selector: &GpuVirtualHierarchySelector,
     instances: &[GpuVirtualInstance],
@@ -883,11 +884,7 @@ fn assert_traversal_matches_cpu(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn bind_test_materials(
-    pool: &mut GpuVirtualGeometryPool,
-    queue: &wgpu::Queue,
-    mesh: VirtualMeshId,
-) {
+fn bind_test_materials(pool: &mut GpuVirtualGeometryPool, queue: &gpu::Queue, mesh: VirtualMeshId) {
     if pool.mesh_entry(mesh).unwrap().flags & GPU_VIRTUAL_MESH_MATERIALS_BOUND != 0 {
         return;
     }
@@ -915,7 +912,7 @@ fn bind_test_materials(
 #[cfg(not(target_arch = "wasm32"))]
 fn make_hierarchy_fully_resident(
     pool: &mut GpuVirtualGeometryPool,
-    queue: &wgpu::Queue,
+    queue: &gpu::Queue,
     mesh: VirtualMeshId,
 ) {
     bind_test_materials(pool, queue, mesh);
@@ -927,8 +924,8 @@ fn make_hierarchy_fully_resident(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn assert_gpu_raw_page_decode(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
     archive: GeometryArchive,
     expected_color: [f32; 4],
 ) {
@@ -977,8 +974,8 @@ fn gpu_raw_page_vertex_decoder_matches_float32_and_quantized_archives() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_draw_emission(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
     pool: &GpuVirtualGeometryPool,
     selector: &GpuVirtualHierarchySelector,
     emitter: &GpuVirtualDrawEmitter,
@@ -989,7 +986,7 @@ fn run_draw_emission(
     GpuVirtualDrawEmissionState,
     GpuVirtualDispatchIndirect,
 ) {
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_draw_emission_test_encoder"),
     });
     selector
@@ -1081,7 +1078,7 @@ fn gpu_virtual_draw_commands_execute_with_exact_first_instance_values() {
     };
     if !device
         .features()
-        .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+        .contains(gpu::Features::INDIRECT_FIRST_INSTANCE)
     {
         eprintln!("adapter lacks indirect first-instance — skipping virtual indirect draw oracle");
         return;
@@ -1094,9 +1091,9 @@ fn gpu_virtual_draw_commands_execute_with_exact_first_instance_values() {
     let selector = GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
     let emitter = GpuVirtualDrawEmitter::new(&device, &selector).unwrap();
 
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("virtual_geometry_indirect_draw_oracle_shader"),
-        source: wgpu::ShaderSource::Wgsl(
+        source: gpu::ShaderSource::Wgsl(
             r#"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -1128,53 +1125,53 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<u32> {
             .into(),
         ),
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some("virtual_geometry_indirect_draw_oracle_pipeline"),
         layout: None,
-        vertex: wgpu::VertexState {
+        vertex: gpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
             buffers: &[],
             compilation_options: Default::default(),
         },
-        primitive: wgpu::PrimitiveState::default(),
+        primitive: gpu::PrimitiveState::default(),
         depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
+        multisample: gpu::MultisampleState::default(),
+        fragment: Some(gpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba8Uint,
+            targets: &[Some(gpu::ColorTargetState {
+                format: gpu::TextureFormat::Rgba8Uint,
                 blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: gpu::ColorWrites::ALL,
             })],
             compilation_options: Default::default(),
         }),
         multiview_mask: None,
         cache: None,
     });
-    let target = device.create_texture(&wgpu::TextureDescriptor {
+    let target = device.create_texture(&gpu::TextureDescriptor {
         label: Some("virtual_geometry_indirect_draw_oracle_target"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: 4,
             height: 1,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Uint,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Rgba8Uint,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+    let target_view = target.create_view(&gpu::TextureViewDescriptor::default());
+    let readback = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("virtual_geometry_indirect_draw_oracle_readback"),
         size: 256,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_indirect_draw_oracle_encoder"),
     });
     selector
@@ -1188,26 +1185,20 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<u32> {
         .unwrap();
     emitter.record(&queue, &mut encoder, &selector).unwrap();
     {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("virtual_geometry_indirect_draw_oracle_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+            color: &[Some(gpu::ColorTarget::new(
+                &target_view,
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                gpu::StoreOp::Store,
+            ))],
+            depth: None,
+            timestamps: None,
         });
         pass.set_pipeline(&pipeline);
         if device
             .features()
-            .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+            .contains(gpu::Features::MULTI_DRAW_INDIRECT_COUNT)
         {
             pass.multi_draw_indirect_count(
                 emitter.command_buffer(),
@@ -1221,21 +1212,21 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<u32> {
         }
     }
     encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
+        gpu::TexelCopyTextureInfo {
             texture: &target,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
         },
-        wgpu::TexelCopyBufferInfo {
+        gpu::TexelCopyBufferInfo {
             buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
+            layout: gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(256),
                 rows_per_image: Some(1),
             },
         },
-        wgpu::Extent3d {
+        gpu::Extent3d {
             width: 4,
             height: 1,
             depth_or_array_layers: 1,
@@ -1244,10 +1235,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<u32> {
     queue.submit(std::iter::once(encoder.finish()));
     let slice = readback.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
+    slice.map_async(gpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -1323,7 +1314,7 @@ fn gpu_virtual_draw_emission_suppresses_the_whole_batch_on_selection_overflow() 
         },
     )
     .unwrap();
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_draw_emitter_identity_encoder"),
     });
     assert_eq!(

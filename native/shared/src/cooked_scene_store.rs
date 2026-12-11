@@ -5,6 +5,7 @@
 //! source glTF, buffers, images, and cooker manifests are never consulted.
 
 use crate::adapter_profile::AdapterAssetProfilePlan;
+use crate::gpu;
 use crate::models_cooked_scene::{prepare_cooked_scene, PreparedCookedScene};
 use bloom_scene_format::{hex_hash, sha256, VERSION as SCENE_FORMAT_VERSION};
 use serde_json::{Map, Value};
@@ -62,7 +63,7 @@ impl CookedSceneStoreRequest {
     pub fn for_device(
         logical_id: impl Into<String>,
         quality: &str,
-        device: &wgpu::Device,
+        device: &gpu::Device,
     ) -> Result<Self, CookedSceneStoreError> {
         let plan = AdapterAssetProfilePlan::from_features(device.features());
         let mut request = Self::new(

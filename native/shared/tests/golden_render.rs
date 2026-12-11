@@ -13,6 +13,7 @@
 //! - Tolerances absorb GPU-family rasterization differences.
 
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::models::{
     MaterialAlphaMode, MaterialLayeredPbr, MaterialTextureBinding, MaterialTextureTransform,
     MaterialThicknessSource, MaterialTransmission, MeshData,
@@ -23,13 +24,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
-#[path = "golden_render/skin_profile.rs"]
-mod skin_profile;
 #[path = "golden_render/metrics.rs"]
 mod metrics;
+#[path = "golden_render/skin_profile.rs"]
+mod skin_profile;
 use metrics::{calculate_diff_metrics, select_outlier_gate};
+#[path = "golden_render/bloom.rs"]
+mod bloom;
+#[path = "golden_render/cloth_wind.rs"]
+mod cloth_wind;
 #[path = "golden_render/fractional_dynamic.rs"]
 mod fractional_dynamic;
+#[path = "golden_render/frame_objects.rs"]
+mod frame_objects;
 #[path = "golden_render/joint_pages.rs"]
 mod joint_pages;
 #[path = "golden_render/layered_pbr_motion.rs"]
@@ -50,6 +57,8 @@ mod quality_presets;
 mod temporal_history;
 #[path = "golden_render/transparency.rs"]
 mod transparency;
+#[path = "golden_render/volumetric_fog.rs"]
+mod volumetric_fog;
 
 const W: u32 = 256;
 const H: u32 = 256;
@@ -115,9 +124,7 @@ fn git_commit() -> String {
 }
 
 fn golden_artifact_dir(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/golden-artifacts")
-        .join(name)
+    root().join("target/golden-artifacts").join(name)
 }
 
 fn write_failure_artifacts(
@@ -385,25 +392,64 @@ fn capture_realtime_diagnostics(eng: &mut EngineState, final_rgba: &[u8]) {
     }
     eng.renderer.set_path_tracing_debug_view(0);
 }
+/// With `WGPU_VALIDATION=1`: what the backend's validation layer says, on stderr, each line
+/// beginning with `gpu validation:` so a run can be searched for it.
+struct ValidationMessages;
+
+impl log::Log for ValidationMessages {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            eprintln!("gpu validation: {}: {}", record.level(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 fn try_engine() -> Option<EngineState> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+    let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle();
+    if std::env::var("WGPU_VALIDATION").is_ok_and(|value| value != "0") {
+        // WGPU_VALIDATION and WGPU_DEBUG are wgpu's own names; it reads them only when asked.
+        descriptor.flags = descriptor.flags.with_env();
+        if log::set_logger(&ValidationMessages).is_ok() {
+            log::set_max_level(log::LevelFilter::Warn);
+        }
+    }
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         // WGPU_BACKEND=vulkan|dx12|metal|gl narrows the pick (Windows has two views of one GPU).
-        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        ..descriptor
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-            .ok()?;
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default())).ok();
+    // A backend asked for by name and not found is a failure: a skip would pass with nothing run.
+    if adapter.is_none() {
+        if let Ok(backend) = std::env::var("WGPU_BACKEND") {
+            panic!("WGPU_BACKEND={backend}, and no adapter of that backend was found");
+        }
+    }
+    let adapter = adapter?;
+    // Once per process, so a run on the wrong GPU or driver shows in its first lines.
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        let info = adapter.get_info();
+        eprintln!(
+            "golden adapter: {} ({:?}, {:?}), driver {} {}",
+            info.name, info.backend, info.device_type, info.driver, info.driver_info
+        );
+    });
     // Software rasterizers (WARP on the Windows CI runners, llvmpipe on
     // Linux) are not regression targets — WARP crashes outright in the
     // surface-less path, and software fidelity differs from the real
     // GPUs the goldens were generated on. Real-GPU coverage comes from
     // the macos-14 runners.
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
         return None;
     }
-    let required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let required_features = adapter.features() & gpu::Features::TIMESTAMP_QUERY;
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features,
         required_limits: adapter.limits(),
         ..Default::default()
@@ -442,13 +488,52 @@ fn render(
     // formats to RGBA so goldens are stored in a fixed channel order.
     if matches!(
         eng.renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for px in data.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
     }
+    dump_frame(w, h, &data);
     (w, h, data)
+}
+
+/// Where `tests/` is. On a device (`tools/device_goldens.py`) in the app itself.
+fn root() -> std::path::PathBuf {
+    if cfg!(target_os = "ios") {
+        let app = std::env::current_exe().expect("the app");
+        return app.parent().expect("its folder").to_owned();
+    }
+    env!("CARGO_MANIFEST_DIR").into()
+}
+
+/// With `BLOOM_FRAME_DUMP_DIR` set, every frame a golden test captures is also
+/// written there as `<test>-<n>.png`, so two builds can be compared byte for
+/// byte (`tools/compare_frames.py`); the goldens themselves have a tolerance.
+fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
+    thread_local!(static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    let Some(dir) = std::env::var_os("BLOOM_FRAME_DUMP_DIR") else {
+        return;
+    };
+    // An app learns only at run time where it may write.
+    let home = if cfg!(target_os = "ios") {
+        std::env::var_os("HOME")
+    } else {
+        None
+    };
+    let dir = Path::new(&home.unwrap_or_default()).join(dir);
+    let index = NEXT.replace(NEXT.get() + 1);
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("unnamed").replace("::", "-");
+    std::fs::create_dir_all(&dir).expect("create frame dump directory");
+    image::save_buffer(
+        Path::new(&dir).join(format!("{test}-{index:03}.png")),
+        rgba,
+        width,
+        height,
+        image::ColorType::Rgba8,
+    )
+    .expect("write frame dump");
 }
 
 fn compare_or_update(name: &str, width: u32, height: u32, rgba: &[u8]) {
@@ -490,7 +575,7 @@ fn compare_or_update_tol_with_metadata(
     outlier_tol: f64,
     run: Option<&GoldenRunMetadata>,
 ) {
-    let golden_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let golden_dir = root().join("tests/golden");
     let path = golden_dir.join(format!("{name}.png"));
     let update = std::env::var("BLOOM_UPDATE_GOLDEN")
         .map(|v| v == "1")
@@ -1614,7 +1699,7 @@ fn cooked_bc7_texture_matches_raw() {
         eprintln!("skip: no GPU adapter");
         return;
     };
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixtures = root().join("tests/fixtures");
     let png = std::fs::read(fixtures.join("quadrants.png")).unwrap();
     let dds = std::fs::read(fixtures.join("quadrants_bc7.dds")).unwrap();
 
@@ -1716,8 +1801,8 @@ fn golden_lit_primitives_taa() {
 static RT_GOLDEN_LOCK: Mutex<()> = Mutex::new(());
 
 struct RtDeviceContext {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: gpu::Device,
+    queue: gpu::Queue,
     adapter: AdapterMetadata,
 }
 
@@ -1733,19 +1818,22 @@ fn lock_rt_goldens() -> MutexGuard<'static, ()> {
 /// PT golden is not applicable. A ray-query adapter that fails device creation
 /// is an infrastructure/test failure, not a passing skip.
 fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
-    let mut backend_options = wgpu::BackendOptions::default();
-    backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
+    let mut backend_options = gpu::BackendOptions::default();
+    backend_options.dx12.shader_compiler = gpu::Dx12Compiler::DynamicDxc {
         dxc_path: String::from("dxcompiler.dll"),
     };
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
+    // WGPU_BACKEND is honoured: a run that names a backend must not hold frames of another one.
+    let named = gpu::Backends::from_env();
+    let backends = named.unwrap_or(gpu::Backends::all());
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends,
         backend_options,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
-    let rt_mask = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+    let rt_mask = gpu::Features::EXPERIMENTAL_RAY_QUERY;
     // The default adapter pick may be an FXC-capped DX12 view of a GPU
     // whose Vulkan view traces fine — enumerate and prefer ray query.
-    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
     for adapter in &adapters {
         let info = adapter.get_info();
         eprintln!(
@@ -1757,7 +1845,7 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         );
     }
     let adapter_index = adapters.iter().position(|a| {
-        a.get_info().device_type != wgpu::DeviceType::Cpu && a.features().contains(rt_mask)
+        a.get_info().device_type != gpu::DeviceType::Cpu && a.features().contains(rt_mask)
     });
     let adapter = if let Some(index) = adapter_index {
         Some(adapters.swap_remove(index))
@@ -1767,22 +1855,26 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         // still returns the same fully capable device. Enumeration remains the
         // first choice (it lets Windows prefer Vulkan/DXC-capable views), but a
         // default-adapter fallback prevents a supported GPU from false-skipping.
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()
             .filter(|a| {
-                a.get_info().device_type != wgpu::DeviceType::Cpu && a.features().contains(rt_mask)
+                a.get_info().device_type != gpu::DeviceType::Cpu && a.features().contains(rt_mask)
             })
     };
     let Some(adapter) = adapter else {
+        // With a backend named, "not applicable" must not pass in silence: it is a failure there.
+        if named.is_some() {
+            return Err("WGPU_BACKEND names a backend that has no ray queries here".into());
+        }
         return Ok(None);
     };
     let info = adapter.get_info();
-    let texture_array_features = wgpu::Features::TEXTURE_BINDING_ARRAY
-        | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+    let texture_array_features = gpu::Features::TEXTURE_BINDING_ARRAY
+        | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
     let enabled_texture_array_features = if adapter.features().contains(texture_array_features) {
         texture_array_features
     } else {
-        wgpu::Features::empty()
+        gpu::Features::empty()
     };
     eprintln!(
         "PT golden adapter: {}({:?}, {:?}), texture_arrays={}",
@@ -1792,11 +1884,11 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         !enabled_texture_array_features.is_empty(),
     );
     let supported_features = format!("{:?}", adapter.features());
-    let timing_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let timing_features = adapter.features() & gpu::Features::TIMESTAMP_QUERY;
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features: rt_mask | enabled_texture_array_features | timing_features,
         required_limits: adapter.limits(),
-        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+        experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
         ..Default::default()
     }))
     .map_err(|err| {

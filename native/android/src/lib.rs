@@ -1,3 +1,4 @@
+use bloom_shared::gpu;
 use bloom_shared::audio::{parse_mp3, parse_ogg, parse_wav};
 use bloom_shared::engine::EngineState;
 use bloom_shared::renderer::Renderer;
@@ -40,7 +41,7 @@ fn resize_to(eng: &mut EngineState, w: u32, h: u32) {
 static BACK_STATE: AtomicU8 = AtomicU8::new(0);
 /// The wgpu instance the device came from: a new surface (after the app comes
 /// back from the background) must be created from the same one.
-static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+static INSTANCE: OnceLock<gpu::Instance> = OnceLock::new();
 /// The finger driving mouse button 0 (game thread), -1 = none.
 static MOUSE_POINTER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 /// Set once bloom_init_window has created the engine.
@@ -187,11 +188,11 @@ fn sysprop(name: &str) -> String {
 
 /// SH-055 diag — wgpu backend selection for the A/B experiment. Default keeps
 /// the shipped behavior (both allowed, wgpu prefers Vulkan).
-fn backend_choice() -> wgpu::Backends {
+fn backend_choice() -> gpu::Backends {
     match sysprop("debug.bloom.backend").as_str() {
-        "gl" => wgpu::Backends::GL,
-        "vulkan" => wgpu::Backends::VULKAN,
-        _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        "gl" => gpu::Backends::GL,
+        "vulkan" => gpu::Backends::VULKAN,
+        _ => gpu::Backends::VULKAN | gpu::Backends::GL,
     }
 }
 
@@ -259,10 +260,10 @@ pub extern "C" fn bloom_init_window(
             .unwrap();
             __android_log_print(3, b"BloomEngine\0".as_ptr(), b"%s\0".as_ptr(), msg.as_ptr());
         }
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends,
-            flags: wgpu::InstanceFlags::default(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+            flags: gpu::InstanceFlags::default(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
 
         // Create surface from ANativeWindow
@@ -276,7 +277,7 @@ pub extern "C" fn bloom_init_window(
             raw_window_handle::AndroidNdkWindowHandle::new(std::ptr::NonNull::new(window).unwrap());
         let raw = raw_window_handle::RawWindowHandle::AndroidNdk(handle);
         let surface = instance
-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            .create_surface_unsafe(gpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Android(
                     raw_window_handle::AndroidDisplayHandle::new(),
                 )),
@@ -289,17 +290,17 @@ pub extern "C" fn bloom_init_window(
             b"bloom_init_window: surface created\0".as_ptr(),
         );
 
-        let adapter = pollster_block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let adapter = pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: gpu::PowerPreference::HighPerformance,
             ..Default::default()
         }));
         let adapter = match adapter {
             Ok(a) => a,
             Err(_) => {
                 // Try again without surface compatibility requirement
-                match pollster_block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
+                match pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+                    power_preference: gpu::PowerPreference::HighPerformance,
                     ..Default::default()
                 })) {
                     Ok(a) => a,
@@ -378,17 +379,17 @@ pub extern "C" fn bloom_init_window(
             .unwrap_or(surface_caps.formats[0]);
 
         let alpha_mode = if surface_caps.alpha_modes.is_empty() {
-            wgpu::CompositeAlphaMode::Auto
+            gpu::CompositeAlphaMode::Auto
         } else {
             surface_caps.alpha_modes[0]
         };
 
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        let surface_config = gpu::SurfaceConfiguration {
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: pixel_w,
             height: pixel_h,
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode: gpu::PresentMode::Fifo,
             alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
@@ -404,6 +405,11 @@ pub extern "C" fn bloom_init_window(
             Renderer::new(device, queue, surface, surface_config, logical_w, logical_h);
         renderer.set_device_negotiation_report(negotiation_report);
         let _ = ENGINE.set(EngineState::new(renderer));
+        // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
+        #[cfg(feature = "vulkan-backend")]
+        unsafe {
+            engine().renderer.stop_prewarm_at_exit();
+        }
         let _ = INSTANCE.set(instance);
         SURFACE_SIZE.store(pack_size(pixel_w, pixel_h), Ordering::SeqCst);
         ENGINE_READY.store(true, Ordering::SeqCst);
@@ -441,7 +447,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
     }
     let target = {
         let h = raw_window_handle::AndroidNdkWindowHandle::new(win_nn);
-        wgpu::SurfaceTargetUnsafe::RawHandle {
+        gpu::SurfaceTargetUnsafe::RawHandle {
             raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Android(
                 raw_window_handle::AndroidDisplayHandle::new(),
             )),
@@ -464,6 +470,11 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
         Ok(es) => {
             unsafe {
                 let _ = ENGINE.set(es);
+            }
+            // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
+            #[cfg(feature = "vulkan-backend")]
+            unsafe {
+                engine().renderer.stop_prewarm_at_exit();
             }
             1.0
         }
@@ -677,7 +688,7 @@ fn android_frame_sync() {
                 let handle = raw_window_handle::AndroidNdkWindowHandle::new(
                     std::ptr::NonNull::new(ptr).unwrap(),
                 );
-                instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                instance.create_surface_unsafe(gpu::SurfaceTargetUnsafe::RawHandle {
                     raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Android(
                         raw_window_handle::AndroidDisplayHandle::new(),
                     )),
@@ -1255,13 +1266,13 @@ pub extern "C" fn Java_com_bloomengine_game_BloomGameBridge_nativeIsLowTier(
     _env: *mut libc::c_void,
     _class: *mut libc::c_void,
 ) -> u8 {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: backend_choice(),
-        flags: wgpu::InstanceFlags::default(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+        flags: gpu::InstanceFlags::default(),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
-    let name = pollster_block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
+    let name = pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+        power_preference: gpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .map(|a| a.get_info().name)

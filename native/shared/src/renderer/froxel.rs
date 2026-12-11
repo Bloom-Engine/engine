@@ -18,7 +18,8 @@
 //! reference loop, no truncation).
 
 use super::lazy_pipeline::LazyComputePipeline;
-use wgpu::util::DeviceExt;
+use crate::gpu;
+use crate::gpu::util::DeviceExt;
 
 pub(super) const GRID_X: u32 = 16;
 pub(super) const GRID_Y: u32 = 9;
@@ -210,32 +211,32 @@ pub(super) fn clustered_scene_shader(source: &str) -> String {
 /// device supports the clustered path. Pipelines whose shaders don't
 /// reference them (SHADER_3D's pipeline_3d) are unaffected — extra
 /// layout entries are legal as long as the bind group provides them.
-pub(super) fn extra_lighting_layout_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
-    let storage_ro = wgpu::BindingType::Buffer {
-        ty: wgpu::BufferBindingType::Storage { read_only: true },
+pub(super) fn extra_lighting_layout_entries() -> [gpu::BindGroupLayoutEntry; 3] {
+    let storage_ro = gpu::BindingType::Buffer {
+        ty: gpu::BufferBindingType::Storage { read_only: true },
         has_dynamic_offset: false,
         min_binding_size: None,
     };
     [
-        wgpu::BindGroupLayoutEntry {
+        gpu::BindGroupLayoutEntry {
             binding: 10,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
+            visibility: gpu::ShaderStages::FRAGMENT,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
             count: None,
         },
-        wgpu::BindGroupLayoutEntry {
+        gpu::BindGroupLayoutEntry {
             binding: 11,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: gpu::ShaderStages::FRAGMENT,
             ty: storage_ro,
             count: None,
         },
-        wgpu::BindGroupLayoutEntry {
+        gpu::BindGroupLayoutEntry {
             binding: 12,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: gpu::ShaderStages::FRAGMENT,
             ty: storage_ro,
             count: None,
         },
@@ -244,13 +245,13 @@ pub(super) fn extra_lighting_layout_entries() -> [wgpu::BindGroupLayoutEntry; 3]
 
 pub struct FroxelPass {
     pub assign_pipeline: LazyComputePipeline,
-    pub assign_layout: wgpu::BindGroupLayout,
-    pub params_buffer: wgpu::Buffer,
+    pub assign_layout: gpu::BindGroupLayout,
+    pub params_buffer: gpu::Buffer,
     /// Compact point-light UBO for the compute pass (count + 256 lights).
-    pub lights_buffer: wgpu::Buffer,
-    pub counts_buffer: wgpu::Buffer,
-    pub indices_buffer: wgpu::Buffer,
-    assign_bg: wgpu::BindGroup,
+    pub lights_buffer: gpu::Buffer,
+    pub counts_buffer: gpu::Buffer,
+    pub indices_buffer: gpu::Buffer,
+    assign_bg: gpu::BindGroup,
 }
 
 impl FroxelPass {
@@ -258,7 +259,7 @@ impl FroxelPass {
     /// stages (WebGL2 has neither). `BLOOM_DISABLE_FROXEL=1` forces the
     /// reference loop — used to (re)generate the clustered-parity
     /// golden and to bisect suspected clustering bugs in the field.
-    pub fn supported(device: &wgpu::Device) -> bool {
+    pub fn supported(device: &gpu::Device) -> bool {
         if std::env::var_os("BLOOM_DISABLE_FROXEL").is_some_and(|v| v == "1") {
             return false;
         }
@@ -268,49 +269,49 @@ impl FroxelPass {
                 >= (CLUSTER_COUNT * MAX_LIGHTS_PER_CLUSTER * 4) as u64
     }
 
-    pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    pub fn new(device: &gpu::Device) -> Self {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("froxel_assign_shader"),
-            source: wgpu::ShaderSource::Wgsl(ASSIGN_SHADER.into()),
+            source: gpu::ShaderSource::Wgsl(ASSIGN_SHADER.into()),
         });
-        let assign_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let assign_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("froxel_assign_layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: false },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: false },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -318,14 +319,14 @@ impl FroxelPass {
                 },
             ],
         });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("froxel_assign_pl"),
             bind_group_layouts: &[Some(&assign_layout)],
             ..Default::default()
         });
         let assign_pipeline = LazyComputePipeline::new(
             device,
-            &wgpu::ComputePipelineDescriptor {
+            &gpu::ComputePipelineDescriptor {
                 label: Some("froxel_assign_pipeline"),
                 layout: Some(&pl),
                 module: &shader,
@@ -334,47 +335,47 @@ impl FroxelPass {
                 cache: None,
             },
         );
-        let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params_buffer = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("froxel_params"),
             contents: &[0u8; std::mem::size_of::<FroxelParams>()],
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         });
         // count vec4 + 256 lights × 2 vec4
-        let lights_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let lights_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("froxel_lights"),
             size: 16 + 256 * 32,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let counts_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let counts_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("froxel_counts"),
             size: (CLUSTER_COUNT * 4) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let indices_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let indices_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("froxel_indices"),
             size: (CLUSTER_COUNT * MAX_LIGHTS_PER_CLUSTER * 4) as u64,
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: gpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let assign_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let assign_bg = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("froxel_assign_bg"),
             layout: &assign_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
                     resource: params_buffer.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
                     resource: lights_buffer.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
                     resource: counts_buffer.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
                     resource: indices_buffer.as_entire_binding(),
                 },
@@ -393,17 +394,17 @@ impl FroxelPass {
 
     /// The bind-group entries matching [`extra_lighting_layout_entries`],
     /// appended to every lighting bind group the renderer builds.
-    pub(super) fn extra_lighting_bind_entries(&self) -> [wgpu::BindGroupEntry<'_>; 3] {
+    pub(super) fn extra_lighting_bind_entries(&self) -> [gpu::BindGroupEntry<'_>; 3] {
         [
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 10,
                 resource: self.params_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 11,
                 resource: self.counts_buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 12,
                 resource: self.indices_buffer.as_entire_binding(),
             },
@@ -412,8 +413,8 @@ impl FroxelPass {
 
     /// Record the per-frame assignment dispatch. The caller uploads
     /// params + lights first (see Renderer::record_froxel_assign).
-    pub fn record(&self, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+    pub fn record(&self, encoder: &mut gpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("froxel_assign_pass"),
             timestamp_writes: None,
         });
@@ -485,7 +486,7 @@ impl super::Renderer {
     /// assignment pass. Runs every 3D frame on supported devices —
     /// even with zero lights, so `cluster_counts` never carries stale
     /// data from a previous frame's camera.
-    pub(super) fn record_froxel_assign(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    pub(super) fn record_froxel_assign(&mut self, encoder: &mut gpu::CommandEncoder) {
         let Some(froxel) = &self.froxel else { return };
 
         let proj = self.current_proj_matrix;

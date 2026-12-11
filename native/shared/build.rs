@@ -23,6 +23,24 @@ fn main() {
     write_brdf_lut();
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_JOLT");
 
+    // `bloom_hybrid`: a test build in which wgpu draws the frame and a backend of Bloom's own
+    // records chosen passes (src/gpu/vulkan/hybrid.rs).
+    // One cfg for the places in src/gpu that give each object its second half.
+    println!("cargo:rustc-check-cfg=cfg(bloom_hybrid)");
+    if std::env::var_os("CARGO_FEATURE_VULKAN_HYBRID").is_some() {
+        println!("cargo:rustc-cfg=bloom_hybrid");
+    }
+
+    // `bloom_native`: a backend of Bloom's own is the backend of the build, and wgpu's is not
+    // compiled (src/gpu/metal/native, src/gpu/vulkan/native).
+    println!("cargo:rustc-check-cfg=cfg(bloom_native)");
+    let native = ["METAL_NATIVE", "VULKAN_BACKEND"]
+        .iter()
+        .any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some());
+    if native {
+        println!("cargo:rustc-cfg=bloom_native");
+    }
+
     // SH-055 — `fold_scene_inputs` cfg. GPUs that cap `maxBindGroups` at 4 —
     // WebGPU/wasm (EN-063) and Android (Adreno et al.) — can't host the group-4
     // SceneInputs bind group, so the renderer folds those seven bindings into

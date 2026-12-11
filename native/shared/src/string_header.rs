@@ -157,74 +157,55 @@ pub fn str_from_header(ptr: *const u8) -> &'static str {
     }
 }
 
-/// Allocate a Perry heap string suitable for returning across the FFI
-/// boundary (declared as `returns: "string"` in package.json).
+/// A string for the game, returned across the FFI boundary (declared as
+/// `returns: "string"` in package.json).
 ///
-/// Older engine code allocated the 12-byte Perry 0.4.x header by hand and
-/// Perry's 0.5.x runtime read 8 bytes into the payload. Always go through
-/// this helper — the layout comes from the `StringHeader` type, which the
-/// compile-time assertions above pin to the documented ABI.
-/// EN-020 — Perry's string scanners (`split`, `indexOf`, …) step
-/// word-at-a-time and may read up to a word past `byte_len`. With an
-/// exactly-sized allocation that lands flush against an unmapped page,
-/// that overread is an access violation (observed 3/3 in the shooter as
-/// `perry_fn_…getProfilerOverlay` / `…getProfilerFrameHistory`, faulting
-/// reads at page ends; historical EN-020 signature `main.exe+0xe8e5`,
-/// read at `0x…FFF8`). Every string this function returns is scanned by
-/// Perry, so keep a zeroed tail pad behind the payload — `capacity`
-/// still reports `byte_len`, so Perry never writes into the pad.
-const TAIL_PAD: usize = 16;
-
+/// It comes from Perry's own allocator, never from ours. The game may keep it, and
+/// Perry's collector then marks it: it sets a bit in the header that Perry puts in
+/// the 8 bytes BEFORE each of its objects. These strings were once a plain
+/// allocation without that header, so the bit went into whatever the system's heap
+/// had there. That crashed the game, seconds later, inside macOS (0x100 in place of
+/// a pointer) or in the collector, which took the text for pointers.
+///
+/// This may collect, and that moves strings: read every string argument before.
+///
+/// Always inlined: only the platform crates call it, and only they are linked with
+/// Perry. The tests and tools on this crate are not.
+#[inline(always)]
 pub fn alloc_perry_string(s: &str) -> *const u8 {
-    let bytes = s.as_bytes();
-    let byte_len = bytes.len();
-    // ASCII fast path: utf16_len == byte_len when every byte is < 0x80.
-    let utf16_len = if bytes.iter().all(|&b| b < 0x80) {
-        byte_len
-    } else {
-        s.encode_utf16().count()
-    };
-    let total = std::mem::size_of::<StringHeader>() + byte_len + TAIL_PAD;
-    let layout = std::alloc::Layout::from_size_align(total, 4).unwrap();
-    unsafe {
-        let ptr = std::alloc::alloc(layout);
-        if ptr.is_null() {
-            return std::ptr::null();
-        }
-        (ptr as *mut StringHeader).write(StringHeader {
-            utf16_len: utf16_len as u32,
-            byte_len: byte_len as u32,
-            capacity: byte_len as u32,
-            refcount: 1, // unique
-            flags: 0,
-        });
-        std::ptr::copy_nonoverlapping(
-            bytes.as_ptr(),
-            ptr.add(std::mem::size_of::<StringHeader>()),
-            byte_len,
-        );
-        std::ptr::write_bytes(
-            ptr.add(std::mem::size_of::<StringHeader>() + byte_len),
-            0,
-            TAIL_PAD,
-        );
-        ptr
+    extern "C" {
+        fn js_string_from_bytes(data: *const u8, len: u32) -> *mut StringHeader;
     }
+    unsafe { js_string_from_bytes(s.as_ptr(), s.len() as u32) as *const u8 }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A string as Perry passes it in.
+    fn perry_string(s: &str) -> *const u8 {
+        let len = s.len() as u32;
+        let header = [s.encode_utf16().count() as u32, len, len, 1, 0];
+        let mut words = vec![0u32; header.len() + s.len().div_ceil(4)];
+        words[..header.len()].copy_from_slice(&header);
+        let at = words.leak().as_mut_ptr() as *mut u8;
+        unsafe {
+            at.add(std::mem::size_of::<StringHeader>())
+                .copy_from(s.as_ptr(), s.len())
+        };
+        at
+    }
+
     #[test]
     fn round_trip_ascii() {
-        let p = alloc_perry_string("hello bloom");
+        let p = perry_string("hello bloom");
         assert_eq!(str_from_header(p), "hello bloom");
     }
 
     #[test]
     fn round_trip_multibyte() {
-        let p = alloc_perry_string("héllo 🌸");
+        let p = perry_string("héllo 🌸");
         assert_eq!(str_from_header(p), "héllo 🌸");
         // utf16_len: 'héllo ' = 6 units, emoji = 2 (surrogate pair)
         let h = unsafe { &*(p as *const StringHeader) };
@@ -256,23 +237,8 @@ mod tests {
     }
 
     #[test]
-    fn tail_pad_present_and_zeroed() {
-        // EN-020 regression guard: a word-stepping scanner may read past
-        // byte_len; the pad must exist and read as NULs.
-        let p = alloc_perry_string("abc");
-        let payload_end = std::mem::size_of::<StringHeader>() + 3;
-        for i in 0..TAIL_PAD {
-            assert_eq!(
-                unsafe { *p.add(payload_end + i) },
-                0,
-                "pad byte {i} not zero"
-            );
-        }
-    }
-
-    #[test]
     fn rejects_invalid_utf8() {
-        let p = alloc_perry_string("abcd") as *mut u8;
+        let p = perry_string("abcd") as *mut u8;
         unsafe {
             // stomp the payload with a bare continuation byte
             *p.add(std::mem::size_of::<StringHeader>()) = 0xFF;

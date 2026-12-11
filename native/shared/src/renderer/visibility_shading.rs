@@ -5,6 +5,8 @@
 //! This keeps lighting and material evolution shared instead of maintaining a
 //! second deferred copy of Bloom's PBR implementation.
 
+use crate::gpu;
+
 pub(super) fn make_shader(gpu_scene_source: &str) -> String {
     let source = specialize_visibility_derivatives(&strip_prepass_discard(gpu_scene_source));
     format!(
@@ -54,26 +56,26 @@ pub(super) fn make_forward_compatibility_shader(gpu_scene_source: &str) -> Strin
     gpu_scene_source.replace(ANCHOR, REPLACEMENT)
 }
 
-pub(super) fn create_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let storage = |binding| wgpu::BindGroupLayoutEntry {
+pub(super) fn create_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let storage = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("visibility_buffer_pbr_layout"),
         entries: &[
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Uint,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Uint,
+                    view_dimension: gpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
@@ -88,10 +90,10 @@ pub(super) fn create_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 pub(super) fn create_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-) -> wgpu::RenderPipeline {
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    shader: &gpu::ShaderModule,
+) -> gpu::RenderPipeline {
     create_pipeline_for_entry(
         device,
         layout,
@@ -104,10 +106,10 @@ pub(super) fn create_pipeline(
 
 #[cfg(feature = "models3d")]
 pub(crate) fn create_virtual_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-) -> wgpu::RenderPipeline {
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    shader: &gpu::ShaderModule,
+) -> gpu::RenderPipeline {
     create_pipeline_for_entry(
         device,
         layout,
@@ -119,13 +121,13 @@ pub(crate) fn create_virtual_pipeline(
 }
 
 fn create_pipeline_for_entry(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    shader: &gpu::ShaderModule,
     label: &'static str,
     vertex_entry: &'static str,
     fragment_entry: &'static str,
-) -> wgpu::RenderPipeline {
+) -> gpu::RenderPipeline {
     #[cfg(lean_mrt)]
     let targets = &[
         Some(target(super::HDR_FORMAT, true)),
@@ -138,28 +140,28 @@ fn create_pipeline_for_entry(
         Some(target(super::HDR_FORMAT, true)),
         Some(target(super::MATERIAL_FORMAT, false)),
         Some(target(super::VELOCITY_FORMAT, false)),
-        Some(target(wgpu::TextureFormat::Rgba8Unorm, false)),
+        Some(target(gpu::TextureFormat::Rgba8Unorm, false)),
     ];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
-        vertex: wgpu::VertexState {
+        vertex: gpu::VertexState {
             module: shader,
             entry_point: Some(vertex_entry),
             buffers: &[],
             compilation_options: Default::default(),
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(gpu::FragmentState {
             module: shader,
             entry_point: Some(fragment_entry),
             targets,
             compilation_options: Default::default(),
         }),
         primitive: Default::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
+        depth_stencil: Some(gpu::DepthStencilState {
             format: super::DEPTH_FORMAT,
             depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
+            depth_compare: Some(gpu::CompareFunction::Always),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -169,11 +171,11 @@ fn create_pipeline_for_entry(
     })
 }
 
-fn target(format: wgpu::TextureFormat, alpha_blend: bool) -> wgpu::ColorTargetState {
-    wgpu::ColorTargetState {
+fn target(format: gpu::TextureFormat, alpha_blend: bool) -> gpu::ColorTargetState {
+    gpu::ColorTargetState {
         format,
-        blend: alpha_blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-        write_mask: wgpu::ColorWrites::ALL,
+        blend: alpha_blend.then_some(gpu::BlendState::ALPHA_BLENDING),
+        write_mask: gpu::ColorWrites::ALL,
     }
 }
 
@@ -602,10 +604,10 @@ mod tests {
         let gpu =
             super::super::gpu_driven::make_gpu_scene_shader(super::super::shaders::SCENE_SHADER);
         let shade = make_shader(&gpu);
-        wgpu::naga::front::wgsl::parse_str(&shade)
+        gpu::naga::front::wgsl::parse_str(&shade)
             .unwrap_or_else(|error| panic!("visibility PBR WGSL failed to parse: {error:?}"));
         let compatibility = make_forward_compatibility_shader(&gpu);
-        wgpu::naga::front::wgsl::parse_str(&compatibility)
+        gpu::naga::front::wgsl::parse_str(&compatibility)
             .unwrap_or_else(|error| panic!("visibility compatibility WGSL failed: {error:?}"));
         assert!(shade.contains(
             "return shade_main_scene(fragment, visibility.front_facing, visibility_gradients);"
@@ -631,7 +633,7 @@ mod tests {
         let gpu =
             super::super::gpu_driven::make_gpu_scene_shader(super::super::shaders::SCENE_SHADER);
         let shade = make_virtual_shader(&gpu);
-        wgpu::naga::front::wgsl::parse_str(&shade)
+        gpu::naga::front::wgsl::parse_str(&shade)
             .unwrap_or_else(|error| panic!("virtual visibility PBR WGSL failed: {error:?}"));
         assert!(shade.contains("if (!visibility.virtual_geometry) { discard; }"));
         assert!(shade.contains("instance.normal_rows[0].xyz"));

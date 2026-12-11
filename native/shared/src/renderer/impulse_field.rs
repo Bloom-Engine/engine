@@ -17,6 +17,7 @@
 //! 256×256 texels = 0.5 m/texel for now. A later phase can replace
 //! that with a per-game descriptor.
 use super::lazy_pipeline::LazyComputePipeline;
+use crate::gpu;
 use crate::renderer::shader_include::ShaderSource;
 use crate::renderer::shader_library::library;
 
@@ -57,16 +58,17 @@ struct InfoUniforms {
 
 pub struct ImpulseField {
     pipeline: LazyComputePipeline,
-    bg_layout: wgpu::BindGroupLayout,
-    info_buf: wgpu::Buffer,
+    a_to_b: gpu::BindGroup,
+    b_to_a: gpu::BindGroup,
+    info_buf: gpu::FrameBuffer<InfoUniforms>,
     /// Backing textures for view_a/view_b — kept alive so the views
     /// don't dangle. Sampling and binding go through the views; these
     /// fields are write-only handles.
-    _tex_a: wgpu::Texture,
-    _tex_b: wgpu::Texture,
-    view_a: wgpu::TextureView,
-    view_b: wgpu::TextureView,
-    sampler: wgpu::Sampler,
+    _tex_a: gpu::Texture,
+    _tex_b: gpu::Texture,
+    view_a: gpu::TextureView,
+    view_b: gpu::TextureView,
+    sampler: gpu::Sampler,
     /// When true, view_a is the "front" that scene_inputs reads and
     /// the next compute pass reads-from. After dispatch we swap.
     front_is_a: bool,
@@ -74,38 +76,38 @@ pub struct ImpulseField {
 }
 
 impl ImpulseField {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let bg_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    pub fn new(device: &gpu::Device) -> Self {
+        let bg_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("impulse_field_bg_layout"),
             entries: &[
                 // 0: src (previous-frame sampled texture)
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
                 // 1: dst (write-only storage)
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::R32Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::StorageTexture {
+                        access: gpu::StorageTextureAccess::WriteOnly,
+                        format: gpu::TextureFormat::R32Float,
+                        view_dimension: gpu::TextureViewDimension::D2,
                     },
                     count: None,
                 },
                 // 2: info UBO (splats + bounds + decay)
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -114,7 +116,7 @@ impl ImpulseField {
             ],
         });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("impulse_field_pipeline_layout"),
             bind_group_layouts: &[Some(&bg_layout)],
             immediate_size: 0,
@@ -124,13 +126,13 @@ impl ImpulseField {
             .fetch("impulse_field.wgsl")
             .expect("impulse_field.wgsl must be present in shader_library")
             .to_string();
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("impulse_field"),
-            source: wgpu::ShaderSource::Wgsl(shader_src.into()),
+            source: gpu::ShaderSource::Wgsl(shader_src.into()),
         });
         let pipeline = LazyComputePipeline::new(
             device,
-            &wgpu::ComputePipelineDescriptor {
+            &gpu::ComputePipelineDescriptor {
                 label: Some("impulse_field_pipeline"),
                 layout: Some(&pipeline_layout),
                 module: &module,
@@ -140,28 +142,23 @@ impl ImpulseField {
             },
         );
 
-        let info_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("impulse_field_info"),
-            size: std::mem::size_of::<InfoUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let info_buf = device.create_frame_buffer::<InfoUniforms>("impulse_field_info");
 
         let make_tex = |label: &str| {
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
+            let tex = device.create_texture(&gpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: IMPULSE_SIZE,
                     height: IMPULSE_SIZE,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::STORAGE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::R32Float,
+                usage: gpu::TextureUsages::TEXTURE_BINDING
+                    | gpu::TextureUsages::STORAGE_BINDING
+                    | gpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             let view = tex.create_view(&Default::default());
@@ -170,19 +167,43 @@ impl ImpulseField {
         let (tex_a, view_a) = make_tex("impulse_field_a");
         let (tex_b, view_b) = make_tex("impulse_field_b");
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("impulse_field_sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            address_mode_u: gpu::AddressMode::ClampToEdge,
+            address_mode_v: gpu::AddressMode::ClampToEdge,
+            mag_filter: gpu::FilterMode::Nearest,
+            min_filter: gpu::FilterMode::Nearest,
+            mipmap_filter: gpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
 
+        let make_bg = |src: &gpu::TextureView, dst: &gpu::TextureView| {
+            device.create_bind_group(&gpu::BindGroupDescriptor {
+                label: Some("impulse_field_bg"),
+                layout: &bg_layout,
+                entries: &[
+                    gpu::BindGroupEntry {
+                        binding: 0,
+                        resource: gpu::BindingResource::TextureView(src),
+                    },
+                    gpu::BindGroupEntry {
+                        binding: 1,
+                        resource: gpu::BindingResource::TextureView(dst),
+                    },
+                    gpu::BindGroupEntry {
+                        binding: 2,
+                        resource: info_buf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let a_to_b = make_bg(&view_a, &view_b);
+        let b_to_a = make_bg(&view_b, &view_a);
+
         Self {
             pipeline,
-            bg_layout,
+            a_to_b,
+            b_to_a,
             info_buf,
             _tex_a: tex_a,
             _tex_b: tex_b,
@@ -212,18 +233,13 @@ impl ImpulseField {
     /// After this, `front_view()` returns the view containing the new
     /// field and `update_scene_inputs` should bind it at group 4
     /// binding 4.
-    pub fn update(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-    ) {
+    pub fn update(&mut self, queue: &gpu::Queue, encoder: &mut gpu::CommandEncoder) {
         // Ping-pong: read from the CURRENT front (last frame's output),
         // write into the other side, then flip `front_is_a`.
-        let (src_view, dst_view) = if self.front_is_a {
-            (&self.view_a, &self.view_b)
+        let bg = if self.front_is_a {
+            &self.a_to_b
         } else {
-            (&self.view_b, &self.view_a)
+            &self.b_to_a
         };
 
         // Build info UBO from the queued splats.
@@ -246,35 +262,16 @@ impl ImpulseField {
         for (i, s) in self.splats.iter().enumerate() {
             info.splats[i] = *s;
         }
-        queue.write_buffer(&self.info_buf, 0, bytemuck::bytes_of(&info));
+        self.info_buf.write(queue, &info);
         self.splats.clear();
 
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("impulse_field_bg"),
-            layout: &self.bg_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(src_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(dst_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.info_buf.as_entire_binding(),
-                },
-            ],
-        });
-
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("impulse_field_pass"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_bind_group(0, bg, &[]);
             let groups = IMPULSE_SIZE / 8;
             pass.dispatch_workgroups(groups, groups, 1);
         }
@@ -284,7 +281,7 @@ impl ImpulseField {
 
     /// The view containing the latest impulse field — what materials
     /// should sample. Available AFTER `update` ran this frame.
-    pub fn front_view(&self) -> &wgpu::TextureView {
+    pub fn front_view(&self) -> &gpu::TextureView {
         if self.front_is_a {
             &self.view_a
         } else {
@@ -292,7 +289,7 @@ impl ImpulseField {
         }
     }
 
-    pub fn sampler(&self) -> &wgpu::Sampler {
+    pub fn sampler(&self) -> &gpu::Sampler {
         &self.sampler
     }
 }
@@ -316,27 +313,27 @@ mod tests {
     /// upgrade. If the adapter doesn't expose it, return `None` — the
     /// test then skips gracefully (matches the "skipped on adapters
     /// without storage textures" doc-comment contract).
-    fn try_create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::LowPower,
             compatible_surface: None,
             force_fallback_adapter: true,
         }))
         .ok()?;
         // Only proceed if the adapter advertises R32Float storage support.
-        let needed = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let needed = gpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         let supported = adapter.features();
         if !supported.contains(needed) {
             return None;
         }
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("impulse-test-device"),
             required_features: needed,
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_limits: gpu::Limits::downlevel_defaults(),
             ..Default::default()
         }))
         .ok()?;
@@ -347,16 +344,16 @@ mod tests {
     /// IMPULSE_SIZE` floats. R32Float = 4 B/texel, padded to 256 B per
     /// row by wgpu's copy-to-buffer rules.
     fn read_front_texture(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         field: &ImpulseField,
     ) -> Vec<f32> {
         let bpr_unpadded = IMPULSE_SIZE * 4;
         let bpr = (bpr_unpadded + 255) & !255;
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("impulse_test_staging"),
             size: (bpr * IMPULSE_SIZE) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         // Pull the actual texture handle that backs `front_view`.
@@ -365,25 +362,25 @@ mod tests {
         } else {
             &field._tex_b
         };
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("impulse_test_readback"),
         });
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: front_tex,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bpr),
                     rows_per_image: Some(IMPULSE_SIZE),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: IMPULSE_SIZE,
                 height: IMPULSE_SIZE,
                 depth_or_array_layers: 1,
@@ -392,10 +389,10 @@ mod tests {
         queue.submit(std::iter::once(encoder.finish()));
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        slice.map_async(gpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });
@@ -447,10 +444,10 @@ mod tests {
         field.submit_splat(0.0, 0.0, 2.0, 1.0);
 
         // Dispatch frame 1.
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("impulse_test_frame_1"),
         });
-        field.update(&device, &queue, &mut encoder);
+        field.update(&queue, &mut encoder);
         queue.submit(std::iter::once(encoder.finish()));
 
         let pixels = read_front_texture(&device, &queue, &field);
@@ -479,10 +476,10 @@ mod tests {
         // frame.
         let mut prev = center_v1;
         for frame in 2..=4 {
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("impulse_test_decay"),
             });
-            field.update(&device, &queue, &mut encoder);
+            field.update(&queue, &mut encoder);
             queue.submit(std::iter::once(encoder.finish()));
             let pixels = read_front_texture(&device, &queue, &field);
             let v = pixels[center_idx];

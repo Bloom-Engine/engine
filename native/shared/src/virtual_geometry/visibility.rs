@@ -2,6 +2,7 @@ use super::{
     draw_emission::BINNED_FALLBACK_DRAW_COUNT, GpuVirtualDrawEmitter, GpuVirtualGeometryPool,
     GpuVirtualHierarchySelector, VirtualGeometrySubmissionMode,
 };
+use crate::gpu;
 use std::fmt;
 
 const VIRTUAL_VISIBILITY_RASTER_WGSL: &str =
@@ -57,14 +58,14 @@ pub struct GpuVirtualVisibilityRaster {
     selector_id: u64,
     draw_capacity: u32,
     count_supported: bool,
-    frame_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    pipeline: wgpu::RenderPipeline,
+    frame_buffer: gpu::FrameBuffer<GpuVirtualVisibilityFrame>,
+    bind_group: gpu::BindGroup,
+    pipeline: gpu::RenderPipeline,
 }
 
 impl GpuVirtualVisibilityRaster {
     pub fn new(
-        device: &wgpu::Device,
+        device: &gpu::Device,
         pool: &GpuVirtualGeometryPool,
         selector: &GpuVirtualHierarchySelector,
         emitter: &GpuVirtualDrawEmitter,
@@ -81,7 +82,7 @@ impl GpuVirtualVisibilityRaster {
             emitter.submission_mode() == VirtualGeometrySubmissionMode::BinnedFallback;
         let required_storage_buffers = if binned_fallback { 5 } else { 4 };
         if !features
-            .contains(wgpu::Features::PRIMITIVE_INDEX | wgpu::Features::INDIRECT_FIRST_INSTANCE)
+            .contains(gpu::Features::PRIMITIVE_INDEX | gpu::Features::INDIRECT_FIRST_INSTANCE)
             || limits.max_storage_buffers_per_shader_stage < required_storage_buffers
         {
             return Err(VirtualGeometryVisibilityError::DeviceUnsupported);
@@ -92,19 +93,18 @@ impl GpuVirtualVisibilityRaster {
             });
         }
 
-        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("virtual_geometry_visibility_frame"),
-            size: std::mem::size_of::<GpuVirtualVisibilityFrame>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let frame_buffer = device
+            .create_frame_buffer::<GpuVirtualVisibilityFrame>("virtual_geometry_visibility_frame");
         let layout = create_layout(device, binned_fallback);
         let mut entries = vec![
             binding(0, pool.physical_buffer()),
             binding(1, pool.cluster_table_buffer()),
             binding(2, selector.selected_buffer()),
             binding(3, selector.instance_buffer()),
-            binding(4, &frame_buffer),
+            gpu::BindGroupEntry {
+                binding: 4,
+                resource: frame_buffer.as_entire_binding(),
+            },
         ];
         if binned_fallback {
             let (indices, _) = emitter
@@ -112,7 +112,7 @@ impl GpuVirtualVisibilityRaster {
                 .expect("binned emitter owns its selection indirection");
             entries.push(binding(5, indices));
         }
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("virtual_geometry_visibility_bind_group"),
             layout: &layout,
             entries: &entries,
@@ -128,19 +128,19 @@ impl GpuVirtualVisibilityRaster {
             source.push('\n');
             source.push_str(VIRTUAL_VISIBILITY_RASTER_BINNED_WGSL);
         }
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("virtual_geometry_visibility_shader"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: gpu::ShaderSource::Wgsl(source.into()),
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("virtual_geometry_visibility_pipeline_layout"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some("virtual_geometry_visibility_pipeline"),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: &shader,
                 entry_point: Some(if binned_fallback {
                     "vs_virtual_visibility_binned"
@@ -150,24 +150,24 @@ impl GpuVirtualVisibilityRaster {
                 buffers: &[],
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_virtual_visibility"),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(gpu::ColorTargetState {
                     format: crate::renderer::visibility_buffer::VISIBILITY_FORMAT,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
+            primitive: gpu::PrimitiveState {
                 cull_mode: None,
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: crate::renderer::DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_compare: Some(gpu::CompareFunction::Less),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -178,7 +178,7 @@ impl GpuVirtualVisibilityRaster {
         Ok(Self {
             selector_id: selector.id(),
             draw_capacity: emitter.draw_capacity(),
-            count_supported: features.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT),
+            count_supported: features.contains(gpu::Features::MULTI_DRAW_INDIRECT_COUNT),
             frame_buffer,
             bind_group,
             pipeline,
@@ -187,12 +187,12 @@ impl GpuVirtualVisibilityRaster {
 
     pub fn prepare_frame(
         &self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         frame: GpuVirtualVisibilityFrame,
     ) -> Result<(), VirtualGeometryVisibilityError> {
         let validated =
             GpuVirtualVisibilityFrame::new(frame.view_projection, frame.previous_view_projection)?;
-        queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&validated));
+        self.frame_buffer.write(queue, &validated);
         Ok(())
     }
 
@@ -202,7 +202,7 @@ impl GpuVirtualVisibilityRaster {
 
     pub fn draw<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut gpu::RenderPass<'a>,
         emitter: &'a GpuVirtualDrawEmitter,
     ) -> Result<(), VirtualGeometryVisibilityError> {
         self.validate_emitter(emitter)?;
@@ -242,7 +242,7 @@ impl GpuVirtualVisibilityRaster {
         Ok(())
     }
 
-    fn bind<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    fn bind<'a>(&'a self, pass: &mut gpu::RenderPass<'a>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
     }
@@ -251,24 +251,24 @@ impl GpuVirtualVisibilityRaster {
         self.selector_id
     }
 
-    pub(super) fn frame_buffer(&self) -> &wgpu::Buffer {
+    pub(super) fn frame_buffer(&self) -> &gpu::FrameBuffer<GpuVirtualVisibilityFrame> {
         &self.frame_buffer
     }
 }
 
-fn binding(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry {
+fn binding(binding: u32, buffer: &gpu::Buffer) -> gpu::BindGroupEntry<'_> {
+    gpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
     }
 }
 
-fn create_layout(device: &wgpu::Device, binned_fallback: bool) -> wgpu::BindGroupLayout {
-    let storage = |binding| wgpu::BindGroupLayoutEntry {
+fn create_layout(device: &gpu::Device, binned_fallback: bool) -> gpu::BindGroupLayout {
+    let storage = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::VERTEX,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
+        visibility: gpu::ShaderStages::VERTEX,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -279,11 +279,11 @@ fn create_layout(device: &wgpu::Device, binned_fallback: bool) -> wgpu::BindGrou
         storage(1),
         storage(2),
         storage(3),
-        wgpu::BindGroupLayoutEntry {
+        gpu::BindGroupLayoutEntry {
             binding: 4,
-            visibility: wgpu::ShaderStages::VERTEX,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
+            visibility: gpu::ShaderStages::VERTEX,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
@@ -293,7 +293,7 @@ fn create_layout(device: &wgpu::Device, binned_fallback: bool) -> wgpu::BindGrou
     if binned_fallback {
         entries.push(storage(5));
     }
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("virtual_geometry_visibility_layout"),
         entries: &entries,
     })
@@ -373,7 +373,7 @@ mod shader_tests {
             VIRTUAL_DECODE_WGSL,
             VIRTUAL_VISIBILITY_RASTER_WGSL,
         );
-        wgpu::naga::front::wgsl::parse_str(&source)
+        gpu::naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|error| panic!("virtual visibility WGSL failed: {error:?}"));
         assert!(source.contains("bloom_encode_virtual_visibility"));
         assert!(source.contains("previous_model: mat4x4<f32>"));

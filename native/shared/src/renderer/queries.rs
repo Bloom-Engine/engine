@@ -1,6 +1,7 @@
 //! Renderer surface queries, debug readback, and custom shader registration.
 
 use super::*;
+use crate::gpu;
 
 impl Renderer {
     // ============================================================
@@ -49,7 +50,7 @@ impl Renderer {
         (s.width, s.height)
     }
 
-    pub fn surface_format(&self) -> wgpu::TextureFormat {
+    pub fn surface_format(&self) -> gpu::TextureFormat {
         // The RENDER format (sRGB view on web), not the configure format —
         // post passes and user post-pass pipelines target frame views.
         self.output_format
@@ -75,35 +76,35 @@ impl Renderer {
         };
         let texture = self.frame_texture(&output);
 
-        let staging_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let staging_buffer = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("screenshot_staging"),
             size: buffer_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
 
         let mut encoder = self
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            .create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("screenshot_encoder"),
             });
 
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &staging_buffer,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bytes_per_row),
                     rows_per_image: Some(height),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
@@ -115,10 +116,10 @@ impl Renderer {
         // Map the buffer and read pixels
         let buffer_slice = staging_buffer.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
+        buffer_slice.map_async(gpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        let _ = self.device.poll(wgpu::PollType::Wait {
+        let _ = self.device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });
@@ -159,39 +160,39 @@ impl Renderer {
         let padded_bpr = (unpadded_bpr + 255) & !255;
         let buf_size = (padded_bpr * size) as u64;
 
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("shadow_dump_staging"),
             size: buf_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
 
         let mut encoder = self
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            .create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("shadow_dump_encoder"),
             });
 
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &self.shadow_map.depth_texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d {
+                origin: gpu::Origin3d {
                     x: 0,
                     y: 0,
                     z: cascade as u32,
                 },
-                aspect: wgpu::TextureAspect::DepthOnly,
+                aspect: gpu::TextureAspect::DepthOnly,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bpr),
                     rows_per_image: Some(size),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: size,
                 height: size,
                 depth_or_array_layers: 1,
@@ -202,10 +203,10 @@ impl Renderer {
 
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        slice.map_async(gpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let _ = self.device.poll(wgpu::PollType::Wait {
+        let _ = self.device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });
@@ -243,28 +244,28 @@ impl Renderer {
     pub fn vsync_active(&self) -> bool {
         matches!(
             self.surface_config.present_mode,
-            wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
+            gpu::PresentMode::Fifo | gpu::PresentMode::FifoRelaxed
         )
     }
 
     pub fn load_custom_shader(&mut self, wgsl_source: &str) -> usize {
         let shader_module = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("custom_shader"),
-                source: wgpu::ShaderSource::Wgsl(wgsl_source.into()),
+                source: gpu::ShaderSource::Wgsl(wgsl_source.into()),
             });
 
         // Create layout matching the default 3D pipeline
         let bind_group_layout =
             self.device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                     label: Some("custom_shader_bgl"),
-                    entries: &[wgpu::BindGroupLayoutEntry {
+                    entries: &[gpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
+                        visibility: gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT,
+                        ty: gpu::BindingType::Buffer {
+                            ty: gpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -273,7 +274,7 @@ impl Renderer {
                 });
         let pipeline_layout = self
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("custom_pipeline_layout"),
                 bind_group_layouts: &[Some(&bind_group_layout)],
                 immediate_size: 0,
@@ -281,39 +282,39 @@ impl Renderer {
 
         let pipeline = self
             .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            .create_render_pipeline(&gpu::RenderPipelineDescriptor {
                 label: Some("custom_pipeline"),
                 layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
+                vertex: gpu::VertexState {
                     module: &shader_module,
                     entry_point: Some("vs_main_3d"),
                     buffers: &[Vertex3D::desc()],
                     compilation_options: Default::default(),
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(gpu::FragmentState {
                     module: &shader_module,
                     entry_point: Some("fs_main_3d"),
-                    targets: &[Some(wgpu::ColorTargetState {
+                    targets: &[Some(gpu::ColorTargetState {
                         format: self.output_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
+                        blend: Some(gpu::BlendState::ALPHA_BLENDING),
+                        write_mask: gpu::ColorWrites::ALL,
                     })],
                     compilation_options: Default::default(),
                 }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: Some(wgpu::Face::Back),
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleList,
+                    front_face: gpu::FrontFace::Ccw,
+                    cull_mode: Some(gpu::Face::Back),
                     ..Default::default()
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
+                depth_stencil: Some(gpu::DepthStencilState {
+                    format: gpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
+                    depth_compare: Some(gpu::CompareFunction::Less),
+                    stencil: gpu::StencilState::default(),
+                    bias: gpu::DepthBiasState::default(),
                 }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: gpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
             });

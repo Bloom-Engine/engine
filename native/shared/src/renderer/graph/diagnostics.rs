@@ -250,6 +250,7 @@ fn escape_dot(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::gpu;
     use crate::renderer::graph::{
         CompileOptions, Extent, GraphBuilder, Ownership, ResourceOrigin, TextureDesc, TextureUsage,
         Usage,
@@ -259,7 +260,7 @@ mod tests {
     fn json_and_dot_escape_names_and_include_physical_ids() {
         let usage = TextureUsage::SAMPLED.union(TextureUsage::COLOR_ATTACHMENT);
         let desc = TextureDesc::color(
-            wgpu::TextureFormat::Rgba16Float,
+            gpu::TextureFormat::Rgba16Float,
             Extent::RenderRelative {
                 numerator: 1,
                 denominator: 1,

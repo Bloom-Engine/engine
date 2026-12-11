@@ -2,6 +2,7 @@
 //! transmission and layered-PBR clearcoat/specular/IOR/sheen/anisotropy.
 
 use super::*;
+use crate::gpu;
 
 const FIRST_LAYERED_BINDING: u32 = 16;
 
@@ -149,7 +150,7 @@ pub(super) fn scene_layered_refractive_shader_source(
 }
 
 pub(super) struct SceneLayeredRefractiveResources {
-    material_layout: wgpu::BindGroupLayout,
+    material_layout: gpu::BindGroupLayout,
     scalar: MeshPipelines,
     scalar_double_sided: MeshPipelines,
     uv1: Option<MeshPipelines>,
@@ -167,7 +168,7 @@ impl SceneLayeredRefractiveResources {
         double_sided: bool,
         reactive: bool,
         layout: VertexLayout,
-    ) -> &wgpu::RenderPipeline {
+    ) -> &gpu::RenderPipeline {
         let pipelines = match (reactive, secondary_uv, double_sided) {
             (false, false, false) => &self.scalar,
             (false, false, true) => &self.scalar_double_sided,
@@ -200,34 +201,34 @@ impl SceneLayeredRefractiveResources {
     }
 }
 
-fn create_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let texture = |binding| wgpu::BindGroupLayoutEntry {
+fn create_material_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let texture = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: true },
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
     };
-    let sampler = |binding| wgpu::BindGroupLayoutEntry {
+    let sampler = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
         count: None,
     };
-    let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
+    let uniform = |binding, visibility| gpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("scene_layered_refractive_material_layout"),
         entries: &[
             texture(0),
@@ -238,14 +239,14 @@ fn create_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             sampler(5),
             texture(6),
             sampler(7),
-            uniform(8, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            uniform(8, gpu::ShaderStages::VERTEX_FRAGMENT),
             texture(9),
             sampler(10),
             texture(11),
             sampler(12),
             texture(13),
             sampler(14),
-            uniform(15, wgpu::ShaderStages::FRAGMENT),
+            uniform(15, gpu::ShaderStages::FRAGMENT),
             texture(16),
             texture(17),
             texture(18),
@@ -258,16 +259,16 @@ fn create_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             texture(25),
             texture(26),
             sampler(27),
-            uniform(28, wgpu::ShaderStages::FRAGMENT),
+            uniform(28, gpu::ShaderStages::FRAGMENT),
         ],
     })
 }
 
 fn pipeline_layout(
     renderer: &Renderer,
-    material_layout: &wgpu::BindGroupLayout,
+    material_layout: &gpu::BindGroupLayout,
     label: &'static str,
-) -> wgpu::PipelineLayout {
+) -> gpu::PipelineLayout {
     #[cfg(fold_scene_inputs)]
     let bind_group_layouts = vec![
         Some(&renderer.uniform_3d_layout),
@@ -290,7 +291,7 @@ fn pipeline_layout(
     ];
     renderer
         .device
-        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &bind_group_layouts,
             immediate_size: 0,
@@ -298,9 +299,9 @@ fn pipeline_layout(
 }
 
 fn create_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    shader: &gpu::ShaderModule,
     secondary_uv: bool,
     double_sided: bool,
     reactive: bool,
@@ -312,58 +313,58 @@ fn create_pipeline(
         vec![Vertex3D::desc()]
     };
     let mut targets = vec![
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: HDR_FORMAT,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
-        Some(wgpu::ColorTargetState {
+        Some(gpu::ColorTargetState {
             format: VELOCITY_FORMAT,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: gpu::ColorWrites::ALL,
         }),
     ];
     if reactive {
-        targets.push(Some(wgpu::ColorTargetState {
+        targets.push(Some(gpu::ColorTargetState {
             format: temporal_reactive::TEMPORAL_REACTIVE_FORMAT,
             blend: Some(temporal_reactive::reactive_union_blend()),
-            write_mask: wgpu::ColorWrites::RED,
+            write_mask: gpu::ColorWrites::RED,
         }));
     }
     MeshPipelines::lazy(
         device,
-        &wgpu::RenderPipelineDescriptor {
+        &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_main_scene"),
                 buffers: &buffers,
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: shader,
                 entry_point: Some("fs_refractive_scene"),
                 targets: &targets,
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: (!double_sided).then_some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
+                front_face: gpu::FrontFace::Ccw,
+                cull_mode: (!double_sided).then_some(gpu::Face::Back),
+                polygon_mode: gpu::PolygonMode::Fill,
                 unclipped_depth: false,
                 conservative: false,
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
+                depth_compare: Some(gpu::CompareFunction::LessEqual),
+                stencil: gpu::StencilState::default(),
+                bias: gpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         },
@@ -426,9 +427,9 @@ impl Renderer {
         );
         let shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_shader"),
-                source: wgpu::ShaderSource::Wgsl(
+                source: gpu::ShaderSource::Wgsl(
                     self.layered_refractive_source(false, false).into(),
                 ),
             });
@@ -487,11 +488,9 @@ impl Renderer {
         );
         let shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_uv1_shader"),
-                source: wgpu::ShaderSource::Wgsl(
-                    self.layered_refractive_source(true, false).into(),
-                ),
+                source: gpu::ShaderSource::Wgsl(self.layered_refractive_source(true, false).into()),
             });
         let uv1 = create_pipeline(
             &self.device,
@@ -534,11 +533,9 @@ impl Renderer {
         );
         let shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_reactive_shader"),
-                source: wgpu::ShaderSource::Wgsl(
-                    self.layered_refractive_source(false, true).into(),
-                ),
+                source: gpu::ShaderSource::Wgsl(self.layered_refractive_source(false, true).into()),
             });
         let reactive = create_pipeline(
             &self.device,
@@ -591,9 +588,9 @@ impl Renderer {
         );
         let shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_reactive_uv1_shader"),
-                source: wgpu::ShaderSource::Wgsl(self.layered_refractive_source(true, true).into()),
+                source: gpu::ShaderSource::Wgsl(self.layered_refractive_source(true, true).into()),
             });
         let reactive_uv1 = create_pipeline(
             &self.device,
@@ -630,11 +627,11 @@ impl Renderer {
         metallic_roughness_tex_idx: u32,
         emissive_tex_idx: u32,
         occlusion_tex_idx: u32,
-        material_uniform: &wgpu::Buffer,
+        material_uniform: &gpu::Buffer,
         transmission: crate::models::MaterialTransmission,
         layered: crate::models::MaterialLayeredPbr,
         has_secondary_tex_coords: bool,
-    ) -> Option<(wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup, bool)> {
+    ) -> Option<(gpu::Buffer, gpu::Buffer, gpu::BindGroup, bool)> {
         if !self.imported_refraction_enabled || !transmission.is_active() || !layered.is_active() {
             return None;
         }
@@ -727,24 +724,24 @@ impl Renderer {
             layered_pbr_scene::SceneLayeredPbrUniforms::new(layered, layered_texture_usable);
         let transmission_uniform =
             self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                .create_buffer_init(&gpu::util::BufferInitDescriptor {
                     label: Some("scene_layered_refractive_transmission_uniform"),
                     contents: bytemuck::bytes_of(&transmission_factors),
-                    usage: wgpu::BufferUsages::UNIFORM,
+                    usage: gpu::BufferUsages::UNIFORM,
                 });
         let layered_uniform = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("scene_layered_refractive_layer_uniform"),
                 contents: bytemuck::bytes_of(&layered_factors),
-                usage: wgpu::BufferUsages::UNIFORM,
+                usage: gpu::BufferUsages::UNIFORM,
             });
 
         let view_or_white = |index: u32| {
             self.textures
                 .get(index as usize)
                 .unwrap_or(&self.textures[0])
-                .create_view(&wgpu::TextureViewDescriptor::default())
+                .create_view(&gpu::TextureViewDescriptor::default())
         };
         let base_view = view_or_white(base_color_tex_idx);
         let mr_view = view_or_white(metallic_roughness_tex_idx);
@@ -781,7 +778,7 @@ impl Renderer {
             .textures
             .get(normal_tex_idx as usize)
             .filter(|_| normal_tex_idx != 0)
-            .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()));
+            .map(|texture| texture.create_view(&gpu::TextureViewDescriptor::default()));
         let base_normal_view = base_normal_view_owned
             .as_ref()
             .unwrap_or(&self.default_normal_view);
@@ -790,7 +787,7 @@ impl Renderer {
             .textures
             .get(coat_normal_index as usize)
             .filter(|_| coat_normal_index != 0)
-            .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()));
+            .map(|texture| texture.create_view(&gpu::TextureViewDescriptor::default()));
         let coat_normal_view = coat_normal_view_owned
             .as_ref()
             .unwrap_or(&self.default_normal_view);
@@ -800,123 +797,123 @@ impl Renderer {
             .as_ref()
             .expect("layered refractive resources initialize first")
             .material_layout;
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("scene_layered_refractive_material_bg"),
             layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&base_view),
+                    resource: gpu::BindingResource::TextureView(&base_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(base_normal_view),
+                    resource: gpu::BindingResource::TextureView(base_normal_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&mr_view),
+                    resource: gpu::BindingResource::TextureView(&mr_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&emissive_view),
+                    resource: gpu::BindingResource::TextureView(&emissive_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 8,
                     resource: material_uniform.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::TextureView(&occlusion_view),
+                    resource: gpu::BindingResource::TextureView(&occlusion_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 10,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 11,
-                    resource: wgpu::BindingResource::TextureView(&transmission_view),
+                    resource: gpu::BindingResource::TextureView(&transmission_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 12,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 13,
-                    resource: wgpu::BindingResource::TextureView(&thickness_view),
+                    resource: gpu::BindingResource::TextureView(&thickness_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 14,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 15,
                     resource: transmission_uniform.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 16,
-                    resource: wgpu::BindingResource::TextureView(&clearcoat_factor_view),
+                    resource: gpu::BindingResource::TextureView(&clearcoat_factor_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 17,
-                    resource: wgpu::BindingResource::TextureView(&clearcoat_roughness_view),
+                    resource: gpu::BindingResource::TextureView(&clearcoat_roughness_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 18,
-                    resource: wgpu::BindingResource::TextureView(coat_normal_view),
+                    resource: gpu::BindingResource::TextureView(coat_normal_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 19,
-                    resource: wgpu::BindingResource::TextureView(&specular_factor_view),
+                    resource: gpu::BindingResource::TextureView(&specular_factor_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 20,
-                    resource: wgpu::BindingResource::TextureView(&specular_color_view),
+                    resource: gpu::BindingResource::TextureView(&specular_color_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 21,
-                    resource: wgpu::BindingResource::TextureView(&sheen_color_view),
+                    resource: gpu::BindingResource::TextureView(&sheen_color_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 22,
-                    resource: wgpu::BindingResource::TextureView(&sheen_roughness_view),
+                    resource: gpu::BindingResource::TextureView(&sheen_roughness_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 23,
-                    resource: wgpu::BindingResource::TextureView(&anisotropy_view),
+                    resource: gpu::BindingResource::TextureView(&anisotropy_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 24,
-                    resource: wgpu::BindingResource::TextureView(&iridescence_factor_view),
+                    resource: gpu::BindingResource::TextureView(&iridescence_factor_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 25,
-                    resource: wgpu::BindingResource::TextureView(&iridescence_thickness_view),
+                    resource: gpu::BindingResource::TextureView(&iridescence_thickness_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 26,
-                    resource: wgpu::BindingResource::TextureView(sheen_albedo_view),
+                    resource: gpu::BindingResource::TextureView(sheen_albedo_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 27,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 28,
                     resource: layered_uniform.as_entire_binding(),
                 },
@@ -962,7 +959,7 @@ mod tests {
                         secondary_uv,
                         reactive,
                     );
-                    wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
+                    gpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
                         panic!(
                             "combined layered refraction (secondary_uv={secondary_uv}, \
                              reactive={reactive}, folded={folded}, \
@@ -982,35 +979,35 @@ mod tests {
 }
 
 pub(super) fn create_scene_refractive_material_layout(
-    device: &wgpu::Device,
-) -> wgpu::BindGroupLayout {
-    let texture = |binding| wgpu::BindGroupLayoutEntry {
+    device: &gpu::Device,
+) -> gpu::BindGroupLayout {
+    let texture = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: true },
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
     };
-    let sampler = |binding| wgpu::BindGroupLayoutEntry {
+    let sampler = |binding| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
         count: None,
     };
-    let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
+    let uniform = |binding, visibility| gpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("scene_refractive_material_layout"),
         entries: &[
             texture(0),
@@ -1021,14 +1018,14 @@ pub(super) fn create_scene_refractive_material_layout(
             sampler(5),
             texture(6),
             sampler(7),
-            uniform(8, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            uniform(8, gpu::ShaderStages::VERTEX_FRAGMENT),
             texture(9),
             sampler(10),
             texture(11),
             sampler(12),
             texture(13),
             sampler(14),
-            uniform(15, wgpu::ShaderStages::FRAGMENT),
+            uniform(15, gpu::ShaderStages::FRAGMENT),
         ],
     })
 }

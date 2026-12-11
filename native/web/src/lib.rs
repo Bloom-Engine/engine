@@ -1,4 +1,5 @@
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::renderer::Renderer;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,11 +37,11 @@ extern "C" {
 #[derive(Debug)]
 struct WebDisplay;
 
-impl wgpu::rwh::HasDisplayHandle for WebDisplay {
-    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
-        let raw = wgpu::rwh::RawDisplayHandle::Web(wgpu::rwh::WebDisplayHandle::new());
+impl gpu::rwh::HasDisplayHandle for WebDisplay {
+    fn display_handle(&self) -> Result<gpu::rwh::DisplayHandle<'_>, gpu::rwh::HandleError> {
+        let raw = gpu::rwh::RawDisplayHandle::Web(gpu::rwh::WebDisplayHandle::new());
         // SAFETY: a web display handle carries no pointer and cannot dangle.
-        Ok(unsafe { wgpu::rwh::DisplayHandle::borrow_raw(raw) })
+        Ok(unsafe { gpu::rwh::DisplayHandle::borrow_raw(raw) })
     }
 }
 
@@ -110,26 +111,26 @@ pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) 
         canvas.set_width(phys_w);
         canvas.set_height(phys_h);
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
-            ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(WebDisplay))
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::BROWSER_WEBGPU | gpu::Backends::GL,
+            ..gpu::InstanceDescriptor::new_with_display_handle(Box::new(WebDisplay))
         });
 
         let surface = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+            .create_surface(gpu::SurfaceTarget::Canvas(canvas))
             .expect("Failed to create surface from canvas");
 
         let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
+            .request_adapter(&gpu::RequestAdapterOptions {
                 compatible_surface: Some(&surface),
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                power_preference: gpu::PowerPreference::HighPerformance,
                 ..Default::default()
             })
             .await
             .expect("No WebGPU/WebGL adapter found");
 
         // BC feature -> cooked BC7 textures upload compressed (else CPU-decode).
-        let required_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
+        let required_features = adapter.features() & gpu::Features::TEXTURE_COMPRESSION_BC;
         // On GL, `Limits::default()` is unsatisfiable: WebGL2 has no compute, so
         // `max_compute_workgroups_per_dimension` is 0 against a default request of
         // 65535 and device creation fails outright. Ask that backend for exactly what
@@ -142,11 +143,11 @@ pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) 
         // advertise 48+. requiredLimits is the sanctioned way to claim them
         // (unlike maxBindGroups, which is a hard cap). Everything else keeps the
         // defaults so we notice, rather than silently depend on, exotic limits.
-        let required_limits = if adapter.get_info().backend == wgpu::Backend::Gl {
+        let required_limits = if adapter.get_info().backend == gpu::Backend::Gl {
             adapter.limits()
         } else {
             let a = adapter.limits();
-            let mut l = wgpu::Limits::default();
+            let mut l = gpu::Limits::default();
             l.max_sampled_textures_per_shader_stage = a
                 .max_sampled_textures_per_shader_stage
                 .max(l.max_sampled_textures_per_shader_stage);
@@ -157,7 +158,7 @@ pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) 
             l
         };
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
+            .request_device(&gpu::DeviceDescriptor {
                 label: Some("bloom_device"),
                 required_features,
                 required_limits,
@@ -177,15 +178,15 @@ pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) 
         // COPY_SRC (readback of the swapchain image) is unsupported on a WebGL2
         // surface — asking for it there fails Surface::configure validation — so keep
         // it only where the surface advertises it.
-        let usage = (wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC)
+        let usage = (gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC)
             & surface_caps.usages;
 
-        let surface_config = wgpu::SurfaceConfiguration {
+        let surface_config = gpu::SurfaceConfiguration {
             usage,
             format,
             width: phys_w,
             height: phys_h,
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode: gpu::PresentMode::Fifo,
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,

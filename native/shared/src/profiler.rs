@@ -19,6 +19,7 @@
 //! samples, not a tree) — post-FX passes are already flat and a tree
 //! would be overkill for a first pass.
 
+use crate::gpu;
 #[cfg(not(feature = "web"))]
 use std::time::Instant;
 #[cfg(feature = "web")]
@@ -54,9 +55,9 @@ pub struct Profiler {
     frame_count: u64,
 
     // GPU timestamp query state
-    query_set: Option<wgpu::QuerySet>,
-    resolve_buffer: Option<wgpu::Buffer>,
-    readback_buffer: Option<wgpu::Buffer>,
+    query_set: Option<gpu::QuerySet>,
+    resolve_buffer: Option<gpu::Buffer>,
+    readback_buffer: Option<gpu::Buffer>,
     timestamp_period_ns: f32,
     next_query: u32,
     // label -> (begin_index, end_index)
@@ -315,26 +316,26 @@ impl Profiler {
 
     /// Call after device creation. If the device supports `TIMESTAMP_QUERY`,
     /// allocates the query set + readback buffer so GPU timings become available.
-    pub fn init_gpu(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+    pub fn init_gpu(&mut self, device: &gpu::Device, queue: &gpu::Queue) {
+        if !device.features().contains(gpu::Features::TIMESTAMP_QUERY) {
             return;
         }
-        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
+        let query_set = device.create_query_set(&gpu::QuerySetDescriptor {
             label: Some("bloom_profiler_queryset"),
-            ty: wgpu::QueryType::Timestamp,
+            ty: gpu::QueryType::Timestamp,
             count: MAX_GPU_PAIRS * 2,
         });
         let resolve_size = (MAX_GPU_PAIRS as u64) * 2 * 8;
-        let resolve_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let resolve_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("bloom_profiler_resolve"),
             size: resolve_size,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            usage: gpu::BufferUsages::QUERY_RESOLVE | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let readback_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let readback_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("bloom_profiler_readback"),
             size: resolve_size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         self.query_set = Some(query_set);
@@ -418,20 +419,20 @@ impl Profiler {
         Some((begin, end))
     }
 
-    pub fn query_set(&self) -> Option<&wgpu::QuerySet> {
+    pub fn query_set(&self) -> Option<&gpu::QuerySet> {
         self.query_set.as_ref()
     }
 
     /// Convenience: build a `RenderPassTimestampWrites` for a pass in one call.
     /// Returns None when GPU queries are disabled — the caller should plug
-    /// the returned `Option` straight into `RenderPassDescriptor.timestamp_writes`.
+    /// the returned `Option` straight into `RenderTargets.timestamps`.
     pub fn pass_timestamp_writes(
         &mut self,
         label: &'static str,
-    ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    ) -> Option<gpu::RenderPassTimestampWrites<'_>> {
         let (b, e) = self.reserve_gpu_pair(label)?;
         let qs = self.query_set.as_ref()?;
-        Some(wgpu::RenderPassTimestampWrites {
+        Some(gpu::RenderPassTimestampWrites {
             query_set: qs,
             beginning_of_pass_write_index: Some(b),
             end_of_pass_write_index: Some(e),
@@ -442,10 +443,10 @@ impl Profiler {
     pub fn compute_pass_timestamp_writes(
         &mut self,
         label: &'static str,
-    ) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+    ) -> Option<gpu::ComputePassTimestampWrites<'_>> {
         let (b, e) = self.reserve_gpu_pair(label)?;
         let qs = self.query_set.as_ref()?;
-        Some(wgpu::ComputePassTimestampWrites {
+        Some(gpu::ComputePassTimestampWrites {
             query_set: qs,
             beginning_of_pass_write_index: Some(b),
             end_of_pass_write_index: Some(e),
@@ -454,7 +455,7 @@ impl Profiler {
 
     /// Resolve any pending GPU queries into the readback buffer. Call once
     /// per frame, after all passes are encoded and before submit.
-    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    pub fn resolve(&mut self, encoder: &mut gpu::CommandEncoder) {
         if !self.enabled || !self.gpu_enabled || self.next_query == 0 {
             return;
         }
@@ -473,7 +474,7 @@ impl Profiler {
     /// wall-clock fps is pessimistic while the profiler is enabled; see
     /// docs/crash-triage-windows.md), folds samples into rolling stats,
     /// and clears per-frame state for the next frame.
-    pub fn frame_end(&mut self, device: &wgpu::Device) {
+    pub fn frame_end(&mut self, device: &gpu::Device) {
         if !self.enabled {
             self.frame.clear();
             self.open_cpu.clear();
@@ -543,8 +544,8 @@ impl Profiler {
             if let Some(readback) = &self.readback_buffer {
                 let byte_count = (self.next_query as u64) * 8;
                 let slice = readback.slice(0..byte_count);
-                slice.map_async(wgpu::MapMode::Read, |_| {});
-                let _ = device.poll(wgpu::PollType::Wait {
+                slice.map_async(gpu::MapMode::Read, |_| {});
+                let _ = device.poll(gpu::PollType::Wait {
                     submission_index: None,
                     timeout: None,
                 });
@@ -601,7 +602,7 @@ impl Profiler {
     }
 
     /// CPU-only end-of-frame: histogram update + drain into rolling.
-    /// Split out so tests don't need a wgpu::Device. Production
+    /// Split out so tests don't need a gpu::Device. Production
     /// callers go through `frame_end` which handles GPU readback
     /// first and then delegates here.
     fn frame_end_cpu(&mut self) {

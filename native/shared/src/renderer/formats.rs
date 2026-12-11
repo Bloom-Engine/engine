@@ -6,17 +6,17 @@
 //! helper is `pub(super)` so only the surrounding `renderer::`
 //! module can call it.
 
-use wgpu;
+use crate::gpu;
 
 // ============================================================
 // Depth texture helper
 // ============================================================
 
-pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 /// Linear HDR format for the offscreen render target. The scene + sky
 /// + immediate-mode 3D passes write here in linear space; a final
 /// composite pass tonemaps to the sRGB surface format.
-pub(super) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(super) const HDR_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 
 /// Previous-frame TAA provenance: R = geometric depth. G keeps ordinary
 /// normalized history confidence in 0..1 and encodes reactive history as
@@ -25,7 +25,7 @@ pub(super) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Fl
 /// is a core renderable + sampleable WebGPU format. Half-float relative
 /// precision remains inside the geometric rejection tolerance, including the
 /// 10 km sky sentinel.
-pub(super) const TAA_DEPTH_HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+pub(super) const TAA_DEPTH_HISTORY_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rg16Float;
 
 #[cfg(test)]
 mod taa_history_format_tests {
@@ -34,9 +34,8 @@ mod taa_history_format_tests {
     #[test]
     fn depth_reactive_and_confidence_fit_the_original_webgpu_memory_contract() {
         assert_eq!(TAA_DEPTH_HISTORY_FORMAT.block_copy_size(None), Some(4));
-        let features = TAA_DEPTH_HISTORY_FORMAT.guaranteed_format_features(wgpu::Features::empty());
-        let required =
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let features = TAA_DEPTH_HISTORY_FORMAT.guaranteed_format_features(gpu::Features::empty());
+        let required = gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING;
         assert!(features.allowed_usages.contains(required));
     }
 
@@ -82,12 +81,12 @@ pub(super) const BLOOM_MIP_COUNT: u32 = 4;
 /// Extra two channels left 0; downstream samplers only read .r/.g,
 /// so the only cost is 4 B/px vs 2 B/px at half-res
 /// (~180 kB extra on a 1600×900 surface).
-pub(super) const SSAO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(super) const SSAO_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
 
 /// Material G-buffer format. Rg8Unorm: R = metallic, G = roughness.
 /// Written as a second color attachment in the HDR pass; SSR (and
 /// any future deferred passes) reads it for per-pixel material info.
-pub(super) const MATERIAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
+pub(super) const MATERIAL_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rg8Unorm;
 
 /// Linear-depth Hi-Z pyramid format. R32Float (not R16Float) because
 /// WebGPU only mandates r32-family formats for single-channel storage
@@ -95,7 +94,7 @@ pub(super) const MATERIAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8
 /// (|view_z|) so compute GTAO skips per-sample linearization. Sky
 /// pixels get `HIZ_SKY_Z` (10 000) and the downsample uses `min` so
 /// any near-field geometry in a tile dominates surrounding sky.
-pub(super) const HIZ_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub(super) const HIZ_FORMAT: gpu::TextureFormat = gpu::TextureFormat::R32Float;
 
 /// Number of mip levels in the linear-depth Hi-Z pyramid. 5 covers
 /// a 16-pixel-radius footprint at the coarsest mip — enough for
@@ -106,23 +105,23 @@ pub(super) const HIZ_MIP_COUNT: u32 = 5;
 /// Velocity buffer format. Rg16Float: two-channel 16-bit float for
 /// sub-pixel precision screen-space velocity. Written as a third
 /// color attachment in the HDR pass; motion blur and TAA read it.
-pub(super) const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+pub(super) const VELOCITY_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rg16Float;
 
 pub(super) fn create_depth_texture(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("depth_texture"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
         // SSAO samples this texture in a separate pass after the
         // depth-write HDR pass — needs TEXTURE_BINDING in addition
@@ -131,30 +130,30 @@ pub(super) fn create_depth_texture(
         // COPY_SRC: Phase 4c snapshots this to a transient depth
         // texture so translucent materials can sample it without
         // aliasing the pass's own depth-stencil attachment.
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
 pub(super) fn create_hdr_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("hdr_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: HDR_FORMAT,
         // Phase 4b adds COPY_SRC so the translucent-pass scheduler
         // can snapshot hdr_rt → a SceneColor transient via
@@ -162,39 +161,39 @@ pub(super) fn create_hdr_rt(
         //
         // STORAGE_BINDING: the path-trace megakernel (PT-1) writes the
         // traced scene colour directly into hdr_rt from compute.
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::STORAGE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_SRC
+            | gpu::TextureUsages::STORAGE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
 /// Create the two ping-pong 1×1 exposure textures. Single fragment
 /// writes to one, composite samples the other, swap each frame.
 pub(super) fn create_exposure_textures(
-    device: &wgpu::Device,
-) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2]) {
-    let make = |label: &str| -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+    device: &gpu::Device,
+) -> ([gpu::Texture; 2], [gpu::TextureView; 2]) {
+    let make = |label: &str| -> (gpu::Texture, gpu::TextureView) {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: 1,
                 height: 1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             // Rg16Float (was R16Float): .r = smoothed exposure, .g = the
             // anchored AE target (flicker fix — see EXPOSURE_SHADER_WGSL).
-            format: wgpu::TextureFormat::Rg16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            format: gpu::TextureFormat::Rg16Float,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
         (texture, view)
     };
     let (a, av) = make("exposure_a");
@@ -204,25 +203,25 @@ pub(super) fn create_exposure_textures(
 
 /// Create the material G-buffer (Rg8Unorm, surface size).
 pub(super) fn create_material_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("material_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: MATERIAL_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -230,25 +229,25 @@ pub(super) fn create_material_rt(
 /// the scene pass so post-passes can modulate bounce light by the
 /// receiving surface's diffuse albedo (SSGI etc.).
 pub(super) fn create_albedo_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("albedo_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Rgba8Unorm,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -259,50 +258,50 @@ pub(super) fn create_albedo_rt(
 /// reads it directly) read from the same buffer, so fog / shafts /
 /// post-effects stay visible regardless of TAA state.
 pub(super) fn create_composed_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("composed_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: HDR_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
 /// Create the velocity render target (Rg16Float, surface size).
 /// Per-pixel screen-space velocity for motion blur and TAA.
 pub(super) fn create_velocity_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("velocity_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: VELOCITY_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -314,29 +313,29 @@ pub(super) fn create_velocity_rt(
 /// because the GGX cone + temporal blend is already wider than one
 /// quarter-res texel.
 pub(super) fn create_ssr_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
+) -> (gpu::Texture, gpu::TextureView) {
     let w = (width / 4).max(1);
     let h = (height / 4).max(1);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("ssr_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: w,
             height: h,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: HDR_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -346,32 +345,32 @@ pub(super) fn create_ssr_rt(
 /// reprojected previous-frame history so 4–8 frames of accumulation
 /// converge to a smooth reflection.
 pub(super) fn create_ssr_history_textures(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2]) {
+) -> ([gpu::Texture; 2], [gpu::TextureView; 2]) {
     let w = (width / 4).max(1);
     let h = (height / 4).max(1);
     let make = || {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("ssr_history"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: w,
                 height: h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: HDR_FORMAT,
             // COPY_SRC is inert during normal frames and exposes the temporal
             // result to opt-in SSR firefly qualification captures.
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
         (texture, view)
     };
     let (t0, v0) = make();
@@ -383,35 +382,35 @@ pub(super) fn create_ssr_history_textures(
 /// Same half-res HDR strategy as SSR: keeps the per-pixel ray march cheap
 /// while still providing enough color resolution for colored bounce light.
 pub(super) fn create_ssgi_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2]) {
+) -> ([gpu::Texture; 2], [gpu::TextureView; 2]) {
     let w = (width / 2).max(1);
     let h = (height / 2).max(1);
     let make = || {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("ssgi_rt"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: w,
                 height: h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: HDR_FORMAT,
             // Resolve ping-pongs these textures so the shader can reproject
             // last frame's per-pixel result while writing the current frame.
             // COPY_SRC is inert during normal frames and lets qualification
             // retain the resolved HDR evidence without another shader pass.
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::STORAGE_BINDING
+                | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
         (texture, view)
     };
     let (texture_0, view_0) = make();
@@ -472,30 +471,30 @@ pub(super) fn probe_grid_dims(width: u32, height: u32) -> (u32, u32) {
 /// 64)` — one voxel per probe × octahedral texel. Shared shape for the
 /// trace output and the ping-pong history textures.
 fn create_probe_3d_tex(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     label: &'static str,
     gw: u32,
     gh: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: gw,
             height: gh,
             depth_or_array_layers: PROBE_OCT_TEXELS,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
+        dimension: gpu::TextureDimension::D3,
         format: HDR_FORMAT,
         // COPY_SRC exists solely for capture/diagnostic readbacks; it has no
         // effect on the production passes.
-        usage: wgpu::TextureUsages::STORAGE_BINDING
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+        usage: gpu::TextureUsages::STORAGE_BINDING
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -503,10 +502,10 @@ fn create_probe_3d_tex(
 /// pass reads it as the "current" input. Not ping-pong because its
 /// contents are fully regenerated every frame.
 pub(super) fn create_probe_trace_tex(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
+) -> (gpu::Texture, gpu::TextureView) {
     let (gw, gh) = probe_grid_dims(width, height);
     create_probe_3d_tex(device, "probe_trace", gw, gh)
 }
@@ -534,52 +533,50 @@ pub(super) const SCENE_SDF_CLIPMAP_BIN_CELLS: u32 = 16;
 /// the live clipmap.
 pub(super) const SCENE_SDF_CLIPMAP_LAYERS_PER_FRAME: u32 = 16;
 
-pub(super) fn create_scene_sdf_clipmap(
-    device: &wgpu::Device,
-) -> (wgpu::Texture, wgpu::TextureView) {
+pub(super) fn create_scene_sdf_clipmap(device: &gpu::Device) -> (gpu::Texture, gpu::TextureView) {
     // COPY_DST: the amortized rebake bakes into a staging clone and
     // copies over the live texture when the last slice lands.
     create_scene_sdf_clipmap_tex(
         device,
         "scene_sdf_clipmap",
-        wgpu::TextureUsages::STORAGE_BINDING
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST,
+        gpu::TextureUsages::STORAGE_BINDING
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_DST,
     )
 }
 
 /// Amortized-rebake fix: staging clone the sliced bake writes into while
 /// the live clipmap keeps serving traces.
 pub(super) fn create_scene_sdf_clipmap_staging(
-    device: &wgpu::Device,
-) -> (wgpu::Texture, wgpu::TextureView) {
+    device: &gpu::Device,
+) -> (gpu::Texture, gpu::TextureView) {
     create_scene_sdf_clipmap_tex(
         device,
         "scene_sdf_clipmap_staging",
-        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::COPY_SRC,
     )
 }
 
 fn create_scene_sdf_clipmap_tex(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     label: &str,
-    usage: wgpu::TextureUsages,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    usage: gpu::TextureUsages,
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: SCENE_SDF_CLIPMAP_RES,
             height: SCENE_SDF_CLIPMAP_RES,
             depth_or_array_layers: SCENE_SDF_CLIPMAP_RES,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
-        format: wgpu::TextureFormat::R32Float,
+        dimension: gpu::TextureDimension::D3,
+        format: gpu::TextureFormat::R32Float,
         usage,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -610,22 +607,22 @@ pub(super) const WSRC_CASCADE_COUNT: u32 = 3;
 pub(super) const WSRC_CASCADE_EXTENTS: [f32; 3] = [30.0, 120.0, 500.0];
 pub(super) const WSRC_REBAKE_THRESHOLD: f32 = 0.25;
 
-pub(super) fn create_wsrc_atlas(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+pub(super) fn create_wsrc_atlas(device: &gpu::Device) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("wsrc_atlas"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: WSRC_GRID_RES * WSRC_OCT_PADDED,
             height: WSRC_GRID_RES * WSRC_OCT_PADDED,
             depth_or_array_layers: WSRC_GRID_RES * WSRC_CASCADE_COUNT,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
+        dimension: gpu::TextureDimension::D3,
         format: HDR_FORMAT,
-        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -640,32 +637,32 @@ pub(super) fn create_wsrc_atlas(device: &wgpu::Device) -> (wgpu::Texture, wgpu::
 pub(super) const MESH_SDF_RES: u32 = 32;
 
 pub(super) fn create_mesh_sdf_texture(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     label: &'static str,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: MESH_SDF_RES,
             height: MESH_SDF_RES,
             depth_or_array_layers: MESH_SDF_RES,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
-        format: wgpu::TextureFormat::R32Float,
+        dimension: gpu::TextureDimension::D3,
+        format: gpu::TextureFormat::R32Float,
         // COPY_DST is needed by ticket 022's disk cache so a cached
         // SDF can be uploaded via queue.write_texture instead of
         // re-baked. COPY_SRC is needed by the same ticket's readback
         // path on cache miss. Both have zero runtime cost when the
         // cache isn't used (just usage-flag bits at allocation).
-        usage: wgpu::TextureUsages::STORAGE_BINDING
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST,
+        usage: gpu::TextureUsages::STORAGE_BINDING
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_SRC
+            | gpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -691,24 +688,24 @@ pub(crate) const CARD_AXES_PER_MESH: u32 = 6;
 /// Create the mesh-card albedo atlas. `RENDER_ATTACHMENT` for capture,
 /// `TEXTURE_BINDING` for both the card-lighting compute input and a
 /// direct HW-trace fallback.
-pub(super) fn create_mesh_card_atlas(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+pub(super) fn create_mesh_card_atlas(device: &gpu::Device) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("mesh_card_albedo_atlas"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: CARD_ATLAS_SIZE,
             height: CARD_ATLAS_SIZE,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Rgba8UnormSrgb,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -716,25 +713,25 @@ pub(super) fn create_mesh_card_atlas(device: &wgpu::Device) -> (wgpu::Texture, w
 /// carries material emissive per card texel. Read by the card-lighting
 /// pass to add as-is to the radiance output.
 pub(super) fn create_mesh_card_emissive_atlas(
-    device: &wgpu::Device,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    device: &gpu::Device,
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("mesh_card_emissive_atlas"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: CARD_ATLAS_SIZE,
             height: CARD_ATLAS_SIZE,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Rgba8UnormSrgb,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -744,23 +741,23 @@ pub(super) fn create_mesh_card_emissive_atlas(
 /// without banding. `STORAGE_BINDING` for the compute write,
 /// `TEXTURE_BINDING` for the trace sample.
 pub(super) fn create_mesh_card_radiance_atlas(
-    device: &wgpu::Device,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    device: &gpu::Device,
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("mesh_card_radiance_atlas"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: CARD_RADIANCE_ATLAS_SIZE,
             height: CARD_RADIANCE_ATLAS_SIZE,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: HDR_FORMAT,
-        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -770,10 +767,10 @@ pub(super) fn create_mesh_card_radiance_atlas(
 /// samples `[write_idx]`. Separate textures — the temporal pass cannot
 /// bind the same view as both sampled input and storage-write output.
 pub(super) fn create_probe_history_textures(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2]) {
+) -> ([gpu::Texture; 2], [gpu::TextureView; 2]) {
     let (gw, gh) = probe_grid_dims(width, height);
     let (t0, v0) = create_probe_3d_tex(device, "probe_history_0", gw, gh);
     let (t1, v1) = create_probe_3d_tex(device, "probe_history_1", gw, gh);
@@ -784,49 +781,49 @@ pub(super) fn create_probe_history_textures(
 /// DoF reads the TAA output + depth, writes the blurred result here.
 /// Composite then reads this instead of the TAA output.
 pub(super) fn create_dof_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("dof_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: HDR_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
 /// Create the SSS render target (full-res HDR, same format as DoF/motion-blur).
 pub(super) fn create_sss_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("sss_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: HDR_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -848,26 +845,26 @@ pub(super) fn halton(mut i: u32, b: u32) -> f32 {
 
 /// Create the two TAA history textures (HDR format, surface size).
 pub(super) fn create_taa_textures(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2]) {
-    let make = |label: &str| -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> ([gpu::Texture; 2], [gpu::TextureView; 2]) {
+    let make = |label: &str| -> (gpu::Texture, gpu::TextureView) {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
         (texture, view)
     };
     let (a, av) = make("taa_a");
@@ -879,26 +876,26 @@ pub(super) fn create_taa_textures(
 /// with the TAA color ping-pong. The TAA pass writes both attachments together,
 /// so color can never advance without matching depth and confidence provenance.
 pub(super) fn create_taa_depth_history_textures(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2]) {
-    let make = |label: &str| -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> ([gpu::Texture; 2], [gpu::TextureView; 2]) {
+    let make = |label: &str| -> (gpu::Texture, gpu::TextureView) {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: TAA_DEPTH_HISTORY_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
         (texture, view)
     };
     let (a, av) = make("taa_depth_history_a");
@@ -910,26 +907,26 @@ pub(super) fn create_taa_depth_history_textures(
 /// (via `STORAGE_BINDING`) and sampled by the bilateral blur +
 /// downstream passes.
 pub(super) fn create_ssao_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
+) -> (gpu::Texture, gpu::TextureView) {
     let (w, h) = ao_extent(width, height);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("ssao_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: w,
             height: h,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: SSAO_FORMAT,
-        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -940,27 +937,27 @@ pub(super) fn create_ssao_rt(
 /// bilateral blur samples the current-frame ssao_rt as before —
 /// history is only used as an input to the GTAO compute.
 pub(super) fn create_ssao_history_textures(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2]) {
+) -> ([gpu::Texture; 2], [gpu::TextureView; 2]) {
     let (w, h) = ao_extent(width, height);
-    let make = |label: &str| -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let make = |label: &str| -> (gpu::Texture, gpu::TextureView) {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: w,
                 height: h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: SSAO_FORMAT,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
         (texture, view)
     };
     let (a, av) = make("ssao_history_a");
@@ -970,26 +967,26 @@ pub(super) fn create_ssao_history_textures(
 
 /// Create the SSAO bilateral-blur render target (same format/size as ssao_rt).
 pub(super) fn create_ssao_blur_rt(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
+) -> (gpu::Texture, gpu::TextureView) {
     let (w, h) = ao_extent(width, height);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some("ssao_blur_rt"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: w,
             height: h,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: SSAO_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -999,30 +996,30 @@ pub(super) fn create_ssao_blur_rt(
 /// writes one mip and samples another in the same encoder — the
 /// bloom chain has the same issue and uses this same layout.
 pub(super) fn create_linear_depth_hiz_chain(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (Vec<wgpu::Texture>, Vec<wgpu::TextureView>) {
+) -> (Vec<gpu::Texture>, Vec<gpu::TextureView>) {
     let mut textures = Vec::with_capacity(HIZ_MIP_COUNT as usize);
     let mut views = Vec::with_capacity(HIZ_MIP_COUNT as usize);
     for i in 0..HIZ_MIP_COUNT {
         let w = ((width / 2) >> i).max(1);
         let h = ((height / 2) >> i).max(1);
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
+        let tex = device.create_texture(&gpu::TextureDescriptor {
             label: Some("linear_depth_hiz_mip"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: w,
                 height: h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: HIZ_FORMAT,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = tex.create_view(&gpu::TextureViewDescriptor::default());
         textures.push(tex);
         views.push(view);
     }
@@ -1043,39 +1040,35 @@ pub(super) fn create_linear_depth_hiz_chain(
 /// read/write hits a distinct texture). `bloom_full_view` is a
 /// view onto mip 0's texture, kept for backward compatibility.
 pub(super) fn create_bloom_chain(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
     mip_count: u32,
-) -> (
-    Vec<wgpu::Texture>,
-    Vec<wgpu::TextureView>,
-    wgpu::TextureView,
-) {
+) -> (Vec<gpu::Texture>, Vec<gpu::TextureView>, gpu::TextureView) {
     let mut textures = Vec::with_capacity(mip_count as usize);
     let mut views = Vec::with_capacity(mip_count as usize);
     for i in 0..mip_count {
         let w = ((width / 2) >> i).max(1);
         let h = ((height / 2) >> i).max(1);
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
+        let tex = device.create_texture(&gpu::TextureDescriptor {
             label: Some("bloom_mip_tex"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: w,
                 height: h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = tex.create_view(&gpu::TextureViewDescriptor::default());
         textures.push(tex);
         views.push(view);
     }
-    let full_view = textures[0].create_view(&wgpu::TextureViewDescriptor::default());
+    let full_view = textures[0].create_view(&gpu::TextureViewDescriptor::default());
     (textures, views, full_view)
 }
 
@@ -1094,12 +1087,12 @@ pub(super) fn gpu_frame_clock() -> Option<std::time::Instant> {
 
 /// Block until the GPU has finished the submitted frame, accumulate its time
 /// and print the mean every 120 frames.
-pub(super) fn finish_gpu_frame_clock(start: Option<std::time::Instant>, device: &wgpu::Device) {
+pub(super) fn finish_gpu_frame_clock(start: Option<std::time::Instant>, device: &gpu::Device) {
     let Some(start) = start else {
         return;
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });

@@ -6,6 +6,7 @@
 //! The future visibility-buffer and GPU-culling passes consume the typed IDs
 //! exposed here rather than owning backend bind groups.
 
+use crate::gpu;
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
@@ -28,18 +29,18 @@ const TIER_A_TARGET_BINDING_ARRAY_ELEMENTS: u32 =
     TIER_A_TARGET_TEXTURES + TIER_A_TARGET_SAMPLERS + 2;
 const INITIAL_MATERIAL_CAPACITY: usize = 64;
 
-pub const TIER_A_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
-    .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+pub const TIER_A_FEATURES: gpu::Features = gpu::Features::TEXTURE_BINDING_ARRAY
+    .union(gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
 
 /// Add Tier A's optional features and bounded working-set limits to a request.
 ///
 /// Platform bring-up paths call this after choosing their mandatory limits.
 /// Unsupported adapters are unchanged and naturally select Tier B/C later.
 pub fn request_tier_a_if_supported(
-    supported: wgpu::Features,
-    adapter_limits: &wgpu::Limits,
-    required_features: &mut wgpu::Features,
-    required_limits: &mut wgpu::Limits,
+    supported: gpu::Features,
+    adapter_limits: &gpu::Limits,
+    required_features: &mut gpu::Features,
+    required_limits: &mut gpu::Limits,
 ) {
     if !supported.contains(TIER_A_FEATURES) {
         return;
@@ -321,7 +322,7 @@ impl Default for GpuCompletionTracker {
 
 impl GpuCompletionTracker {
     /// Return an epoch that completes after all work submitted before this call.
-    pub fn track_submitted_work(&self, queue: &wgpu::Queue) -> u64 {
+    pub fn track_submitted_work(&self, queue: &gpu::Queue) -> u64 {
         let epoch = self.next_epoch.fetch_add(1, Ordering::Relaxed) + 1;
         let completed = Arc::clone(&self.completed_epoch);
         queue.on_submitted_work_done(move || {
@@ -390,7 +391,7 @@ pub struct MaterialBindingCapabilities {
 }
 
 impl MaterialBindingCapabilities {
-    pub fn detect(features: wgpu::Features, limits: &wgpu::Limits) -> Self {
+    pub fn detect(features: gpu::Features, limits: &gpu::Limits) -> Self {
         let detected_tier = detected_material_tier(features, limits);
         let material_override = std::env::var("BLOOM_MATERIAL_TIER")
             .ok()
@@ -401,8 +402,8 @@ impl MaterialBindingCapabilities {
     }
 
     pub fn detect_with_override(
-        features: wgpu::Features,
-        limits: &wgpu::Limits,
+        features: gpu::Features,
+        limits: &gpu::Limits,
         override_tier: Option<MaterialBindingTier>,
     ) -> Self {
         let detected_tier = detected_material_tier(features, limits);
@@ -412,8 +413,8 @@ impl MaterialBindingCapabilities {
     }
 
     fn with_override(
-        features: wgpu::Features,
-        limits: &wgpu::Limits,
+        features: gpu::Features,
+        limits: &gpu::Limits,
         detected_tier: MaterialBindingTier,
         requested_override: Option<MaterialBindingTier>,
     ) -> Self {
@@ -447,9 +448,9 @@ impl MaterialBindingCapabilities {
             detected_tier,
             selected_tier,
             override_tier,
-            texture_binding_array: features.contains(wgpu::Features::TEXTURE_BINDING_ARRAY),
+            texture_binding_array: features.contains(gpu::Features::TEXTURE_BINDING_ARRAY),
             non_uniform_indexing: features.contains(
-                wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+                gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
             ),
             max_binding_array_elements: limits.max_binding_array_elements_per_shader_stage,
             max_binding_array_samplers: limits.max_binding_array_sampler_elements_per_shader_stage,
@@ -518,7 +519,7 @@ impl MaterialBindingCapabilities {
     }
 }
 
-fn detected_material_tier(features: wgpu::Features, limits: &wgpu::Limits) -> MaterialBindingTier {
+fn detected_material_tier(features: gpu::Features, limits: &gpu::Limits) -> MaterialBindingTier {
     match RendererCapabilities::detect_with_override(features, limits, None).detected_tier {
         RendererCapabilityTier::Baseline => MaterialBindingTier::C,
         RendererCapabilityTier::Modern => MaterialBindingTier::B,
@@ -637,19 +638,19 @@ impl GpuMaterialRecord {
 struct GpuMaterialTable {
     records: ResidencyTable<MaterialId, GpuMaterialRecord>,
     fallback: GpuMaterialRecord,
-    buffer: wgpu::Buffer,
+    buffer: gpu::Buffer,
     buffer_capacity: usize,
     dirty: bool,
     buffer_recreated: bool,
 }
 
 impl GpuMaterialTable {
-    fn new(device: &wgpu::Device, max_records: usize) -> Self {
+    fn new(device: &gpu::Device, max_records: usize) -> Self {
         let capacity = INITIAL_MATERIAL_CAPACITY.min(max_records.max(1));
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("global_material_records"),
             size: (capacity * std::mem::size_of::<GpuMaterialRecord>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -664,7 +665,7 @@ impl GpuMaterialTable {
 
     fn allocate(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         mut record: GpuMaterialRecord,
     ) -> Result<MaterialId, &'static str> {
         record.normalize_layered_pbr_metadata();
@@ -697,16 +698,16 @@ impl GpuMaterialTable {
         reclaimed
     }
 
-    fn ensure_capacity(&mut self, device: &wgpu::Device, required: usize) {
+    fn ensure_capacity(&mut self, device: &gpu::Device, required: usize) {
         if required <= self.buffer_capacity {
             return;
         }
         let max_capacity = self.records.max_live().saturating_add(1);
         let capacity = required.next_power_of_two().min(max_capacity).max(required);
-        self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        self.buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("global_material_records"),
             size: (capacity * std::mem::size_of::<GpuMaterialRecord>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         self.buffer_capacity = capacity;
@@ -714,7 +715,7 @@ impl GpuMaterialTable {
         self.dirty = true;
     }
 
-    fn flush(&mut self, queue: &wgpu::Queue) -> bool {
+    fn flush(&mut self, queue: &gpu::Queue) -> bool {
         if !self.dirty {
             return false;
         }
@@ -753,7 +754,7 @@ pub enum TextureSemantic {
 }
 
 pub struct ResidentTexture {
-    pub view: wgpu::TextureView,
+    pub view: gpu::TextureView,
     pub width: u32,
     pub height: u32,
     pub mip_count: u32,
@@ -769,7 +770,7 @@ pub struct ResidentTexture {
 }
 
 pub struct ResidentSampler {
-    pub sampler: wgpu::Sampler,
+    pub sampler: gpu::Sampler,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -889,12 +890,12 @@ pub struct MaterialIndirection {
     pub meshes: ResidencyTable<MeshId, ResidentMesh>,
     pub buffer_views: ResidencyTable<BufferViewId, ResidentBufferView>,
     completion: GpuCompletionTracker,
-    fallback_texture: Option<wgpu::TextureView>,
-    fallback_sampler: Option<wgpu::Sampler>,
-    resource_generations: wgpu::Buffer,
+    fallback_texture: Option<gpu::TextureView>,
+    fallback_sampler: Option<gpu::Sampler>,
+    resource_generations: gpu::Buffer,
     resource_generation_capacity: usize,
-    pub global_layout: Option<wgpu::BindGroupLayout>,
-    pub global_bind_group: Option<wgpu::BindGroup>,
+    pub global_layout: Option<gpu::BindGroupLayout>,
+    pub global_bind_group: Option<gpu::BindGroup>,
     resources_dirty: bool,
     stale_fallbacks: u64,
     limit_fallbacks: u64,
@@ -904,7 +905,7 @@ pub struct MaterialIndirection {
 }
 
 impl MaterialIndirection {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &gpu::Device) -> Self {
         let capabilities = MaterialBindingCapabilities::detect(device.features(), &device.limits());
         let texture_capacity = match capabilities.detected_tier {
             MaterialBindingTier::A => capabilities.tier_a_texture_capacity as usize,
@@ -917,10 +918,10 @@ impl MaterialIndirection {
         }
         .max(1);
         let resource_generation_capacity = texture_capacity.max(sampler_capacity) + 1;
-        let resource_generations = device.create_buffer(&wgpu::BufferDescriptor {
+        let resource_generations = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("global_resource_generations"),
             size: (resource_generation_capacity * std::mem::size_of::<[u32; 4]>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -959,9 +960,9 @@ impl MaterialIndirection {
 
     pub fn initialize_fallbacks(
         &mut self,
-        device: &wgpu::Device,
-        texture: &wgpu::TextureView,
-        sampler: &wgpu::Sampler,
+        device: &gpu::Device,
+        texture: &gpu::TextureView,
+        sampler: &gpu::Sampler,
     ) {
         self.fallback_texture = Some(texture.clone());
         self.fallback_sampler = Some(sampler.clone());
@@ -971,7 +972,7 @@ impl MaterialIndirection {
 
     pub fn allocate_material(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         record: GpuMaterialRecord,
     ) -> MaterialId {
         match self.materials.allocate(device, record) {
@@ -1023,7 +1024,7 @@ impl MaterialIndirection {
         true
     }
 
-    pub fn register_sampler(&mut self, sampler: wgpu::Sampler) -> SamplerId {
+    pub fn register_sampler(&mut self, sampler: gpu::Sampler) -> SamplerId {
         match self.samplers.insert(ResidentSampler { sampler }) {
             Ok(id) => {
                 self.resources_dirty = true;
@@ -1053,14 +1054,14 @@ impl MaterialIndirection {
         })
     }
 
-    pub fn retire_texture(&mut self, queue: &wgpu::Queue, id: TextureId) -> bool {
+    pub fn retire_texture(&mut self, queue: &gpu::Queue, id: TextureId) -> bool {
         let epoch = self.completion.track_submitted_work(queue);
         let retired = self.textures.retire(id, epoch);
         self.resources_dirty |= retired;
         retired
     }
 
-    pub fn retire_sampler(&mut self, queue: &wgpu::Queue, id: SamplerId) -> bool {
+    pub fn retire_sampler(&mut self, queue: &gpu::Queue, id: SamplerId) -> bool {
         let epoch = self.completion.track_submitted_work(queue);
         let retired = self.samplers.retire(id, epoch);
         self.resources_dirty |= retired;
@@ -1070,14 +1071,14 @@ impl MaterialIndirection {
     /// Retire a standalone material record. Scene-graph materials may be
     /// shared by thousands of nodes, so their cache owns only this ID rather
     /// than the mesh/buffer-view IDs retired by `retire_cached_mesh`.
-    pub fn retire_material(&mut self, queue: &wgpu::Queue, id: MaterialId) -> bool {
+    pub fn retire_material(&mut self, queue: &gpu::Queue, id: MaterialId) -> bool {
         let epoch = self.completion.track_submitted_work(queue);
         self.materials.retire(id, epoch)
     }
 
     pub fn retire_materials(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         ids: impl IntoIterator<Item = MaterialId>,
     ) -> usize {
         let ids: Vec<_> = ids
@@ -1096,7 +1097,7 @@ impl MaterialIndirection {
     /// Retire the IDs owned by one cached mesh with a single queue callback.
     pub fn retire_cached_mesh(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         material: MaterialId,
         mesh: MeshId,
         buffer_views: &[BufferViewId],
@@ -1109,7 +1110,7 @@ impl MaterialIndirection {
         }
     }
 
-    pub fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    pub fn flush(&mut self, device: &gpu::Device, queue: &gpu::Queue) {
         let completed = self.completion.completed_epoch();
         self.materials.collect(completed);
         let reclaimed = self.textures.collect(completed)
@@ -1133,7 +1134,7 @@ impl MaterialIndirection {
 
     /// Apply a debug override. Codes: 0=auto, 1=C, 2=B, 3=A.
     /// Requests above the adapter's detected tier are rejected.
-    pub fn set_tier_override(&mut self, device: &wgpu::Device, code: u32) -> bool {
+    pub fn set_tier_override(&mut self, device: &gpu::Device, code: u32) -> bool {
         let requested = match code {
             0 => None,
             1 => Some(MaterialBindingTier::C),
@@ -1190,11 +1191,11 @@ impl MaterialIndirection {
         out
     }
 
-    pub fn material_buffer(&self) -> &wgpu::Buffer {
+    pub fn material_buffer(&self) -> &gpu::Buffer {
         &self.materials.buffer
     }
 
-    fn rebuild_layout(&mut self, device: &wgpu::Device) {
+    fn rebuild_layout(&mut self, device: &gpu::Device) {
         if self.capabilities.selected_tier != MaterialBindingTier::A {
             self.global_layout = None;
             self.global_bind_group = None;
@@ -1209,42 +1210,40 @@ impl MaterialIndirection {
             return;
         };
         self.global_layout = Some(device.create_bind_group_layout(
-            &wgpu::BindGroupLayoutDescriptor {
+            &gpu::BindGroupLayoutDescriptor {
                 label: Some("global_material_indirection_layout"),
                 entries: &[
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT
-                            | wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        visibility: gpu::ShaderStages::VERTEX_FRAGMENT | gpu::ShaderStages::COMPUTE,
+                        ty: gpu::BindingType::Buffer {
+                            ty: gpu::BufferBindingType::Storage { read_only: true },
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
                         count: None,
                     },
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
+                        visibility: gpu::ShaderStages::FRAGMENT | gpu::ShaderStages::COMPUTE,
+                        ty: gpu::BindingType::Texture {
+                            sample_type: gpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: gpu::TextureViewDimension::D2,
                             multisampled: false,
                         },
                         count: Some(texture_count),
                     },
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        visibility: gpu::ShaderStages::FRAGMENT | gpu::ShaderStages::COMPUTE,
+                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
                         count: Some(sampler_count),
                     },
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 3,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT
-                            | wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        visibility: gpu::ShaderStages::VERTEX_FRAGMENT | gpu::ShaderStages::COMPUTE,
+                        ty: gpu::BindingType::Buffer {
+                            ty: gpu::BufferBindingType::Storage { read_only: true },
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -1256,7 +1255,7 @@ impl MaterialIndirection {
         self.global_bind_group = None;
     }
 
-    fn rebuild_global_bind_group(&mut self, device: &wgpu::Device) {
+    fn rebuild_global_bind_group(&mut self, device: &gpu::Device) {
         let (Some(layout), Some(fallback_texture), Some(fallback_sampler)) = (
             self.global_layout.as_ref(),
             self.fallback_texture.as_ref(),
@@ -1286,23 +1285,23 @@ impl MaterialIndirection {
                 sampler_refs[descriptor_index] = &sampler.sampler;
             }
         }
-        self.global_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+        self.global_bind_group = Some(device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("global_material_indirection_bind_group"),
             layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
                     resource: self.materials.buffer.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureViewArray(&texture_refs),
+                    resource: gpu::BindingResource::TextureViewArray(&texture_refs),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::SamplerArray(&sampler_refs),
+                    resource: gpu::BindingResource::SamplerArray(&sampler_refs),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
                     resource: self.resource_generations.as_entire_binding(),
                 },
@@ -1310,7 +1309,7 @@ impl MaterialIndirection {
         }));
     }
 
-    fn flush_resource_generations(&self, queue: &wgpu::Queue) {
+    fn flush_resource_generations(&self, queue: &gpu::Queue) {
         let mut generations = vec![[0u32; 4]; self.resource_generation_capacity];
         for (slot_index, slot) in self.textures.slots().iter().enumerate() {
             let descriptor_index = slot_index + 1;
@@ -1379,7 +1378,7 @@ fn json_string(out: &mut String, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wgpu::util::DeviceExt;
+    use crate::gpu::util::DeviceExt;
 
     #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
     struct TestId(u32);
@@ -1438,11 +1437,11 @@ mod tests {
 
     #[test]
     fn capability_selection_uses_features_and_limits_not_platform() {
-        let mut limits = wgpu::Limits::downlevel_defaults();
+        let mut limits = gpu::Limits::downlevel_defaults();
         limits.max_texture_array_layers = 256;
         limits.max_sampled_textures_per_shader_stage = 16;
         let tier_b = MaterialBindingCapabilities::detect_with_override(
-            wgpu::Features::empty(),
+            gpu::Features::empty(),
             &limits,
             None,
         );
@@ -1450,8 +1449,8 @@ mod tests {
 
         limits.max_binding_array_elements_per_shader_stage = 500_000;
         limits.max_binding_array_sampler_elements_per_shader_stage = 1_000;
-        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        let features = gpu::Features::TEXTURE_BINDING_ARRAY
+            | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         let tier_a = MaterialBindingCapabilities::detect_with_override(features, &limits, None);
         assert_eq!(tier_a.detected_tier, MaterialBindingTier::A);
         assert_eq!(tier_a.tier_a_texture_capacity, TIER_A_TARGET_TEXTURES);
@@ -1464,8 +1463,8 @@ mod tests {
         assert_eq!(forced_c.selected_tier, MaterialBindingTier::C);
 
         let rejected_a = MaterialBindingCapabilities::detect_with_override(
-            wgpu::Features::empty(),
-            &wgpu::Limits::downlevel_defaults(),
+            gpu::Features::empty(),
+            &gpu::Limits::downlevel_defaults(),
             Some(MaterialBindingTier::A),
         );
         assert_ne!(rejected_a.selected_tier, MaterialBindingTier::A);
@@ -1552,10 +1551,10 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn try_tier_a_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+    fn try_tier_a_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: None,
         }))
@@ -1565,17 +1564,17 @@ mod tests {
             return None;
         }
         let adapter_limits = adapter.limits();
-        let mut features = wgpu::Features::empty();
-        let mut limits = wgpu::Limits::downlevel_defaults();
+        let mut features = gpu::Features::empty();
+        let mut limits = gpu::Limits::downlevel_defaults();
         request_tier_a_if_supported(supported, &adapter_limits, &mut features, &mut limits);
         limits.max_storage_buffer_binding_size = adapter_limits
             .max_storage_buffer_binding_size
-            .min(wgpu::Limits::default().max_storage_buffer_binding_size);
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            .min(gpu::Limits::default().max_storage_buffer_binding_size);
+        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("material_indirection_tier_a_test"),
             required_features: features,
             required_limits: limits,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            experimental_features: gpu::ExperimentalFeatures::disabled(),
             ..Default::default()
         }))
         .ok()
@@ -1583,8 +1582,8 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn render_global_material_pixel(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         indirection: &MaterialIndirection,
         material_id: MaterialId,
     ) -> [u8; 4] {
@@ -1605,80 +1604,74 @@ mod tests {
             include_str!("../../shaders/material_indirection.wgsl"),
             material_id.raw(),
         );
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("material_indirection_tier_a_shader"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: gpu::ShaderSource::Wgsl(source.into()),
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("material_indirection_tier_a_pipeline_layout"),
             bind_group_layouts: &[None, None, indirection.global_layout.as_ref()],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some("material_indirection_tier_a_pipeline"),
             layout: Some(&layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 buffers: &[],
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
+                targets: &[Some(gpu::ColorTargetState {
+                    format: gpu::TextureFormat::Rgba8Unorm,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: gpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
-        let target = device.create_texture(&wgpu::TextureDescriptor {
+        let target = device.create_texture(&gpu::TextureDescriptor {
             label: Some("material_indirection_tier_a_target"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: 1,
                 height: 1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::Rgba8Unorm,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let target_view = target.create_view(&Default::default());
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        let readback = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("material_indirection_tier_a_readback"),
             size: 256,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("material_indirection_tier_a_encoder"),
         });
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("material_indirection_tier_a_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &target_view,
+                    gpu::LoadOp::Clear(gpu::Color::BLACK),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
             });
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(
@@ -1692,21 +1685,21 @@ mod tests {
             pass.draw(0..3, 0..1);
         }
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &target,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(256),
                     rows_per_image: Some(1),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: 1,
                 height: 1,
                 depth_or_array_layers: 1,
@@ -1715,10 +1708,10 @@ mod tests {
         queue.submit(std::iter::once(encoder.finish()));
         let slice = readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
+        slice.map_async(gpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });
@@ -1736,42 +1729,42 @@ mod tests {
         };
         let fallback_texture = device.create_texture_with_data(
             &queue,
-            &wgpu::TextureDescriptor {
+            &gpu::TextureDescriptor {
                 label: Some("material_indirection_fallback"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: 1,
                     height: 1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
-            wgpu::util::TextureDataOrder::LayerMajor,
+            gpu::util::TextureDataOrder::LayerMajor,
             &[255, 255, 255, 255],
         );
         let fallback_view = fallback_texture.create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor::default());
         let source_texture = device.create_texture_with_data(
             &queue,
-            &wgpu::TextureDescriptor {
+            &gpu::TextureDescriptor {
                 label: Some("material_indirection_source"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: 1,
                     height: 1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
-            wgpu::util::TextureDataOrder::LayerMajor,
+            gpu::util::TextureDataOrder::LayerMajor,
             &[128, 0, 0, 255],
         );
         let source_view = source_texture.create_view(&Default::default());
@@ -1813,7 +1806,7 @@ mod tests {
         assert_eq!(&srgb_pixel[1..], &[0, 0, 255]);
 
         assert!(indirection.retire_texture(&queue, first_texture_id));
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });

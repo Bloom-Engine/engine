@@ -10,23 +10,24 @@
 //! golden suite.
 
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::renderer::{Renderer, Vertex3D};
 
 const W: u32 = 192;
 const H: u32 = 192;
 
 fn try_engine() -> Option<EngineState> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
         return None;
     }
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_limits: adapter.limits(),
         ..Default::default()
     }))
@@ -187,7 +188,7 @@ fn post_passes_see_the_frame_clock() {
     let draw = |eng: &mut EngineState| eng.renderer.set_clear_color(0.0, 0.0, 0.0, 1.0);
     let bgra = matches!(
         eng.renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     );
     let mut reds = Vec::new();
     for _ in 0..4 {

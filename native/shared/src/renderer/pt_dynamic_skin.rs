@@ -2,11 +2,22 @@
 //! PT megabuffer and the pooled BLAS each dynamic window is built into.
 
 use super::{gpu_driven, shaders, Renderer};
+use crate::gpu;
+
+/// A dynamic slot's bind group for the pre-skin, kept while the slot skins the
+/// same vertices into the same window.
+pub(super) struct PtSkinBindGroup {
+    source: gpu::Buffer,
+    geometry: gpu::Buffer,
+    window: (u64, u64),
+    joints: gpu::Buffer,
+    bind_group: gpu::BindGroup,
+}
 
 /// One pooled BLAS for a skinned mesh in the ray scene, and the mesh it
 /// was sized (and, with refit, first built) for.
 pub(super) struct PtDynBlas {
-    pub(super) blas: wgpu::Blas,
+    pub(super) blas: gpu::Blas,
     v_count: u32,
     i_count: u32,
     cache_handle: u64,
@@ -32,7 +43,7 @@ impl Renderer {
     /// vertices.
     pub(super) fn encode_dynamic_skin(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         dyn_count: usize,
     ) {
         if dyn_count == 0 {
@@ -41,50 +52,50 @@ impl Renderer {
         if self.pt_skin_pipeline.is_none() {
             let shader = self
                 .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                .create_shader_module(gpu::ShaderModuleDescriptor {
                     label: Some("pt_skin_shader"),
-                    source: wgpu::ShaderSource::Wgsl(shaders::PT_SKIN_WGSL.into()),
+                    source: gpu::ShaderSource::Wgsl(shaders::PT_SKIN_WGSL.into()),
                 });
             let layout = self
                 .device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                     label: Some("pt_skin_layout"),
                     entries: &[
-                        wgpu::BindGroupLayoutEntry {
+                        gpu::BindGroupLayoutEntry {
                             binding: 0,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
+                            visibility: gpu::ShaderStages::COMPUTE,
+                            ty: gpu::BindingType::Buffer {
+                                ty: gpu::BufferBindingType::Uniform,
                                 has_dynamic_offset: false,
                                 min_binding_size: None,
                             },
                             count: None,
                         },
-                        wgpu::BindGroupLayoutEntry {
+                        gpu::BindGroupLayoutEntry {
                             binding: 1,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            visibility: gpu::ShaderStages::COMPUTE,
+                            ty: gpu::BindingType::Buffer {
+                                ty: gpu::BufferBindingType::Storage { read_only: true },
                                 has_dynamic_offset: false,
                                 min_binding_size: None,
                             },
                             count: None,
                         },
-                        wgpu::BindGroupLayoutEntry {
+                        gpu::BindGroupLayoutEntry {
                             binding: 2,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                            visibility: gpu::ShaderStages::COMPUTE,
+                            ty: gpu::BindingType::Buffer {
+                                ty: gpu::BufferBindingType::Storage { read_only: false },
                                 has_dynamic_offset: false,
                                 min_binding_size: None,
                             },
                             count: None,
                         },
-                        wgpu::BindGroupLayoutEntry {
+                        gpu::BindGroupLayoutEntry {
                             binding: 3,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
+                            visibility: gpu::ShaderStages::COMPUTE,
+                            ty: gpu::BindingType::Buffer {
+                                ty: gpu::BufferBindingType::Uniform,
                                 has_dynamic_offset: false,
                                 min_binding_size: None,
                             },
@@ -94,13 +105,13 @@ impl Renderer {
                 });
             let pl = self
                 .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("pt_skin_pl"),
                     bind_group_layouts: &[Some(&layout)],
                     immediate_size: 0,
                 });
             self.pt_skin_pipeline = Some(self.device.create_compute_pipeline(
-                &wgpu::ComputePipelineDescriptor {
+                &gpu::ComputePipelineDescriptor {
                     label: Some("pt_skin_pipeline"),
                     layout: Some(&pl),
                     module: &shader,
@@ -114,18 +125,18 @@ impl Renderer {
         }
         while self.pt_skin_params.len() < dyn_count {
             self.pt_skin_params
-                .push(self.device.create_buffer(&wgpu::BufferDescriptor {
+                .push(self.device.create_buffer(&gpu::BufferDescriptor {
                     label: Some("pt_skin_params"),
                     size: 80,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }));
         }
 
         self.pt_dyn_blas_frame = self.pt_dyn_blas_frame.wrapping_add(1);
         // Per-slot: params upload, BLAS pool upkeep, bind group.
-        let mut bind_groups: Vec<wgpu::BindGroup> = Vec::with_capacity(dyn_count);
-        let mut dispatch_counts: Vec<u32> = Vec::with_capacity(dyn_count);
+        self.pt_skin_bgs.resize_with(dyn_count, || None);
+        let mut dispatches: Vec<(usize, u32)> = Vec::with_capacity(dyn_count);
         let geo_budget = self.pt_geometry_budget(false);
         for i in 0..dyn_count {
             let w = &self.pt_dyn_windows[i];
@@ -175,29 +186,29 @@ impl Renderer {
                 // 4.5 ms as FAST_BUILD and under 1 ms as refits.
                 let (flags, update_mode) = if DYN_BLAS_REFIT {
                     (
-                        wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD
-                            | wgpu::AccelerationStructureFlags::ALLOW_UPDATE,
-                        wgpu::AccelerationStructureUpdateMode::PreferUpdate,
+                        gpu::AccelerationStructureFlags::PREFER_FAST_BUILD
+                            | gpu::AccelerationStructureFlags::ALLOW_UPDATE,
+                        gpu::AccelerationStructureUpdateMode::PreferUpdate,
                     )
                 } else {
                     (
-                        wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
-                        wgpu::AccelerationStructureUpdateMode::Build,
+                        gpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
+                        gpu::AccelerationStructureUpdateMode::Build,
                     )
                 };
                 let blas = self.device.create_blas(
-                    &wgpu::CreateBlasDescriptor {
+                    &gpu::CreateBlasDescriptor {
                         label: Some("pt_dyn_blas"),
                         flags,
                         update_mode,
                     },
-                    wgpu::BlasGeometrySizeDescriptors::Triangles {
-                        descriptors: vec![wgpu::BlasTriangleGeometrySizeDescriptor {
-                            vertex_format: wgpu::VertexFormat::Float32x3,
+                    gpu::BlasGeometrySizeDescriptors::Triangles {
+                        descriptors: vec![gpu::BlasTriangleGeometrySizeDescriptor {
+                            vertex_format: gpu::VertexFormat::Float32x3,
                             vertex_count: w.v_count,
-                            index_format: Some(wgpu::IndexFormat::Uint32),
+                            index_format: Some(gpu::IndexFormat::Uint32),
                             index_count: Some(w.i_count),
-                            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+                            flags: gpu::AccelerationStructureGeometryFlags::OPAQUE,
                         }],
                     },
                 );
@@ -237,47 +248,60 @@ impl Renderer {
                 .morph
                 .vertex_buffer(w.joint_offset, w.mesh_idx)
                 .unwrap_or(src_vb);
-            bind_groups.push(
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let joints = self.joint_page_buffer(super::joint_pages::joint_page_of(w.joint_offset));
+            let geometry = self.pt_geo_vertex_buffer.as_ref().unwrap();
+            let window = (window_offset, window_bytes);
+            let kept = self.pt_skin_bgs[i].as_ref().is_some_and(|b| {
+                b.source == *src_vb
+                    && b.geometry == *geometry
+                    && b.window == window
+                    && b.joints == *joints
+            });
+            if !kept {
+                let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("pt_skin_bg"),
                     layout: self.pt_skin_layout.as_ref().unwrap(),
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
                             resource: self.pt_skin_params[i].as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
                             resource: src_vb.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: self.pt_geo_vertex_buffer.as_ref().unwrap(),
+                            resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
+                                buffer: geometry,
                                 offset: window_offset,
                                 size: std::num::NonZeroU64::new(window_bytes),
                             }),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 3,
-                            resource: self
-                                .joint_page_buffer(super::joint_pages::joint_page_of(
-                                    w.joint_offset,
-                                ))
-                                .as_entire_binding(),
+                            resource: joints.as_entire_binding(),
                         },
                     ],
-                }),
-            );
-            dispatch_counts.push(w.v_count);
+                });
+                self.pt_skin_bgs[i] = Some(PtSkinBindGroup {
+                    source: src_vb.clone(),
+                    geometry: geometry.clone(),
+                    window,
+                    joints: joints.clone(),
+                    bind_group,
+                });
+            }
+            dispatches.push((i, w.v_count));
         }
 
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("pt_skin"),
             timestamp_writes: None,
         });
         pass.set_pipeline(self.pt_skin_pipeline.as_ref().unwrap());
-        for (bg, vc) in bind_groups.iter().zip(dispatch_counts.iter()) {
+        for (slot, vc) in dispatches {
+            let bg = &self.pt_skin_bgs[slot].as_ref().unwrap().bind_group;
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(vc.div_ceil(64), 1, 1);
         }

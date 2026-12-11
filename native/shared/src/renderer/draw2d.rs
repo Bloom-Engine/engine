@@ -5,6 +5,7 @@
 
 use super::types::Vertex2D;
 use super::Renderer;
+use crate::gpu;
 
 impl Renderer {
     pub fn draw_rect(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, g: f64, b: f64, a: f64) {
@@ -167,18 +168,18 @@ impl Renderer {
 /// This frame's output: a swapchain frame, or the persistent offscreen
 /// texture in headless mode.
 pub(crate) enum FrameTarget {
-    Surface(wgpu::SurfaceTexture),
+    Surface(gpu::SurfaceTexture),
     Headless,
 }
 
-fn should_reconfigure_surface(status: &wgpu::CurrentSurfaceTexture, failure_count: u32) -> bool {
+fn should_reconfigure_surface(status: &gpu::CurrentSurfaceTexture, failure_count: u32) -> bool {
     match status {
         // A visible Metal window can report Occluded on its first drawable
         // after a long synchronous scene import. One configure recovers that
         // stale initial swapchain without recreating it forever while a real
         // hidden/minimized window remains occluded.
-        wgpu::CurrentSurfaceTexture::Occluded => failure_count == 1,
-        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+        gpu::CurrentSurfaceTexture::Occluded => failure_count == 1,
+        gpu::CurrentSurfaceTexture::Outdated | gpu::CurrentSurfaceTexture::Lost => {
             failure_count == 1 || failure_count % 60 == 0
         }
         _ => false,
@@ -194,8 +195,8 @@ impl Renderer {
 
         match &self.surface {
             Some(surface) => match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(t)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                gpu::CurrentSurfaceTexture::Success(t)
+                | gpu::CurrentSurfaceTexture::Suboptimal(t) => {
                     ACQUIRE_FAILURES.store(0, std::sync::atomic::Ordering::Relaxed);
                     Some(FrameTarget::Surface(t))
                 }
@@ -206,13 +207,13 @@ impl Renderer {
                     // vsync pacing vanished too: a hidden window could spin
                     // tens of thousands of frames and consume gigabytes.
                     let status_name = match status {
-                        wgpu::CurrentSurfaceTexture::Timeout => "timeout",
-                        wgpu::CurrentSurfaceTexture::Occluded => "occluded",
-                        wgpu::CurrentSurfaceTexture::Outdated => "outdated",
-                        wgpu::CurrentSurfaceTexture::Lost => "lost",
-                        wgpu::CurrentSurfaceTexture::Validation => "validation",
-                        wgpu::CurrentSurfaceTexture::Success(_)
-                        | wgpu::CurrentSurfaceTexture::Suboptimal(_) => unreachable!(),
+                        gpu::CurrentSurfaceTexture::Timeout => "timeout",
+                        gpu::CurrentSurfaceTexture::Occluded => "occluded",
+                        gpu::CurrentSurfaceTexture::Outdated => "outdated",
+                        gpu::CurrentSurfaceTexture::Lost => "lost",
+                        gpu::CurrentSurfaceTexture::Validation => "validation",
+                        gpu::CurrentSurfaceTexture::Success(_)
+                        | gpu::CurrentSurfaceTexture::Suboptimal(_) => unreachable!(),
                     };
                     let n = ACQUIRE_FAILURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     if n == 1 || n % 300 == 0 {
@@ -239,7 +240,7 @@ impl Renderer {
         }
     }
 
-    pub(super) fn frame_texture<'a>(&'a self, target: &'a FrameTarget) -> &'a wgpu::Texture {
+    pub(super) fn frame_texture<'a>(&'a self, target: &'a FrameTarget) -> &'a gpu::Texture {
         match target {
             FrameTarget::Surface(t) => &t.texture,
             FrameTarget::Headless => self
@@ -259,10 +260,11 @@ impl Renderer {
 #[cfg(test)]
 mod surface_recovery_tests {
     use super::should_reconfigure_surface;
+    use crate::gpu;
 
     #[test]
     fn initial_occlusion_gets_one_bounded_recovery() {
-        let occluded = wgpu::CurrentSurfaceTexture::Occluded;
+        let occluded = gpu::CurrentSurfaceTexture::Occluded;
         assert!(should_reconfigure_surface(&occluded, 1));
         assert!(!should_reconfigure_surface(&occluded, 2));
         assert!(!should_reconfigure_surface(&occluded, 300));
@@ -270,12 +272,12 @@ mod surface_recovery_tests {
 
     #[test]
     fn lost_surface_retries_slowly_and_timeout_never_reconfigures() {
-        let lost = wgpu::CurrentSurfaceTexture::Lost;
+        let lost = gpu::CurrentSurfaceTexture::Lost;
         assert!(should_reconfigure_surface(&lost, 1));
         assert!(!should_reconfigure_surface(&lost, 2));
         assert!(should_reconfigure_surface(&lost, 60));
         assert!(!should_reconfigure_surface(
-            &wgpu::CurrentSurfaceTexture::Timeout,
+            &gpu::CurrentSurfaceTexture::Timeout,
             1,
         ));
     }

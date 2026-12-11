@@ -7,7 +7,8 @@
 
 use super::material_indirection::{ResidentTexture, TextureColorSpace, TextureId, TextureSemantic};
 use super::Renderer;
-use wgpu::util::DeviceExt;
+use crate::gpu;
+use crate::gpu::util::DeviceExt;
 
 impl Renderer {
     /// Bound synchronous asset-import staging memory. `Queue::write_texture`
@@ -17,17 +18,17 @@ impl Renderer {
     pub(crate) fn flush_import_uploads(&self) {
         let submission = self.queue.submit(std::iter::empty());
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = self.device.poll(wgpu::PollType::Wait {
+        let _ = self.device.poll(gpu::PollType::Wait {
             submission_index: Some(submission),
             timeout: None,
         });
         #[cfg(target_arch = "wasm32")]
-        let _ = self.device.poll(wgpu::PollType::Poll);
+        let _ = self.device.poll(gpu::PollType::Poll);
     }
 
     fn register_global_texture(
         &mut self,
-        view: &wgpu::TextureView,
+        view: &gpu::TextureView,
         width: u32,
         height: u32,
         mip_count: u32,
@@ -60,35 +61,35 @@ impl Renderer {
     pub fn register_texture_no_mips(&mut self, width: u32, height: u32, data: &[u8]) -> u32 {
         let texture = self.device.create_texture_with_data(
             &self.queue,
-            &wgpu::TextureDescriptor {
+            &gpu::TextureDescriptor {
                 label: Some("atlas_no_mips"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width,
                     height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
-            wgpu::util::TextureDataOrder::LayerMajor,
+            gpu::util::TextureDataOrder::LayerMajor,
             data,
         );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("atlas_bg"),
             layout: &self.texture_bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: gpu::BindingResource::TextureView(&view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
@@ -121,19 +122,19 @@ impl Renderer {
             return;
         }
         self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &self.textures[i],
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y, z: 0 },
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d { x: 0, y, z: 0 },
+                aspect: gpu::TextureAspect::All,
             },
             data,
-            wgpu::TexelCopyBufferLayout {
+            gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(width * 4),
                 rows_per_image: Some(rows),
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width,
                 height: rows,
                 depth_or_array_layers: 1,
@@ -155,19 +156,19 @@ impl Renderer {
             && data.len() as u64 == u64::from(width) * u64::from(height) * 4
         {
             self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
+                gpu::TexelCopyTextureInfo {
                     texture: &self.textures[i],
                     mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
+                    origin: gpu::Origin3d::ZERO,
+                    aspect: gpu::TextureAspect::All,
                 },
                 data,
-                wgpu::TexelCopyBufferLayout {
+                gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(width * 4),
                     rows_per_image: Some(height),
                 },
-                wgpu::Extent3d {
+                gpu::Extent3d {
                     width,
                     height,
                     depth_or_array_layers: 1,
@@ -177,35 +178,35 @@ impl Renderer {
         }
         let texture = self.device.create_texture_with_data(
             &self.queue,
-            &wgpu::TextureDescriptor {
+            &gpu::TextureDescriptor {
                 label: Some("atlas_replaced"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width,
                     height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
-            wgpu::util::TextureDataOrder::LayerMajor,
+            gpu::util::TextureDataOrder::LayerMajor,
             data,
         );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("atlas_replaced_bg"),
             layout: &self.texture_bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: gpu::BindingResource::TextureView(&view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
@@ -314,37 +315,37 @@ impl Renderer {
             // Simple path: single mip level, use create_texture_with_data
             self.device.create_texture_with_data(
                 &self.queue,
-                &wgpu::TextureDescriptor {
+                &gpu::TextureDescriptor {
                     label: Some("registered_texture"),
-                    size: wgpu::Extent3d {
+                    size: gpu::Extent3d {
                         width,
                         height,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
                     sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    dimension: gpu::TextureDimension::D2,
+                    format: gpu::TextureFormat::Rgba8Unorm,
+                    usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 },
-                wgpu::util::TextureDataOrder::LayerMajor,
+                gpu::util::TextureDataOrder::LayerMajor,
                 &mip_data[..((width * height * 4) as usize)],
             )
         } else {
             // Multi-mip path: create texture, upload each level
-            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            let tex = self.device.create_texture(&gpu::TextureDescriptor {
                 label: Some("registered_texture"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width,
                     height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: mip_count,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let mut lw = width;
@@ -353,19 +354,19 @@ impl Renderer {
                 let offset = mip_offsets[level as usize];
                 let level_size = (lw * lh * 4) as usize;
                 self.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
+                    gpu::TexelCopyTextureInfo {
                         texture: &tex,
                         mip_level: level,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
+                        origin: gpu::Origin3d::ZERO,
+                        aspect: gpu::TextureAspect::All,
                     },
                     &mip_data[offset..offset + level_size],
-                    wgpu::TexelCopyBufferLayout {
+                    gpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(4 * lw),
                         rows_per_image: Some(lh),
                     },
-                    wgpu::Extent3d {
+                    gpu::Extent3d {
                         width: lw,
                         height: lh,
                         depth_or_array_layers: 1,
@@ -377,18 +378,18 @@ impl Renderer {
             tex
         };
 
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("texture_bg"),
             layout: &self.texture_bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: gpu::BindingResource::TextureView(&view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
@@ -429,19 +430,19 @@ impl Renderer {
             return;
         }
         self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &self.textures[i],
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
             data,
-            wgpu::TexelCopyBufferLayout {
+            gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * width),
                 rows_per_image: Some(height),
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
@@ -473,36 +474,36 @@ impl Renderer {
         }
         let white = self.device.create_texture_with_data(
             &self.queue,
-            &wgpu::TextureDescriptor {
+            &gpu::TextureDescriptor {
                 label: Some("unloaded_texture_placeholder"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: 1,
                     height: 1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: gpu::TextureDimension::D2,
                 // Matches register_texture's non-sRGB convention.
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
-            wgpu::util::TextureDataOrder::LayerMajor,
+            gpu::util::TextureDataOrder::LayerMajor,
             &[255, 255, 255, 255],
         );
-        let view = white.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let view = white.create_view(&gpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("unloaded_texture_placeholder_bg"),
             layout: &self.texture_bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: gpu::BindingResource::TextureView(&view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
@@ -555,23 +556,23 @@ impl Renderer {
         if i >= self.textures.len() {
             return;
         }
-        let view = self.textures[i].create_view(&wgpu::TextureViewDescriptor::default());
+        let view = self.textures[i].create_view(&gpu::TextureViewDescriptor::default());
         let chosen_sampler = if nearest {
             &self.nearest_sampler
         } else {
             &self.sampler
         };
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("texture_bg_refiltered"),
             layout: &self.texture_bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: gpu::BindingResource::TextureView(&view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(chosen_sampler),
+                    resource: gpu::BindingResource::Sampler(chosen_sampler),
                 },
             ],
         });
@@ -593,10 +594,10 @@ impl Renderer {
         kind: u32,
     ) -> (u32, usize) {
         let format = match kind {
-            0 => wgpu::TextureFormat::Rgba8UnormSrgb,
-            1 => wgpu::TextureFormat::Rgba8Unorm,
-            2 => wgpu::TextureFormat::Rgba16Float,
-            _ => wgpu::TextureFormat::Rgba8Unorm,
+            0 => gpu::TextureFormat::Rgba8UnormSrgb,
+            1 => gpu::TextureFormat::Rgba8Unorm,
+            2 => gpu::TextureFormat::Rgba16Float,
+            _ => gpu::TextureFormat::Rgba8Unorm,
         };
         self.create_render_texture_with_format(width, height, format)
     }
@@ -605,38 +606,38 @@ impl Renderer {
         &mut self,
         width: u32,
         height: u32,
-        format: wgpu::TextureFormat,
+        format: gpu::TextureFormat,
     ) -> (u32, usize) {
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.device.create_texture(&gpu::TextureDescriptor {
             label: Some("render_texture"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format,
             // COPY_SRC so render-target contents are readable (tests,
             // screenshots of offscreen renders).
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let tex_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let tex_view = texture.create_view(&gpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("rt_bg"),
             layout: &self.texture_bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&tex_view),
+                    resource: gpu::BindingResource::TextureView(&tex_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
@@ -664,7 +665,7 @@ impl Renderer {
     }
 
     /// Q1: Get a reference to an internal texture by index.
-    pub fn get_texture_ref(&self, index: usize) -> Option<&wgpu::Texture> {
+    pub fn get_texture_ref(&self, index: usize) -> Option<&gpu::Texture> {
         self.textures.get(index)
     }
 }
@@ -747,7 +748,7 @@ impl Renderer {
     pub(crate) fn create_compressed_texture(
         &self,
         image: &crate::compressed_texture::CompressedImage,
-    ) -> Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)> {
+    ) -> Option<(gpu::Texture, gpu::TextureView, gpu::BindGroup)> {
         let texture = self.create_compressed_texture_empty(image)?;
         for mip in 0..image.levels.len() {
             self.write_compressed_rows(&texture, image, mip, 0, u32::MAX);
@@ -761,23 +762,23 @@ impl Renderer {
     pub(crate) fn create_compressed_texture_empty(
         &self,
         image: &crate::compressed_texture::CompressedImage,
-    ) -> Option<wgpu::Texture> {
+    ) -> Option<gpu::Texture> {
         if !self.supports_compressed_image(image) {
             return None;
         }
         let format = image.format.texture_format()?;
-        Some(self.device.create_texture(&wgpu::TextureDescriptor {
+        Some(self.device.create_texture(&gpu::TextureDescriptor {
             label: Some("compressed_texture"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: image.width,
                 height: image.height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: image.levels.len() as u32,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
             view_formats: &[],
         }))
     }
@@ -787,7 +788,7 @@ impl Renderer {
     /// written.
     pub(crate) fn write_compressed_rows(
         &self,
-        texture: &wgpu::Texture,
+        texture: &gpu::Texture,
         image: &crate::compressed_texture::CompressedImage,
         mip: usize,
         first_row: u32,
@@ -810,23 +811,23 @@ impl Renderer {
         };
         // Compressed copies are expressed in whole physical blocks.
         self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: mip as u32,
-                origin: wgpu::Origin3d {
+                origin: gpu::Origin3d {
                     x: 0,
                     y: first_row * block_height,
                     z: 0,
                 },
-                aspect: wgpu::TextureAspect::All,
+                aspect: gpu::TextureAspect::All,
             },
             bytes,
-            wgpu::TexelCopyBufferLayout {
+            gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(blocks_w * 16),
                 rows_per_image: Some(rows),
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: blocks_w * block_width,
                 height: rows * block_height,
                 depth_or_array_layers: 1,
@@ -838,20 +839,20 @@ impl Renderer {
     /// The view and bind group of a compressed texture.
     pub(crate) fn finish_compressed_texture(
         &self,
-        texture: &wgpu::Texture,
-    ) -> (wgpu::TextureView, wgpu::BindGroup) {
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        texture: &gpu::Texture,
+    ) -> (gpu::TextureView, gpu::BindGroup) {
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("compressed_texture_bg"),
             layout: &self.texture_bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: gpu::BindingResource::TextureView(&view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
@@ -882,7 +883,7 @@ impl Renderer {
             && !self
                 .device
                 .features()
-                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+                .contains(gpu::Features::TEXTURE_COMPRESSION_BC)
         {
             return None;
         }
@@ -894,18 +895,18 @@ impl Renderer {
         let height = surface.height;
         let mip_count = surface.mipmaps.max(1);
 
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.device.create_texture(&gpu::TextureDescriptor {
             label: Some(layout.texture_label),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: mip_count,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: layout.format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
 
@@ -923,19 +924,19 @@ impl Renderer {
             let copy_height = blocks_h * layout.block_height;
             let mip_data = surface.get(0, 0, mip)?;
             self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
+                gpu::TexelCopyTextureInfo {
                     texture: &texture,
                     mip_level: mip,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
+                    origin: gpu::Origin3d::ZERO,
+                    aspect: gpu::TextureAspect::All,
                 },
                 mip_data,
-                wgpu::TexelCopyBufferLayout {
+                gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(blocks_w * layout.bytes_per_block),
                     rows_per_image: Some(blocks_h),
                 },
-                wgpu::Extent3d {
+                gpu::Extent3d {
                     width: copy_width,
                     height: copy_height,
                     depth_or_array_layers: 1,
@@ -943,18 +944,18 @@ impl Renderer {
             );
         }
 
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some(layout.bind_group_label),
             layout: &self.texture_bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: gpu::BindingResource::TextureView(&view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
@@ -989,7 +990,7 @@ impl Renderer {
 #[cfg(feature = "image-extras")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct CookedDdsLayout {
-    format: wgpu::TextureFormat,
+    format: gpu::TextureFormat,
     block_width: u32,
     block_height: u32,
     bytes_per_block: u32,
@@ -1160,7 +1161,7 @@ fn cooked_dds_layout(format: image_dds::ImageFormat) -> Option<CookedDdsLayout> 
     let (format, block_width, block_height, bytes_per_block, requires_bc, srgb, labels) =
         match format {
             ImageFormat::BC7RgbaUnorm => (
-                wgpu::TextureFormat::Bc7RgbaUnorm,
+                gpu::TextureFormat::Bc7RgbaUnorm,
                 4,
                 4,
                 16,
@@ -1169,7 +1170,7 @@ fn cooked_dds_layout(format: image_dds::ImageFormat) -> Option<CookedDdsLayout> 
                 ("cooked_bc7", "cooked_bc7_bg"),
             ),
             ImageFormat::BC7RgbaUnormSrgb => (
-                wgpu::TextureFormat::Bc7RgbaUnorm,
+                gpu::TextureFormat::Bc7RgbaUnorm,
                 4,
                 4,
                 16,
@@ -1178,7 +1179,7 @@ fn cooked_dds_layout(format: image_dds::ImageFormat) -> Option<CookedDdsLayout> 
                 ("cooked_bc7", "cooked_bc7_bg"),
             ),
             ImageFormat::Rgba8Unorm => (
-                wgpu::TextureFormat::Rgba8Unorm,
+                gpu::TextureFormat::Rgba8Unorm,
                 1,
                 1,
                 4,
@@ -1187,7 +1188,7 @@ fn cooked_dds_layout(format: image_dds::ImageFormat) -> Option<CookedDdsLayout> 
                 ("cooked_rgba8", "cooked_rgba8_bg"),
             ),
             ImageFormat::Rgba8UnormSrgb => (
-                wgpu::TextureFormat::Rgba8Unorm,
+                gpu::TextureFormat::Rgba8Unorm,
                 1,
                 1,
                 4,
@@ -1216,7 +1217,7 @@ mod cooked_dds_layout_tests {
     #[test]
     fn rgba8_normal_layout_does_not_require_bc_support() {
         let layout = cooked_dds_layout(image_dds::ImageFormat::Rgba8Unorm).unwrap();
-        assert_eq!(layout.format, wgpu::TextureFormat::Rgba8Unorm);
+        assert_eq!(layout.format, gpu::TextureFormat::Rgba8Unorm);
         assert_eq!((layout.block_width, layout.block_height), (1, 1));
         assert_eq!(layout.bytes_per_block, 4);
         assert!(!layout.requires_bc);
@@ -1226,7 +1227,7 @@ mod cooked_dds_layout_tests {
     #[test]
     fn bc7_layout_retains_block_geometry_and_authoring_space() {
         let layout = cooked_dds_layout(image_dds::ImageFormat::BC7RgbaUnormSrgb).unwrap();
-        assert_eq!(layout.format, wgpu::TextureFormat::Bc7RgbaUnorm);
+        assert_eq!(layout.format, gpu::TextureFormat::Bc7RgbaUnorm);
         assert_eq!((layout.block_width, layout.block_height), (4, 4));
         assert_eq!(layout.bytes_per_block, 16);
         assert!(layout.requires_bc);

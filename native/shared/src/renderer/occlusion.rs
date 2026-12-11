@@ -19,7 +19,8 @@
 //! default on.
 
 use super::lazy_pipeline::LazyComputePipeline;
-use wgpu::util::DeviceExt;
+use crate::gpu;
+use crate::gpu::util::DeviceExt;
 
 pub(super) const GRID_W: u32 = 64;
 pub(super) const GRID_H: u32 = 64;
@@ -59,7 +60,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 ";
 
 struct Readback {
-    buffer: wgpu::Buffer,
+    buffer: gpu::Buffer,
     /// capture VP for the data this buffer holds
     vp: [[f32; 4]; 4],
     /// Monotonic submission identity. Async maps may complete out of order.
@@ -71,11 +72,11 @@ struct Readback {
 
 pub struct OcclusionCuller {
     pipeline: LazyComputePipeline,
-    layout: wgpu::BindGroupLayout,
-    uniform: wgpu::Buffer,
-    grid_tex: wgpu::Texture,
-    grid_view: wgpu::TextureView,
-    bg_cache: Option<wgpu::BindGroup>,
+    layout: gpu::BindGroupLayout,
+    uniform: gpu::Buffer,
+    grid_tex: gpu::Texture,
+    grid_view: gpu::TextureView,
+    bg_cache: Option<gpu::BindGroup>,
     readbacks: [Readback; 2],
     parity: usize,
     /// most recent completed grid
@@ -103,54 +104,54 @@ impl OcclusionCuller {
 }
 
 impl OcclusionCuller {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    pub fn new(device: &gpu::Device) -> Self {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("occlusion_reduce_shader"),
-            source: wgpu::ShaderSource::Wgsl(REDUCE_SHADER.into()),
+            source: gpu::ShaderSource::Wgsl(REDUCE_SHADER.into()),
         });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("occlusion_reduce_layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::R32Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::StorageTexture {
+                        access: gpu::StorageTextureAccess::WriteOnly,
+                        format: gpu::TextureFormat::R32Float,
+                        view_dimension: gpu::TextureViewDimension::D2,
                     },
                     count: None,
                 },
             ],
         });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("occlusion_reduce_pl"),
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
         let pipeline = LazyComputePipeline::new(
             device,
-            &wgpu::ComputePipelineDescriptor {
+            &gpu::ComputePipelineDescriptor {
                 label: Some("occlusion_reduce_pipeline"),
                 layout: Some(&pl),
                 module: &shader,
@@ -159,31 +160,31 @@ impl OcclusionCuller {
                 cache: None,
             },
         );
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let uniform = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("occlusion_reduce_uniform"),
             contents: &[0u8; 16],
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         });
-        let grid_tex = device.create_texture(&wgpu::TextureDescriptor {
+        let grid_tex = device.create_texture(&gpu::TextureDescriptor {
             label: Some("occlusion_grid"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: GRID_W,
                 height: GRID_H,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R32Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::R32Float,
+            usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let grid_view = grid_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let grid_view = grid_tex.create_view(&gpu::TextureViewDescriptor::default());
         let mk_readback = || Readback {
-            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+            buffer: device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("occlusion_readback"),
                 size: (ROW_BYTES * GRID_H) as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }),
             vp: [[0.0; 4]; 4],
@@ -248,11 +249,11 @@ impl OcclusionCuller {
     }
 
     /// Collect any finished readback. Call once per frame before culling.
-    pub fn poll(&mut self, device: &wgpu::Device) {
+    pub fn poll(&mut self, device: &gpu::Device) {
         use std::sync::atomic::Ordering;
         // Non-blocking pump so map_async callbacks make progress even on
         // frames where nothing else polls the device.
-        let _ = device.poll(wgpu::PollType::Poll);
+        let _ = device.poll(gpu::PollType::Poll);
         for rb in &mut self.readbacks {
             if rb.in_flight && rb.map_done.load(Ordering::Acquire) {
                 if rb.capture_id > self.grid_capture_id {
@@ -276,10 +277,10 @@ impl OcclusionCuller {
     /// `src` is Hi-Z mip 0 (linear |view_z|, sky = 10000) of `src_size`.
     pub fn record(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        src: &wgpu::TextureView,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        src: &gpu::TextureView,
         src_size: (u32, u32),
         vp: [[f32; 4]; 4],
     ) {
@@ -297,27 +298,27 @@ impl OcclusionCuller {
         queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&params));
 
         if self.bg_cache.is_none() {
-            self.bg_cache = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            self.bg_cache = Some(device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("occlusion_reduce_bg"),
                 layout: &self.layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: self.uniform.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(src),
+                        resource: gpu::BindingResource::TextureView(src),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self.grid_view),
+                        resource: gpu::BindingResource::TextureView(&self.grid_view),
                     },
                 ],
             }));
         }
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("occlusion_reduce_pass"),
                 timestamp_writes: None,
             });
@@ -326,21 +327,21 @@ impl OcclusionCuller {
             pass.dispatch_workgroups(GRID_W / 8, GRID_H / 8, 1);
         }
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &self.grid_tex,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &rb.buffer,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(ROW_BYTES),
                     rows_per_image: Some(GRID_H),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: GRID_W,
                 height: GRID_H,
                 depth_or_array_layers: 1,
@@ -363,7 +364,7 @@ impl OcclusionCuller {
         rb.in_flight = true;
         rb.buffer
             .slice(..)
-            .map_async(wgpu::MapMode::Read, move |res| {
+            .map_async(gpu::MapMode::Read, move |res| {
                 if res.is_ok() {
                     done.store(true, std::sync::atomic::Ordering::Release);
                 }
@@ -491,15 +492,15 @@ fn footprint_outside(uv_min: [f32; 2], uv_max: [f32; 2]) -> bool {
 mod tests {
     use super::*;
 
-    fn try_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    fn try_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
                 .ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor::default())).ok()
     }
 
     /// VP looking down -Z from the origin in the engine's column-major
@@ -570,18 +571,18 @@ mod tests {
         const SRC_W: u32 = 130;
         const SRC_H: u32 = 66;
         const PADDED_ROW_BYTES: u32 = 768;
-        let src = device.create_texture(&wgpu::TextureDescriptor {
+        let src = device.create_texture(&gpu::TextureDescriptor {
             label: Some("occlusion_non_divisible_source"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width: SRC_W,
                 height: SRC_H,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            dimension: gpu::TextureDimension::D2,
+            format: gpu::TextureFormat::R32Float,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let padded_row_floats = (PADDED_ROW_BYTES / 4) as usize;
@@ -591,19 +592,19 @@ mod tests {
             source[y * padded_row_floats..y * padded_row_floats + SRC_W as usize].fill(value);
         }
         queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: &src,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
             bytemuck::cast_slice(&source),
-            wgpu::TexelCopyBufferLayout {
+            gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(PADDED_ROW_BYTES),
                 rows_per_image: Some(SRC_H),
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width: SRC_W,
                 height: SRC_H,
                 depth_or_array_layers: 1,
@@ -611,20 +612,20 @@ mod tests {
         );
 
         let mut culler = OcclusionCuller::new(&device);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("occlusion_non_divisible_encoder"),
         });
         culler.record(
             &device,
             &queue,
             &mut encoder,
-            &src.create_view(&wgpu::TextureViewDescriptor::default()),
+            &src.create_view(&gpu::TextureViewDescriptor::default()),
             (SRC_W, SRC_H),
             look_down_neg_z(),
         );
         queue.submit(std::iter::once(encoder.finish()));
         culler.after_submit();
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });

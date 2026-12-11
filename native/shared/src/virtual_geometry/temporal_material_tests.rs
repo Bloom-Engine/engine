@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 
 #[test]
 fn selected_records_are_render_ready_across_multiple_meshes() {
@@ -148,7 +149,7 @@ fn material_binding_is_atomic_and_temporal_gpu_decode_uses_dense_instances() {
     };
     let unbound_selector =
         GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
-    let mut unbound_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut unbound_encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_geometry_unbound_material_encoder"),
     });
     assert_eq!(

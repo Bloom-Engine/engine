@@ -18,6 +18,7 @@
 //! `BLOOM_PIPELINE_LOG=1` prints each compile with its time and thread, so a
 //! compile on the render thread (a hitch) shows up.
 
+use crate::gpu;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -42,8 +43,8 @@ impl<P> Clone for Lazy<P> {
     }
 }
 
-pub type LazyRenderPipeline = Lazy<wgpu::RenderPipeline>;
-pub type LazyComputePipeline = Lazy<wgpu::ComputePipeline>;
+pub type LazyRenderPipeline = Lazy<gpu::RenderPipeline>;
+pub type LazyComputePipeline = Lazy<gpu::ComputePipeline>;
 
 impl<P> Lazy<P> {
     fn from_init(label: String, init: Init<P>) -> Self {
@@ -129,13 +130,17 @@ const COMPILE_ATTEMPTS: u32 = 4;
 /// to wgpu's default handler, which panics without saying which pipeline it was (tvOS 1.0 (13) of
 /// a game aborted at launch on App Review's Apple TV HD in a prewarm thread this way).
 #[cfg(not(target_arch = "wasm32"))]
-fn create_checked<P>(device: &wgpu::Device, label: Option<&str>, create: impl Fn() -> P) -> P {
+fn create_checked<P>(device: &gpu::Device, label: Option<&str>, create: impl Fn() -> P) -> P {
     let name = label.unwrap_or("(unlabeled)");
+    // Before, too: a driver that dies in its compiler never gets to "compiled in".
+    if log_enabled() {
+        eprintln!("bloom: pipeline {name} compiling");
+    }
     for attempt in 1..=COMPILE_ATTEMPTS {
         // error scopes are per thread, so a prewarm thread only catches its own pipeline's errors
-        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let oom = device.push_error_scope(gpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(gpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(gpu::ErrorFilter::Validation);
         let pipeline = create();
         let rejected = resolved(validation.pop());
         let failed = resolved(internal.pop()).or(resolved(oom.pop()));
@@ -160,13 +165,13 @@ fn create_checked<P>(device: &wgpu::Device, label: Option<&str>, create: impl Fn
 
 /// The web: wgpu's error scopes resolve asynchronously there, so errors go to the device's handler.
 #[cfg(target_arch = "wasm32")]
-fn create_checked<P>(_device: &wgpu::Device, _label: Option<&str>, create: impl Fn() -> P) -> P {
+fn create_checked<P>(_device: &gpu::Device, _label: Option<&str>, create: impl Fn() -> P) -> P {
     create()
 }
 
 /// The result of an error scope's `pop()`: on native wgpu-core the future is ready at once.
 #[cfg(not(target_arch = "wasm32"))]
-fn resolved(future: impl std::future::Future<Output = Option<wgpu::Error>>) -> Option<wgpu::Error> {
+fn resolved(future: impl std::future::Future<Output = Option<gpu::Error>>) -> Option<gpu::Error> {
     let mut future = std::pin::pin!(future);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     match future.as_mut().poll(&mut cx) {
@@ -184,7 +189,7 @@ struct OwnedCompilation {
 }
 
 impl OwnedCompilation {
-    fn new(o: &wgpu::PipelineCompilationOptions<'_>) -> Self {
+    fn new(o: &gpu::PipelineCompilationOptions<'_>) -> Self {
         OwnedCompilation {
             constants: o
                 .constants
@@ -197,21 +202,21 @@ impl OwnedCompilation {
 }
 
 struct OwnedVertexBuffer {
-    array_stride: wgpu::BufferAddress,
-    step_mode: wgpu::VertexStepMode,
-    attributes: Vec<wgpu::VertexAttribute>,
+    array_stride: gpu::BufferAddress,
+    step_mode: gpu::VertexStepMode,
+    attributes: Vec<gpu::VertexAttribute>,
 }
 
 struct OwnedFragment {
-    module: wgpu::ShaderModule,
+    module: gpu::ShaderModule,
     entry_point: Option<String>,
     compilation: OwnedCompilation,
-    targets: Vec<Option<wgpu::ColorTargetState>>,
+    targets: Vec<Option<gpu::ColorTargetState>>,
 }
 
 impl LazyRenderPipeline {
     /// Records `desc` and compiles it on first use (see the module docs).
-    pub fn new(device: &wgpu::Device, desc: &wgpu::RenderPipelineDescriptor<'_>) -> Self {
+    pub fn new(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
         let device = device.clone();
         let label = desc.label.map(str::to_owned);
         let layout = desc.layout.cloned();
@@ -248,9 +253,9 @@ impl LazyRenderPipeline {
                     .iter()
                     .map(|(k, v)| (k.as_str(), *v))
                     .collect();
-                let vertex_buffers: Vec<wgpu::VertexBufferLayout<'_>> = buffers
+                let vertex_buffers: Vec<gpu::VertexBufferLayout<'_>> = buffers
                     .iter()
-                    .map(|b| wgpu::VertexBufferLayout {
+                    .map(|b| gpu::VertexBufferLayout {
                         array_stride: b.array_stride,
                         step_mode: b.step_mode,
                         attributes: &b.attributes,
@@ -267,13 +272,13 @@ impl LazyRenderPipeline {
                     })
                     .unwrap_or_default();
                 create_checked(&device, label.as_deref(), || {
-                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
                         label: label.as_deref(),
                         layout: layout.as_ref(),
-                        vertex: wgpu::VertexState {
+                        vertex: gpu::VertexState {
                             module: &vs_module,
                             entry_point: vs_entry.as_deref(),
-                            compilation_options: wgpu::PipelineCompilationOptions {
+                            compilation_options: gpu::PipelineCompilationOptions {
                                 constants: &vs_constants,
                                 zero_initialize_workgroup_memory: vs_compilation
                                     .zero_initialize_workgroup_memory,
@@ -283,10 +288,10 @@ impl LazyRenderPipeline {
                         primitive,
                         depth_stencil: depth_stencil.clone(),
                         multisample,
-                        fragment: fragment.as_ref().map(|f| wgpu::FragmentState {
+                        fragment: fragment.as_ref().map(|f| gpu::FragmentState {
                             module: &f.module,
                             entry_point: f.entry_point.as_deref(),
-                            compilation_options: wgpu::PipelineCompilationOptions {
+                            compilation_options: gpu::PipelineCompilationOptions {
                                 constants: &fs_constants,
                                 zero_initialize_workgroup_memory: f
                                     .compilation
@@ -305,7 +310,7 @@ impl LazyRenderPipeline {
 
 impl LazyComputePipeline {
     /// Records `desc` and compiles it on first use (see the module docs).
-    pub fn new(device: &wgpu::Device, desc: &wgpu::ComputePipelineDescriptor<'_>) -> Self {
+    pub fn new(device: &gpu::Device, desc: &gpu::ComputePipelineDescriptor<'_>) -> Self {
         let device = device.clone();
         let label = desc.label.map(str::to_owned);
         let layout = desc.layout.cloned();
@@ -323,12 +328,12 @@ impl LazyComputePipeline {
                     .map(|(k, v)| (k.as_str(), *v))
                     .collect();
                 create_checked(&device, label.as_deref(), || {
-                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                         label: label.as_deref(),
                         layout: layout.as_ref(),
                         module: &module,
                         entry_point: entry_point.as_deref(),
-                        compilation_options: wgpu::PipelineCompilationOptions {
+                        compilation_options: gpu::PipelineCompilationOptions {
                             constants: &constants,
                             zero_initialize_workgroup_memory: compilation
                                 .zero_initialize_workgroup_memory,
@@ -377,19 +382,125 @@ impl<P: 'static> Lazy<P> {
     }
 }
 
+/// The prewarm threads of one renderer. Dropping it tells them to start nothing more and waits
+/// for what they are compiling: a compile cannot be interrupted, so that is at most one pipeline
+/// per thread. Without the wait a thread could still be inside the driver's shader compiler when
+/// the process exits (on Vulkan a crash at exit: the driver's own state is gone by then).
+#[derive(Default)]
+pub struct Prewarming {
+    #[cfg(not(target_arch = "wasm32"))]
+    batches: Vec<(
+        Arc<std::sync::atomic::AtomicBool>,
+        Vec<std::thread::JoinHandle<()>>,
+    )>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Prewarming {
+    fn drop(&mut self) {
+        for (stop, _) in &self.batches {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        for (_, threads) in self.batches.drain(..) {
+            for thread in threads {
+                let _ = thread.join();
+            }
+        }
+    }
+}
+
+/// How long a process that ends waits for its prewarm threads.
+#[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+impl Prewarming {
+    /// Tells the threads to start nothing more and waits for what they are compiling, but not
+    /// longer than `limit`: a compile stuck in a driver must not keep a game from ending. The
+    /// number of threads still compiling then. Those are let go: they run on until the process
+    /// ends and are cut off wherever they are, as every prewarm thread was before this.
+    fn stop_within(&mut self, limit: std::time::Duration) -> usize {
+        let until = std::time::Instant::now() + limit;
+        for (stop, _) in &self.batches {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let threads = self.batches.drain(..).flat_map(|(_, threads)| threads);
+        let mut running: Vec<_> = threads.collect();
+        loop {
+            let (done, still): (Vec<_>, Vec<_>) =
+                running.into_iter().partition(|thread| thread.is_finished());
+            for thread in done {
+                let _ = thread.join();
+            }
+            running = still;
+            if running.is_empty() || std::time::Instant::now() >= until {
+                return running.len();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+#[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+impl super::Renderer {
+    /// Has the process, when it ends, stop this renderer's prewarm threads and wait for them
+    /// (`Prewarming::stop_within`, three seconds). A game ends without dropping its engine, and
+    /// a thread could then still be inside the driver's shader compiler when the driver's own
+    /// state goes (`docs/vulkan-backend-known-issues.md`). Nothing else is done at the end:
+    /// no GPU object is dropped.
+    ///
+    /// # Safety
+    /// The renderer must stay where it is until the process ends: call it on the engine's
+    /// renderer once the engine is in its static.
+    pub unsafe fn stop_prewarm_at_exit(&mut self) {
+        use std::sync::atomic::{AtomicPtr, Ordering};
+        static OWNER: AtomicPtr<Prewarming> = AtomicPtr::new(std::ptr::null_mut());
+        extern "C" {
+            fn atexit(hook: extern "C" fn()) -> i32;
+        }
+        extern "C" fn hook() {
+            let owner = OWNER.load(Ordering::Acquire);
+            if owner.is_null() {
+                return;
+            }
+            // The game's loop is over; nothing else names the renderer now.
+            let left = unsafe { &mut *owner }.stop_within(EXIT_LIMIT);
+            if left > 0 {
+                eprintln!("bloom: {left} pipeline threads were still compiling at exit");
+            }
+        }
+        if OWNER.swap(&mut self.prewarming, Ordering::AcqRel).is_null() {
+            unsafe { atexit(hook) };
+        }
+    }
+}
+
 /// Compile these pipelines in parallel on background threads (a few at a
 /// time: the GPU driver compiles in its own processes). Returns at once.
+/// The threads belong to `owner` and end with it (`Prewarming`).
 /// On the web this does nothing; pipelines build on first use there.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn prewarm(pipelines: Vec<WarmHandle>) {
+pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    owner
+        .batches
+        .retain(|(_, threads)| threads.iter().any(|thread| !thread.is_finished()));
     let queue: VecDeque<WarmHandle> = pipelines.into_iter().filter(|p| !p.is_built()).collect();
     if queue.is_empty() {
         return;
     }
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut threads = Vec::new();
     // Apple TV: one at a time. The Apple TV HD has 2 GB, and each compile in flight adds to
     // the memory of Metal's compiler service (see `create_checked`).
     let most = if cfg!(target_os = "tvos") { 1 } else { 8 };
+    // BLOOM_PREWARM_WORKERS=<n>: a knob for diagnosis only, to find out whether a driver's fault
+    // needs compiles in parallel. It is read in every build and overrules the limit above.
+    let asked = std::env::var("BLOOM_PREWARM_WORKERS")
+        .ok()
+        .and_then(|n| n.parse().ok());
+    let most = asked.map_or(most, |n: usize| n.max(1));
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -398,9 +509,13 @@ pub fn prewarm(pipelines: Vec<WarmHandle>) {
     let queue = Arc::new(Mutex::new(queue));
     for _ in 0..workers {
         let queue = queue.clone();
+        let stop = stop.clone();
         let spawned = std::thread::Builder::new()
             .name("bloom-pipeline-warm".to_owned())
             .spawn(move || loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 match next {
                     Some(p) => p.build(),
@@ -408,14 +523,16 @@ pub fn prewarm(pipelines: Vec<WarmHandle>) {
                 }
             });
         // no thread: the pipelines build on first use instead
-        if spawned.is_err() {
-            break;
+        match spawned {
+            Ok(thread) => threads.push(thread),
+            Err(_) => break,
         }
     }
+    owner.batches.push((stop, threads));
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn prewarm(_pipelines: Vec<WarmHandle>) {}
+pub fn prewarm(_owner: &mut Prewarming, _pipelines: Vec<WarmHandle>) {}
 
 // ------------------------------------------------------------ what a frame needs
 
@@ -572,7 +689,7 @@ impl super::Renderer {
                 );
             }
         }
-        prewarm(wanted);
+        prewarm(&mut self.prewarming, wanted);
     }
 }
 
@@ -633,7 +750,8 @@ mod tests {
             .collect();
         let mut handles = vec![slow.warm_handle()];
         handles.extend(others.iter().map(|p| p.warm_handle()));
-        prewarm(handles);
+        let mut owner = Prewarming::default();
+        prewarm(&mut owner, handles);
         // racing the warm thread: either way it is built exactly once
         assert_eq!(*slow, 9);
         for p in &others {
@@ -642,27 +760,88 @@ mod tests {
         assert_eq!(n.load(Ordering::SeqCst), 7);
     }
 
+    /// Dropping the owner: nothing more is started, and what is being built is waited for.
     #[cfg(not(target_arch = "wasm32"))]
-    fn try_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    #[test]
+    fn dropping_the_owner_ends_its_prewarm_threads() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let slow: Vec<Lazy<u32>> = (0..40)
+            .map(|i| {
+                let n = n.clone();
+                Lazy::from_init(
+                    format!("slow{i}"),
+                    Box::new(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                        n.fetch_add(1, Ordering::SeqCst);
+                        1
+                    }),
+                )
+            })
+            .collect();
+        let mut owner = Prewarming::default();
+        prewarm(&mut owner, slow.iter().map(|p| p.warm_handle()).collect());
+        drop(owner);
+        let built = n.load(Ordering::SeqCst);
+        assert!(built < 40, "the threads went on to the end: {built} built");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(
+            n.load(Ordering::SeqCst),
+            built,
+            "a thread was still building after the drop"
+        );
+    }
+
+    /// At exit: threads that end are waited for, one that does not is let go after the limit.
+    #[cfg(all(feature = "vulkan-backend", not(target_arch = "wasm32")))]
+    #[test]
+    fn stopping_within_a_limit_lets_a_stuck_thread_go() {
+        use std::time::{Duration, Instant};
+        let stuck = |millis: u64| {
+            let init = Box::new(move || {
+                std::thread::sleep(Duration::from_millis(millis));
+                1
+            });
+            Lazy::<u32>::from_init(format!("sleeps {millis}"), init)
+        };
+        let quick: Vec<Lazy<u32>> = (0..4).map(|_| stuck(20)).collect();
+        let mut owner = Prewarming::default();
+        prewarm(&mut owner, quick.iter().map(|p| p.warm_handle()).collect());
+        assert_eq!(owner.stop_within(Duration::from_secs(2)), 0);
+
+        let slow = [stuck(1500)];
+        let mut owner = Prewarming::default();
+        prewarm(&mut owner, slow.iter().map(|p| p.warm_handle()).collect());
+        std::thread::sleep(Duration::from_millis(50));
+        let began = Instant::now();
+        assert_eq!(owner.stop_within(Duration::from_millis(100)), 1);
+        assert!(
+            began.elapsed() < Duration::from_millis(600),
+            "{:?}",
+            began.elapsed()
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn compute(device: &wgpu::Device, label: &str, entry: &str) -> LazyComputePipeline {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    fn try_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
+                .ok()?;
+        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor::default())).ok()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn compute(device: &gpu::Device, label: &str, entry: &str) -> LazyComputePipeline {
+        let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("lazy_pipeline_test"),
-            source: wgpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn main() {}".into()),
+            source: gpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn main() {}".into()),
         });
         LazyComputePipeline::new(
             device,
-            &wgpu::ComputePipelineDescriptor {
+            &gpu::ComputePipelineDescriptor {
                 label: Some(label),
                 layout: None,
                 module: &module,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 use crate::renderer::visibility_buffer::{
     VisibilityDraw, VisibilityRecord, GEOMETRY_WGSL, INVALID_DRAW_ID, RECONSTRUCTION_WGSL,
     VISIBILITY_FORMAT,
@@ -38,7 +39,7 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
         eprintln!("no GPU adapter — skipping virtual visibility raster oracle");
         return;
     };
-    let required = wgpu::Features::PRIMITIVE_INDEX | wgpu::Features::INDIRECT_FIRST_INSTANCE;
+    let required = gpu::Features::PRIMITIVE_INDEX | gpu::Features::INDIRECT_FIRST_INSTANCE;
     if !device.features().contains(required) {
         eprintln!("adapter lacks primitive-index/indirect-first-instance — skipping oracle");
         return;
@@ -90,40 +91,40 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
         GpuVirtualInstance::with_render_state(mesh, 901, current_model, previous_model, tint)
             .unwrap();
 
-    let visibility = device.create_texture(&wgpu::TextureDescriptor {
+    let visibility = device.create_texture(&gpu::TextureDescriptor {
         label: Some("virtual_visibility_oracle_ids"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: WIDTH,
             height: HEIGHT,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: VISIBILITY_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | gpu::TextureUsages::COPY_SRC
+            | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let depth = device.create_texture(&wgpu::TextureDescriptor {
+    let depth = device.create_texture(&gpu::TextureDescriptor {
         label: Some("virtual_visibility_oracle_depth"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: WIDTH,
             height: HEIGHT,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: crate::renderer::DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    let readback_source = device.create_buffer(&wgpu::BufferDescriptor {
+    let readback_source = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("virtual_visibility_oracle_copy"),
         size: u64::from(ROW_BYTES * HEIGHT),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
     let visibility_view = visibility.create_view(&Default::default());
@@ -137,13 +138,13 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
         VIRTUAL_VISIBILITY_SHADING_PROBE_WGSL,
     ]
     .join("\n");
-    wgpu::naga::front::wgsl::parse_str(&probe_source)
+    gpu::naga::front::wgsl::parse_str(&probe_source)
         .unwrap_or_else(|error| panic!("virtual PBR reconstruction probe WGSL failed: {error:?}"));
-    let probe_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let probe_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("virtual_visibility_pbr_reconstruction_probe_shader"),
-        source: wgpu::ShaderSource::Wgsl(probe_source.into()),
+        source: gpu::ShaderSource::Wgsl(probe_source.into()),
     });
-    let probe_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let probe_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
         label: Some("virtual_visibility_pbr_reconstruction_probe_pipeline"),
         layout: None,
         module: &probe_shader,
@@ -153,30 +154,33 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
     });
     let probe_bytes =
         u64::from(WIDTH * HEIGHT) * std::mem::size_of::<VirtualShadingProbeRecord>() as u64;
-    let probe_output = device.create_buffer(&wgpu::BufferDescriptor {
+    let probe_output = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("virtual_visibility_pbr_reconstruction_probe_output"),
         size: probe_bytes,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
     let probe_layout = probe_pipeline.get_bind_group_layout(0);
-    let probe_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let probe_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("virtual_visibility_pbr_reconstruction_probe_bind_group"),
         layout: &probe_layout,
         entries: &[
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&visibility_view),
+                resource: gpu::BindingResource::TextureView(&visibility_view),
             },
             gpu_buffer_binding(1, pool.physical_buffer()),
             gpu_buffer_binding(2, pool.cluster_table_buffer()),
             gpu_buffer_binding(3, selector.selected_buffer()),
             gpu_buffer_binding(4, selector.instance_buffer()),
-            gpu_buffer_binding(5, raster.frame_buffer()),
+            gpu::BindGroupEntry {
+                binding: 5,
+                resource: raster.frame_buffer().as_entire_binding(),
+            },
             gpu_buffer_binding(6, &probe_output),
         ],
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
         label: Some("virtual_visibility_oracle_encoder"),
     });
     selector
@@ -190,38 +194,29 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
         .unwrap();
     emitter.record(&queue, &mut encoder, &selector).unwrap();
     {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
             label: Some("virtual_visibility_oracle_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &visibility_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: f64::from(u32::MAX),
-                        g: f64::from(u32::MAX),
-                        b: 0.0,
-                        a: 0.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
+            color: &[Some(gpu::ColorTarget::new(
+                &visibility_view,
+                gpu::LoadOp::Clear(gpu::Color {
+                    r: f64::from(u32::MAX),
+                    g: f64::from(u32::MAX),
+                    b: 0.0,
+                    a: 0.0,
                 }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+                gpu::StoreOp::Store,
+            ))],
+            depth: Some(gpu::DepthTarget::new(
+                &depth_view,
+                gpu::LoadOp::Clear(1.0),
+                gpu::StoreOp::Store,
+            )),
+            timestamps: None,
         });
         raster.draw(&mut pass, &emitter).unwrap();
     }
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("virtual_visibility_pbr_reconstruction_probe_pass"),
             timestamp_writes: None,
         });
@@ -230,21 +225,21 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
         pass.dispatch_workgroups(WIDTH.div_ceil(8), HEIGHT.div_ceil(8), 1);
     }
     encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
+        gpu::TexelCopyTextureInfo {
             texture: &visibility,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
         },
-        wgpu::TexelCopyBufferInfo {
+        gpu::TexelCopyBufferInfo {
             buffer: &readback_source,
-            layout: wgpu::TexelCopyBufferLayout {
+            layout: gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(ROW_BYTES),
                 rows_per_image: Some(HEIGHT),
             },
         },
-        wgpu::Extent3d {
+        gpu::Extent3d {
             width: WIDTH,
             height: HEIGHT,
             depth_or_array_layers: 1,
@@ -357,7 +352,7 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
         raster.counted_submission_supported(),
         device
             .features()
-            .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+            .contains(gpu::Features::MULTI_DRAW_INDIRECT_COUNT)
     );
 }
 
@@ -384,18 +379,18 @@ fn production_renderer_constructs_virtual_four_mrt_pipeline_on_the_real_gpu() {
     let emitter = GpuVirtualDrawEmitter::new(&renderer.device, &selector).unwrap();
     let raster =
         GpuVirtualVisibilityRaster::new(&renderer.device, &pool, &selector, &emitter).unwrap();
-    let visibility = renderer.device.create_texture(&wgpu::TextureDescriptor {
+    let visibility = renderer.device.create_texture(&gpu::TextureDescriptor {
         label: Some("virtual_visibility_production_pbr_pipeline_ids"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: 16,
             height: 16,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format: VISIBILITY_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     renderer
@@ -404,15 +399,15 @@ fn production_renderer_constructs_virtual_four_mrt_pipeline_on_the_real_gpu() {
 }
 
 fn try_virtual_pbr_renderer() -> Option<Renderer> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::all(),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
-    let required = wgpu::Features::PRIMITIVE_INDEX
-        | wgpu::Features::INDIRECT_FIRST_INSTANCE
+    let required = gpu::Features::PRIMITIVE_INDEX
+        | gpu::Features::INDIRECT_FIRST_INSTANCE
         | crate::renderer::material_indirection::TIER_A_FEATURES;
     if !adapter.features().contains(required) {
         return None;
@@ -434,12 +429,12 @@ fn try_virtual_pbr_renderer() -> Option<Renderer> {
     {
         return None;
     }
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("virtual_visibility_production_pbr_test_device"),
         required_features: plan.required_features | required,
         required_limits: plan.required_limits.clone(),
         experimental_features: plan.experimental_features.clone(),
-        trace: wgpu::Trace::Off,
+        trace: gpu::Trace::Off,
         ..Default::default()
     }))
     .ok()?;

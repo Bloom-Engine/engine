@@ -4,6 +4,7 @@
 //! capture. Copies are encoded into the same post-measurement command buffer
 //! as the final screenshot, then converted to display PNGs on the CPU.
 
+use crate::gpu;
 use std::sync::mpsc;
 
 use super::quality_readback::{QualityReadback, ReadbackKind};
@@ -17,14 +18,14 @@ pub(super) struct MrtReadback {
     // Keep the compute destination alive through queue submission. The copy
     // command references it, but retaining it here also makes ownership and
     // qualification-only memory explicit.
-    _packed: wgpu::Buffer,
-    staging: wgpu::Buffer,
+    _packed: gpu::Buffer,
+    staging: gpu::Buffer,
     width: u32,
     height: u32,
 }
 
 pub(super) struct FrameReadback {
-    staging: wgpu::Buffer,
+    staging: gpu::Buffer,
     width: u32,
     height: u32,
     padded_bytes_per_row: u32,
@@ -274,7 +275,7 @@ impl Renderer {
     /// capturing the wrong attachment after a topology refactor.
     pub(super) fn record_quality_resources_by_name(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         names: &[&'static str],
     ) -> Result<Vec<QualityReadback>, String> {
         let mut readbacks = Vec::with_capacity(names.len());
@@ -285,7 +286,7 @@ impl Renderer {
                     &self.hdr_rt_texture,
                     name,
                     ReadbackKind::Hdr,
-                    wgpu::TextureAspect::All,
+                    gpu::TextureAspect::All,
                     8,
                 ),
                 "scene-depth" => self.record_quality_texture(
@@ -293,7 +294,7 @@ impl Renderer {
                     &self.depth_texture,
                     name,
                     ReadbackKind::Depth,
-                    wgpu::TextureAspect::DepthOnly,
+                    gpu::TextureAspect::DepthOnly,
                     4,
                 ),
                 "ssr" => self.record_quality_texture(
@@ -301,7 +302,7 @@ impl Renderer {
                     &self.ssr_history_textures[self.ssr_history_idx],
                     name,
                     ReadbackKind::Hdr,
-                    wgpu::TextureAspect::All,
+                    gpu::TextureAspect::All,
                     8,
                 ),
                 "ssgi" => self.record_quality_texture(
@@ -309,7 +310,7 @@ impl Renderer {
                     &self.ssgi_rt_textures[self.probe_history_idx],
                     name,
                     ReadbackKind::Hdr,
-                    wgpu::TextureAspect::All,
+                    gpu::TextureAspect::All,
                     8,
                 ),
                 "shadow-cascade-0" | "shadow-cascade-1" | "shadow-cascade-2" => {
@@ -327,7 +328,7 @@ impl Renderer {
                         cascade as u32,
                         name,
                         ReadbackKind::Depth,
-                        wgpu::TextureAspect::DepthOnly,
+                        gpu::TextureAspect::DepthOnly,
                         4,
                     )
                 }
@@ -338,7 +339,7 @@ impl Renderer {
         Ok(readbacks)
     }
 
-    fn record_mrt_readback(&self, encoder: &mut wgpu::CommandEncoder) -> MrtReadback {
+    fn record_mrt_readback(&self, encoder: &mut gpu::CommandEncoder) -> MrtReadback {
         let size = self.hdr_rt_texture.size();
         debug_assert_eq!(self.material_rt_texture.size(), size);
         debug_assert_eq!(self.velocity_rt_texture.size(), size);
@@ -346,42 +347,42 @@ impl Renderer {
         let byte_count = u64::from(size.width)
             .saturating_mul(u64::from(size.height))
             .saturating_mul(PACKED_MRT_PIXEL_BYTES);
-        let packed = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let packed = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("bloom_mrt_capture_packed"),
             size: byte_count,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("bloom_mrt_capture_staging"),
             size: byte_count,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+        let texture_entry = |binding| gpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
+            visibility: gpu::ShaderStages::COMPUTE,
+            ty: gpu::BindingType::Texture {
+                sample_type: gpu::TextureSampleType::Float { filterable: false },
+                view_dimension: gpu::TextureViewDimension::D2,
                 multisampled: false,
             },
             count: None,
         };
         let layout = self
             .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                 label: Some("bloom_mrt_capture_layout"),
                 entries: &[
                     texture_entry(0),
                     texture_entry(1),
                     texture_entry(2),
                     texture_entry(3),
-                    wgpu::BindGroupLayoutEntry {
+                    gpu::BindGroupLayoutEntry {
                         binding: 4,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        visibility: gpu::ShaderStages::COMPUTE,
+                        ty: gpu::BindingType::Buffer {
+                            ty: gpu::BufferBindingType::Storage { read_only: false },
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -389,27 +390,27 @@ impl Renderer {
                     },
                 ],
             });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("bloom_mrt_capture_bind_group"),
             layout: &layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self.hdr_rt_view),
+                    resource: gpu::BindingResource::TextureView(&self.hdr_rt_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.material_rt_view),
+                    resource: gpu::BindingResource::TextureView(&self.material_rt_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self.velocity_rt_view),
+                    resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&self.albedo_rt_view),
+                    resource: gpu::BindingResource::TextureView(&self.albedo_rt_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
                     resource: packed.as_entire_binding(),
                 },
@@ -417,20 +418,20 @@ impl Renderer {
         });
         let shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("bloom_mrt_capture_shader"),
-                source: wgpu::ShaderSource::Wgsl(MRT_READBACK_SHADER.into()),
+                source: gpu::ShaderSource::Wgsl(MRT_READBACK_SHADER.into()),
             });
         let pipeline_layout = self
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("bloom_mrt_capture_pipeline_layout"),
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
         let pipeline = self
             .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                 label: Some("bloom_mrt_capture_pipeline"),
                 layout: Some(&pipeline_layout),
                 module: &shader,
@@ -439,7 +440,7 @@ impl Renderer {
                 cache: None,
             });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("bloom_mrt_capture_pass"),
                 timestamp_writes: None,
             });
@@ -458,36 +459,36 @@ impl Renderer {
 
     pub(super) fn record_frame_readback(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::Texture,
+        encoder: &mut gpu::CommandEncoder,
+        output: &gpu::Texture,
     ) -> FrameReadback {
         let size = output.size();
         let width = size.width;
         let height = size.height;
         let unpadded_bytes_per_row = width * 4;
         let padded_bytes_per_row = (unpadded_bytes_per_row + 255) & !255;
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("screenshot_staging"),
             size: u64::from(padded_bytes_per_row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
+            gpu::TexelCopyTextureInfo {
                 texture: output,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
             },
-            wgpu::TexelCopyBufferInfo {
+            gpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bytes_per_row),
                     rows_per_image: Some(height),
                 },
             },
-            wgpu::Extent3d {
+            gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
@@ -517,7 +518,7 @@ impl Renderer {
                 &self.ssr_rt_texture,
                 "ssr-raw",
                 ReadbackKind::Hdr,
-                wgpu::TextureAspect::All,
+                gpu::TextureAspect::All,
                 8,
             ));
             if let Some(textures) = self.taa_diagnostic_textures() {
@@ -530,7 +531,7 @@ impl Renderer {
                         texture,
                         name,
                         ReadbackKind::Rgba8,
-                        wgpu::TextureAspect::All,
+                        gpu::TextureAspect::All,
                         4,
                     ));
                 }
@@ -546,7 +547,7 @@ impl Renderer {
                         texture,
                         name,
                         ReadbackKind::Rgba8,
-                        wgpu::TextureAspect::All,
+                        gpu::TextureAspect::All,
                         4,
                     ));
                 }
@@ -562,7 +563,7 @@ impl Renderer {
                         texture,
                         name,
                         ReadbackKind::Rgba8,
-                        wgpu::TextureAspect::All,
+                        gpu::TextureAspect::All,
                         4,
                     ));
                 }
@@ -577,7 +578,7 @@ impl Renderer {
                         texture,
                         name,
                         ReadbackKind::Rgba8,
-                        wgpu::TextureAspect::All,
+                        gpu::TextureAspect::All,
                         4,
                     ));
                 }
@@ -599,12 +600,12 @@ impl Renderer {
         }
     }
 
-    fn begin_mrt_map(readback: &MrtReadback) -> mpsc::Receiver<Result<(), wgpu::BufferAsyncError>> {
+    fn begin_mrt_map(readback: &MrtReadback) -> mpsc::Receiver<Result<(), gpu::BufferAsyncError>> {
         let (tx, rx) = mpsc::channel();
         readback
             .staging
             .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
+            .map_async(gpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
         rx
@@ -614,7 +615,7 @@ impl Renderer {
         &self,
         directory: &str,
         readback: &MrtReadback,
-        receiver: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+        receiver: mpsc::Receiver<Result<(), gpu::BufferAsyncError>>,
     ) {
         if !matches!(receiver.recv(), Ok(Ok(()))) {
             eprintln!("bloom: MRT qualification readback failed");
@@ -686,12 +687,12 @@ impl Renderer {
     pub(super) fn finish_frame_readback(&mut self, readback: FrameReadback) {
         let slice = readback.staging.slice(..);
         let (tx, rx) = mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
+        slice.map_async(gpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
         let quality_receivers = Self::begin_quality_intermediate_maps(&readback.quality_readbacks);
         let mrt_receiver = readback.mrt_readback.as_ref().map(Self::begin_mrt_map);
-        let _ = self.device.poll(wgpu::PollType::Wait {
+        let _ = self.device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });
@@ -755,7 +756,7 @@ impl Renderer {
 
     pub(super) fn begin_quality_intermediate_maps(
         readbacks: &[QualityReadback],
-    ) -> Vec<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>> {
+    ) -> Vec<mpsc::Receiver<Result<(), gpu::BufferAsyncError>>> {
         readbacks
             .iter()
             .map(|readback| {
@@ -763,7 +764,7 @@ impl Renderer {
                 readback
                     .buffer
                     .slice(..)
-                    .map_async(wgpu::MapMode::Read, move |result| {
+                    .map_async(gpu::MapMode::Read, move |result| {
                         let _ = tx.send(result);
                     });
                 rx
@@ -775,7 +776,7 @@ impl Renderer {
         &self,
         directory: &str,
         readbacks: &[QualityReadback],
-        receivers: Vec<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
+        receivers: Vec<mpsc::Receiver<Result<(), gpu::BufferAsyncError>>>,
     ) {
         let directory = std::path::Path::new(directory);
         if let Err(error) = std::fs::create_dir_all(directory) {
@@ -867,7 +868,7 @@ impl Renderer {
         for value in [
             self.headless_in_flight
                 .capacity()
-                .saturating_mul(std::mem::size_of::<wgpu::SubmissionIndex>()),
+                .saturating_mul(std::mem::size_of::<gpu::SubmissionIndex>()),
             bytes(&self.vertices_2d),
             bytes(&self.indices_2d),
             bytes(&self.draw_calls_2d),
@@ -888,8 +889,7 @@ impl Renderer {
             bytes(&self.sdf_cache_writes),
             bytes(&self.material_system.commands),
             bytes(&self.material_system.translucent_commands),
-            bytes(&self.material_system.per_draw_buffers),
-            bytes(&self.material_system.per_draw_bgs),
+            bytes(&self.material_system.per_draw_scratch),
         ] {
             total = total.saturating_add(value);
         }
@@ -1569,7 +1569,7 @@ impl Renderer {
                 .pt_layered
                 .instance_buffer
                 .as_ref()
-                .map_or(0, wgpu::Buffer::size)
+                .map_or(0, gpu::Buffer::size)
                 .to_string(),
         );
         out.push_str(",\"path_tracing_texture_sidecar_record_bytes\":");
@@ -1582,7 +1582,7 @@ impl Renderer {
                 .pt_layered
                 .texture_buffer
                 .as_ref()
-                .map_or(0, wgpu::Buffer::size)
+                .map_or(0, gpu::Buffer::size)
                 .to_string(),
         );
         out.push_str(",\"path_tracing_clearcoat_texture_sidecar_record_bytes\":");
@@ -1595,7 +1595,7 @@ impl Renderer {
                 .pt_layered
                 .clearcoat_texture_buffer
                 .as_ref()
-                .map_or(0, wgpu::Buffer::size)
+                .map_or(0, gpu::Buffer::size)
                 .to_string(),
         );
         out.push_str(",\"path_tracing_clearcoat_normal_sidecar_record_bytes\":");
@@ -1608,7 +1608,7 @@ impl Renderer {
                 .pt_layered
                 .clearcoat_normal_buffer
                 .as_ref()
-                .map_or(0, wgpu::Buffer::size)
+                .map_or(0, gpu::Buffer::size)
                 .to_string(),
         );
         out.push_str(",\"path_tracing_sheen_texture_sidecar_record_bytes\":");
@@ -1619,7 +1619,7 @@ impl Renderer {
                 .pt_layered
                 .sheen_texture_buffer
                 .as_ref()
-                .map_or(0, wgpu::Buffer::size)
+                .map_or(0, gpu::Buffer::size)
                 .to_string(),
         );
         out.push_str(",\"path_tracing_iridescence_texture_sidecar_record_bytes\":");
@@ -1632,7 +1632,7 @@ impl Renderer {
                 .pt_layered
                 .iridescence_texture_buffer
                 .as_ref()
-                .map_or(0, wgpu::Buffer::size)
+                .map_or(0, gpu::Buffer::size)
                 .to_string(),
         );
         out.push_str(",\"path_tracing_anisotropy_texture_sidecar_record_bytes\":");
@@ -1645,7 +1645,7 @@ impl Renderer {
                 .pt_layered
                 .anisotropy_texture_buffer
                 .as_ref()
-                .map_or(0, wgpu::Buffer::size)
+                .map_or(0, gpu::Buffer::size)
                 .to_string(),
         );
         out.push_str(",\"path_tracing_uv1_sidecar_allocated_bytes\":");
@@ -1654,7 +1654,7 @@ impl Renderer {
                 .pt_layered
                 .uv1_buffer
                 .as_ref()
-                .map_or(0, wgpu::Buffer::size)
+                .map_or(0, gpu::Buffer::size)
                 .to_string(),
         );
         out.push_str(",\"additional_base_material_bytes\":0");
@@ -1898,10 +1898,11 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::{hdr_metrics_json, MRT_READBACK_SHADER, PACKED_MRT_PIXEL_BYTES};
+    use crate::gpu;
 
     #[test]
     fn mrt_readback_shader_parses_and_keeps_twenty_byte_pixel_abi() {
-        wgpu::naga::front::wgsl::parse_str(MRT_READBACK_SHADER)
+        gpu::naga::front::wgsl::parse_str(MRT_READBACK_SHADER)
             .unwrap_or_else(|error| panic!("MRT readback WGSL failed: {error:?}"));
         assert_eq!(PACKED_MRT_PIXEL_BYTES, 20);
         assert_eq!(MRT_READBACK_SHADER.matches("pack2x16float").count(), 3);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 
 /// User-selected conventional-transparency composition policy.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -189,13 +190,13 @@ impl Renderer {
         ));
         let shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("scene_weighted_transparency_shader"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+                source: gpu::ShaderSource::Wgsl(source.into()),
             });
         let scene_layout = self
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("scene_weighted_transparency_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -205,76 +206,76 @@ impl Renderer {
                 ],
                 immediate_size: 0,
             });
-        let accumulation_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
+        let accumulation_blend = gpu::BlendState {
+            color: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::One,
+                dst_factor: gpu::BlendFactor::One,
+                operation: gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let revealage_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
+            alpha: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::One,
+                dst_factor: gpu::BlendFactor::One,
+                operation: gpu::BlendOperation::Add,
             },
         };
-        let create_accumulation_pipeline = |label: &'static str, cull_mode: Option<wgpu::Face>| {
+        let revealage_blend = gpu::BlendState {
+            color: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::Zero,
+                dst_factor: gpu::BlendFactor::OneMinusSrc,
+                operation: gpu::BlendOperation::Add,
+            },
+            alpha: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::Zero,
+                dst_factor: gpu::BlendFactor::OneMinusSrc,
+                operation: gpu::BlendOperation::Add,
+            },
+        };
+        let create_accumulation_pipeline = |label: &'static str, cull_mode: Option<gpu::Face>| {
             MeshPipelines::lazy(
                 &self.device,
-                &wgpu::RenderPipelineDescriptor {
+                &gpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&scene_layout),
-                    vertex: wgpu::VertexState {
+                    vertex: gpu::VertexState {
                         module: &shader,
                         entry_point: Some("vs_main_scene"),
                         buffers: &[Vertex3D::desc()],
                         compilation_options: Default::default(),
                     },
-                    fragment: Some(wgpu::FragmentState {
+                    fragment: Some(gpu::FragmentState {
                         module: &shader,
                         entry_point: Some("fs_weighted_transparent_scene"),
                         targets: &[
-                            Some(wgpu::ColorTargetState {
-                                format: wgpu::TextureFormat::Rgba16Float,
+                            Some(gpu::ColorTargetState {
+                                format: gpu::TextureFormat::Rgba16Float,
                                 blend: Some(accumulation_blend),
-                                write_mask: wgpu::ColorWrites::ALL,
+                                write_mask: gpu::ColorWrites::ALL,
                             }),
-                            Some(wgpu::ColorTargetState {
-                                format: wgpu::TextureFormat::R16Float,
+                            Some(gpu::ColorTargetState {
+                                format: gpu::TextureFormat::R16Float,
                                 blend: Some(revealage_blend),
-                                write_mask: wgpu::ColorWrites::RED,
+                                write_mask: gpu::ColorWrites::RED,
                             }),
                         ],
                         compilation_options: Default::default(),
                     }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
+                    primitive: gpu::PrimitiveState {
+                        topology: gpu::PrimitiveTopology::TriangleList,
                         strip_index_format: None,
-                        front_face: wgpu::FrontFace::Ccw,
+                        front_face: gpu::FrontFace::Ccw,
                         cull_mode,
-                        polygon_mode: wgpu::PolygonMode::Fill,
+                        polygon_mode: gpu::PolygonMode::Fill,
                         unclipped_depth: false,
                         conservative: false,
                     },
-                    depth_stencil: Some(wgpu::DepthStencilState {
+                    depth_stencil: Some(gpu::DepthStencilState {
                         format: DEPTH_FORMAT,
                         depth_write_enabled: Some(false),
-                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
+                        depth_compare: Some(gpu::CompareFunction::LessEqual),
+                        stencil: gpu::StencilState::default(),
+                        bias: gpu::DepthBiasState::default(),
                     }),
-                    multisample: wgpu::MultisampleState::default(),
+                    multisample: gpu::MultisampleState::default(),
                     multiview_mask: None,
                     cache: None,
                 },
@@ -282,32 +283,32 @@ impl Renderer {
         };
         let single_sided = create_accumulation_pipeline(
             "scene_weighted_transparency_pipeline",
-            Some(wgpu::Face::Back),
+            Some(gpu::Face::Back),
         );
         let double_sided =
             create_accumulation_pipeline("scene_weighted_transparency_double_sided_pipeline", None);
 
         let resolve_layout =
             self.device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                     label: Some("weighted_transparency_resolve_layout"),
                     entries: &[
-                        wgpu::BindGroupLayoutEntry {
+                        gpu::BindGroupLayoutEntry {
                             binding: 0,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                                view_dimension: wgpu::TextureViewDimension::D2,
+                            visibility: gpu::ShaderStages::FRAGMENT,
+                            ty: gpu::BindingType::Texture {
+                                sample_type: gpu::TextureSampleType::Float { filterable: false },
+                                view_dimension: gpu::TextureViewDimension::D2,
                                 multisampled: false,
                             },
                             count: None,
                         },
-                        wgpu::BindGroupLayoutEntry {
+                        gpu::BindGroupLayoutEntry {
                             binding: 1,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                                view_dimension: wgpu::TextureViewDimension::D2,
+                            visibility: gpu::ShaderStages::FRAGMENT,
+                            ty: gpu::BindingType::Texture {
+                                sample_type: gpu::TextureSampleType::Float { filterable: false },
+                                view_dimension: gpu::TextureViewDimension::D2,
                                 multisampled: false,
                             },
                             count: None,
@@ -316,44 +317,44 @@ impl Renderer {
                 });
         let resolve_shader = self
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("weighted_transparency_resolve_shader"),
-                source: wgpu::ShaderSource::Wgsl(WEIGHTED_TRANSPARENCY_RESOLVE_SHADER.into()),
+                source: gpu::ShaderSource::Wgsl(WEIGHTED_TRANSPARENCY_RESOLVE_SHADER.into()),
             });
         let resolve_pipeline_layout =
             self.device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("weighted_transparency_resolve_pipeline_layout"),
                     bind_group_layouts: &[Some(&resolve_layout)],
                     immediate_size: 0,
                 });
-        let resolve_pipeline =
-            self.device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("weighted_transparency_resolve_pipeline"),
-                    layout: Some(&resolve_pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &resolve_shader,
-                        entry_point: Some("vs_weighted_transparency_resolve"),
-                        buffers: &[],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &resolve_shader,
-                        entry_point: Some("fs_weighted_transparency_resolve"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                });
+        let resolve_pipeline = self
+            .device
+            .create_render_pipeline(&gpu::RenderPipelineDescriptor {
+                label: Some("weighted_transparency_resolve_pipeline"),
+                layout: Some(&resolve_pipeline_layout),
+                vertex: gpu::VertexState {
+                    module: &resolve_shader,
+                    entry_point: Some("vs_weighted_transparency_resolve"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(gpu::FragmentState {
+                    module: &resolve_shader,
+                    entry_point: Some("fs_weighted_transparency_resolve"),
+                    targets: &[Some(gpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(gpu::BlendState::ALPHA_BLENDING),
+                        write_mask: gpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: gpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: gpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
 
         self.scene_weighted_transparent_pipeline = Some(single_sided);
         self.scene_weighted_transparent_double_sided_pipeline = Some(double_sided);

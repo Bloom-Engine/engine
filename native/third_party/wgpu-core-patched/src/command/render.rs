@@ -2272,6 +2272,15 @@ pub(super) fn encode_render_pass(
             )
             .map_pass_err(pass_scope)?;
 
+        // Bloom patch (`bloom_dump`)
+        #[cfg(feature = "bloom-usage-dump")]
+        crate::bloom_dump::push(|| {
+            let mut uses = Vec::new();
+            state.pass.scope.textures.bloom_dump(&mut uses);
+            state.pass.scope.buffers.bloom_dump(&mut uses);
+            crate::bloom_dump::Event::RenderPass(uses)
+        });
+
         let trackers = state.pass.scope;
 
         let pending_discard_init_fixups = state.pass.pending_discard_init_fixups;

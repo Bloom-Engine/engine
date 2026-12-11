@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 
 fn transform_ndc(matrix: &[[f32; 4]; 4], point: [f32; 4]) -> [f32; 3] {
     let clip = crate::renderer::mat4_mul_vec4(matrix, &point);
@@ -506,7 +507,7 @@ fn local_lighting(in: VertexOutput3D, i: u32, diff: f32, atten2: f32) -> vec3<f3
     assert!(variant.contains("@binding(14) var vsm_physical_pages"));
     assert!(variant.contains("@binding(8) var shadow_samp"));
     assert!(variant.contains("diff * atten2 * sample_local_shadow(i, in.world_pos)"));
-    let result = wgpu::naga::front::wgsl::parse_str(&variant);
+    let result = gpu::naga::front::wgsl::parse_str(&variant);
     if let Err(error) = result.as_ref() {
         panic!(
             "VSM immediate variant failed WGSL parsing:\n{}",
@@ -523,7 +524,7 @@ fn material_shadow_variant_parses_through_naga() {
         include_str!("../shaders/common/shadows.wgsl"),
     );
     let variant = directional_material_shader(source);
-    let result = wgpu::naga::front::wgsl::parse_str(&variant);
+    let result = gpu::naga::front::wgsl::parse_str(&variant);
     if let Err(error) = result.as_ref() {
         panic!(
             "VSM material shadow variant failed WGSL parsing:\n{}",

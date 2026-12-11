@@ -26,6 +26,9 @@ jolt = ["bloom-shared/jolt"]
 # unaffected; pure-2D games opt out via Perry feature forwarding.
 models3d = ["bloom-shared/models3d"]
 image-extras = ["bloom-shared/image-extras"]
+# Bloom's own Vulkan backend in place of wgpu (docs/vulkan-backend-known-issues.md). Off by
+# default: a build without it is what it was.
+vulkan-backend = ["bloom-shared/vulkan-backend"]
 
 # Match perry-runtime's panic strategy so perry's final lld-link doesn't see
 # two copies of `rust_eh_personality` (and friends) from two independent Rust
@@ -66,3 +69,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Threading",
     "Win32_UI_Input_XboxController",
 ] }
+
+# wgpu-hal 29 destroys and creates every Vulkan framebuffer every frame. The patched copy keeps them
+# (third_party/wgpu-hal-patched/BLOOM_PATCH.md).
+[patch.crates-io]
+wgpu-hal = { path = "../third_party/wgpu-hal-patched" }

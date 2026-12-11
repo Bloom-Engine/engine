@@ -1,0 +1,20 @@
+diff --git a/native/shared/src/renderer/mod.rs b/native/shared/src/renderer/mod.rs
+index 524ebf00..707b3220 100644
+--- a/native/shared/src/renderer/mod.rs
++++ b/native/shared/src/renderer/mod.rs
+@@ -1983,6 +1983,7 @@ impl Renderer {
+         logical_width: u32,
+         logical_height: u32,
+     ) -> Self {
++        ::wgpu::audit::begin();
+         Self::new_impl(
+             device,
+             queue,
+@@ -12698,6 +12699,7 @@ impl Renderer {
+     }
+ 
+     pub fn begin_frame(&mut self) {
++        ::wgpu::audit::frame();
+         self.texture_streaming_tick();
+         self.lighting_upload_tracker.begin_frame();
+         self.frame_resource_stats

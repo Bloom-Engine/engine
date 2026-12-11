@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 use std::sync::{
     atomic::{AtomicU8, Ordering},
     Arc,
@@ -31,7 +32,7 @@ pub(super) struct CompletedReceiverDemand {
 }
 
 struct Readback {
-    buffer: wgpu::Buffer,
+    buffer: gpu::Buffer,
     in_flight: bool,
     status: Arc<AtomicU8>,
     bounds_signature: u64,
@@ -42,10 +43,10 @@ struct Readback {
 
 struct Resources {
     bounds_capacity: usize,
-    bounds: wgpu::Buffer,
-    params: wgpu::Buffer,
-    coverage: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    bounds: gpu::Buffer,
+    params: gpu::FrameBuffer<ReceiverParams>,
+    coverage: gpu::Buffer,
+    bind_group: gpu::BindGroup,
     readbacks: [Readback; 2],
 }
 
@@ -59,8 +60,8 @@ pub(super) struct GpuReceiverStats {
 pub(super) struct GpuReceiverDemand {
     enabled: bool,
     validated: bool,
-    layout: Option<wgpu::BindGroupLayout>,
-    pipeline: Option<wgpu::ComputePipeline>,
+    layout: Option<gpu::BindGroupLayout>,
+    pipeline: Option<gpu::ComputePipeline>,
     resources: Option<Resources>,
     bounds_scratch: Vec<ReceiverBounds>,
     parity: usize,
@@ -71,7 +72,7 @@ pub(super) struct GpuReceiverDemand {
 }
 
 impl GpuReceiverDemand {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &gpu::Device) -> Self {
         let limits = device.limits();
         let max_bounds_bytes =
             GPU_RECEIVER_MAX_BOUNDS as u64 * std::mem::size_of::<ReceiverBounds>() as u64;
@@ -132,11 +133,11 @@ impl GpuReceiverDemand {
         })
     }
 
-    pub(super) fn poll(&mut self, device: &wgpu::Device) -> Option<CompletedReceiverDemand> {
+    pub(super) fn poll(&mut self, device: &gpu::Device) -> Option<CompletedReceiverDemand> {
         if !self.enabled {
             return None;
         }
-        let _ = device.poll(wgpu::PollType::Poll);
+        let _ = device.poll(gpu::PollType::Poll);
         let resources = self.resources.as_mut()?;
         let mut latest = None;
         let mut failed = false;
@@ -207,9 +208,9 @@ impl GpuReceiverDemand {
 
     pub(super) fn record(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
         level_vps: [[[f32; 4]; 4]; VSM_CLIP_LEVELS as usize],
         receiver_bounds: &[([f32; 3], [f32; 3])],
         bounds_signature: u64,
@@ -268,10 +269,10 @@ impl GpuReceiverDemand {
             0,
             bytemuck::cast_slice(&self.bounds_scratch),
         );
-        queue.write_buffer(&resources.params, 0, bytemuck::bytes_of(&params));
+        resources.params.write(queue, &params);
         encoder.clear_buffer(&resources.coverage, 0, None);
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("vsm_gpu_receiver_mark"),
                 timestamp_writes: None,
             });
@@ -317,24 +318,24 @@ impl GpuReceiverDemand {
         resources.readbacks[slot]
             .buffer
             .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
+            .map_async(gpu::MapMode::Read, move |result| {
                 status.store(u8::from(result.is_err()) + 1, Ordering::Release);
             });
     }
 
-    fn ensure_resources(&mut self, device: &wgpu::Device, required: usize) {
+    fn ensure_resources(&mut self, device: &gpu::Device, required: usize) {
         if self.layout.is_none() {
             let layout = create_layout(device);
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("vsm_gpu_receiver_shader"),
-                source: wgpu::ShaderSource::Wgsl(RECEIVER_SHADER.into()),
+                source: gpu::ShaderSource::Wgsl(RECEIVER_SHADER.into()),
             });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("vsm_gpu_receiver_pipeline_layout"),
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                 label: Some("vsm_gpu_receiver_pipeline"),
                 layout: Some(&pipeline_layout),
                 module: &shader,
@@ -355,10 +356,10 @@ impl GpuReceiverDemand {
         {
             return;
         }
-        let bounds = device.create_buffer(&wgpu::BufferDescriptor {
+        let bounds = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("vsm_gpu_receiver_bounds"),
             size: (required * std::mem::size_of::<ReceiverBounds>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         if let Some(resources) = self.resources.as_mut() {
@@ -376,18 +377,13 @@ impl GpuReceiverDemand {
             return;
         }
 
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("vsm_gpu_receiver_params"),
-            size: std::mem::size_of::<ReceiverParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let coverage = device.create_buffer(&wgpu::BufferDescriptor {
+        let params = device.create_frame_buffer::<ReceiverParams>("vsm_gpu_receiver_params");
+        let coverage = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("vsm_gpu_receiver_coverage"),
             size: COVERAGE_BYTES,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE
+                | gpu::BufferUsages::COPY_SRC
+                | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let layout = self
@@ -396,10 +392,10 @@ impl GpuReceiverDemand {
             .expect("enabled GPU receiver path owns its layout");
         let bind_group = create_bind_group(device, layout, &bounds, &params, &coverage);
         let readbacks = std::array::from_fn(|_| Readback {
-            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+            buffer: device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("vsm_gpu_receiver_readback"),
                 size: COVERAGE_BYTES,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }),
             in_flight: false,
@@ -429,26 +425,26 @@ fn gpu_receiver_requested() -> bool {
     })
 }
 
-fn create_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+fn create_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let storage = |binding, read_only| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("vsm_gpu_receiver_layout"),
         entries: &[
             storage(0, true),
-            wgpu::BindGroupLayoutEntry {
+            gpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                visibility: gpu::ShaderStages::COMPUTE,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },
@@ -460,25 +456,25 @@ fn create_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 fn create_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    bounds: &wgpu::Buffer,
-    params: &wgpu::Buffer,
-    coverage: &wgpu::Buffer,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
+    device: &gpu::Device,
+    layout: &gpu::BindGroupLayout,
+    bounds: &gpu::Buffer,
+    params: &gpu::FrameBuffer<ReceiverParams>,
+    coverage: &gpu::Buffer,
+) -> gpu::BindGroup {
+    device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("vsm_gpu_receiver_bind_group"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 0,
                 resource: bounds.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 1,
                 resource: params.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
+            gpu::BindGroupEntry {
                 binding: 2,
                 resource: coverage.as_entire_binding(),
             },
@@ -584,15 +580,15 @@ fn cs_mark(@builtin(global_invocation_id) gid: vec3<u32>) {
 mod tests {
     use super::*;
 
-    fn try_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    fn try_device() -> Option<(gpu::Device, gpu::Queue)> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..gpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
                 .ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor::default())).ok()
     }
 
     #[test]
@@ -608,7 +604,7 @@ mod tests {
 
     #[test]
     fn receiver_marking_shader_parses() {
-        if let Err(error) = wgpu::naga::front::wgsl::parse_str(RECEIVER_SHADER) {
+        if let Err(error) = gpu::naga::front::wgsl::parse_str(RECEIVER_SHADER) {
             panic!("{}", error.emit_to_string(RECEIVER_SHADER));
         }
     }
@@ -634,10 +630,10 @@ mod tests {
         let level_vps = [crate::renderer::IDENTITY_MAT4; VSM_CLIP_LEVELS as usize];
         let expected = directional_receiver_demand(level_vps, &bounds, 0);
         let signature = receiver_bounds_signature(&bounds);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("vsm_gpu_receiver_test"),
         });
-        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let error_scope = device.push_error_scope(gpu::ErrorFilter::Validation);
         assert!(marker.record(
             &device,
             &queue,
@@ -649,7 +645,7 @@ mod tests {
         ));
         queue.submit(std::iter::once(encoder.finish()));
         marker.after_submit();
-        let _ = device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(gpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });

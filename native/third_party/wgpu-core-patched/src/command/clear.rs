@@ -156,6 +156,11 @@ pub(super) fn clear_buffer(
 ) -> Result<(), ClearError> {
     dst_buffer.same_device(state.device)?;
 
+    #[cfg(feature = "bloom-usage-dump")] // Bloom patch
+    crate::bloom_dump::push(|| {
+        let cleared = crate::bloom_dump::buffer(&dst_buffer, wgt::BufferUses::COPY_DST);
+        crate::bloom_dump::Event::Transfer(alloc::vec![cleared])
+    });
     let dst_pending = state
         .tracker
         .buffers

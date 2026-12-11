@@ -1,8 +1,10 @@
 use bloom_shared::engine::EngineState;
-use bloom_shared::models::MaterialAlphaMode;
+use bloom_shared::gpu;
+use bloom_shared::models::{MaterialAlphaMode, MeshData};
 use bloom_shared::renderer::device_negotiation::{
     request_device_with_fallback_and_trace, DeviceRequestOptions, DeviceRequestProfile,
 };
+use bloom_shared::renderer::material_pipeline::{Bucket, FragmentProfile};
 use bloom_shared::renderer::{Renderer, Vertex3D};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -13,6 +15,8 @@ enum Workload {
     StaticUltra,
     VisibilityLowOverdraw,
     VisibilityLayeredOverdraw,
+    /// 600 draws of a game material that reads the scene behind it.
+    MaterialDraws,
 }
 
 impl Workload {
@@ -21,8 +25,9 @@ impl Workload {
             "static-ultra" => Ok(Self::StaticUltra),
             "visibility-low-overdraw" => Ok(Self::VisibilityLowOverdraw),
             "visibility-layered-overdraw" => Ok(Self::VisibilityLayeredOverdraw),
+            "material-draws" => Ok(Self::MaterialDraws),
             _ => Err(format!(
-                "--workload must be static-ultra, visibility-low-overdraw, or visibility-layered-overdraw (got {value})"
+                "--workload must be static-ultra, visibility-low-overdraw, visibility-layered-overdraw, or material-draws (got {value})"
             )),
         }
     }
@@ -32,12 +37,13 @@ impl Workload {
             Self::StaticUltra => "static-ultra",
             Self::VisibilityLowOverdraw => "visibility-low-overdraw",
             Self::VisibilityLayeredOverdraw => "visibility-layered-overdraw",
+            Self::MaterialDraws => "material-draws",
         }
     }
 
     const fn retained_layers(self) -> u32 {
         match self {
-            Self::StaticUltra => 0,
+            Self::StaticUltra | Self::MaterialDraws => 0,
             Self::VisibilityLowOverdraw => 1,
             Self::VisibilityLayeredOverdraw => 8,
         }
@@ -54,9 +60,13 @@ struct Config {
     render_scale: Option<f32>,
     reactive_transparency: bool,
     profile_passes: bool,
+    /// Ask for the device the Android crate asks for (four bind groups), not the desktop one.
+    folded_mobile: bool,
     workload: Workload,
     trace_dir: Option<PathBuf>,
     output: PathBuf,
+    /// Gets one more frame after the measured ones, as raw pixels.
+    capture: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -82,6 +92,50 @@ struct FrameTiming {
     render_submit_ms: f64,
     prepare_ms: f64,
     end_frame_ms: f64,
+    draw_instructions: u64,
+    end_frame_instructions: u64,
+    /// Processor time of this thread in `end_frame`, nanoseconds: a thread that waits uses none.
+    end_frame_thread_ns: u64,
+}
+
+/// Instructions this thread has retired, where the system tells (macOS).
+/// Machine load does not change them, unlike times.
+fn thread_instructions() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn thread_selfcounts(kind: u32, buffer: *mut [u64; 2], size: usize) -> i32;
+        }
+        const THSC_CPI: u32 = 1; // instructions, cycles
+        let mut counts = [0u64; 2];
+        if unsafe { thread_selfcounts(THSC_CPI, &mut counts, 16) } == 0 {
+            return counts[0];
+        }
+    }
+    0
+}
+
+/// Processor time this thread has used, nanoseconds (0 where there is no such clock).
+fn thread_cpu_ns() -> u64 {
+    // Two 64-bit fields: the layout of `timespec` on the 64-bit systems this tool runs on.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    {
+        #[repr(C)]
+        struct Timespec {
+            seconds: i64,
+            nanoseconds: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
+        }
+        // CLOCK_THREAD_CPUTIME_ID
+        let clock = if cfg!(target_vendor = "apple") { 16 } else { 3 };
+        let mut time = Timespec { seconds: 0, nanoseconds: 0 };
+        if unsafe { clock_gettime(clock, &mut time) } == 0 {
+            return time.seconds as u64 * 1_000_000_000 + time.nanoseconds as u64;
+        }
+    }
+    0
 }
 
 struct ReportMeasurements {
@@ -116,9 +170,11 @@ fn config() -> Result<Config, String> {
     let mut render_scale = None;
     let mut reactive_transparency = false;
     let mut profile_passes = false;
+    let mut folded_mobile = false;
     let mut workload = Workload::StaticUltra;
     let mut trace_dir = None;
     let mut output = None;
+    let mut capture: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -134,6 +190,7 @@ fn config() -> Result<Config, String> {
             }
             "--reactive-transparency" => reactive_transparency = true,
             "--profile-passes" => profile_passes = true,
+            "--folded-mobile" => folded_mobile = true,
             "--workload" => {
                 workload = Workload::parse(
                     &args
@@ -145,6 +202,12 @@ fn config() -> Result<Config, String> {
                 trace_dir = Some(PathBuf::from(
                     args.next()
                         .ok_or_else(|| "missing value for --trace-dir".to_owned())?,
+                ));
+            }
+            "--capture" => {
+                capture = Some(PathBuf::from(
+                    args.next()
+                        .ok_or_else(|| "missing value for --capture".to_owned())?,
                 ));
             }
             "--out" => {
@@ -168,9 +231,11 @@ fn config() -> Result<Config, String> {
         render_scale,
         reactive_transparency,
         profile_passes,
+        folded_mobile,
         workload,
         trace_dir,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
+        capture,
     })
 }
 
@@ -367,19 +432,115 @@ fn setup_reactive_transparency(engine: &mut EngineState) {
     engine.scene.set_material_color(node, 0.1, 0.8, 1.0, 0.65);
 }
 
-fn render_frame(engine: &mut EngineState, workload: Workload) -> FrameTiming {
+const MATERIAL_MESH: u64 = 0x7EF0_0001;
+
+fn setup_material_draws(engine: &mut EngineState) -> Result<u32, String> {
+    let vertex = |x: f32, y: f32| Vertex3D {
+        position: [x, y, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        color: [1.0; 4],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        ..Default::default()
+    };
+    let mesh = MeshData {
+        material_name: None,
+        vertices: vec![
+            vertex(-0.04, -0.04),
+            vertex(0.04, -0.04),
+            vertex(0.04, 0.04),
+            vertex(-0.04, 0.04),
+        ]
+        .into(),
+        secondary_tex_coords: None,
+        indices: vec![0, 1, 2, 0, 2, 3],
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 0.0,
+        roughness_factor: 1.0,
+        emissive_factor: [0.0; 3],
+        alpha_mode: MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: true,
+        transmission: Default::default(),
+        layered_pbr: Default::default(),
+        morph: None,
+    };
+    if !engine
+        .renderer
+        .cache_model_if_static(MATERIAL_MESH, &[mesh])
+    {
+        return Err("the material workload's mesh was not cached".to_owned());
+    }
+    engine
+        .renderer
+        .compile_material_with_options(
+            r#"
+#include "material_abi.wgsl"
+@vertex
+fn vs_main(in: VertexInput) -> @builtin(position) vec4<f32> {
+  return draw.mvp * vec4<f32>(in.position, 1.0);
+}
+@fragment
+fn fs_main() -> TranslucentOut {
+  var out: TranslucentOut;
+  out.hdr = draw.model_tint;
+  return out;
+}
+"#,
+            FragmentProfile::Translucent,
+            Bucket::Transparent,
+            true,
+            false,
+        )
+        .map_err(|error| format!("the workload's material: {error:?}"))
+}
+
+fn draw_material_draws(engine: &mut EngineState, material: u32) {
+    draw_retained_visibility_scene(engine);
+    for i in 0..600 {
+        let position = [
+            (i % 30) as f32 * 0.1 - 1.5,
+            (i / 30) as f32 * 0.1 - 1.0,
+            (i % 7) as f32 * 0.01,
+        ];
+        engine.renderer.submit_material_draw(
+            material,
+            MATERIAL_MESH,
+            0,
+            position,
+            1.0,
+            [0.2, 0.5, 0.9, 0.5],
+        );
+    }
+}
+
+fn render_frame(engine: &mut EngineState, workload: Workload, material: u32) -> FrameTiming {
     let frame_start = Instant::now();
+    let instructions_start = thread_instructions();
     engine.begin_frame();
     match workload {
         Workload::StaticUltra => draw_static_ultra_scene(engine),
         Workload::VisibilityLowOverdraw | Workload::VisibilityLayeredOverdraw => {
             draw_retained_visibility_scene(engine);
         }
+        Workload::MaterialDraws => draw_material_draws(engine, material),
     }
+    let instructions_drawn = thread_instructions();
     let prepare_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
     let end_start = Instant::now();
+    let thread_start = thread_cpu_ns();
     engine.end_frame();
+    let end_frame_thread_ns = thread_cpu_ns() - thread_start;
+    let instructions_end = thread_instructions();
     FrameTiming {
+        draw_instructions: instructions_drawn - instructions_start,
+        end_frame_instructions: instructions_end - instructions_drawn,
+        end_frame_thread_ns,
         render_submit_ms: frame_start.elapsed().as_secs_f64() * 1000.0,
         prepare_ms,
         end_frame_ms: end_start.elapsed().as_secs_f64() * 1000.0,
@@ -387,15 +548,16 @@ fn render_frame(engine: &mut EngineState, workload: Workload) -> FrameTiming {
 }
 
 fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        // WGPU_BACKEND=vulkan|dx12|metal narrows the pick, as in the golden tests.
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::PRIMARY),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .map_err(|error| format!("request_adapter failed: {error}"))?;
     let info = adapter.get_info();
-    if info.device_type == wgpu::DeviceType::Cpu {
+    if info.device_type == gpu::DeviceType::Cpu {
         return Err(format!(
             "refusing performance qualification on CPU adapter {}",
             info.name
@@ -409,9 +571,10 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
         std::fs::create_dir_all(directory)
             .map_err(|error| format!("create trace directory: {error}"))?;
     }
-    let trace = config.trace_dir.as_ref().map_or(wgpu::Trace::Off, |path| {
-        wgpu::Trace::Directory(path.clone())
-    });
+    let trace = config
+        .trace_dir
+        .as_ref()
+        .map_or(gpu::Trace::Off, |path| gpu::Trace::Directory(path.clone()));
     let negotiated = pollster::block_on(request_device_with_fallback_and_trace(
         &adapter,
         DeviceRequestOptions {
@@ -419,7 +582,10 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
             // ray query can itself change backend scheduling even while PT is
             // off, so keep the unused feature out of this comparison.
             allow_ray_query: false,
-            profile: DeviceRequestProfile::NativeFull,
+            profile: match config.folded_mobile {
+                true => DeviceRequestProfile::FoldedMobile,
+                false => DeviceRequestProfile::NativeFull,
+            },
         },
         trace,
     ))
@@ -619,6 +785,11 @@ fn write_report(
         measurements.end_frame.max,
         upload_json,
     );
+    // An iPhone app may not write where it starts.
+    if config.output.as_os_str() == "-" {
+        println!("{report}");
+        return Ok(());
+    }
     if let Some(parent) = config.output.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("create report directory: {error}"))?;
@@ -631,8 +802,12 @@ fn run() -> Result<(), String> {
     let config = config()?;
     let (mut engine, adapter_snapshot) = create_engine(&config)?;
     let actual_render_scale = engine.renderer.render_scale();
+    let material = match config.workload {
+        Workload::MaterialDraws => setup_material_draws(&mut engine)?,
+        _ => 0,
+    };
     for _ in 0..config.warmup_frames {
-        let _ = render_frame(&mut engine, config.workload);
+        let _ = render_frame(&mut engine, config.workload, material);
     }
     if config.profile_passes {
         engine.profiler.set_enabled(true);
@@ -640,16 +815,51 @@ fn run() -> Result<(), String> {
     let measurement_start = Instant::now();
     let mut timing_samples = Vec::with_capacity(config.measured_frames as usize);
     for _ in 0..config.measured_frames {
-        timing_samples.push(render_frame(&mut engine, config.workload));
+        timing_samples.push(render_frame(&mut engine, config.workload, material));
+    }
+    if let Some(file) = &config.capture {
+        engine.renderer.screenshot_requested = true;
+        render_frame(&mut engine, config.workload, material);
+        let (_, _, pixels) = engine
+            .renderer
+            .screenshot_data
+            .take()
+            .ok_or_else(|| "no captured frame".to_owned())?;
+        std::fs::write(file, pixels).map_err(|error| error.to_string())?;
     }
     let measurement_wall_ms = measurement_start.elapsed().as_secs_f64() * 1000.0;
-    let _ = engine.renderer.device.poll(wgpu::PollType::Wait {
+    let _ = engine.renderer.device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
     let render_submit = percentiles(timing_samples.iter().map(|sample| sample.render_submit_ms));
     let prepare = percentiles(timing_samples.iter().map(|sample| sample.prepare_ms));
     let end_frame = percentiles(timing_samples.iter().map(|sample| sample.end_frame_ms));
+    let instructions = |of: fn(&FrameTiming) -> u64| {
+        let mut sorted: Vec<u64> = timing_samples.iter().map(of).collect();
+        sorted.sort_unstable();
+        (sorted[sorted.len() / 10], sorted[sorted.len() / 2])
+    };
+    let (draw, end) = (
+        instructions(|t| t.draw_instructions),
+        instructions(|t| t.end_frame_instructions),
+    );
+    println!(
+        "instructions/frame {} draw p10={} p50={} end_frame p10={} p50={}",
+        config.workload.label(),
+        draw.0,
+        draw.1,
+        end.0,
+        end.1
+    );
+    let thread = instructions(|t| t.end_frame_thread_ns);
+    println!(
+        "thread time/frame {} end_frame p10={:.3} p50={:.3} ms (wall p50={:.3})",
+        config.workload.label(),
+        thread.0 as f64 / 1e6,
+        thread.1 as f64 / 1e6,
+        end_frame.p50
+    );
     let renderer_paths = engine.renderer.quality_runtime_paths_json();
     let pass_profile = config.profile_passes.then(|| {
         engine.profiler.quality_report_json(
@@ -711,6 +921,7 @@ mod tests {
             ("static-ultra", 0),
             ("visibility-low-overdraw", 1),
             ("visibility-layered-overdraw", 8),
+            ("material-draws", 0),
         ] {
             let workload = Workload::parse(name).expect("documented workload parses");
             assert_eq!(workload.label(), name);

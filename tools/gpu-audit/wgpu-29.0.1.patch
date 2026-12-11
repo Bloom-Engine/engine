@@ -1,0 +1,335 @@
+diff -ruN a/src/api/command_encoder.rs b/src/api/command_encoder.rs
+--- a/src/api/command_encoder.rs	2026-12-10 11:59:04
++++ b/src/api/command_encoder.rs	2026-12-10 11:59:04
+@@ -73,10 +73,12 @@
+     /// but it is possible to opt out of it by calling [`RenderPass::forget_lifetime`].
+     /// This can be useful for runtime handling of the encoder->pass
+     /// dependency e.g. when pass and encoder are stored in the same data structure.
++    #[track_caller]
+     pub fn begin_render_pass<'encoder>(
+         &'encoder mut self,
+         desc: &RenderPassDescriptor<'_>,
+     ) -> RenderPass<'encoder> {
++        crate::audit::hit("begin_render_pass", 0);
+         let rpass = self.inner.begin_render_pass(desc);
+         RenderPass {
+             inner: rpass,
+@@ -95,10 +97,12 @@
+     /// but it is possible to opt out of it by calling [`ComputePass::forget_lifetime`].
+     /// This can be useful for runtime handling of the encoder->pass
+     /// dependency e.g. when pass and encoder are stored in the same data structure.
++    #[track_caller]
+     pub fn begin_compute_pass<'encoder>(
+         &'encoder mut self,
+         desc: &ComputePassDescriptor<'_>,
+     ) -> ComputePass<'encoder> {
++        crate::audit::hit("begin_compute_pass", 0);
+         let cpass = self.inner.begin_compute_pass(desc);
+         ComputePass {
+             inner: cpass,
+@@ -114,6 +118,7 @@
+     /// - Buffer offsets or copy size not a multiple of [`COPY_BUFFER_ALIGNMENT`].
+     /// - Copy would overrun buffer.
+     /// - Copy within the same buffer.
++    #[track_caller]
+     pub fn copy_buffer_to_buffer(
+         &mut self,
+         source: &Buffer,
+@@ -122,6 +127,7 @@
+         destination_offset: BufferAddress,
+         copy_size: impl Into<Option<BufferAddress>>,
+     ) {
++        crate::audit::hit("copy_buffer_to_buffer", 0);
+         self.inner.copy_buffer_to_buffer(
+             &source.inner,
+             source_offset,
+@@ -160,12 +166,14 @@
+     /// - Textures are not the same type
+     /// - If a depth texture, or a multisampled texture, the entire texture must be copied
+     /// - Copy would overrun either texture
++    #[track_caller]
+     pub fn copy_texture_to_texture(
+         &mut self,
+         source: TexelCopyTextureInfo<'_>,
+         destination: TexelCopyTextureInfo<'_>,
+         copy_size: Extent3d,
+     ) {
++        crate::audit::hit("copy_texture_to_texture", 0);
+         self.inner
+             .copy_texture_to_texture(source, destination, copy_size);
+     }
+@@ -193,12 +201,14 @@
+     ///
+     /// - Buffer does not have `COPY_DST` usage.
+     /// - Range is out of bounds
++    #[track_caller]
+     pub fn clear_buffer(
+         &mut self,
+         buffer: &Buffer,
+         offset: BufferAddress,
+         size: Option<BufferAddress>,
+     ) {
++        crate::audit::hit("clear_buffer", 0);
+         self.inner.clear_buffer(&buffer.inner, offset, size);
+     }
+ 
+diff -ruN a/src/api/device.rs b/src/api/device.rs
+--- a/src/api/device.rs	2026-12-10 11:59:04
++++ b/src/api/device.rs	2026-12-10 11:59:04
+@@ -136,7 +136,9 @@
+     ///
+     /// </div>
+     #[must_use]
++    #[track_caller]
+     pub fn create_shader_module(&self, desc: ShaderModuleDescriptor<'_>) -> ShaderModule {
++        crate::audit::hit("create_shader_module", 0);
+         let module = self
+             .inner
+             .create_shader_module(desc, wgt::ShaderRuntimeChecks::checked());
+@@ -204,7 +206,9 @@
+ 
+     /// Creates an empty [`CommandEncoder`].
+     #[must_use]
++    #[track_caller]
+     pub fn create_command_encoder(&self, desc: &CommandEncoderDescriptor<'_>) -> CommandEncoder {
++        crate::audit::hit("create_command_encoder", 0);
+         let encoder = self.inner.create_command_encoder(desc);
+         // Each encoder starts with its own deferred-action store that travels
+         // with the CommandBuffer produced by finish().
+@@ -229,31 +233,39 @@
+ 
+     /// Creates a new [`BindGroup`].
+     #[must_use]
++    #[track_caller]
+     pub fn create_bind_group(&self, desc: &BindGroupDescriptor<'_>) -> BindGroup {
++        crate::audit::hit("create_bind_group", 0);
+         let group = self.inner.create_bind_group(desc);
+         BindGroup { inner: group }
+     }
+ 
+     /// Creates a [`BindGroupLayout`].
+     #[must_use]
++    #[track_caller]
+     pub fn create_bind_group_layout(
+         &self,
+         desc: &BindGroupLayoutDescriptor<'_>,
+     ) -> BindGroupLayout {
++        crate::audit::hit("create_bind_group_layout", 0);
+         let layout = self.inner.create_bind_group_layout(desc);
+         BindGroupLayout { inner: layout }
+     }
+ 
+     /// Creates a [`PipelineLayout`].
+     #[must_use]
++    #[track_caller]
+     pub fn create_pipeline_layout(&self, desc: &PipelineLayoutDescriptor<'_>) -> PipelineLayout {
++        crate::audit::hit("create_pipeline_layout", 0);
+         let layout = self.inner.create_pipeline_layout(desc);
+         PipelineLayout { inner: layout }
+     }
+ 
+     /// Creates a [`RenderPipeline`].
+     #[must_use]
++    #[track_caller]
+     pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
++        crate::audit::hit("create_render_pipeline", 0);
+         let pipeline = self.inner.create_render_pipeline(desc);
+         RenderPipeline { inner: pipeline }
+     }
+@@ -267,14 +279,18 @@
+ 
+     /// Creates a [`ComputePipeline`].
+     #[must_use]
++    #[track_caller]
+     pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {
++        crate::audit::hit("create_compute_pipeline", 0);
+         let pipeline = self.inner.create_compute_pipeline(desc);
+         ComputePipeline { inner: pipeline }
+     }
+ 
+     /// Creates a [`Buffer`].
+     #[must_use]
++    #[track_caller]
+     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
++        crate::audit::hit("create_buffer", desc.size);
+         let map_context = MapContext::new(desc.mapped_at_creation.then_some(0..desc.size));
+ 
+         let buffer = self.inner.create_buffer(desc);
+@@ -291,7 +307,9 @@
+     ///
+     /// `desc` specifies the general format of the texture.
+     #[must_use]
++    #[track_caller]
+     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
++        crate::audit::hit("create_texture", 0);
+         let texture = self.inner.create_texture(desc);
+ 
+         Texture {
+@@ -402,14 +420,18 @@
+     ///
+     /// `desc` specifies the behavior of the sampler.
+     #[must_use]
++    #[track_caller]
+     pub fn create_sampler(&self, desc: &SamplerDescriptor<'_>) -> Sampler {
++        crate::audit::hit("create_sampler", 0);
+         let sampler = self.inner.create_sampler(desc);
+         Sampler { inner: sampler }
+     }
+ 
+     /// Creates a new [`QuerySet`].
+     #[must_use]
++    #[track_caller]
+     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
++        crate::audit::hit("create_query_set", 0);
+         let query_set = self.inner.create_query_set(desc);
+         QuerySet { inner: query_set }
+     }
+@@ -661,11 +683,13 @@
+     /// [`Features::EXPERIMENTAL_RAY_QUERY`]: wgt::Features::EXPERIMENTAL_RAY_QUERY
+     /// [`Features::allowed_vertex_formats_for_blas`]: wgt::Features::allowed_vertex_formats_for_blas
+     #[must_use]
++    #[track_caller]
+     pub fn create_blas(
+         &self,
+         desc: &CreateBlasDescriptor<'_>,
+         sizes: BlasGeometrySizeDescriptors,
+     ) -> Blas {
++        crate::audit::hit("create_blas", 0);
+         let (handle, blas) = self.inner.create_blas(desc, sizes);
+ 
+         Blas {
+@@ -684,7 +708,9 @@
+     ///
+     /// [`Features::EXPERIMENTAL_RAY_QUERY`]: wgt::Features::EXPERIMENTAL_RAY_QUERY
+     #[must_use]
++    #[track_caller]
+     pub fn create_tlas(&self, desc: &CreateTlasDescriptor<'_>) -> Tlas {
++        crate::audit::hit("create_tlas", 0);
+         let tlas = self.inner.create_tlas(desc);
+ 
+         Tlas {
+diff -ruN a/src/api/queue.rs b/src/api/queue.rs
+--- a/src/api/queue.rs	2026-12-10 11:59:04
++++ b/src/api/queue.rs	2026-12-10 11:59:04
+@@ -154,7 +154,9 @@
+     ///   next submission finishes. To entirely avoid short-lived allocations, you might
+     ///   be able to use [`StagingBelt`](crate::util::StagingBelt),
+     ///   or buffers you explicitly create, map, and unmap yourself.
++    #[track_caller]
+     pub fn write_buffer(&self, buffer: &Buffer, offset: BufferAddress, data: &[u8]) {
++        crate::audit::hit("write_buffer", data.len() as u64);
+         self.inner.write_buffer(&buffer.inner, offset, data);
+     }
+ 
+@@ -231,6 +233,7 @@
+     /// alternate techniques for writing to textures will generally consist of first copying
+     /// the data to a buffer, then using [`CommandEncoder::copy_buffer_to_texture()`], or in
+     /// some cases a compute shader, to copy texels from that buffer to the texture.
++    #[track_caller]
+     pub fn write_texture(
+         &self,
+         texture: TexelCopyTextureInfo<'_>,
+@@ -238,6 +241,7 @@
+         data_layout: TexelCopyBufferLayout,
+         size: Extent3d,
+     ) {
++        crate::audit::hit("write_texture", data.len() as u64);
+         self.inner.write_texture(texture, data, data_layout, size);
+     }
+ 
+@@ -254,10 +258,12 @@
+     }
+ 
+     /// Submits a series of finished command buffers for execution.
++    #[track_caller]
+     pub fn submit<I: IntoIterator<Item = CommandBuffer>>(
+         &self,
+         command_buffers: I,
+     ) -> SubmissionIndex {
++        crate::audit::hit("submit", 0);
+         // As submit drains the iterator (even on error), collect deferred actions
+         // from each CommandBuffer along the way.
+         let mut actions = DeferredCommandBufferActions::default();
+diff -ruN a/src/api/texture.rs b/src/api/texture.rs
+--- a/src/api/texture.rs	2026-12-10 11:59:04
++++ b/src/api/texture.rs	2026-12-10 11:59:04
+@@ -90,7 +90,9 @@
+     ///
+     /// Texture views are needed to use a texture as a binding in a [`BindGroup`]
+     /// or as an attachment in a [`RenderPass`].
++    #[track_caller]
+     pub fn create_view(&self, desc: &TextureViewDescriptor<'_>) -> TextureView {
++        crate::audit::hit("create_view", 0);
+         let view = self.inner.create_view(desc);
+ 
+         TextureView {
+diff -ruN a/src/audit.rs b/src/audit.rs
+--- a/src/audit.rs	1970-01-01 01:00:00
++++ b/src/audit.rs	2026-12-10 11:59:04
+@@ -0,0 +1,35 @@
++
++//! measuring only
++extern crate std;
++use std::{cell::RefCell, collections::BTreeMap, io::Write, string::String, vec::Vec};
++#[derive(Default)]
++struct Run { frame: u32, sites: BTreeMap<(&'static str, String), (Vec<u32>, u64, u64)> }
++struct Holder(RefCell<Run>);
++std::thread_local!(static RUN: Holder = Holder(RefCell::new(Run::default())));
++impl Drop for Holder { fn drop(&mut self) { self.0.borrow_mut().flush(); } }
++impl Run { fn flush(&mut self) {
++    if self.frame > 0 { if let Some(p) = std::env::var_os("GPU_AUDIT") {
++        let mut f = std::fs::OpenOptions::new().append(true).create(true).open(p).unwrap();
++        let t = std::thread::current(); let t = t.name().unwrap_or("?");
++        let mut o = String::new(); use std::fmt::Write as _;
++        for ((kind, site), (frames, calls, bytes)) in &self.sites {
++            let fs: Vec<String> = frames.iter().map(|x| std::format!("{x}")).collect();
++            writeln!(o, "{t}\t{}\t{kind}\t{site}\t{calls}\t{bytes}\t{}", self.frame, fs.join(",")).unwrap();
++        }
++        f.write_all(o.as_bytes()).unwrap();
++    } }
++    *self = Run::default();
++} }
++#[track_caller]
++pub fn hit(kind: &'static str, bytes: u64) {
++    let l = std::panic::Location::caller();
++    let site = std::format!("{}:{}", l.file(), l.line());
++    let _ = RUN.try_with(|r| { let mut r = r.0.borrow_mut(); let f = r.frame;
++        let e = r.sites.entry((kind, site)).or_default();
++        if e.0.last() != Some(&f) { e.0.push(f); }
++        e.1 += 1; e.2 += bytes; });
++}
++/// a new renderer
++pub fn begin() { let _ = RUN.try_with(|r| r.0.borrow_mut().flush()); }
++/// the end of a frame
++pub fn frame() { let _ = RUN.try_with(|r| r.0.borrow_mut().frame += 1); }
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-10 11:59:04
++++ b/src/lib.rs	2026-12-10 11:59:04
+@@ -110,6 +110,8 @@
+ //
+ //
+ 
++#[doc(hidden)]
++pub mod audit;
+ mod api;
+ mod backend;
+ mod cmp;
+diff -ruN a/src/util/device.rs b/src/util/device.rs
+--- a/src/util/device.rs	2026-12-10 11:59:04
++++ b/src/util/device.rs	2026-12-10 11:59:04
+@@ -37,6 +37,7 @@
+ }
+ 
+ impl DeviceExt for crate::Device {
++    #[track_caller]
+     fn create_buffer_init(&self, descriptor: &BufferInitDescriptor<'_>) -> crate::Buffer {
+         // Skip mapping if the buffer is zero sized
+         if descriptor.contents.is_empty() {
+@@ -77,6 +78,7 @@
+         }
+     }
+ 
++    #[track_caller]
+     fn create_texture_with_data(
+         &self,
+         queue: &crate::Queue,

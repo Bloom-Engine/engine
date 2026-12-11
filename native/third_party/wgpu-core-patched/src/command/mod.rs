@@ -1862,6 +1862,9 @@ pub(crate) fn insert_debug_marker(
     state: &mut EncodingState,
     label: &str,
 ) -> Result<(), CommandEncoderError> {
+    // Bloom patch (`bloom_dump`)
+    #[cfg(feature = "bloom-usage-dump")]
+    crate::bloom_dump::push(|| crate::bloom_dump::Event::Marker(label.into()));
     if !state
         .device
         .instance_flags

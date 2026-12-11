@@ -92,15 +92,16 @@ fn with_shading(source: &str, shading: &str) -> String {
 mod tests {
     use super::super::shaders::SCENE_SHADER;
     use super::*;
+    use crate::gpu;
 
     #[test]
     fn mobile_scene_shader_validates_and_replaces_the_full_shading() {
         let mobile = with_mobile_shading(SCENE_SHADER);
-        let module = wgpu::naga::front::wgsl::parse_str(&mobile)
+        let module = gpu::naga::front::wgsl::parse_str(&mobile)
             .unwrap_or_else(|error| panic!("mobile scene WGSL failed: {error:?}"));
-        wgpu::naga::valid::Validator::new(
-            wgpu::naga::valid::ValidationFlags::all(),
-            wgpu::naga::valid::Capabilities::all(),
+        gpu::naga::valid::Validator::new(
+            gpu::naga::valid::ValidationFlags::all(),
+            gpu::naga::valid::Capabilities::all(),
         )
         .validate(&module)
         .unwrap_or_else(|error| panic!("mobile scene WGSL invalid: {error:?}"));
@@ -137,11 +138,11 @@ mod tests {
                 super::super::gpu_driven::make_gpu_scene_shader(&low),
             ),
         ] {
-            let module = wgpu::naga::front::wgsl::parse_str(&source)
+            let module = gpu::naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("low-tier {label} WGSL failed: {error:?}"));
-            wgpu::naga::valid::Validator::new(
-                wgpu::naga::valid::ValidationFlags::all(),
-                wgpu::naga::valid::Capabilities::all(),
+            gpu::naga::valid::Validator::new(
+                gpu::naga::valid::ValidationFlags::all(),
+                gpu::naga::valid::Capabilities::all(),
             )
             .validate(&module)
             .unwrap_or_else(|error| panic!("low-tier {label} WGSL invalid: {error:?}"));
@@ -164,10 +165,10 @@ mod tests {
     fn mobile_scene_shader_takes_the_froxel_and_gpu_driven_variants() {
         let mobile = with_mobile_shading(SCENE_SHADER);
         let clustered = super::super::froxel::clustered_scene_shader(&mobile);
-        wgpu::naga::front::wgsl::parse_str(&clustered)
+        gpu::naga::front::wgsl::parse_str(&clustered)
             .unwrap_or_else(|error| panic!("clustered mobile WGSL failed: {error:?}"));
         let gpu = super::super::gpu_driven::make_gpu_scene_shader(&mobile);
-        wgpu::naga::front::wgsl::parse_str(&gpu)
+        gpu::naga::front::wgsl::parse_str(&gpu)
             .unwrap_or_else(|error| panic!("GPU-driven mobile WGSL failed: {error:?}"));
     }
 }

@@ -79,15 +79,16 @@ fn fs_weighted_transparency_resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu;
     use crate::renderer::shaders::core::SCENE_SHADER;
 
     #[test]
     fn weighted_transparency_variants_parse_without_touching_ordinary_shader() {
         assert!(!SCENE_SHADER.contains("fs_weighted_transparent_scene"));
         let source = scene_weighted_transparency_shader_source(SCENE_SHADER);
-        wgpu::naga::front::wgsl::parse_str(&source)
+        gpu::naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|error| panic!("weighted transparency WGSL failed: {error}"));
-        wgpu::naga::front::wgsl::parse_str(WEIGHTED_TRANSPARENCY_RESOLVE_SHADER)
+        gpu::naga::front::wgsl::parse_str(WEIGHTED_TRANSPARENCY_RESOLVE_SHADER)
             .unwrap_or_else(|error| panic!("weighted transparency resolve WGSL failed: {error}"));
         assert!(source.contains("fn fs_weighted_transparent_scene"));
     }

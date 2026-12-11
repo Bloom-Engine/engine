@@ -252,7 +252,9 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
         if (u.misc.w > 0.5) {
             let morph_texel = u32(u.misc.w) - 1u + in.vertex_index;
             let morph_width = textureDimensions(morph_prev_disp).x;
-            let morph_at = vec2<u32>(morph_texel % morph_width, morph_texel / morph_width);
+            // Signed on purpose: with unsigned coordinates naga 29 writes an invalid constant into
+            // the clamp it adds on Vulkan devices without robust image access (spirv-val rejects it).
+            let morph_at = vec2<i32>(i32(morph_texel % morph_width), i32(morph_texel / morph_width));
             prev_pos4l = vec4<f32>(in.position + textureLoad(morph_prev_disp, morph_at, 0).xyz, 1.0);
         }
         let nrm4l = vec4<f32>(in.normal, 0.0);

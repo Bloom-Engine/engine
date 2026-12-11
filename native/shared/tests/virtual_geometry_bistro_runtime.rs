@@ -6,6 +6,7 @@
 //! cargo test --test virtual_geometry_bistro_runtime --features models3d -- --nocapture
 
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::renderer::{Renderer, IDENTITY_MAT4};
 use bloom_shared::virtual_geometry::{
     GpuVirtualGeometryConfig, GpuVirtualTraversalConfig, VirtualGeometryAsset,
@@ -419,7 +420,7 @@ fn run_virtual_child(scene_path: &Path, archive_path: &Path, directory: &Path) {
 }
 
 fn new_engine(mode: &str) -> EngineState {
-    bloom_shared::attach::attach_headless_engine(wgpu::Backends::PRIMARY, WIDTH, HEIGHT)
+    bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, WIDTH, HEIGHT)
         .unwrap_or_else(|error| panic!("detailed Bistro {mode} device setup failed: {error}"))
 }
 
@@ -627,7 +628,7 @@ fn take_screenshot(renderer: &mut Renderer) -> Vec<u8> {
         .expect("renderer produced a screenshot");
     if matches!(
         renderer.surface_format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
     ) {
         for pixel in rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);

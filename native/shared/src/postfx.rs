@@ -8,7 +8,8 @@
 //! The pipeline renders the scene to offscreen textures (color + depth + object ID),
 //! then applies fullscreen post-processing passes before presenting to screen.
 
-use wgpu::util::DeviceExt;
+use crate::gpu;
+use crate::gpu::util::DeviceExt;
 
 /// Fullscreen quad vertex shader (shared by all post-fx passes).
 const FULLSCREEN_VERT: &str = "
@@ -120,21 +121,21 @@ impl Default for OutlineParams {
 
 pub struct PostFxPipeline {
     // Offscreen render targets
-    pub color_texture: wgpu::Texture,
-    pub color_view: wgpu::TextureView,
-    pub object_id_texture: wgpu::Texture,
-    pub object_id_view: wgpu::TextureView,
-    pub depth_texture: wgpu::Texture,
-    pub depth_view: wgpu::TextureView,
+    pub color_texture: gpu::Texture,
+    pub color_view: gpu::TextureView,
+    pub object_id_texture: gpu::Texture,
+    pub object_id_view: gpu::TextureView,
+    pub depth_texture: gpu::Texture,
+    pub depth_view: gpu::TextureView,
 
     // Outline pass
-    pub outline_pipeline: wgpu::RenderPipeline,
-    pub outline_bind_group: wgpu::BindGroup,
-    pub outline_params_buffer: wgpu::Buffer,
+    pub outline_pipeline: gpu::RenderPipeline,
+    pub outline_bind_group: gpu::BindGroup,
+    pub outline_params_buffer: gpu::Buffer,
     pub outline_params: OutlineParams,
 
     // Common
-    pub sampler: wgpu::Sampler,
+    pub sampler: gpu::Sampler,
     pub enabled: bool,
     pub width: u32,
     pub height: u32,
@@ -147,21 +148,21 @@ pub struct PostFxPipeline {
 
 impl PostFxPipeline {
     pub fn new(
-        device: &wgpu::Device,
+        device: &gpu::Device,
         width: u32,
         height: u32,
-        surface_format: wgpu::TextureFormat,
+        surface_format: gpu::TextureFormat,
     ) -> Self {
         let (color_texture, color_view) =
             create_color_target(device, width, height, surface_format);
         let (object_id_texture, object_id_view) =
-            create_color_target(device, width, height, wgpu::TextureFormat::R32Float);
+            create_color_target(device, width, height, gpu::TextureFormat::R32Float);
         let (depth_texture, depth_view) = create_depth_target(device, width, height);
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("postfx_sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
 
@@ -169,42 +170,42 @@ impl PostFxPipeline {
             screen_size: [width as f32, height as f32, 0.0, 0.0],
             ..Default::default()
         };
-        let outline_params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let outline_params_buffer = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("outline_params"),
             contents: bytemuck::bytes_of(&outline_params),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         });
 
         // Outline bind group layout
-        let outline_bg_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let outline_bg_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("outline_bg_layout"),
             entries: &[
-                bgl_texture(0, wgpu::TextureSampleType::Float { filterable: true }),
+                bgl_texture(0, gpu::TextureSampleType::Float { filterable: true }),
                 // R32Float — non-filterable on adapters without FLOAT32_FILTERABLE
                 // (e.g. Apple GPUs). Sampled via textureLoad in OUTLINE_FRAG.
-                bgl_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                bgl_texture(1, gpu::TextureSampleType::Float { filterable: false }),
                 bgl_sampler(2),
                 bgl_uniform(3),
             ],
         });
 
-        let outline_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let outline_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("outline_bg"),
             layout: &outline_bg_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&color_view),
+                    resource: gpu::BindingResource::TextureView(&color_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&object_id_view),
+                    resource: gpu::BindingResource::TextureView(&object_id_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
+                    resource: gpu::BindingResource::Sampler(&sampler),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
                     resource: outline_params_buffer.as_entire_binding(),
                 },
@@ -213,39 +214,39 @@ impl PostFxPipeline {
 
         // Outline pipeline
         let outline_shader_src = format!("{}\n{}", FULLSCREEN_VERT, OUTLINE_FRAG);
-        let outline_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let outline_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("outline_shader"),
-            source: wgpu::ShaderSource::Wgsl(outline_shader_src.into()),
+            source: gpu::ShaderSource::Wgsl(outline_shader_src.into()),
         });
 
         let outline_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("outline_pipeline_layout"),
                 bind_group_layouts: &[Some(&outline_bg_layout)],
                 immediate_size: 0,
             });
 
-        let outline_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let outline_pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some("outline_pipeline"),
             layout: Some(&outline_pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: &outline_shader,
                 entry_point: Some("vs_fullscreen"),
                 buffers: &[],
                 compilation_options: Default::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: &outline_shader,
                 entry_point: Some("fs_outline"),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(gpu::ColorTargetState {
                     format: surface_format,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleStrip,
                 ..Default::default()
             },
             depth_stencil: None,
@@ -277,10 +278,10 @@ impl PostFxPipeline {
 
     pub fn resize(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         width: u32,
         height: u32,
-        surface_format: wgpu::TextureFormat,
+        surface_format: gpu::TextureFormat,
     ) {
         if width == self.width && height == self.height {
             return;
@@ -296,7 +297,7 @@ impl PostFxPipeline {
         self.hovered_handle = handle;
     }
 
-    pub fn update(&mut self, queue: &wgpu::Queue, dt: f32) {
+    pub fn update(&mut self, queue: &gpu::Queue, dt: f32) {
         self.time += dt;
         self.outline_params.thickness[2] = self.time;
         queue.write_buffer(
@@ -312,80 +313,80 @@ impl PostFxPipeline {
 // ============================================================
 
 fn create_color_target(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-    format: wgpu::TextureFormat,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
+    format: gpu::TextureFormat,
+) -> (gpu::Texture, gpu::TextureView) {
+    let tex = device.create_texture(&gpu::TextureDescriptor {
         label: Some("postfx_color"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = tex.create_view(&gpu::TextureViewDescriptor::default());
     (tex, view)
 }
 
 fn create_depth_target(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
+) -> (gpu::Texture, gpu::TextureView) {
+    let tex = device.create_texture(&gpu::TextureDescriptor {
         label: Some("postfx_depth"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Depth32Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Depth32Float,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = tex.create_view(&gpu::TextureViewDescriptor::default());
     (tex, view)
 }
 
-fn bgl_texture(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn bgl_texture(binding: u32, sample_type: gpu::TextureSampleType) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Texture {
             sample_type,
-            view_dimension: wgpu::TextureViewDimension::D2,
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
     }
 }
 
-fn bgl_sampler(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn bgl_sampler(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
         count: None,
     }
 }
 
-fn bgl_uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn bgl_uniform(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },

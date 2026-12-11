@@ -6,6 +6,7 @@ use super::{
     GpuVirtualGeometryPool, VirtualGeometryGpuError, VirtualMeshId,
     GPU_VIRTUAL_MESH_MATERIALS_BOUND,
 };
+use crate::gpu;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "traversal_error.rs"]
@@ -360,24 +361,24 @@ pub struct GpuVirtualHierarchySelector {
     id: u64,
     config: GpuVirtualTraversalConfig,
     pool_id: u64,
-    instance_buffer: wgpu::Buffer,
-    selected_buffer: wgpu::Buffer,
-    request_buffer: wgpu::Buffer,
-    page_use_buffer: wgpu::Buffer,
-    counter_buffer: wgpu::Buffer,
-    params_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    instance_buffer: gpu::Buffer,
+    selected_buffer: gpu::Buffer,
+    request_buffer: gpu::Buffer,
+    page_use_buffer: gpu::Buffer,
+    counter_buffer: gpu::Buffer,
+    params_buffer: gpu::Buffer,
+    bind_group: gpu::BindGroup,
     hiz: GpuVirtualHiZ,
-    pipeline: wgpu::ComputePipeline,
+    pipeline: gpu::ComputePipeline,
     /// One pipeline per queue level; empty when the queue is not used.
-    queue_pipelines: Vec<wgpu::ComputePipeline>,
+    queue_pipelines: Vec<gpu::ComputePipeline>,
     queue_groups_per_level: u32,
     max_workgroups_per_dimension: u32,
 }
 
 impl GpuVirtualHierarchySelector {
     pub fn new(
-        device: &wgpu::Device,
+        device: &gpu::Device,
         pool: &GpuVirtualGeometryPool,
         config: GpuVirtualTraversalConfig,
     ) -> Result<Self, VirtualGeometryTraversalError> {
@@ -399,43 +400,41 @@ impl GpuVirtualHierarchySelector {
             device,
             "virtual_geometry_instances",
             buffer_bytes::<GpuVirtualInstance>(config.max_instances),
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
         );
         let selected_buffer = create_buffer(
             device,
             "virtual_geometry_selected_clusters",
             buffer_bytes::<GpuSelectedVirtualCluster>(config.max_selected_clusters),
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
         );
         let request_buffer = create_buffer(
             device,
             "virtual_geometry_page_requests",
             buffer_bytes::<GpuVirtualPageRequest>(config.max_page_requests),
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
         );
         let page_use_buffer = create_buffer(
             device,
             "virtual_geometry_page_uses",
             buffer_bytes::<GpuVirtualPageUse>(config.max_page_requests),
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
         );
         let counter_buffer = create_buffer(
             device,
             "virtual_geometry_traversal_counters",
             traversal_counter_buffer_bytes(queue_groups_per_level),
-            wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
+            gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST | gpu::BufferUsages::COPY_SRC,
         );
         let params_buffer = create_buffer(
             device,
             "virtual_geometry_traversal_params",
             std::mem::size_of::<TraversalParams>() as u64,
-            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         );
         let hiz = GpuVirtualHiZ::new(device);
         let layout = create_layout(device);
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("virtual_geometry_traversal_bind_group"),
             layout: &layout,
             entries: &[
@@ -450,16 +449,16 @@ impl GpuVirtualHierarchySelector {
                 binding(8, &params_buffer),
             ],
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("virtual_geometry_traversal_shader"),
-            source: wgpu::ShaderSource::Wgsl(TRAVERSAL_SHADER.into()),
+            source: gpu::ShaderSource::Wgsl(TRAVERSAL_SHADER.into()),
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("virtual_geometry_traversal_pipeline_layout"),
             bind_group_layouts: &[Some(&layout), Some(hiz.sample_layout())],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
             label: Some("virtual_geometry_traversal_pipeline"),
             layout: Some(&pipeline_layout),
             module: &shader,
@@ -476,11 +475,11 @@ impl GpuVirtualHierarchySelector {
                         "const PASS_LEVEL: u32 = 0u;",
                         &format!("const PASS_LEVEL: u32 = {level}u;"),
                     );
-                    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
                         label: Some("virtual_geometry_traversal_queue_shader"),
-                        source: wgpu::ShaderSource::Wgsl(source.into()),
+                        source: gpu::ShaderSource::Wgsl(source.into()),
                     });
-                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                         label: Some("virtual_geometry_traversal_queue_pipeline"),
                         layout: Some(&pipeline_layout),
                         module: &module,
@@ -512,8 +511,8 @@ impl GpuVirtualHierarchySelector {
 
     pub fn record(
         &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
         pool: &GpuVirtualGeometryPool,
         instances: &[GpuVirtualInstance],
         view: VirtualGeometryView,
@@ -524,8 +523,8 @@ impl GpuVirtualHierarchySelector {
     #[cfg(test)]
     pub(crate) fn record_with_previous_hiz(
         &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
         pool: &GpuVirtualGeometryPool,
         instances: &[GpuVirtualInstance],
         view: VirtualGeometryView,
@@ -536,8 +535,8 @@ impl GpuVirtualHierarchySelector {
 
     pub(crate) fn record_with_previous_hiz_profiled(
         &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
         pool: &GpuVirtualGeometryPool,
         instances: &[GpuVirtualInstance],
         view: VirtualGeometryView,
@@ -562,13 +561,13 @@ impl GpuVirtualHierarchySelector {
 
     fn record_internal(
         &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
         pool: &GpuVirtualGeometryPool,
         instances: &[GpuVirtualInstance],
         view: VirtualGeometryView,
         hiz_frame: Option<VirtualGeometryHiZFrame>,
-        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        timestamp_writes: Option<gpu::ComputePassTimestampWrites<'_>>,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
         if pool.id() != self.pool_id {
             return Err(VirtualGeometryTraversalError::PoolMismatch);
@@ -666,7 +665,7 @@ impl GpuVirtualHierarchySelector {
             );
         }
         if workgroups_x != 0 && !instances.is_empty() {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("virtual_geometry_hierarchy_selection"),
                 timestamp_writes,
             });
@@ -702,10 +701,10 @@ impl GpuVirtualHierarchySelector {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_previous_hiz_capture(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        source: &wgpu::TextureView,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        source: &gpu::TextureView,
         source_size: (u32, u32),
         frame: VirtualGeometryHiZFrame,
         instances: &[GpuVirtualInstance],
@@ -737,23 +736,23 @@ impl GpuVirtualHierarchySelector {
         self.config
     }
 
-    pub fn selected_buffer(&self) -> &wgpu::Buffer {
+    pub fn selected_buffer(&self) -> &gpu::Buffer {
         &self.selected_buffer
     }
 
-    pub fn instance_buffer(&self) -> &wgpu::Buffer {
+    pub fn instance_buffer(&self) -> &gpu::Buffer {
         &self.instance_buffer
     }
 
-    pub fn page_request_buffer(&self) -> &wgpu::Buffer {
+    pub fn page_request_buffer(&self) -> &gpu::Buffer {
         &self.request_buffer
     }
 
-    pub fn page_use_buffer(&self) -> &wgpu::Buffer {
+    pub fn page_use_buffer(&self) -> &gpu::Buffer {
         &self.page_use_buffer
     }
 
-    pub fn counter_buffer(&self) -> &wgpu::Buffer {
+    pub fn counter_buffer(&self) -> &gpu::Buffer {
         &self.counter_buffer
     }
 
@@ -766,19 +765,19 @@ impl GpuVirtualHierarchySelector {
     }
 }
 
-fn binding(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry {
+fn binding(binding: u32, buffer: &gpu::Buffer) -> gpu::BindGroupEntry<'_> {
+    gpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
     }
 }
 
-fn create_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+fn create_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let storage = |binding, read_only| gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -787,29 +786,29 @@ fn create_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let mut entries = (0..8)
         .map(|binding| storage(binding, binding < 4))
         .collect::<Vec<_>>();
-    entries.push(wgpu::BindGroupLayoutEntry {
+    entries.push(gpu::BindGroupLayoutEntry {
         binding: 8,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     });
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("virtual_geometry_traversal_layout"),
         entries: &entries,
     })
 }
 
 fn create_buffer(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     label: &'static str,
     size: u64,
-    usage: wgpu::BufferUsages,
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+    usage: gpu::BufferUsages,
+) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some(label),
         size,
         usage,
@@ -835,7 +834,7 @@ const fn buffer_bytes<T>(records: u32) -> u64 {
 }
 
 fn validate_selector_config(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     config: GpuVirtualTraversalConfig,
 ) -> Result<(), VirtualGeometryTraversalError> {
     if config.max_instances == 0

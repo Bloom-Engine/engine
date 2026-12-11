@@ -2,6 +2,7 @@
 //! material lifecycle and dispatch code remain reviewable.
 
 use super::{map_texture_array_format, MaterialSystem, TextureArray, MAX_TEXTURE_ARRAY_LAYERS};
+use crate::gpu;
 use crate::renderer::material_indirection::{ResidentTexture, TextureColorSpace, TextureSemantic};
 
 impl MaterialSystem {
@@ -9,8 +10,8 @@ impl MaterialSystem {
     /// format and a single mip. Returns a 1-based handle, or zero on error.
     pub fn create_texture_array(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         layers: &[(&[u8], u32, u32)],
     ) -> u32 {
         self.create_texture_array_ex(device, queue, layers, 0, 1)
@@ -22,8 +23,8 @@ impl MaterialSystem {
     /// 1 for a single mip; 0 or values above 1 generate the full chain.
     pub fn create_texture_array_ex(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         layers: &[(&[u8], u32, u32)],
         format: u32,
         mip_levels: u32,
@@ -52,22 +53,22 @@ impl MaterialSystem {
         let max_mips = (width.max(height) as f32).log2().floor() as u32 + 1;
         let auto_generate = mip_levels == 0 || mip_levels > 1;
         let mip_level_count = if mip_levels == 1 { 1 } else { max_mips.max(1) };
-        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let mut usage = gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST;
         if auto_generate && mip_level_count > 1 {
-            usage |= wgpu::TextureUsages::COPY_SRC;
+            usage |= gpu::TextureUsages::COPY_SRC;
         }
 
         let bytes_per_layer = (width as usize) * (height as usize) * 4;
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("material_texture_array"),
-            size: wgpu::Extent3d {
+            size: gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: layer_count,
             },
             mip_level_count,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: wgpu_format,
             usage,
             view_formats: &[],
@@ -83,23 +84,23 @@ impl MaterialSystem {
                 continue;
             }
             queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
+                gpu::TexelCopyTextureInfo {
                     texture: &texture,
                     mip_level: 0,
-                    origin: wgpu::Origin3d {
+                    origin: gpu::Origin3d {
                         x: 0,
                         y: 0,
                         z: index as u32,
                     },
-                    aspect: wgpu::TextureAspect::All,
+                    aspect: gpu::TextureAspect::All,
                 },
                 &bytes[..bytes_per_layer],
-                wgpu::TexelCopyBufferLayout {
+                gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(width * 4),
                     rows_per_image: Some(height),
                 },
-                wgpu::Extent3d {
+                gpu::Extent3d {
                     width,
                     height,
                     depth_or_array_layers: 1,
@@ -144,23 +145,23 @@ impl MaterialSystem {
                         }
                     }
                     queue.write_texture(
-                        wgpu::TexelCopyTextureInfo {
+                        gpu::TexelCopyTextureInfo {
                             texture: &texture,
                             mip_level: mip,
-                            origin: wgpu::Origin3d {
+                            origin: gpu::Origin3d {
                                 x: 0,
                                 y: 0,
                                 z: index as u32,
                             },
-                            aspect: wgpu::TextureAspect::All,
+                            aspect: gpu::TextureAspect::All,
                         },
                         &next,
-                        wgpu::TexelCopyBufferLayout {
+                        gpu::TexelCopyBufferLayout {
                             offset: 0,
                             bytes_per_row: Some(nw as u32 * 4),
                             rows_per_image: Some(nh as u32),
                         },
-                        wgpu::Extent3d {
+                        gpu::Extent3d {
                             width: nw as u32,
                             height: nh as u32,
                             depth_or_array_layers: 1,
@@ -173,9 +174,9 @@ impl MaterialSystem {
             }
         }
 
-        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        let view = texture.create_view(&gpu::TextureViewDescriptor {
             label: Some("material_texture_array_view"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
         let texture_id = self.indirection.register_texture(ResidentTexture {

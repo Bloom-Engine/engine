@@ -1,4 +1,5 @@
 use super::GpuVirtualInstance;
+use crate::gpu;
 
 pub(crate) const VIRTUAL_HIZ_BASE_SIZE: u32 = 256;
 pub(crate) const VIRTUAL_HIZ_MIP_COUNT: u32 = 9;
@@ -63,18 +64,18 @@ struct History {
 }
 
 pub(crate) struct GpuVirtualHiZ {
-    _textures: Vec<wgpu::Texture>,
-    views: Vec<wgpu::TextureView>,
-    sample_layout: wgpu::BindGroupLayout,
-    sample_bind_group: wgpu::BindGroup,
-    selection_params: wgpu::Buffer,
-    reduce_layout: wgpu::BindGroupLayout,
-    reduce_pipeline: wgpu::ComputePipeline,
-    reduce_params: wgpu::Buffer,
-    reduce_bind_group: Option<wgpu::BindGroup>,
-    downsample_pipeline: wgpu::ComputePipeline,
-    downsample_params: Vec<wgpu::Buffer>,
-    downsample_bind_groups: Vec<wgpu::BindGroup>,
+    _textures: Vec<gpu::Texture>,
+    views: Vec<gpu::TextureView>,
+    sample_layout: gpu::BindGroupLayout,
+    sample_bind_group: gpu::BindGroup,
+    selection_params: gpu::Buffer,
+    reduce_layout: gpu::BindGroupLayout,
+    reduce_pipeline: gpu::ComputePipeline,
+    reduce_params: gpu::Buffer,
+    reduce_bind_group: Option<gpu::BindGroup>,
+    downsample_pipeline: gpu::ComputePipeline,
+    downsample_params: Vec<gpu::Buffer>,
+    downsample_bind_groups: Vec<gpu::BindGroup>,
     history: Option<History>,
     pending: Option<History>,
     captures_recorded: u64,
@@ -82,26 +83,26 @@ pub(crate) struct GpuVirtualHiZ {
 }
 
 impl GpuVirtualHiZ {
-    pub(crate) fn new(device: &wgpu::Device) -> Self {
+    pub(crate) fn new(device: &gpu::Device) -> Self {
         let mut textures = Vec::with_capacity(VIRTUAL_HIZ_MIP_COUNT as usize);
         let mut views = Vec::with_capacity(VIRTUAL_HIZ_MIP_COUNT as usize);
         for mip in 0..VIRTUAL_HIZ_MIP_COUNT {
             let size = VIRTUAL_HIZ_BASE_SIZE >> mip;
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
+            let texture = device.create_texture(&gpu::TextureDescriptor {
                 label: Some("virtual_geometry_previous_hiz_mip"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: size,
                     height: size,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::R32Float,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::STORAGE_BINDING,
                 view_formats: &[],
             });
-            views.push(texture.create_view(&wgpu::TextureViewDescriptor::default()));
+            views.push(texture.create_view(&gpu::TextureViewDescriptor::default()));
             textures.push(texture);
         }
 
@@ -112,7 +113,7 @@ impl GpuVirtualHiZ {
         );
         let sample_layout = sample_layout(device);
         let mut sample_entries = Vec::with_capacity(VIRTUAL_HIZ_MIP_COUNT as usize + 1);
-        sample_entries.push(wgpu::BindGroupEntry {
+        sample_entries.push(gpu::BindGroupEntry {
             binding: 0,
             resource: selection_params.as_entire_binding(),
         });
@@ -120,21 +121,21 @@ impl GpuVirtualHiZ {
             views
                 .iter()
                 .enumerate()
-                .map(|(index, view)| wgpu::BindGroupEntry {
+                .map(|(index, view)| gpu::BindGroupEntry {
                     binding: index as u32 + 1,
-                    resource: wgpu::BindingResource::TextureView(view),
+                    resource: gpu::BindingResource::TextureView(view),
                 }),
         );
-        let sample_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let sample_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("virtual_geometry_hiz_sample_bind_group"),
             layout: &sample_layout,
             entries: &sample_entries,
         });
 
         let reduce_layout = reduce_layout(device);
-        let reduce_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let reduce_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("virtual_geometry_hiz_reduce_shader"),
-            source: wgpu::ShaderSource::Wgsl(REDUCE_SHADER.into()),
+            source: gpu::ShaderSource::Wgsl(REDUCE_SHADER.into()),
         });
         let reduce_pipeline = compute_pipeline(
             device,
@@ -149,9 +150,9 @@ impl GpuVirtualHiZ {
         );
 
         let downsample_layout = downsample_layout(device);
-        let downsample_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let downsample_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("virtual_geometry_hiz_downsample_shader"),
-            source: wgpu::ShaderSource::Wgsl(DOWNSAMPLE_SHADER.into()),
+            source: gpu::ShaderSource::Wgsl(DOWNSAMPLE_SHADER.into()),
         });
         let downsample_pipeline = compute_pipeline(
             device,
@@ -167,21 +168,21 @@ impl GpuVirtualHiZ {
                 "virtual_geometry_hiz_downsample_params",
                 std::mem::size_of::<DownsampleParams>() as u64,
             );
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("virtual_geometry_hiz_downsample_bind_group"),
                 layout: &downsample_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: params.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&views[mip as usize]),
+                        resource: gpu::BindingResource::TextureView(&views[mip as usize]),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&views[mip as usize + 1]),
+                        resource: gpu::BindingResource::TextureView(&views[mip as usize + 1]),
                     },
                 ],
             });
@@ -209,11 +210,11 @@ impl GpuVirtualHiZ {
         }
     }
 
-    pub(crate) fn sample_layout(&self) -> &wgpu::BindGroupLayout {
+    pub(crate) fn sample_layout(&self) -> &gpu::BindGroupLayout {
         &self.sample_layout
     }
 
-    pub(crate) fn sample_bind_group(&self) -> &wgpu::BindGroup {
+    pub(crate) fn sample_bind_group(&self) -> &gpu::BindGroup {
         &self.sample_bind_group
     }
 
@@ -236,7 +237,7 @@ impl GpuVirtualHiZ {
 
     pub(crate) fn prepare_selection(
         &self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         frame: VirtualGeometryHiZFrame,
         enabled: bool,
     ) {
@@ -275,10 +276,10 @@ impl GpuVirtualHiZ {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_capture(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        source: &wgpu::TextureView,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        source: &gpu::TextureView,
         source_size: (u32, u32),
         frame: VirtualGeometryHiZFrame,
         instances: &[GpuVirtualInstance],
@@ -296,27 +297,27 @@ impl GpuVirtualHiZ {
             }),
         );
         if self.reduce_bind_group.is_none() {
-            self.reduce_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            self.reduce_bind_group = Some(device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("virtual_geometry_hiz_reduce_bind_group"),
                 layout: &self.reduce_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: self.reduce_params.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(source),
+                        resource: gpu::BindingResource::TextureView(source),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self.views[0]),
+                        resource: gpu::BindingResource::TextureView(&self.views[0]),
                     },
                 ],
             }));
         }
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("virtual_geometry_hiz_reduce"),
                 timestamp_writes: None,
             });
@@ -336,7 +337,7 @@ impl GpuVirtualHiZ {
                     output_size: [output_extent.0, output_extent.1],
                 }),
             );
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("virtual_geometry_hiz_downsample"),
                 timestamp_writes: None,
             });
@@ -399,47 +400,47 @@ fn virtual_hiz_texture_bytes() -> u64 {
         .sum()
 }
 
-fn uniform_buffer(device: &wgpu::Device, label: &'static str, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+fn uniform_buffer(device: &gpu::Device, label: &'static str, size: u64) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some(label),
         size,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
 
-fn sample_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+fn sample_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
     let mut entries = Vec::with_capacity(VIRTUAL_HIZ_MIP_COUNT as usize + 1);
-    entries.push(wgpu::BindGroupLayoutEntry {
+    entries.push(gpu::BindGroupLayoutEntry {
         binding: 0,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
     });
     entries.extend(
-        (0..VIRTUAL_HIZ_MIP_COUNT).map(|mip| wgpu::BindGroupLayoutEntry {
+        (0..VIRTUAL_HIZ_MIP_COUNT).map(|mip| gpu::BindGroupLayoutEntry {
             binding: mip + 1,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
+            visibility: gpu::ShaderStages::COMPUTE,
+            ty: gpu::BindingType::Texture {
+                sample_type: gpu::TextureSampleType::Float { filterable: false },
+                view_dimension: gpu::TextureViewDimension::D2,
                 multisampled: false,
             },
             count: None,
         }),
     );
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("virtual_geometry_hiz_sample_layout"),
         entries: &entries,
     })
 }
 
-fn reduce_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+fn reduce_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("virtual_geometry_hiz_reduce_layout"),
         entries: &[
             uniform_layout_entry(0),
@@ -449,8 +450,8 @@ fn reduce_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-fn downsample_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+fn downsample_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("virtual_geometry_hiz_downsample_layout"),
         entries: &[
             uniform_layout_entry(0),
@@ -460,12 +461,12 @@ fn downsample_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-fn uniform_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn uniform_layout_entry(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -473,44 +474,44 @@ fn uniform_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn sampled_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn sampled_layout_entry(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: false },
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
     }
 }
 
-fn storage_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn storage_layout_entry(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::StorageTexture {
-            access: wgpu::StorageTextureAccess::WriteOnly,
-            format: wgpu::TextureFormat::R32Float,
-            view_dimension: wgpu::TextureViewDimension::D2,
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::StorageTexture {
+            access: gpu::StorageTextureAccess::WriteOnly,
+            format: gpu::TextureFormat::R32Float,
+            view_dimension: gpu::TextureViewDimension::D2,
         },
         count: None,
     }
 }
 
 fn compute_pipeline(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     label: &'static str,
-    layout: &wgpu::BindGroupLayout,
-    shader: &wgpu::ShaderModule,
-) -> wgpu::ComputePipeline {
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    layout: &gpu::BindGroupLayout,
+    shader: &gpu::ShaderModule,
+) -> gpu::ComputePipeline {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some(label),
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
         label: Some(label),
         layout: Some(&pipeline_layout),
         module: shader,
@@ -570,8 +571,8 @@ mod shader_tests {
 
     #[test]
     fn virtual_hiz_shaders_parse_and_texture_budget_is_fixed() {
-        wgpu::naga::front::wgsl::parse_str(REDUCE_SHADER).unwrap();
-        wgpu::naga::front::wgsl::parse_str(DOWNSAMPLE_SHADER).unwrap();
+        gpu::naga::front::wgsl::parse_str(REDUCE_SHADER).unwrap();
+        gpu::naga::front::wgsl::parse_str(DOWNSAMPLE_SHADER).unwrap();
         assert_eq!(VIRTUAL_HIZ_BASE_SIZE, 256);
         assert_eq!(VIRTUAL_HIZ_MIP_COUNT, 9);
         assert_eq!(VIRTUAL_HIZ_RELATIVE_DEPTH_BIAS, 0.02);

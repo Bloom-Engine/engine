@@ -3,6 +3,7 @@
 //! draws per tile. Split from material_system.rs (2000-line file
 //! policy).
 
+use crate::gpu;
 use super::material_system::{InstanceBuffer, InstanceDrawInfo, InstanceTile, MaterialSystem};
 
 /// EN-060: distance thinning of a static instance buffer.
@@ -286,7 +287,7 @@ impl MaterialSystem {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_instance_tiles<'pass>(
         &'pass self,
-        pass: &mut wgpu::RenderPass<'pass>,
+        pass: &mut gpu::RenderPass<'pass>,
         mesh: &super::MeshDrawRef<'pass>,
         instance: Option<&InstanceDrawInfo>,
         instance_range: std::ops::Range<u32>,
@@ -390,8 +391,8 @@ impl MaterialSystem {
     /// plain form, without distance thinning.
     pub fn create_instance_buffer(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         raw: &[f32],
         instance_count: u32,
     ) -> u32 {
@@ -412,8 +413,8 @@ impl MaterialSystem {
     /// what it always was.
     pub fn create_instance_buffer_lod(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         raw: &[f32],
         instance_count: u32,
         lod: Option<InstanceLod>,
@@ -425,8 +426,8 @@ impl MaterialSystem {
     /// Upload what [`pack_instances`] made. Returns the buffer's handle.
     pub fn create_instance_buffer_packed(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         instances: PackedInstances,
     ) -> u32 {
         let PackedInstances {
@@ -439,10 +440,10 @@ impl MaterialSystem {
         // Empty buffers can't be created (size 0 is invalid in wgpu).
         // Reserve at least one stride so the BG/binding remains valid.
         let buffer_size = size.max(48);
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("material_instance_buffer"),
             size: buffer_size,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         if !packed.is_empty() {
@@ -466,12 +467,12 @@ impl MaterialSystem {
     /// and would have to be re-tiled (a sort) each time. Here the caller
     /// simply writes the live prefix of the buffer and draws that many
     /// instances.
-    pub fn create_dynamic_instance_buffer(&mut self, device: &wgpu::Device, capacity: u32) -> u32 {
+    pub fn create_dynamic_instance_buffer(&mut self, device: &gpu::Device, capacity: u32) -> u32 {
         let size = (capacity.max(1) as u64) * 48;
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("dynamic_instance_buffer"),
             size,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         self.instance_buffers.push(Some(InstanceBuffer {
@@ -489,7 +490,7 @@ impl MaterialSystem {
     /// with no per-instance work on the CPU.
     pub fn update_instance_buffer(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         handle: u32,
         packed: &[f32],
         count: u32,

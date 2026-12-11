@@ -11,6 +11,7 @@ use super::{
     FRAME_FEATURE_SCENE_SNAPSHOTS, FRAME_FEATURE_TEMPORAL_REACTIVE,
     FRAME_FEATURE_TRANSMITTED_SHADOWS, FRAME_FEATURE_WEIGHTED_TRANSPARENCY,
 };
+use crate::gpu;
 
 /// Qualification resources accepted by the internal debug-capture path.
 /// These are graph names rather than renderer field names so requests remain
@@ -34,7 +35,7 @@ fn persistent_texture(initial_usage: TextureUsage, final_usage: TextureUsage) ->
 }
 
 fn texture_desc(
-    format: wgpu::TextureFormat,
+    format: gpu::TextureFormat,
     extent: Extent,
     usage: TextureUsage,
     alias_class: AliasClass,
@@ -52,7 +53,7 @@ fn texture_desc(
 /// future migration starts selecting optional nodes at compile time.
 pub fn build_renderer_frame_plan(
     key: FramePlanKey,
-    output_format: wgpu::TextureFormat,
+    output_format: gpu::TextureFormat,
 ) -> GraphBuilder {
     let render_full = Extent::RenderRelative {
         numerator: 1,
@@ -98,7 +99,7 @@ pub fn build_renderer_frame_plan(
         },
     );
     let shadow_desc = texture_desc(
-        wgpu::TextureFormat::Depth32Float,
+        gpu::TextureFormat::Depth32Float,
         Extent::Fixed {
             width: 2048,
             height: 2048,
@@ -187,7 +188,7 @@ pub fn build_renderer_frame_plan(
     let mut hdr = graph.import_texture(
         "hdr-scene",
         texture_desc(
-            wgpu::TextureFormat::Rgba16Float,
+            gpu::TextureFormat::Rgba16Float,
             render_full,
             sampled_color,
             AliasClass::Never,
@@ -197,7 +198,7 @@ pub fn build_renderer_frame_plan(
     let mut depth = graph.import_texture(
         "scene-depth",
         texture_desc(
-            wgpu::TextureFormat::Depth32Float,
+            gpu::TextureFormat::Depth32Float,
             render_full,
             sampled_depth,
             AliasClass::Never,
@@ -207,7 +208,7 @@ pub fn build_renderer_frame_plan(
     let mut material = graph.import_texture(
         "material-properties",
         texture_desc(
-            wgpu::TextureFormat::Rg8Unorm,
+            gpu::TextureFormat::Rg8Unorm,
             render_full,
             sampled_color,
             AliasClass::Never,
@@ -217,7 +218,7 @@ pub fn build_renderer_frame_plan(
     let mut velocity = graph.import_texture(
         "motion-vectors",
         texture_desc(
-            wgpu::TextureFormat::Rg16Float,
+            gpu::TextureFormat::Rg16Float,
             render_full,
             sampled_color,
             AliasClass::Never,
@@ -227,7 +228,7 @@ pub fn build_renderer_frame_plan(
     let mut albedo = graph.import_texture(
         "albedo",
         texture_desc(
-            wgpu::TextureFormat::Rgba8Unorm,
+            gpu::TextureFormat::Rgba8Unorm,
             render_full,
             sampled_color,
             AliasClass::Never,
@@ -237,7 +238,7 @@ pub fn build_renderer_frame_plan(
     let mut hiz = graph.import_texture(
         "hiz-pyramid",
         texture_desc(
-            wgpu::TextureFormat::R32Float,
+            gpu::TextureFormat::R32Float,
             render_half,
             sampled_color,
             AliasClass::Never,
@@ -247,7 +248,7 @@ pub fn build_renderer_frame_plan(
     let mut ssao_raw = graph.import_texture(
         "ssao-raw",
         texture_desc(
-            wgpu::TextureFormat::R8Unorm,
+            gpu::TextureFormat::R8Unorm,
             render_half,
             sampled_color,
             AliasClass::Never,
@@ -257,7 +258,7 @@ pub fn build_renderer_frame_plan(
     let mut ssao_blur = graph.import_texture(
         "ssao-filtered",
         texture_desc(
-            wgpu::TextureFormat::R8Unorm,
+            gpu::TextureFormat::R8Unorm,
             render_half,
             sampled_color,
             AliasClass::Never,
@@ -267,7 +268,7 @@ pub fn build_renderer_frame_plan(
     let mut ssr = graph.import_texture(
         "ssr",
         texture_desc(
-            wgpu::TextureFormat::Rgba16Float,
+            gpu::TextureFormat::Rgba16Float,
             render_half,
             sampled_color,
             AliasClass::Never,
@@ -277,7 +278,7 @@ pub fn build_renderer_frame_plan(
     let mut ssgi = graph.import_texture(
         "ssgi",
         texture_desc(
-            wgpu::TextureFormat::Rgba16Float,
+            gpu::TextureFormat::Rgba16Float,
             render_half,
             sampled_color,
             AliasClass::Never,
@@ -287,7 +288,7 @@ pub fn build_renderer_frame_plan(
     let mut bloom = graph.import_texture(
         "bloom-chain",
         texture_desc(
-            wgpu::TextureFormat::Rgba16Float,
+            gpu::TextureFormat::Rgba16Float,
             render_half,
             sampled_color,
             AliasClass::Never,
@@ -297,7 +298,7 @@ pub fn build_renderer_frame_plan(
     let mut composed = graph.import_texture(
         "composed-hdr",
         texture_desc(
-            wgpu::TextureFormat::Rgba16Float,
+            gpu::TextureFormat::Rgba16Float,
             render_full,
             sampled_color,
             AliasClass::Never,
@@ -307,7 +308,7 @@ pub fn build_renderer_frame_plan(
     let mut postfx = graph.import_texture(
         "postfx-hdr",
         texture_desc(
-            wgpu::TextureFormat::Rgba16Float,
+            gpu::TextureFormat::Rgba16Float,
             output_full,
             sampled_color,
             AliasClass::Never,
@@ -317,7 +318,7 @@ pub fn build_renderer_frame_plan(
     let mut exposure = graph.import_texture(
         "exposure-history",
         texture_desc(
-            wgpu::TextureFormat::Rg16Float,
+            gpu::TextureFormat::Rg16Float,
             Extent::Fixed {
                 width: 1,
                 height: 1,
@@ -333,7 +334,7 @@ pub fn build_renderer_frame_plan(
             graph.create_texture(
                 "translucent-scene-color",
                 texture_desc(
-                    wgpu::TextureFormat::Rgba16Float,
+                    gpu::TextureFormat::Rgba16Float,
                     render_full,
                     TextureUsage::COPY_DST.union(TextureUsage::SAMPLED),
                     AliasClass::Color,
@@ -342,7 +343,7 @@ pub fn build_renderer_frame_plan(
             graph.create_texture(
                 "translucent-scene-depth",
                 texture_desc(
-                    wgpu::TextureFormat::Depth32Float,
+                    gpu::TextureFormat::Depth32Float,
                     render_full,
                     TextureUsage::COPY_DST.union(TextureUsage::SAMPLED),
                     AliasClass::Depth,
@@ -357,7 +358,7 @@ pub fn build_renderer_frame_plan(
             graph.create_texture(
                 "transparency-accumulation",
                 texture_desc(
-                    wgpu::TextureFormat::Rgba16Float,
+                    gpu::TextureFormat::Rgba16Float,
                     render_full,
                     TextureUsage::COLOR_ATTACHMENT.union(TextureUsage::SAMPLED),
                     AliasClass::Color,
@@ -366,7 +367,7 @@ pub fn build_renderer_frame_plan(
             graph.create_texture(
                 "transparency-revealage",
                 texture_desc(
-                    wgpu::TextureFormat::R16Float,
+                    gpu::TextureFormat::R16Float,
                     render_full,
                     TextureUsage::COLOR_ATTACHMENT.union(TextureUsage::SAMPLED),
                     AliasClass::Color,
@@ -380,7 +381,7 @@ pub fn build_renderer_frame_plan(
         Some(graph.create_texture(
             "transparency-reactive",
             texture_desc(
-                wgpu::TextureFormat::R8Unorm,
+                gpu::TextureFormat::R8Unorm,
                 render_full,
                 TextureUsage::COLOR_ATTACHMENT.union(TextureUsage::SAMPLED),
                 AliasClass::Color,
@@ -687,6 +688,14 @@ pub fn build_renderer_frame_plan(
         }
     }
 
+    // Declared only where the steps are planned (`compiler.rs`).
+    #[cfg(any(
+        test,
+        feature = "graph-check",
+        feature = "vulkan-hybrid",
+        feature = "vulkan-backend"
+    ))]
+    super::frame_steps::declare(&mut graph, key);
     graph
 }
 
@@ -715,10 +724,9 @@ mod tests {
     fn renderer_plan_orders_gi_lighting_after_current_shadows() {
         let all_optional =
             FRAME_FEATURE_SSAO | FRAME_FEATURE_SSR | FRAME_FEATURE_SSGI | FRAME_FEATURE_BLOOM;
-        let plan =
-            build_renderer_frame_plan(key(all_optional), wgpu::TextureFormat::Bgra8UnormSrgb)
-                .compile(CompileOptions::NO_ALIASING)
-                .unwrap();
+        let plan = build_renderer_frame_plan(key(all_optional), gpu::TextureFormat::Bgra8UnormSrgb)
+            .compile(CompileOptions::NO_ALIASING)
+            .unwrap();
         let names = plan
             .passes
             .iter()
@@ -783,7 +791,7 @@ mod tests {
 
     #[test]
     fn disabled_quality_passes_are_absent_from_the_compiled_topology() {
-        let plan = build_renderer_frame_plan(key(0), wgpu::TextureFormat::Bgra8UnormSrgb)
+        let plan = build_renderer_frame_plan(key(0), gpu::TextureFormat::Bgra8UnormSrgb)
             .compile(CompileOptions::CONSERVATIVE_ALIASING)
             .unwrap();
         for absent in [
@@ -817,7 +825,7 @@ mod tests {
     #[test]
     fn ssgi_builds_and_declares_hiz_without_ssao() {
         let plan =
-            build_renderer_frame_plan(key(FRAME_FEATURE_SSGI), wgpu::TextureFormat::Bgra8UnormSrgb)
+            build_renderer_frame_plan(key(FRAME_FEATURE_SSGI), gpu::TextureFormat::Bgra8UnormSrgb)
                 .compile(CompileOptions::CONSERVATIVE_ALIASING)
                 .unwrap();
         plan.pass("hiz_build").expect("SSGI needs current Hi-Z");
@@ -844,7 +852,7 @@ mod tests {
     fn virtual_geometry_builds_a_private_hiz_history_without_screen_space_effects() {
         let plan = build_renderer_frame_plan(
             key(FRAME_FEATURE_VIRTUAL_HIZ),
-            wgpu::TextureFormat::Bgra8UnormSrgb,
+            gpu::TextureFormat::Bgra8UnormSrgb,
         )
         .compile(CompileOptions::CONSERVATIVE_ALIASING)
         .unwrap();
@@ -863,7 +871,7 @@ mod tests {
         let mut pt_key = key(0);
         pt_key.path_tracing = PathTracingMode::Realtime;
         pt_key.capability = CapabilityTier::HardwareRayQuery;
-        let plan = build_renderer_frame_plan(pt_key, wgpu::TextureFormat::Bgra8UnormSrgb)
+        let plan = build_renderer_frame_plan(pt_key, gpu::TextureFormat::Bgra8UnormSrgb)
             .compile(CompileOptions::CONSERVATIVE_ALIASING)
             .unwrap();
         for present in ["accel_rebuild", "card_capture", "pt"] {
@@ -897,7 +905,7 @@ mod tests {
         let mut combined_key = key(FRAME_FEATURE_SSGI);
         combined_key.path_tracing = PathTracingMode::Realtime;
         combined_key.capability = CapabilityTier::HardwareRayQuery;
-        let combined = build_renderer_frame_plan(combined_key, wgpu::TextureFormat::Bgra8UnormSrgb)
+        let combined = build_renderer_frame_plan(combined_key, gpu::TextureFormat::Bgra8UnormSrgb)
             .compile(CompileOptions::CONSERVATIVE_ALIASING)
             .unwrap();
         for present in [
@@ -923,7 +931,7 @@ mod tests {
             key(FRAME_FEATURE_CAPTURE_OUTPUT
                 | FRAME_FEATURE_CAPTURE_QUALITY
                 | FRAME_FEATURE_CAPTURE_MRT),
-            wgpu::TextureFormat::Bgra8UnormSrgb,
+            gpu::TextureFormat::Bgra8UnormSrgb,
         )
         .compile(CompileOptions::NO_ALIASING)
         .unwrap();
@@ -962,7 +970,7 @@ mod tests {
     fn scene_reading_materials_add_two_non_aliasable_transients() {
         let plan = build_renderer_frame_plan(
             key(FRAME_FEATURE_SCENE_SNAPSHOTS),
-            wgpu::TextureFormat::Bgra8UnormSrgb,
+            gpu::TextureFormat::Bgra8UnormSrgb,
         )
         .compile(CompileOptions::CONSERVATIVE_ALIASING)
         .unwrap();
@@ -978,7 +986,7 @@ mod tests {
     fn imported_refraction_declares_velocity_attachment_write() {
         let plan = build_renderer_frame_plan(
             key(FRAME_FEATURE_IMPORTED_REFRACTION),
-            wgpu::TextureFormat::Bgra8UnormSrgb,
+            gpu::TextureFormat::Bgra8UnormSrgb,
         )
         .compile(CompileOptions::CONSERVATIVE_ALIASING)
         .unwrap();
@@ -999,7 +1007,7 @@ mod tests {
 
     #[test]
     fn weighted_transparency_allocates_only_its_two_declared_targets() {
-        let disabled = build_renderer_frame_plan(key(0), wgpu::TextureFormat::Bgra8UnormSrgb)
+        let disabled = build_renderer_frame_plan(key(0), gpu::TextureFormat::Bgra8UnormSrgb)
             .compile(CompileOptions::CONSERVATIVE_ALIASING)
             .unwrap();
         assert!(disabled.resource("transparency-accumulation").is_none());
@@ -1007,7 +1015,7 @@ mod tests {
 
         let plan = build_renderer_frame_plan(
             key(FRAME_FEATURE_WEIGHTED_TRANSPARENCY),
-            wgpu::TextureFormat::Bgra8UnormSrgb,
+            gpu::TextureFormat::Bgra8UnormSrgb,
         )
         .compile(CompileOptions::CONSERVATIVE_ALIASING)
         .unwrap();
@@ -1027,14 +1035,14 @@ mod tests {
 
     #[test]
     fn temporal_reactive_target_is_lazy_and_connects_translucency_to_postfx() {
-        let disabled = build_renderer_frame_plan(key(0), wgpu::TextureFormat::Bgra8UnormSrgb)
+        let disabled = build_renderer_frame_plan(key(0), gpu::TextureFormat::Bgra8UnormSrgb)
             .compile(CompileOptions::CONSERVATIVE_ALIASING)
             .unwrap();
         assert!(disabled.resource("transparency-reactive").is_none());
 
         let plan = build_renderer_frame_plan(
             key(FRAME_FEATURE_TEMPORAL_REACTIVE),
-            wgpu::TextureFormat::Bgra8UnormSrgb,
+            gpu::TextureFormat::Bgra8UnormSrgb,
         )
         .compile(CompileOptions::CONSERVATIVE_ALIASING)
         .unwrap();
@@ -1043,7 +1051,7 @@ mod tests {
         assert_eq!(
             reactive.desc,
             super::super::ResourceDesc::Texture(texture_desc(
-                wgpu::TextureFormat::R8Unorm,
+                gpu::TextureFormat::R8Unorm,
                 Extent::RenderRelative {
                     numerator: 1,
                     denominator: 1,
@@ -1071,7 +1079,7 @@ mod tests {
 
     #[test]
     fn transmitted_shadow_cascades_are_lazy_persistent_and_resolved_after_pt() {
-        let disabled = build_renderer_frame_plan(key(0), wgpu::TextureFormat::Bgra8UnormSrgb)
+        let disabled = build_renderer_frame_plan(key(0), gpu::TextureFormat::Bgra8UnormSrgb)
             .compile(CompileOptions::CONSERVATIVE_ALIASING)
             .unwrap();
         assert!(disabled.pass("transmitted_shadow_resolve").is_none());
@@ -1080,7 +1088,7 @@ mod tests {
 
         let plan = build_renderer_frame_plan(
             key(FRAME_FEATURE_TRANSMITTED_SHADOWS),
-            wgpu::TextureFormat::Bgra8UnormSrgb,
+            gpu::TextureFormat::Bgra8UnormSrgb,
         )
         .compile(CompileOptions::CONSERVATIVE_ALIASING)
         .unwrap();

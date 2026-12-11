@@ -37,6 +37,7 @@
 //!
 //! Off by default and absent on mobile and web: see [`supported`].
 
+use crate::gpu;
 use super::shadow_pass::ShadowDrawEntry;
 use super::*;
 
@@ -98,23 +99,23 @@ pub(crate) fn supported() -> bool {
     })
 }
 
-pub(crate) fn material_layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
+pub(crate) fn material_layout_entries() -> [gpu::BindGroupLayoutEntry; 2] {
     [
-        wgpu::BindGroupLayoutEntry {
+        gpu::BindGroupLayoutEntry {
             binding: MATERIAL_TEXTURE_BINDING,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2Array,
+            visibility: gpu::ShaderStages::FRAGMENT,
+            ty: gpu::BindingType::Texture {
+                sample_type: gpu::TextureSampleType::Depth,
+                view_dimension: gpu::TextureViewDimension::D2Array,
                 multisampled: false,
             },
             count: None,
         },
-        wgpu::BindGroupLayoutEntry {
+        gpu::BindGroupLayoutEntry {
             binding: MATERIAL_PARAMS_BINDING,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
+            visibility: gpu::ShaderStages::FRAGMENT,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
                 min_binding_size: std::num::NonZeroU64::new(PARAMS_BYTES),
             },
@@ -125,29 +126,29 @@ pub(crate) fn material_layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
 
 /// A zeroed parameter block ("no light is shadowed") for bind groups built
 /// before the renderer's own resources exist.
-pub(crate) fn stub_params_buffer(device: &wgpu::Device) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+pub(crate) fn stub_params_buffer(device: &gpu::Device) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some("local_light_shadow_params_stub"),
         size: PARAMS_BYTES,
-        usage: wgpu::BufferUsages::UNIFORM,
+        usage: gpu::BufferUsages::UNIFORM,
         mapped_at_creation: false,
     })
 }
 
 /// The two material bind-group entries, when [`supported`].
 pub(crate) fn push_material_bind_entries<'a>(
-    entries: &mut Vec<wgpu::BindGroupEntry<'a>>,
-    maps: &'a wgpu::TextureView,
-    params: &'a wgpu::Buffer,
+    entries: &mut Vec<gpu::BindGroupEntry<'a>>,
+    maps: &'a gpu::TextureView,
+    params: &'a gpu::Buffer,
 ) {
     if !supported() {
         return;
     }
-    entries.push(wgpu::BindGroupEntry {
+    entries.push(gpu::BindGroupEntry {
         binding: MATERIAL_TEXTURE_BINDING,
-        resource: wgpu::BindingResource::TextureView(maps),
+        resource: gpu::BindingResource::TextureView(maps),
     });
-    entries.push(wgpu::BindGroupEntry {
+    entries.push(gpu::BindGroupEntry {
         binding: MATERIAL_PARAMS_BINDING,
         resource: params.as_entire_binding(),
     });
@@ -179,7 +180,7 @@ static SCENE_RECEIVERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// its bind group and every scene shader source are what they were.
 /// `BLOOM_LOCAL_LIGHT_SHADOWS=material` leaves the scene shader out and keeps
 /// the material receivers, for comparing the two.
-pub(crate) fn decide_scene_receivers(device: &wgpu::Device) -> bool {
+pub(crate) fn decide_scene_receivers(device: &gpu::Device) -> bool {
     *SCENE_RECEIVERS.get_or_init(|| {
         supported()
             && !crate::virtual_shadows::virtual_shadows_requested()
@@ -196,7 +197,7 @@ pub(crate) fn scene_receivers() -> bool {
     SCENE_RECEIVERS.get().copied().unwrap_or(false)
 }
 
-pub(crate) fn scene_layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
+pub(crate) fn scene_layout_entries() -> [gpu::BindGroupLayoutEntry; 2] {
     let mut entries = material_layout_entries();
     entries[0].binding = SCENE_TEXTURE_BINDING;
     entries[1].binding = SCENE_PARAMS_BINDING;
@@ -204,16 +205,16 @@ pub(crate) fn scene_layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
 }
 
 /// The two entries of the lighting bind group, when [`scene_receivers`].
-pub(crate) fn scene_bind_entries(lights: &LocalLightShadows) -> Vec<wgpu::BindGroupEntry<'_>> {
+pub(crate) fn scene_bind_entries(lights: &LocalLightShadows) -> Vec<gpu::BindGroupEntry<'_>> {
     let Some((maps, params)) = lights.material_resources().filter(|_| scene_receivers()) else {
         return Vec::new();
     };
     vec![
-        wgpu::BindGroupEntry {
+        gpu::BindGroupEntry {
             binding: SCENE_TEXTURE_BINDING,
-            resource: wgpu::BindingResource::TextureView(maps),
+            resource: gpu::BindingResource::TextureView(maps),
         },
-        wgpu::BindGroupEntry {
+        gpu::BindGroupEntry {
             binding: SCENE_PARAMS_BINDING,
             resource: params.as_entire_binding(),
         },
@@ -496,38 +497,38 @@ struct Slot {
 struct Maps {
     resolution: u32,
     lights: usize,
-    live: wgpu::Texture,
-    live_array_view: wgpu::TextureView,
-    live_face_views: Vec<wgpu::TextureView>,
-    cache: wgpu::Texture,
-    cache_face_views: Vec<wgpu::TextureView>,
+    live: gpu::Texture,
+    live_array_view: gpu::TextureView,
+    live_face_views: Vec<gpu::TextureView>,
+    cache: gpu::Texture,
+    cache_face_views: Vec<gpu::TextureView>,
 }
 
 impl Maps {
-    fn new(device: &wgpu::Device, resolution: u32, lights: usize) -> Self {
+    fn new(device: &gpu::Device, resolution: u32, lights: usize) -> Self {
         let layers = (lights * FACES) as u32;
-        let make = |label: &str, usage: wgpu::TextureUsages| {
-            device.create_texture(&wgpu::TextureDescriptor {
+        let make = |label: &str, usage: gpu::TextureUsages| {
+            device.create_texture(&gpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: resolution,
                     height: resolution,
                     depth_or_array_layers: layers,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Depth32Float,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Depth32Float,
                 usage,
                 view_formats: &[],
             })
         };
-        let face_views = |texture: &wgpu::Texture| -> Vec<wgpu::TextureView> {
+        let face_views = |texture: &gpu::Texture| -> Vec<gpu::TextureView> {
             (0..layers)
                 .map(|layer| {
-                    texture.create_view(&wgpu::TextureViewDescriptor {
+                    texture.create_view(&gpu::TextureViewDescriptor {
                         label: Some("local_light_shadow_face"),
-                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        dimension: Some(gpu::TextureViewDimension::D2),
                         base_array_layer: layer,
                         array_layer_count: Some(1),
                         ..Default::default()
@@ -537,17 +538,17 @@ impl Maps {
         };
         let live = make(
             "local_light_shadow_maps",
-            wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
+            gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_DST,
         );
         let cache = make(
             "local_light_shadow_static_cache",
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
         );
-        let live_array_view = live.create_view(&wgpu::TextureViewDescriptor {
+        let live_array_view = live.create_view(&gpu::TextureViewDescriptor {
             label: Some("local_light_shadow_maps"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
         Self {
@@ -564,26 +565,26 @@ impl Maps {
 
 struct Gpu {
     maps: Maps,
-    params_buffer: wgpu::Buffer,
-    draw_buffer: wgpu::Buffer,
-    draw_bind_group: wgpu::BindGroup,
+    params_buffer: gpu::Buffer,
+    draw_buffer: gpu::Buffer,
+    draw_bind_group: gpu::BindGroup,
 }
 
 /// What the shadow pass hands over: this frame's casters and the three depth
 /// pipelines they are drawn with.
 pub(crate) struct PassInputs<'a> {
-    pub queue: &'a wgpu::Queue,
+    pub queue: &'a gpu::Queue,
     pub nodes: &'a [ShadowDrawEntry],
-    pub vbs: &'a [&'a wgpu::Buffer],
-    pub ibs: &'a [&'a wgpu::Buffer],
-    pub cutout_bgs: &'a [&'a wgpu::BindGroup],
+    pub vbs: &'a [&'a gpu::Buffer],
+    pub ibs: &'a [&'a gpu::Buffer],
+    pub cutout_bgs: &'a [&'a gpu::BindGroup],
     /// Opaque and cutout casters per vertex format (vertex_formats.rs).
     pub pipeline: &'a super::vertex_formats::MeshPipelines,
     pub pipeline_cutout: &'a super::vertex_formats::MeshPipelines,
-    pub pipeline_skinned: &'a wgpu::RenderPipeline,
+    pub pipeline_skinned: &'a gpu::RenderPipeline,
     /// The zero joints/weights stream of 64-byte casters.
-    pub skin_zero: &'a wgpu::Buffer,
-    pub joint_bind_group: &'a wgpu::BindGroup,
+    pub skin_zero: &'a gpu::Buffer,
+    pub joint_bind_group: &'a gpu::BindGroup,
     pub camera_pos: [f32; 3],
     pub camera_planes: [[f32; 4]; 6],
     pub wind: [f32; 4],
@@ -624,20 +625,20 @@ pub(crate) struct LocalLightShadows {
 impl LocalLightShadows {
     /// `uniform_layout` is the shadow pass's per-draw uniform layout
     /// (`ShadowMap::uniform_layout`); the depth pipelines are bound against it.
-    pub(crate) fn new(device: &wgpu::Device, uniform_layout: &wgpu::BindGroupLayout) -> Self {
+    pub(crate) fn new(device: &gpu::Device, uniform_layout: &gpu::BindGroupLayout) -> Self {
         let gpu = supported().then(|| {
-            let draw_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            let draw_buffer = device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("local_light_shadow_draw_uniforms"),
                 size: crate::shadows::SHADOW_UNIFORM_STRIDE as u64 * DRAW_SLOTS as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let draw_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let draw_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("local_light_shadow_draw_uniforms"),
                 layout: uniform_layout,
-                entries: &[wgpu::BindGroupEntry {
+                entries: &[gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                         buffer: &draw_buffer,
                         offset: 0,
                         size: std::num::NonZeroU64::new(std::mem::size_of::<
@@ -650,10 +651,10 @@ impl LocalLightShadows {
                 // One texel until a game turns the feature on: the bindings
                 // exist, nothing is allocated for games that never ask.
                 maps: Maps::new(device, 1, 1),
-                params_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                params_buffer: device.create_buffer(&gpu::BufferDescriptor {
                     label: Some("local_light_shadow_params"),
                     size: PARAMS_BYTES,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
                 draw_buffer,
@@ -683,7 +684,7 @@ impl LocalLightShadows {
     }
 
     /// The array view and parameter buffer for the material bind groups.
-    pub(crate) fn material_resources(&self) -> Option<(&wgpu::TextureView, &wgpu::Buffer)> {
+    pub(crate) fn material_resources(&self) -> Option<(&gpu::TextureView, &gpu::Buffer)> {
         self.gpu
             .as_ref()
             .map(|gpu| (&gpu.maps.live_array_view, &gpu.params_buffer))
@@ -698,7 +699,7 @@ impl LocalLightShadows {
     /// the old array view must then be rebuilt.
     pub(crate) fn configure(
         &mut self,
-        device: &wgpu::Device,
+        device: &gpu::Device,
         max_lights: usize,
         resolution: u32,
     ) -> bool {
@@ -846,7 +847,7 @@ impl LocalLightShadows {
 
     pub(crate) fn record(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         inputs: &PassInputs<'_>,
     ) {
@@ -913,7 +914,7 @@ impl LocalLightShadows {
     /// For a frame without a shadow pass (sun shadows switched off): no light
     /// is shadowed, and the shaders are told so rather than left with the
     /// last frame's slots.
-    pub(crate) fn skip_frame(&mut self, queue: &wgpu::Queue) {
+    pub(crate) fn skip_frame(&mut self, queue: &gpu::Queue) {
         if self.gpu.is_none() {
             return;
         }
@@ -924,7 +925,7 @@ impl LocalLightShadows {
 
     fn draw_faces(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         inputs: &PassInputs<'_>,
     ) {
@@ -944,9 +945,9 @@ impl LocalLightShadows {
 
         // Draw `entries` into one face. False (nothing recorded) when the
         // frame's uniform slots are used up.
-        let mut draw = |encoder: &mut wgpu::CommandEncoder,
+        let mut draw = |encoder: &mut gpu::CommandEncoder,
                         profiler: &mut crate::profiler::Profiler,
-                        view: &wgpu::TextureView,
+                        view: &gpu::TextureView,
                         clear: bool,
                         face_vp: [[f32; 4]; 4],
                         entries: &[usize],
@@ -976,24 +977,19 @@ impl LocalLightShadows {
                     .queue
                     .write_buffer(&gpu.draw_buffer, base as u64, &uniform_data);
             }
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("local_light_shadow_face"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                color: &[],
+                depth: Some(gpu::DepthTarget::new(
                     view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: if clear {
-                            wgpu::LoadOp::Clear(1.0)
-                        } else {
-                            wgpu::LoadOp::Load
-                        },
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: profiler.pass_timestamp_writes("local_light_shadows"),
-                occlusion_query_set: None,
-                multiview_mask: None,
+                    if clear {
+                        gpu::LoadOp::Clear(1.0)
+                    } else {
+                        gpu::LoadOp::Load
+                    },
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: profiler.pass_timestamp_writes("local_light_shadows"),
             });
             let mut current_kind = None;
             for (slot, &entry_index) in entries.iter().enumerate() {
@@ -1023,7 +1019,7 @@ impl LocalLightShadows {
                 super::vertex_formats::bind_skin_zero(&mut pass, entry.layout, 1, inputs.skin_zero);
                 pass.set_index_buffer(
                     inputs.ibs[entry.ib_idx].slice(..),
-                    wgpu::IndexFormat::Uint32,
+                    gpu::IndexFormat::Uint32,
                 );
                 pass.draw_indexed(
                     entry.index_start..entry.index_start + entry.index_count,
@@ -1219,27 +1215,27 @@ impl LocalLightShadows {
                     continue;
                 }
                 encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
+                    gpu::TexelCopyTextureInfo {
                         texture: &gpu.maps.cache,
                         mip_level: 0,
-                        origin: wgpu::Origin3d {
+                        origin: gpu::Origin3d {
                             x: 0,
                             y: 0,
                             z: layer as u32,
                         },
-                        aspect: wgpu::TextureAspect::All,
+                        aspect: gpu::TextureAspect::All,
                     },
-                    wgpu::TexelCopyTextureInfo {
+                    gpu::TexelCopyTextureInfo {
                         texture: &gpu.maps.live,
                         mip_level: 0,
-                        origin: wgpu::Origin3d {
+                        origin: gpu::Origin3d {
                             x: 0,
                             y: 0,
                             z: layer as u32,
                         },
-                        aspect: wgpu::TextureAspect::All,
+                        aspect: gpu::TextureAspect::All,
                     },
-                    wgpu::Extent3d {
+                    gpu::Extent3d {
                         width: gpu.maps.resolution,
                         height: gpu.maps.resolution,
                         depth_or_array_layers: 1,
@@ -1266,7 +1262,7 @@ impl LocalLightShadows {
         self.next_rebuild_frame = next_rebuild_frame;
     }
 
-    fn upload_params(&mut self, queue: &wgpu::Queue, resolution: u32) {
+    fn upload_params(&mut self, queue: &gpu::Queue, resolution: u32) {
         if self.budget == 0
             && self
                 .uploaded
@@ -1572,7 +1568,7 @@ mod tests {
             assert!(variant.contains("@group(1) @binding(17) var<uniform> local_shadows"));
             assert!(!variant.contains("view.point_lights"));
             assert!(!variant.contains("@binding(13)") || source.contains("@binding(13)"));
-            wgpu::naga::front::wgsl::parse_str(&variant)
+            gpu::naga::front::wgsl::parse_str(&variant)
                 .unwrap_or_else(|error| panic!("{index}: {}", error.emit_to_string(&variant)));
         }
         // Nothing to shadow, nothing changed.

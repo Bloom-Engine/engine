@@ -1,10 +1,11 @@
+use crate::gpu;
 use super::core::SCENE_SHADER;
 use super::core_refractive::scene_refractive_shader_source;
 use super::legacy::SHADER_2D;
 
 #[test]
 fn extracted_batched_2d_shader_parses() {
-    wgpu::naga::front::wgsl::parse_str(SHADER_2D)
+    gpu::naga::front::wgsl::parse_str(SHADER_2D)
         .unwrap_or_else(|error| panic!("batched 2D WGSL failed: {error:?}"));
 }
 
@@ -21,7 +22,7 @@ fn scene_vertex_shader_preserves_the_missing_tangent_sentinel() {
 
 #[test]
 fn textured_specular_glossiness_keeps_authored_diffuse_and_f0_independent() {
-    wgpu::naga::front::wgsl::parse_str(SCENE_SHADER)
+    gpu::naga::front::wgsl::parse_str(SCENE_SHADER)
         .unwrap_or_else(|error| panic!("ordinary scene WGSL failed: {error:?}"));
     // Both workflows light through one BRDF taking a diffuse colour and an F0.
     assert!(SCENE_SHADER.contains("fn shade_pbr_f0("));
@@ -95,7 +96,7 @@ fn selected_shadow_cascade_miss_hands_off_instead_of_punching_a_lit_hole() {
 
 #[test]
 fn masked_coverage_phase_follows_authored_texture_coordinates() {
-    wgpu::naga::front::wgsl::parse_str(SCENE_SHADER)
+    gpu::naga::front::wgsl::parse_str(SCENE_SHADER)
         .unwrap_or_else(|error| panic!("ordinary scene WGSL failed: {error:?}"));
     assert!(SCENE_SHADER.contains("let phase_lod = max(floor(lod), 1.0);"));
     assert!(SCENE_SHADER.contains("wrapped_uv * mip_dimensions"));
@@ -113,7 +114,7 @@ fn native_and_folded_refractive_variants_parse_without_touching_ordinary_shader(
                 screen_space_reflections,
                 secondary_uv,
             );
-            wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
+            gpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
                 panic!(
                     "{}{} refractive WGSL failed: {error}",
                     if folded {

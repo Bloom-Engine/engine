@@ -1,3 +1,4 @@
+use bloom_shared::gpu;
 use bloom_shared::audio::{parse_mp3, parse_ogg, parse_wav};
 use bloom_shared::engine::EngineState;
 use bloom_shared::renderer::Renderer;
@@ -15,19 +16,19 @@ static mut ENGINE: OnceLock<EngineState> = OnceLock::new();
 static mut EMBEDDED: bool = false;
 
 #[cfg(windows)]
-fn configured_backends() -> wgpu::Backends {
+fn configured_backends() -> gpu::Backends {
     match std::env::var("BLOOM_WGPU_BACKEND")
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase()
         .as_str()
     {
-        "vulkan" => wgpu::Backends::VULKAN,
-        "dx12" | "d3d12" => wgpu::Backends::DX12,
-        "" | "auto" => wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
+        "vulkan" => gpu::Backends::VULKAN,
+        "dx12" | "d3d12" => gpu::Backends::DX12,
+        "" | "auto" => gpu::Backends::DX12 | gpu::Backends::VULKAN,
         other => {
             eprintln!("bloom: unsupported BLOOM_WGPU_BACKEND={other:?}; using DX12 and Vulkan");
-            wgpu::Backends::DX12 | wgpu::Backends::VULKAN
+            gpu::Backends::DX12 | gpu::Backends::VULKAN
         }
     }
 }
@@ -669,23 +670,23 @@ type AdapterRank = (bool, u8, bool, bool);
 
 fn adapter_rank(
     named: bool,
-    device_type: wgpu::DeviceType,
+    device_type: gpu::DeviceType,
     rt_used: bool,
-    backend: wgpu::Backend,
+    backend: gpu::Backend,
 ) -> AdapterRank {
     let kind = match device_type {
-        wgpu::DeviceType::DiscreteGpu => 3,
-        wgpu::DeviceType::IntegratedGpu => 2,
-        wgpu::DeviceType::VirtualGpu | wgpu::DeviceType::Other => 1,
-        wgpu::DeviceType::Cpu => 0,
+        gpu::DeviceType::DiscreteGpu => 3,
+        gpu::DeviceType::IntegratedGpu => 2,
+        gpu::DeviceType::VirtualGpu | gpu::DeviceType::Other => 1,
+        gpu::DeviceType::Cpu => 0,
     };
-    (named, kind, rt_used, backend == wgpu::Backend::Dx12)
+    (named, kind, rt_used, backend == gpu::Backend::Dx12)
 }
 
 #[cfg(test)]
 mod adapter_rank_tests {
     use super::adapter_rank;
-    use wgpu::{Backend, DeviceType};
+    use bloom_shared::gpu::{Backend, DeviceType};
 
     #[test]
     fn a_gpu_without_ray_query_beats_warp_with_it() {
@@ -746,16 +747,16 @@ unsafe fn init_engine_for_hwnd(
     // with the Windows SDK; `tools/fetch-dxc.ps1` copies them next to the
     // binary. If they are missing, wgpu falls back to FXC on its own — we
     // lose HW ray query, exactly as before, and nothing else breaks.
-    let mut backend_options = wgpu::BackendOptions::default();
-    backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
+    let mut backend_options = gpu::BackendOptions::default();
+    backend_options.dx12.shader_compiler = gpu::Dx12Compiler::DynamicDxc {
         dxc_path: String::from("dxcompiler.dll"),
     };
 
     let backends = configured_backends();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends,
         backend_options,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
 
     let surface = unsafe {
@@ -764,7 +765,7 @@ unsafe fn init_engine_for_hwnd(
         );
         let raw = raw_window_handle::RawWindowHandle::Win32(handle);
         instance
-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            .create_surface_unsafe(gpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Windows(
                     raw_window_handle::WindowsDisplayHandle::new(),
                 )),
@@ -803,13 +804,13 @@ unsafe fn init_engine_for_hwnd(
         .filter(|n| !n.is_empty());
 
     let candidates = pollster_block_on(instance.enumerate_adapters(backends));
-    let mut best: Option<(AdapterRank, wgpu::Adapter)> = None;
+    let mut best: Option<(AdapterRank, gpu::Adapter)> = None;
     for cand in candidates {
         let info = cand.get_info();
         let surf_ok = cand.is_surface_supported(&surface);
         let has_rt = cand
             .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            .contains(gpu::Features::EXPERIMENTAL_RAY_QUERY);
         eprintln!(
             "bloom: candidate '{}' ({:?}, {:?}), ray_query={}, surface={}",
             info.name, info.backend, info.device_type, has_rt, surf_ok,
@@ -828,9 +829,9 @@ unsafe fn init_engine_for_hwnd(
 
     let adapter = match best {
         Some((_, a)) => a,
-        None => pollster_block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        None => pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: gpu::PowerPreference::HighPerformance,
             ..Default::default()
         }))
         .expect("No adapter found"),
@@ -848,7 +849,7 @@ unsafe fn init_engine_for_hwnd(
         // and most props vanish or land in the wrong place. Use the classic
         // path there unless BLOOM_GPU_DRIVEN is set explicitly. #162 is the
         // fuller fix (bounded multi-draw fallback on DX12).
-        if info.backend == wgpu::Backend::Dx12 && std::env::var_os("BLOOM_GPU_DRIVEN").is_none() {
+        if info.backend == gpu::Backend::Dx12 && std::env::var_os("BLOOM_GPU_DRIVEN").is_none() {
             std::env::set_var("BLOOM_GPU_DRIVEN", "0");
             eprintln!("bloom: DX12: GPU-driven submission off (first_instance does not reach the shader)");
         }
@@ -858,11 +859,11 @@ unsafe fn init_engine_for_hwnd(
             info.backend,
             adapter
                 .features()
-                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
-            adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY),
+                .contains(gpu::Features::EXPERIMENTAL_RAY_QUERY),
+            adapter.features().contains(gpu::Features::TIMESTAMP_QUERY),
             adapter.features().contains(
-                wgpu::Features::TEXTURE_BINDING_ARRAY
-                    | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+                gpu::Features::TEXTURE_BINDING_ARRAY
+                    | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
             ),
         );
     }
@@ -912,15 +913,15 @@ unsafe fn init_engine_for_hwnd(
     // got back from create_window; Renderer::new takes the
     // caller's logical size separately so screenWidth() etc. keep
     // returning DPI-independent numbers.
-    let surface_config = wgpu::SurfaceConfiguration {
+    let surface_config = gpu::SurfaceConfiguration {
         // COPY_SRC: bloom_take_screenshot reads the swapchain back;
         // without it the readback copy is a swallowed validation
         // error and screenshots silently produce nothing on Windows.
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
         format,
         width: phys_w,
         height: phys_h,
-        present_mode: wgpu::PresentMode::Fifo,
+        present_mode: gpu::PresentMode::Fifo,
         alpha_mode: surface_caps.alpha_modes[0],
         view_formats: vec![],
         desired_maximum_frame_latency: 2,
@@ -934,6 +935,11 @@ unsafe fn init_engine_for_hwnd(
     let mut renderer = Renderer::new(device, queue, surface, surface_config, logical_w, logical_h);
     renderer.set_device_negotiation_report(negotiation_report);
     let _ = ENGINE.set(EngineState::new(renderer));
+    // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
+    #[cfg(feature = "vulkan-backend")]
+    unsafe {
+        engine().renderer.stop_prewarm_at_exit();
+    }
 }
 
 /// Attach the engine to a host-owned `HWND` instead of creating its own
@@ -958,7 +964,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
         };
         let target = {
             let h = raw_window_handle::Win32WindowHandle::new(hwnd_nz);
-            wgpu::SurfaceTargetUnsafe::RawHandle {
+            gpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Windows(
                     raw_window_handle::WindowsDisplayHandle::new(),
                 )),
@@ -981,6 +987,11 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
             Ok(es) => {
                 unsafe {
                     let _ = ENGINE.set(es);
+                }
+                // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
+                #[cfg(feature = "vulkan-backend")]
+                unsafe {
+                    engine().renderer.stop_prewarm_at_exit();
                 }
                 1.0
             }

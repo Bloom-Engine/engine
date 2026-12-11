@@ -176,7 +176,12 @@ fn foliage_wind_world(rel: vec3<f32>, model_origin: vec3<f32>,
 //                     rises and falls along the frame's own normal with the gust
 //                     and ripples cross it.
 //   The fraction above the ten is the cloth's own give (1 ordinary).
-fn cloth_wind_world(local_pos: vec3<f32>, rel: vec3<f32>, model: mat4x4<f32>,
+//
+// `origin` and `up_w` are the model matrix's columns 3 and 1. They come as two vectors
+// and not as the matrix on purpose: the shader compiler of the Adreno 618 driver
+// (Pixel 4a, build 85da404) dies in vkCreateGraphicsPipelines when a matrix that is a
+// function's parameter is handed on to a second function (docs/android-known-issues.md).
+fn cloth_wind_world(local_pos: vec3<f32>, rel: vec3<f32>, origin: vec3<f32>, up_w: vec3<f32>,
                     wind: vec4<f32>, code: f32) -> vec3<f32> {
     let stretched = code >= 10.0;
     let give  = code - select(0.0, 10.0, stretched);
@@ -187,8 +192,6 @@ fn cloth_wind_world(local_pos: vec3<f32>, rel: vec3<f32>, model: mat4x4<f32>,
     if (dl < 1e-4) { d2 = vec2<f32>(1.0, 0.0); } else { d2 = d2 / dl; }
     let dir  = vec3<f32>(d2.x, 0.0, d2.y);
     let side = vec3<f32>(-d2.y, 0.0, d2.x);
-    let origin = model[3].xyz;
-    let up_w = model[1].xyz;
     let sc   = length(up_w);
     let depth = max(-local_pos.y, 0.0) * sc;
 
@@ -229,7 +232,7 @@ fn foliage_wind_local(local_pos: vec3<f32>, model: mat4x4<f32>,
     let rel    = (model * vec4<f32>(local_pos, 1.0)).xyz - origin;
     var wo     = vec3<f32>(0.0, 0.0, 0.0);
     if (amount >= 10.0) {
-        wo = cloth_wind_world(local_pos, rel, model, wind, amount - 10.0);
+        wo = cloth_wind_world(local_pos, rel, origin, model[1].xyz, wind, amount - 10.0);
     } else {
         wo = foliage_wind_world(rel, origin, wind, amount, is_leaf);
     }

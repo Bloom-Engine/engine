@@ -24,6 +24,7 @@
 
 use super::lazy_pipeline::{LazyRenderPipeline, WarmHandle};
 use super::Vertex3D;
+use crate::gpu;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A static mesh's vertex: `Vertex3D` without joints and weights.
@@ -49,37 +50,37 @@ impl StaticVertex3D {
     }
 
     /// Locations 0, 1, 2, 3 and 6, as in `Vertex3D::desc()`.
-    pub fn static_desc() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
-            wgpu::VertexAttribute {
+    pub fn static_desc() -> gpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: [gpu::VertexAttribute; 5] = [
+            gpu::VertexAttribute {
                 offset: 0,
                 shader_location: 0,
-                format: wgpu::VertexFormat::Float32x3,
+                format: gpu::VertexFormat::Float32x3,
             },
-            wgpu::VertexAttribute {
+            gpu::VertexAttribute {
                 offset: 12,
                 shader_location: 1,
-                format: wgpu::VertexFormat::Float32x3,
+                format: gpu::VertexFormat::Float32x3,
             },
-            wgpu::VertexAttribute {
+            gpu::VertexAttribute {
                 offset: 24,
                 shader_location: 2,
-                format: wgpu::VertexFormat::Float32x4,
+                format: gpu::VertexFormat::Float32x4,
             },
-            wgpu::VertexAttribute {
+            gpu::VertexAttribute {
                 offset: 40,
                 shader_location: 3,
-                format: wgpu::VertexFormat::Float32x2,
+                format: gpu::VertexFormat::Float32x2,
             },
-            wgpu::VertexAttribute {
+            gpu::VertexAttribute {
                 offset: 48,
                 shader_location: 6,
-                format: wgpu::VertexFormat::Float32x4,
+                format: gpu::VertexFormat::Float32x4,
             },
         ];
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
+        gpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as gpu::BufferAddress,
+            step_mode: gpu::VertexStepMode::Vertex,
             attributes: &ATTRIBUTES,
         }
     }
@@ -90,33 +91,33 @@ pub(crate) const SKIN_ZERO_BYTES: u64 = 32;
 
 /// Locations 4 (joints) and 5 (weights) from the zero buffer, the same 32
 /// bytes for every vertex.
-pub(crate) fn skin_zero_desc() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
-        wgpu::VertexAttribute {
+pub(crate) fn skin_zero_desc() -> gpu::VertexBufferLayout<'static> {
+    const ATTRIBUTES: [gpu::VertexAttribute; 2] = [
+        gpu::VertexAttribute {
             offset: 0,
             shader_location: 4,
-            format: wgpu::VertexFormat::Float32x4,
+            format: gpu::VertexFormat::Float32x4,
         },
-        wgpu::VertexAttribute {
+        gpu::VertexAttribute {
             offset: 16,
             shader_location: 5,
-            format: wgpu::VertexFormat::Float32x4,
+            format: gpu::VertexFormat::Float32x4,
         },
     ];
-    wgpu::VertexBufferLayout {
+    gpu::VertexBufferLayout {
         array_stride: 0,
-        step_mode: wgpu::VertexStepMode::Vertex,
+        step_mode: gpu::VertexStepMode::Vertex,
         attributes: &ATTRIBUTES,
     }
 }
 
 /// The shared zero joints and weights every static draw binds.
-pub(crate) fn create_skin_zero_buffer(device: &wgpu::Device) -> wgpu::Buffer {
-    use wgpu::util::DeviceExt;
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+pub(crate) fn create_skin_zero_buffer(device: &gpu::Device) -> gpu::Buffer {
+    use crate::gpu::util::DeviceExt;
+    device.create_buffer_init(&gpu::util::BufferInitDescriptor {
         label: Some("static_vertex_skin_zero"),
         contents: &[0u8; SKIN_ZERO_BYTES as usize],
-        usage: wgpu::BufferUsages::VERTEX,
+        usage: gpu::BufferUsages::VERTEX,
     })
 }
 
@@ -124,8 +125,8 @@ pub(crate) fn create_skin_zero_buffer(device: &wgpu::Device) -> wgpu::Buffer {
 static STATIC_LAYOUT_OFF: AtomicBool = AtomicBool::new(false);
 
 /// Called when a renderer is made: OpenGL keeps every mesh at 96 bytes.
-pub(crate) fn configure_for_backend(backend: wgpu::Backend) {
-    if backend == wgpu::Backend::Gl {
+pub(crate) fn configure_for_backend(backend: gpu::Backend) {
+    if backend == gpu::Backend::Gl {
         STATIC_LAYOUT_OFF.store(true, Ordering::Relaxed);
     }
 }
@@ -167,7 +168,7 @@ impl VertexLayout {
     }
 
     /// The layout of the mesh's own vertex stream (slot 0).
-    pub fn primary_desc(self) -> wgpu::VertexBufferLayout<'static> {
+    pub fn primary_desc(self) -> gpu::VertexBufferLayout<'static> {
         match self {
             VertexLayout::Full96 => Vertex3D::desc(),
             VertexLayout::Static64 => StaticVertex3D::static_desc(),
@@ -225,8 +226,8 @@ impl VertexLayout {
 /// streams): the primary stream swapped and the zero stream appended.
 pub(crate) fn layout_buffers<'a>(
     layout: VertexLayout,
-    full: &[wgpu::VertexBufferLayout<'a>],
-) -> Vec<wgpu::VertexBufferLayout<'a>> {
+    full: &[gpu::VertexBufferLayout<'a>],
+) -> Vec<gpu::VertexBufferLayout<'a>> {
     debug_assert_eq!(
         full.first().map(|b| b.array_stride),
         Some(std::mem::size_of::<Vertex3D>() as u64)
@@ -248,10 +249,10 @@ pub(crate) const fn zero_slot(streams: u32) -> u32 {
 /// Binds the zero joints and weights for a static draw (nothing for a
 /// 96-byte one).
 pub(crate) fn bind_skin_zero<'a>(
-    pass: &mut wgpu::RenderPass<'a>,
+    pass: &mut gpu::RenderPass<'a>,
     layout: VertexLayout,
     slot: u32,
-    zero: &'a wgpu::Buffer,
+    zero: &'a gpu::Buffer,
 ) {
     if layout == VertexLayout::Static64 {
         pass.set_vertex_buffer(slot, zero.slice(..));
@@ -295,7 +296,7 @@ pub type MeshPipelines = ByLayout<LazyRenderPipeline>;
 impl MeshPipelines {
     /// Both layouts of `desc`, whose vertex buffers are the 96-byte list
     /// (see `layout_buffers`). The 64-byte one is labelled `<label>_static64`.
-    pub(crate) fn lazy(device: &wgpu::Device, desc: &wgpu::RenderPipelineDescriptor<'_>) -> Self {
+    pub(crate) fn lazy(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
         ByLayout::new(|layout| {
             let buffers = layout_buffers(layout, desc.vertex.buffers);
             let label = match layout {
@@ -327,13 +328,13 @@ impl MeshPipelines {
 /// second validates whenever the first does.
 pub struct MeshPipelinePair {
     eager_layout: VertexLayout,
-    eager: wgpu::RenderPipeline,
+    eager: gpu::RenderPipeline,
     lazy: LazyRenderPipeline,
 }
 
 impl MeshPipelinePair {
     /// `desc`'s vertex buffers are the 96-byte list (see `layout_buffers`).
-    pub(crate) fn new(device: &wgpu::Device, desc: &wgpu::RenderPipelineDescriptor<'_>) -> Self {
+    pub(crate) fn new(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
         let eager_layout = VertexLayout::arena();
         let lazy_layout = match eager_layout {
             VertexLayout::Full96 => VertexLayout::Static64,
@@ -364,7 +365,7 @@ impl MeshPipelinePair {
         }
     }
 
-    pub fn get(&self, layout: VertexLayout) -> &wgpu::RenderPipeline {
+    pub fn get(&self, layout: VertexLayout) -> &gpu::RenderPipeline {
         if layout == self.eager_layout {
             &self.eager
         } else {

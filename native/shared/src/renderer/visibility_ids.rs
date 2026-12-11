@@ -1,6 +1,8 @@
 //! Collision-free draw namespace for the shared packed visibility target.
 
-pub(crate) const VISIBILITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+use crate::gpu;
+
+pub(crate) const VISIBILITY_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rg32Uint;
 pub(crate) const VISIBILITY_BYTES_PER_PIXEL: u64 = 8;
 pub(crate) const INVALID_DRAW_ID: u32 = u32::MAX;
 pub(crate) const VIRTUAL_DRAW_BIT: u32 = 1 << 31;

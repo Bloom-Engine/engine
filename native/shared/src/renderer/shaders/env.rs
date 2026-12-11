@@ -172,10 +172,11 @@ fn fs_diffuse(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu;
 
     #[test]
     fn environment_prefilter_shader_parses_with_pdf_lod_selection() {
-        wgpu::naga::front::wgsl::parse_str(PREFILTER_SHADER_WGSL)
+        gpu::naga::front::wgsl::parse_str(PREFILTER_SHADER_WGSL)
             .expect("environment prefilter WGSL must parse");
         assert!(PREFILTER_SHADER_WGSL.contains("sample_solid_angle"));
         assert!(PREFILTER_SHADER_WGSL.contains("texel_solid_angle"));

@@ -1,9 +1,11 @@
 //! Production device-request smoke: proves the granted minimum limits can
 //! construct the complete renderer, not only a bare wgpu device.
 
+use bloom_shared::gpu;
+
 #[test]
 fn negotiated_headless_device_constructs_the_complete_renderer() {
-    let engine = bloom_shared::attach::attach_headless_engine(wgpu::Backends::PRIMARY, 64, 64);
+    let engine = bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, 64, 64);
     let mut engine = match engine {
         Ok(engine) => engine,
         Err(error) if error.contains("no compatible adapter") => {

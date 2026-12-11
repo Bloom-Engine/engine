@@ -4,6 +4,7 @@
 //! tools/check-file-lines.js); pure code move, no behaviour change.
 
 use super::*;
+use crate::gpu;
 
 fn snapped_wsrc_origin(camera: [f32; 3], extent: f32) -> [f32; 3] {
     // Adjacent origins are eight 16³-cache cells apart; their midpoint is
@@ -27,9 +28,7 @@ fn snapped_wsrc_origin(camera: [f32; 3], extent: f32) -> [f32; 3] {
 // every vertex of every node and allocated two multi-MB Vecs on the frame
 // that starts the rebake (measured 2–9 ms gather per event on the shooter's
 // 203k-triangle scene, on top of the origin-dependent binning that stays).
-// Module-local static, same pattern as staging.rs's stores — the ratcheted
-// renderer/mod.rs gains no field.
-struct SdfTriCache {
+pub(super) struct SdfTriCache {
     version: u64,
     excludes_transmission: bool,
     vertices: Vec<f32>,
@@ -46,11 +45,6 @@ const SDF_GATHER_MARGIN_EXTENTS: f32 = 1.0;
 /// the binner and the bake shader also read triangles from.
 const SDF_COVERED_EXTENT: f32 =
     SCENE_SDF_CLIPMAP_EXTENT + 2.0 * SCENE_SDF_CLIPMAP_EXTENT / SCENE_SDF_CLIPMAP_BIN_CELLS as f32;
-fn sdf_tri_cache() -> &'static std::sync::Mutex<Option<SdfTriCache>> {
-    static INSTANCE: std::sync::OnceLock<std::sync::Mutex<Option<SdfTriCache>>> =
-        std::sync::OnceLock::new();
-    INSTANCE.get_or_init(|| std::sync::Mutex::new(None))
-}
 
 impl Renderer {
     /// Ticket 014 V2 — bake the scene-wide SDF clipmap once, on the
@@ -97,7 +91,7 @@ impl Renderer {
     pub(super) fn bake_scene_sdf_clipmap(
         &mut self,
         scene: &crate::scene::SceneGraph,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
     ) {
         // Hardware SSGI and WSRC trace the shared BLAS/TLAS directly. Building
         // the software fallback's expanded world-triangle bins on this tier
@@ -129,14 +123,15 @@ impl Renderer {
             // a job for the other transparent-GI specialization can be dropped.
             self.scene_sdf_clipmap_rebake_needed = true;
         }
-        let mut prep_guard = sdf_clipmap_prep::clipmap_prep().lock().unwrap();
-        if prep_guard
+        let soup = &mut self.sdf_clipmap_soup;
+        if soup
+            .prep
             .as_ref()
             .is_some_and(|p| p.transparent_gi != transparent_gi)
         {
-            *prep_guard = None;
+            soup.prep = None;
         }
-        if prep_guard.is_none() {
+        if soup.prep.is_none() {
             if !self.scene_sdf_clipmap_rebake_needed {
                 return;
             }
@@ -164,27 +159,26 @@ impl Renderer {
                 SCENE_SDF_CLIPMAP_EXTENT,
                 SCENE_SDF_CLIPMAP_EXTENT * SDF_GATHER_MARGIN_EXTENTS,
             );
-            let (vertices, indices, tri_count, gathered, region) =
-                match sdf_tri_cache().lock().unwrap().take() {
-                    Some(c)
-                        if c.version == scene.tlas_version
-                            && c.excludes_transmission == transparent_gi
-                            && crate::scene_gi_soup::region_covers(
-                                c.region,
-                                cam,
-                                SDF_COVERED_EXTENT,
-                            ) =>
-                    {
-                        (c.vertices, c.indices, c.tri_count, true, c.region)
-                    }
-                    Some(mut c) => {
-                        c.vertices.clear();
-                        c.indices.clear();
-                        (c.vertices, c.indices, 0, false, fresh_region)
-                    }
-                    None => (Vec::new(), Vec::new(), 0, false, fresh_region),
-                };
-            *prep_guard = Some(sdf_clipmap_prep::ClipmapPrep {
+            let (vertices, indices, tri_count, gathered, region) = match soup.last.take() {
+                Some(c)
+                    if c.version == scene.tlas_version
+                        && c.excludes_transmission == transparent_gi
+                        && crate::scene_gi_soup::region_covers(
+                            c.region,
+                            cam,
+                            SDF_COVERED_EXTENT,
+                        ) =>
+                {
+                    (c.vertices, c.indices, c.tri_count, true, c.region)
+                }
+                Some(mut c) => {
+                    c.vertices.clear();
+                    c.indices.clear();
+                    (c.vertices, c.indices, 0, false, fresh_region)
+                }
+                None => (Vec::new(), Vec::new(), 0, false, fresh_region),
+            };
+            soup.prep = Some(sdf_clipmap_prep::ClipmapPrep {
                 scene_version: scene.tlas_version,
                 transparent_gi,
                 next_node: 0,
@@ -209,7 +203,7 @@ impl Renderer {
         } else {
             (usize::MAX, usize::MAX)
         };
-        let prep = prep_guard.as_mut().unwrap();
+        let prep = soup.prep.as_mut().unwrap();
         if !prep.gathered {
             let (next_node, tris, done) = scene.append_world_triangles_for_gi(
                 transparent_gi,
@@ -276,8 +270,7 @@ impl Renderer {
         if !binned {
             return;
         }
-        let prep = prep_guard.take().unwrap();
-        drop(prep_guard);
+        let prep = soup.prep.take().unwrap();
         let binner = prep.binner.unwrap();
         let (origin, tri_count) = (prep.origin, prep.tri_count);
         let half = SCENE_SDF_CLIPMAP_EXTENT * 0.5;
@@ -285,7 +278,7 @@ impl Renderer {
         let aabb_max = [origin[0] + half, origin[1] + half, origin[2] + half, 0.0];
         let (offsets, mut tri_refs) = (binner.offsets, binner.tri_refs);
         // Keep the soup for the next rebake of this scene version.
-        *sdf_tri_cache().lock().unwrap() = Some(SdfTriCache {
+        let cached = soup.last.insert(SdfTriCache {
             version: prep.scene_version,
             excludes_transmission: transparent_gi,
             vertices: prep.vertices,
@@ -296,8 +289,6 @@ impl Renderer {
         if tri_count == 0 {
             return;
         }
-        let cache_guard = sdf_tri_cache().lock().unwrap();
-        let cached = cache_guard.as_ref().unwrap();
         // Only the triangles the field's cells refer to go to the GPU.
         let (vertices, indices) = sdf_clipmap_prep::pack_binned_triangles(
             &cached.vertices,
@@ -322,68 +313,68 @@ impl Renderer {
         }
         let vbuf = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("scene_sdf_bake_vbuf"),
                 contents: bytemuck::cast_slice(vertices.as_slice()),
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: gpu::BufferUsages::STORAGE,
             });
         let ibuf = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("scene_sdf_bake_ibuf"),
                 contents: bytemuck::cast_slice(indices.as_slice()),
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: gpu::BufferUsages::STORAGE,
             });
         let cell_offsets_buf = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("scene_sdf_bake_cell_offsets"),
                 contents: bytemuck::cast_slice(&offsets),
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: gpu::BufferUsages::STORAGE,
             });
         let cell_tris_buf = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("scene_sdf_bake_cell_tris"),
                 contents: bytemuck::cast_slice(&tri_refs),
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: gpu::BufferUsages::STORAGE,
             });
         // Per-job uniform: sharing sdf_bake_uniform would alias with the
         // per-mesh bakes — queue.write_buffer applies before any of this
         // frame's commands, so the last write would win for every pass.
-        let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("scene_sdf_clipmap_bake_uniform"),
             size: std::mem::size_of::<SdfBakeParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("scene_sdf_clipmap_bake_bg"),
             layout: &self.sdf_clipmap_bake_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
                     resource: uniform.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
                     resource: vbuf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
                     resource: ibuf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(
+                    resource: gpu::BindingResource::TextureView(
                         &self.scene_sdf_clipmap_staging_view,
                     ),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 4,
                     resource: cell_offsets_buf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 5,
                     resource: cell_tris_buf.as_entire_binding(),
                 },
@@ -414,7 +405,7 @@ impl Renderer {
     pub(super) fn encode_clipmap_bake_slices(
         &mut self,
         mut job: SdfClipmapBakeJob,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
     ) {
         let res = SCENE_SDF_CLIPMAP_RES;
         let layers = SCENE_SDF_CLIPMAP_LAYERS_PER_FRAME.min(res - job.next_z);
@@ -426,7 +417,7 @@ impl Renderer {
         self.queue
             .write_buffer(&job.uniform, 0, bytemuck::bytes_of(&params));
 
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("scene_sdf_clipmap_bake_slice"),
             timestamp_writes: None,
         });
@@ -440,7 +431,7 @@ impl Renderer {
             encoder.copy_texture_to_texture(
                 self.scene_sdf_clipmap_staging_tex.as_image_copy(),
                 self.scene_sdf_clipmap_tex.as_image_copy(),
-                wgpu::Extent3d {
+                gpu::Extent3d {
                     width: res,
                     height: res,
                     depth_or_array_layers: res,
@@ -527,7 +518,7 @@ impl Renderer {
     pub(super) fn bake_wsrc(
         &mut self,
         scene: &crate::scene::SceneGraph,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
         // The HW bake traces the current TLAS. Large scenes admit bounded BLAS
@@ -602,63 +593,63 @@ impl Renderer {
                 let tlas = self.tlas.as_ref().unwrap();
                 let instance_buf = self.tlas_instance_data_buffer.as_ref().unwrap();
                 self.wsrc_bake_hw_bg_cache =
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                         label: Some("wsrc_bake_hw_bg"),
                         layout: self.wsrc_bake_hw_layout.as_ref().unwrap(),
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: self.wsrc_bake_uniform.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.shadow_map.depth_views[0],
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.shadow_map.depth_views[1],
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.shadow_map.depth_views[2],
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::Sampler(&self.shadow_map.sampler),
+                                resource: gpu::BindingResource::Sampler(&self.shadow_map.sampler),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 5,
-                                resource: wgpu::BindingResource::TextureView(&self.wsrc_atlas_view),
+                                resource: gpu::BindingResource::TextureView(&self.wsrc_atlas_view),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 6,
-                                resource: tlas.as_binding(),
+                                resource: gpu::BindingResource::AccelerationStructure(tlas),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 7,
                                 resource: instance_buf.as_entire_binding(),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 8,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.mesh_card_atlas_view,
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 9,
-                                resource: wgpu::BindingResource::Sampler(
+                                resource: gpu::BindingResource::Sampler(
                                     &self.mesh_card_atlas_sampler,
                                 ),
                             },
-                            wgpu::BindGroupEntry {
+                            gpu::BindGroupEntry {
                                 binding: 10,
-                                resource: wgpu::BindingResource::TextureView(
+                                resource: gpu::BindingResource::TextureView(
                                     &self.mesh_card_emissive_view,
                                 ),
                             },
@@ -667,39 +658,39 @@ impl Renderer {
             }
         } else if self.wsrc_bake_bg_cache.is_none() {
             self.wsrc_bake_bg_cache =
-                Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("wsrc_bake_bg"),
                     layout: &self.wsrc_bake_layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 0,
                             resource: self.wsrc_bake_uniform.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 &self.shadow_map.depth_views[0],
                             ),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 &self.shadow_map.depth_views[1],
                             ),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::TextureView(
+                            resource: gpu::BindingResource::TextureView(
                                 &self.shadow_map.depth_views[2],
                             ),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 4,
-                            resource: wgpu::BindingResource::Sampler(&self.shadow_map.sampler),
+                            resource: gpu::BindingResource::Sampler(&self.shadow_map.sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        gpu::BindGroupEntry {
                             binding: 5,
-                            resource: wgpu::BindingResource::TextureView(&self.wsrc_atlas_view),
+                            resource: gpu::BindingResource::TextureView(&self.wsrc_atlas_view),
                         },
                     ],
                 }));
@@ -744,8 +735,7 @@ impl Renderer {
                     0.0,
                 ],
             };
-            self.queue
-                .write_buffer(&self.wsrc_bake_uniform, 0, bytemuck::bytes_of(&params));
+            self.wsrc_bake_uniform.write(&self.queue, &params);
 
             let label = if use_hw {
                 "wsrc_bake_hw_pass"
@@ -753,7 +743,7 @@ impl Renderer {
                 "wsrc_bake_pass"
             };
             let timestamp_writes = profiler.compute_pass_timestamp_writes(label);
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some(label),
                 timestamp_writes,
             });
@@ -799,7 +789,7 @@ impl Renderer {
     pub(super) fn bake_pending_sdfs(
         &mut self,
         scene: &mut crate::scene::SceneGraph,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
     ) {
         if !self.hw_rt_enabled || scene.pending_sdf_bakes.is_empty() {
             return;
@@ -847,30 +837,30 @@ impl Renderer {
             };
             self.queue
                 .write_buffer(&self.sdf_bake_uniform, 0, bytemuck::bytes_of(&params));
-            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let bg = self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("sdf_bake_bg"),
                 layout: &self.sdf_bake_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: self.sdf_bake_uniform.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
                         resource: vb_ptr.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
                         resource: ib_ptr.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&sdf_view),
+                        resource: gpu::BindingResource::TextureView(&sdf_view),
                     },
                 ],
             });
             {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("sdf_bake_pass"),
                     timestamp_writes: None,
                 });
@@ -886,28 +876,28 @@ impl Renderer {
             // wgpu's COPY_BYTES_PER_ROW alignment.
             if let Some(hash) = mesh_hash {
                 let row_padded = ((MESH_SDF_RES * 4 + 255) & !255) as u64;
-                let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+                let staging = self.device.create_buffer(&gpu::BufferDescriptor {
                     label: Some("sdf_cache_readback"),
                     size: row_padded * (MESH_SDF_RES as u64) * (MESH_SDF_RES as u64),
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
                     mapped_at_creation: false,
                 });
                 encoder.copy_texture_to_buffer(
-                    wgpu::TexelCopyTextureInfo {
+                    gpu::TexelCopyTextureInfo {
                         texture: &sdf_tex,
                         mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
+                        origin: gpu::Origin3d::ZERO,
+                        aspect: gpu::TextureAspect::All,
                     },
-                    wgpu::TexelCopyBufferInfo {
+                    gpu::TexelCopyBufferInfo {
                         buffer: &staging,
-                        layout: wgpu::TexelCopyBufferLayout {
+                        layout: gpu::TexelCopyBufferLayout {
                             offset: 0,
                             bytes_per_row: Some(row_padded as u32),
                             rows_per_image: Some(MESH_SDF_RES),
                         },
                     },
-                    wgpu::Extent3d {
+                    gpu::Extent3d {
                         width: MESH_SDF_RES,
                         height: MESH_SDF_RES,
                         depth_or_array_layers: MESH_SDF_RES,

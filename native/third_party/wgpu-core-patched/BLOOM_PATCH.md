@@ -21,6 +21,13 @@ BLAS updates.
 of destroying it; at most 64 MiB and 64 buffers per class are kept. Upstream creates a GPU buffer for every
 `queue.write_buffer`, which on Metal was about 5% of the main thread in Bloom games.
 
+Since 2026-12-10 the pool is a field of its device (`Device::staging_pool`, `src/device/resource.rs`), and
+`Device::drop` destroys what is in it. Before, it was one pool for the process, keyed by the device's address and
+never emptied: the buffers were still alive at `vkDestroyDevice`, and a later device that the allocator put at the
+same address was handed buffers of the dead one (an invalid `VkBuffer` on Vulkan, a crash in MoltenVK; nothing to see
+on Metal). The limits (64 MiB, 64 buffers per class) are now per device. Test: `native/shared/tests/second_device.rs`,
+meant to be run on Vulkan under the validation layer (`WGPU_BACKEND=vulkan WGPU_VALIDATION=1 WGPU_DEBUG=1`).
+
 ## No empty "Pre Pass" command buffer on Metal (2026-12-08)
 
 `src/command/mod.rs` (`CommandEncoder::pre_pass_is_empty`, search "Bloom patch"), used in `src/command/render.rs` and
@@ -39,3 +46,25 @@ here), the render passes and the compute passes begun. They are added to in `src
 `draw_indexed`, `multi_draw_indirect`, `command_encoder_begin_render_pass`) and `src/command/compute.rs`
 (`command_encoder_begin_compute_pass`), one relaxed atomic add each. Bloom reads them once a frame
 (`app_services::device_info::frame_counters_mark`) for an on-device diagnostics readout (`getFrameCounter`).
+
+## What wgpu tracks, read from outside (2026-12-10)
+
+Two features that only test builds of `bloom-shared` turn on. With neither, this crate is as before.
+
+`bloom-usage-dump` (the engine's `graph-check` and `vulkan-hybrid`), in `src/bloom_dump.rs` and one-line taps:
+
+- The usage scope of every render pass, every dispatch, and every copy and clear, per thread
+  (`track/texture.rs`, `track/buffer.rs`, `command/{render,compute,pass,mod,transfer,clear}.rs`). The engine's
+  graph check holds its declared accesses against them.
+- The device tracker's state of every texture and buffer after each submit (`device/queue.rs`, before
+  `pending_writes.pre_submit`). `vulkan-hybrid` derives the image layouts wgpu left behind from it.
+- For every texture view, its texture, mips, layers and a serial number, by the address of its backend object
+  (`device/resource.rs`, at the end of `create_texture_view`). Entries are never removed; a later view at the same
+  address replaces the entry.
+- Every WGSL text a shader module is created from, written to `BLOOM_WGSL_DUMP_DIR` if that is set
+  (`device/resource.rs`): the input of the shader cooker.
+- `snatch.rs`: `Snatchable::peek`, to read a backend object's address without a guard.
+
+`bloom-moltenvk` (the engine's `vulkan-reference`): compute pipelines are made with
+`zero_initialize_workgroup_memory: false` (`device/resource.rs`). MoltenVK 1.4.2 cannot translate naga's zeroing
+of an array in workgroup memory (`docs/vulkan-backend-known-issues.md`). Only for wgpu's Vulkan backend on a Mac.

@@ -1,0 +1,259 @@
+//! The system's GPU and what it can do.
+
+use super::queue::Shared;
+use super::{Device, Queue, Surface};
+use crate::gpu::metal;
+use ::wgpu::wgt::AdapterInfo;
+use ::wgpu::{
+    Backends, DeviceDescriptor, Features, InstanceDescriptor, Limits, RequestAdapterError,
+};
+use objc2::available;
+use objc2_foundation::ns_string;
+use objc2_metal::*;
+use std::future::{ready, Ready};
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub struct Instance;
+
+#[derive(Clone, Debug)]
+pub struct Adapter(metal::Device);
+
+pub type RequestAdapterOptions<'a, 'b> = ::wgpu::wgt::RequestAdapterOptions<&'a Surface<'b>>;
+
+#[derive(Clone, Debug)]
+pub struct RequestDeviceError(String);
+
+impl std::fmt::Display for RequestDeviceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for RequestDeviceError {}
+
+impl Instance {
+    pub fn new(_: InstanceDescriptor) -> Self {
+        Self
+    }
+
+    pub fn request_adapter(
+        &self,
+        _: &RequestAdapterOptions<'_, '_>,
+    ) -> Ready<Result<Adapter, RequestAdapterError>> {
+        let device = MTLCreateSystemDefaultDevice();
+        ready(match device {
+            Some(device) => Ok(Adapter(device.into())),
+            None => Err(RequestAdapterError::NotFound {
+                active_backends: Backends::METAL,
+                requested_backends: Backends::METAL,
+                supported_backends: Backends::METAL,
+                no_fallback_backends: Backends::empty(),
+                no_adapter_backends: Backends::METAL,
+                incompatible_surface_backends: Backends::empty(),
+            }),
+        })
+    }
+
+    pub fn enumerate_adapters(&self, backends: Backends) -> Ready<Vec<Adapter>> {
+        let device = MTLCreateSystemDefaultDevice().filter(|_| backends.contains(Backends::METAL));
+        ready(
+            device
+                .into_iter()
+                .map(|device| Adapter(device.into()))
+                .collect(),
+        )
+    }
+}
+
+/// The families of the Macs, or an iPhone's from the given chip on.
+fn family(device: &metal::Device, apple: MTLGPUFamily) -> bool {
+    device.supportsFamily(apple)
+}
+
+impl Adapter {
+    pub(super) fn raw(&self) -> &metal::Device {
+        &self.0
+    }
+
+    pub fn get_info(&self) -> AdapterInfo {
+        info(&self.0)
+    }
+
+    /// Those the engine asks for. A device has no others.
+    pub fn features(&self) -> Features {
+        let device = &self.0;
+        let mac = family(device, MTLGPUFamily::Mac2);
+        let mut out = Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        out.set(
+            Features::INDIRECT_FIRST_INSTANCE,
+            mac || family(device, MTLGPUFamily::Apple3),
+        );
+        out.set(Features::TIMESTAMP_QUERY, timestamps(device));
+        out.set(
+            Features::TEXTURE_COMPRESSION_BC,
+            device.supportsBCTextureCompression(),
+        );
+        out.set(
+            Features::TEXTURE_COMPRESSION_ASTC,
+            family(device, MTLGPUFamily::Apple2),
+        );
+        out.set(
+            Features::PRIMITIVE_INDEX,
+            mac || family(device, MTLGPUFamily::Apple7),
+        );
+        out.set(
+            Features::TEXTURE_BINDING_ARRAY
+                | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+            device.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2,
+        );
+        out.set(
+            Features::EXPERIMENTAL_RAY_QUERY,
+            available!(macos = 15.0, ios = 18.0, tvos = 18.0, visionos = 2.0)
+                && device.supportsRaytracing(),
+        );
+        out
+    }
+
+    pub fn limits(&self) -> Limits {
+        let device = &self.0;
+        let mac = cfg!(target_os = "macos");
+        let from = |apple| family(device, apple);
+        let textures = if mac || from(MTLGPUFamily::Apple6) {
+            128
+        } else if from(MTLGPUFamily::Apple4) {
+            96
+        } else {
+            31
+        };
+        let tier2 = device.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2;
+        let threads = if mac || from(MTLGPUFamily::Apple4) {
+            1024
+        } else {
+            512
+        };
+        let alignment = if mac || cfg!(target_os = "visionos") {
+            256
+        } else {
+            64
+        };
+        let buffer = device.maxBufferLength() as u64;
+        let side = if mac || from(MTLGPUFamily::Apple3) {
+            16384
+        } else {
+            8192
+        };
+        Limits {
+            max_texture_dimension_1d: side,
+            max_texture_dimension_2d: side,
+            max_texture_dimension_3d: 2048,
+            max_texture_array_layers: 2048,
+            max_bind_groups: crate::gpu::descriptors::MAX_BIND_GROUPS as u32,
+            max_bindings_per_bind_group: 65535,
+            max_sampled_textures_per_shader_stage: textures,
+            max_samplers_per_shader_stage: 16,
+            max_storage_buffers_per_shader_stage: 31,
+            max_storage_textures_per_shader_stage: textures,
+            max_uniform_buffers_per_shader_stage: 31,
+            max_binding_array_elements_per_shader_stage: match tier2 {
+                true => 1_000_000,
+                false => textures.min(96),
+            },
+            max_binding_array_sampler_elements_per_shader_stage: if from(MTLGPUFamily::Apple9) {
+                500_000
+            } else if from(MTLGPUFamily::Apple7) || from(MTLGPUFamily::Mac2) {
+                1000
+            } else if from(MTLGPUFamily::Apple6) {
+                128
+            } else {
+                16
+            },
+            max_uniform_buffer_binding_size: buffer.min(u32::MAX.into()) as _,
+            max_storage_buffer_binding_size: (buffer.min(u32::MAX.into()) & !3) as _,
+            max_vertex_buffers: 16,
+            max_vertex_attributes: 31,
+            max_inter_stage_shader_variables: if mac || from(MTLGPUFamily::Apple4) {
+                31
+            } else {
+                15
+            },
+            min_uniform_buffer_offset_alignment: alignment,
+            min_storage_buffer_offset_alignment: alignment,
+            max_color_attachments: 8,
+            max_color_attachment_bytes_per_sample: if from(MTLGPUFamily::Apple7) {
+                128
+            } else if from(MTLGPUFamily::Apple4) {
+                64
+            } else {
+                32
+            },
+            max_compute_workgroup_storage_size: 32 << 10,
+            max_compute_invocations_per_workgroup: threads,
+            max_compute_workgroup_size_x: threads,
+            max_compute_workgroup_size_y: threads,
+            max_compute_workgroup_size_z: threads,
+            max_compute_workgroups_per_dimension: 0xFFFF,
+            max_buffer_size: buffer,
+            max_blas_primitive_count: 1 << 28,
+            max_blas_geometry_count: 1 << 24,
+            max_tlas_instance_count: 1 << 24,
+            max_acceleration_structures_per_shader_stage: 31,
+            ..Limits::default()
+        }
+    }
+
+    pub fn request_device(
+        &self,
+        desc: &DeviceDescriptor<'_>,
+    ) -> Ready<Result<(Device, Queue), RequestDeviceError>> {
+        let missing = desc.required_features - self.features();
+        if !missing.is_empty() {
+            return ready(Err(RequestDeviceError(format!(
+                "the GPU lacks {missing:?}"
+            ))));
+        }
+        let limits = self.limits();
+        if !desc.required_limits.check_limits(&limits) {
+            return ready(Err(RequestDeviceError(format!(
+                "the GPU has {limits:?}, asked for were {:?}",
+                desc.required_limits
+            ))));
+        }
+        let (features, limits) = (desc.required_features, desc.required_limits.clone());
+        let shared = Arc::new(Shared::new(self.0.clone(), features, limits));
+        ready(Ok((Device(shared.clone()), Queue(shared))))
+    }
+}
+
+fn timestamps(device: &metal::Device) -> bool {
+    device.supportsCounterSampling(MTLCounterSamplingPoint::AtStageBoundary)
+        && device.counterSets().is_some_and(|sets| {
+            sets.iter()
+                .any(|set| &*set.name() == ns_string!("timestamp"))
+        })
+}
+
+fn info(device: &metal::Device) -> AdapterInfo {
+    AdapterInfo {
+        name: device.name().to_string(),
+        vendor: 0,
+        device: 0,
+        device_type: if device.hasUnifiedMemory() {
+            ::wgpu::DeviceType::IntegratedGpu
+        } else {
+            ::wgpu::DeviceType::DiscreteGpu
+        },
+        device_pci_bus_id: String::new(),
+        driver: String::new(),
+        driver_info: String::new(),
+        backend: ::wgpu::Backend::Metal,
+        subgroup_min_size: 4,
+        subgroup_max_size: 64,
+        transient_saves_memory: family(device, MTLGPUFamily::Apple1),
+    }
+}
+
+impl Device {
+    pub fn adapter_info(&self) -> AdapterInfo {
+        info(&self.0.raw)
+    }
+}

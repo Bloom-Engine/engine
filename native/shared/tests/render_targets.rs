@@ -16,22 +16,23 @@
 //! dropped out, and the depth-snapshot copy failed validation outright
 //! whenever a scene-reading translucent material was in view.
 
+use bloom_shared::gpu;
 use bloom_shared::profiler::Profiler;
 use bloom_shared::renderer::Renderer;
 use bloom_shared::scene::SceneGraph;
 
 fn try_renderer() -> Option<Renderer> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
         return None;
     }
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_limits: adapter.limits(),
         ..Default::default()
     }))
@@ -146,22 +147,22 @@ fn deferred_frame_writes_render_target_override() {
     let color_view = r
         .get_texture_ref(tex_idx)
         .expect("render texture registered")
-        .create_view(&wgpu::TextureViewDescriptor::default());
-    let depth_tex = r.device.create_texture(&wgpu::TextureDescriptor {
+        .create_view(&gpu::TextureViewDescriptor::default());
+    let depth_tex = r.device.create_texture(&gpu::TextureDescriptor {
         label: Some("test_rt_depth"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: W,
             height: H,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Depth32Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Depth32Float,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    r.rt_depth_view = Some(depth_tex.create_view(&wgpu::TextureViewDescriptor::default()));
+    r.rt_depth_view = Some(depth_tex.create_view(&gpu::TextureViewDescriptor::default()));
     r.rt_depth_texture = Some(depth_tex);
     r.rt_color_view = Some(color_view);
     r.rt_width = W;
@@ -183,31 +184,31 @@ fn deferred_frame_writes_render_target_override() {
         .get_texture_ref(tex_idx)
         .expect("render texture registered");
     let bpr = (W * 4 + 255) & !255;
-    let buf = r.device.create_buffer(&wgpu::BufferDescriptor {
+    let buf = r.device.create_buffer(&gpu::BufferDescriptor {
         label: Some("test_rt_readback"),
         size: (bpr * H) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut enc = r
         .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        .create_command_encoder(&gpu::CommandEncoderDescriptor { label: None });
     enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
+        gpu::TexelCopyTextureInfo {
             texture: tex,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
         },
-        wgpu::TexelCopyBufferInfo {
+        gpu::TexelCopyBufferInfo {
             buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout {
+            layout: gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(bpr),
                 rows_per_image: Some(H),
             },
         },
-        wgpu::Extent3d {
+        gpu::Extent3d {
             width: W,
             height: H,
             depth_or_array_layers: 1,
@@ -217,10 +218,10 @@ fn deferred_frame_writes_render_target_override() {
 
     let slice = buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |res| {
+    slice.map_async(gpu::MapMode::Read, move |res| {
         let _ = tx.send(res);
     });
-    let _ = r.device.poll(wgpu::PollType::Wait {
+    let _ = r.device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -284,21 +285,21 @@ fn output_scale_does_not_compound_through_render_scale_changes() {
 /// out of memory after ~30 renderers).
 #[test]
 fn dropping_a_renderer_releases_its_textures() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let Ok(adapter) =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
     else {
         eprintln!("no GPU adapter — skipping");
         return;
     };
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
         eprintln!("software adapter — skipping");
         return;
     }
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_limits: adapter.limits(),
         ..Default::default()
     })) else {
@@ -314,7 +315,7 @@ fn dropping_a_renderer_releases_its_textures() {
         "wgpu counters are off: the check would be vacuous"
     );
     drop(r);
-    let _ = keep.poll(wgpu::PollType::wait_indefinitely());
+    let _ = keep.poll(gpu::PollType::wait_indefinitely());
     let after = keep.get_internal_counters().hal;
     assert_eq!(
         (after.texture_memory.read(), after.texture_views.read()),

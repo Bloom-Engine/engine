@@ -1,0 +1,100 @@
+# Two Android problems (the first fixed 11 December 2026, the second open)
+
+Seen on a Pixel 4a (Adreno 618, Android 13, driver build 85da404, compiler EV031.31.04.01) with the low-poly game
+(one-night-in-bethlehem/regular). No other Android device was tried. The game itself was not run again after the
+fix of problem 1: that is shown by the golden tests on the phone only.
+
+## 1. The Adreno shader compiler crashes on the scene depth-prepass pipelines
+
+**On:** bethlehem-perf 2235e4c9 and gpu-layer. **Not on:** main 6fdcb0f9 with the uncommitted edits that were in
+the engine checkout on 10 December (main alone did not compile for this game).
+
+**Repro:** build the game for Android against bethlehem-perf and start it. It dies about a second after start: 3 of 4
+launches of the unmodified engine this way (the fourth died of problem 2) and 4 of 4 with two log lines added.
+
+**What happens:** SIGSEGV, fault address 0x8, in `libllvm-glnext.so` +0xa7fe84, below `QGLCCompileToIRShader` and
+`vkCreateGraphicsPipelines`, on a `bloom-pipeline-warm` thread. The crashing thread was compiling, one per launch:
+
+1. `scene_depth_prepass_opaque_pipeline_static64`
+2. `scene_depth_prepass_pipeline_static64`
+3. `scene_node_depth_prepass_pipeline`
+4. `scene_depth_prepass_opaque_pipeline`
+
+Around nine pipelines were compiling at once each time, up to seven of them of this family. The opaque ones have an
+empty fragment stage, so a fragment-only cause does not explain them all. All use the vertex entry `vs_main_scene`.
+
+**Cause, found 11 December 2026 (the leads this section had are settled below).** The driver's shader compiler
+dies on a matrix that is a function's parameter and is handed on to a second function. In
+`common/foliage_wind.wgsl`, `foliage_wind_local(local_pos, model: mat4x4<f32>, …)` passed its `model` on to
+`cloth_wind_world(…, model: mat4x4<f32>, …)`. Every vertex stage that includes the wind code has it, which is why
+the whole depth-prepass family died and why parallel compiles only decided which one was reported.
+
+**Fix:** `cloth_wind_world` takes the two columns it reads (`origin`, `up_w`) as vectors. Same arithmetic. With it
+the golden suite on the phone has no crash on wgpu-Vulkan or on the native Vulkan backend (12 tests crashed before,
+on both). On the Mac no stable frame moves: Metal 1,772 of 1,782 identical before and after and Vulkan 1,625 of
+1,635, the rest being the frames that differ between two runs of one build;
+`fractional_procedural_foliage_tracks_native_at_fixed_time` (96 frames) is among the identical ones. No golden test
+draws cloth (`setModelClothWind`), so the cloth branch itself is covered by reading only.
+
+**How it was found, and how to see it again.** No game build is needed: the golden tests run headless from
+`adb shell`.
+
+1. Cross-compile: `cargo test --release --target aarch64-linux-android --no-default-features --features
+   mp3,hot-reload,models3d,image-extras --test golden_render --no-run`, with the NDK's
+   `aarch64-linux-android24-clang` as linker (no Jolt: the test target does not link it for Android).
+2. Push the binary to a folder under `/data/local/tmp` and run
+   `WGPU_BACKEND=vulkan BLOOM_PIPELINE_LOG=1 BLOOM_PREWARM_WORKERS=1 ./golden_render --exact golden_shapes_2d
+   --nocapture`. `BLOOM_PIPELINE_LOG` prints a line when a compile starts, so the pipeline that never finishes is
+   named. The test then fails writing its picture (read-only path from the build computer): a frame was drawn.
+3. To see the crash, put the matrix parameter back. It is then certain, not three in four: with one pipeline in
+   the driver at a time and one warm-up thread, `scene_depth_prepass_pipeline` alone crashed 3 runs of 3.
+
+What did not matter, each tried alone on the phone with the crash still there: one warm-up thread; no
+`@invariant` on the position; `dissolve` at location 7; the morph `textureLoad` removed altogether (so the
+signed coordinates are not the cause; they stay, the module is invalid SPIR-V without them); bounds checks left
+to the device; `foliage_wind_field` removed; the foliage branch removed. Removing the cloth branch, or cutting
+its matrix parameter, was the only change that compiled. An early return at the top of `cloth_wind_world` did
+not help: it is the call, not the body.
+
+The branch `android-fixes` with its switches was not used and is not needed for this.
+
+**Note:** Android does not draw the prepass by default (`depth_prepass_draws_default`), but the warm-up compiled these
+pipelines anyway. Whether they need to be in its list there is worth asking; that would hide the crash, not explain it.
+
+## 2. `nativeMain` starts twice in one process
+
+**On:** seen twice, each time on the first launch after `adb install -r`, with gpu-layer and with unmodified
+bethlehem-perf. Not on every such launch. The code involved is the game's Android project, so builds against main are
+presumably exposed too (not seen there).
+
+**What happens:** two `nativeMain: calling main()` lines from two threads of one process, 165 ms apart in the second
+case, with WindowManager logging `finishDrawing of relaunch` for the window. Then either the first thread panics with
+"Surface reports no supported formats (emulator Vulkan limitation)" (its surface was abandoned), or there is a run of
+"Engine not initialized" panics and an abort.
+
+**Cause, inferred from the code and the log, not proven:** `BloomActivity` starts the game thread when its field
+`nativeThread` is null. The field belongs to the Activity, so a recreated Activity starts a second thread. What made
+Android recreate it was not traced; the manifest's `configChanges` covers orientation and size, but for example not
+`locale`, `fontScale` or `colorMode`.
+
+**To go on:** reproduce it on demand first (fresh install, or a forced recreate) and show the two lines. The likely
+fix is a process-wide guard (companion object) in place of the field. Mind the case where the old Activity finished
+and its `main()` is still returning when a new one starts. Other games built on the same template may share the code.
+
+## 3. On the folded tier an imported refractive material sees black behind it (open design choice)
+
+**On:** Android and the web, the tiers built with `fold_scene_inputs` (`native/shared/build.rs`), where the seven scene
+inputs live in the per-frame group 0.
+
+**What happens:** there, an imported refractive material gets no snapshot of the scene behind it:
+`frame_graph_runtime.rs` keeps `imported_refraction` out of `FRAME_FEATURE_SCENE_SNAPSHOTS` when the inputs are
+folded. In a frame with no other scene-reading material its scene-colour input is the black 1×1 stub, so it refracts
+black. Until 11 December 2026 that slot held `hdr_rt` itself, the texture the pass draws to: wgpu refused the pass,
+and Bloom's Vulkan backend sampled the image in an undefined layout.
+
+**The choice:** to show the scene through such a material on these tiers, take the snapshot there too: one copy of
+`hdr_rt` (and of depth, if the material reads it) per frame that draws one. Not built; on the owner's list.
+
+**How to see the folded tier off a phone:** `RUSTFLAGS="--cfg fold_scene_inputs" cargo test --release --test
+golden_render` in `native/shared`, with a target folder of its own (`CARGO_TARGET_DIR`), runs the goldens with the
+inputs folded, on any computer.

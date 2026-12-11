@@ -4,6 +4,7 @@ use super::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{VirtualGeometryAsset, VirtualGeometryLoadError};
+use crate::gpu;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -118,7 +119,7 @@ pub struct GpuVirtualStreamingTelemetry {
 }
 
 struct FeedbackReadback {
-    buffer: wgpu::Buffer,
+    buffer: gpu::Buffer,
     in_flight: bool,
     status: Arc<AtomicU8>,
     sequence: u64,
@@ -189,21 +190,21 @@ pub struct GpuVirtualPageStreamer {
 
 impl GpuVirtualPageStreamer {
     pub fn new(
-        device: &wgpu::Device,
+        device: &gpu::Device,
         selector: &GpuVirtualHierarchySelector,
         config: GpuVirtualStreamingConfig,
     ) -> Result<Self, GpuVirtualStreamingError> {
         validate_config(device, selector, config)?;
         let readback_bytes = readback_bytes(config.max_readback_requests);
         let readbacks = std::array::from_fn(|slot| FeedbackReadback {
-            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+            buffer: device.create_buffer(&gpu::BufferDescriptor {
                 label: Some(if slot == 0 {
                     "virtual_geometry_feedback_readback_0"
                 } else {
                     "virtual_geometry_feedback_readback_1"
                 }),
                 size: readback_bytes,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             in_flight: false,
@@ -236,8 +237,8 @@ impl GpuVirtualPageStreamer {
     /// Poll completed mappings without waiting and retain only the newest
     /// completion. Older camera feedback is safe to discard because visible
     /// missing pages are requested again while their resident ancestor draws.
-    pub fn poll(&mut self, device: &wgpu::Device) {
-        let _ = device.poll(wgpu::PollType::Poll);
+    pub fn poll(&mut self, device: &gpu::Device) {
+        let _ = device.poll(gpu::PollType::Poll);
         let mut completed = Vec::new();
         for readback in &mut self.readbacks {
             if !readback.in_flight {
@@ -289,7 +290,7 @@ impl GpuVirtualPageStreamer {
     /// ancestors and records no feedback work.
     pub fn record(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut gpu::CommandEncoder,
         selector: &GpuVirtualHierarchySelector,
     ) -> bool {
         if self.recorded_slot.is_some() {
@@ -346,7 +347,7 @@ impl GpuVirtualPageStreamer {
         readback
             .buffer
             .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
+            .map_async(gpu::MapMode::Read, move |result| {
                 status.store(u8::from(result.is_err()) + 1, Ordering::Release);
             });
         self.refresh_live_telemetry();
@@ -355,7 +356,7 @@ impl GpuVirtualPageStreamer {
     /// Apply newest requests in deterministic priority order. A failed group
     /// caused only by this frame's residency budgets is retained for a later
     /// frame; malformed or generation-stale requests are removed.
-    pub fn service(&mut self, pool: &mut GpuVirtualGeometryPool, queue: &wgpu::Queue) {
+    pub fn service(&mut self, pool: &mut GpuVirtualGeometryPool, queue: &gpu::Queue) {
         // Mapping completion is asynchronous and may skip several renderer frames. Keep
         // refreshing the newest completed visible set until a newer traversal replaces it;
         // consuming it once would let live pages age out between readbacks and restart the
@@ -472,7 +473,7 @@ impl GpuVirtualPageStreamer {
     fn service_file_group(
         &mut self,
         pool: &mut GpuVirtualGeometryPool,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         key: GroupKey,
         request: GpuVirtualPageRequest,
         blocked: &mut BTreeSet<GroupKey>,
@@ -867,7 +868,7 @@ fn readback_bytes(requests: u32) -> u64 {
 }
 
 fn validate_config(
-    device: &wgpu::Device,
+    device: &gpu::Device,
     selector: &GpuVirtualHierarchySelector,
     config: GpuVirtualStreamingConfig,
 ) -> Result<(), GpuVirtualStreamingError> {
