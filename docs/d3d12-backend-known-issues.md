@@ -105,24 +105,27 @@ so the CPU counter is the thread's cycles (`QueryThreadCycleTime`).
 
 | | | wgpu | Direct3D 12 |
 |---|---|---|---|
-| static-ultra | cycles in `end_frame` | 8.22M [8.06–8.24] | 3.53M [3.45–3.54] |
-| | CPU frame, p50 | 7.244 ms [7.217–7.255] | 7.234 ms [7.190–7.394] |
-| | GPU frame (profiled) | 7.07 ms [6.91–7.23] | 6.80 ms [6.76–6.85] |
-| | peak private memory | 1078 MiB [1074–1084] | 1066 MiB [1056–1135] |
-| | working set | 415 MiB | 192 MiB |
+| static-ultra | cycles in `end_frame` | 8.20M [8.16–8.23] | 3.56M [3.48–3.73] |
+| | CPU frame, p50 | 7.275 ms [7.267–7.311] | 7.221 ms [7.200–7.259] |
+| | GPU frame (profiled) | 6.98 ms [6.98–6.98] | 6.90 ms [6.90–6.90] |
+| | peak private memory | 1078 MiB [1078–1087] | 1067 MiB [1067–1069] |
+| | working set | 415 MiB | 191 MiB |
 | | GPU memory (DXGI, this process) | 828 MiB | 667 MiB |
-| material-draws | cycles in `end_frame` | 7.18M [7.08–7.27] | 3.65M [3.36–3.84] |
-| | CPU frame, p50 | 4.702 ms [4.691–4.722] | **4.799 ms [4.776–4.806]** |
-| | GPU frame (profiled) | 4.00 ms [3.98–4.03] | 3.96 ms [3.95–3.96] |
-| | peak private memory | 1087 MiB [1086–1088] | 1091 MiB [1082–1097] |
-| | working set | 424 MiB | 191 MiB |
+| material-draws | cycles in `end_frame` | 7.33M [7.11–7.85] | 3.48M [3.39–3.61] |
+| | CPU frame, p50 | 4.718 ms [4.707–4.793] | 4.738 ms [4.728–4.753] |
+| | GPU frame (profiled) | 3.99 ms [3.97–4.01] | 3.97 ms [3.96–3.97] |
+| | peak private memory | 1086 MiB [1084–1091] | 1082 MiB [1081–1093] |
+| | working set | 423 MiB | 189 MiB |
 | | GPU memory | 829 MiB | 692 MiB |
-| visibility-layered-overdraw | cycles in `end_frame` | 21.6M [20.7–22.5] | 16.8M [16.1–17.2] |
-| | CPU frame, p50 | 5.393 ms [5.344–5.417] | **5.648 ms [5.611–5.669]** |
-| | GPU frame (profiled) | 10.12 ms [10.08–10.17] | 8.05 ms [8.02–8.07] |
-| | peak private memory | 2019 MiB [2017–2021] | 1129 MiB [1129–1172] |
+| visibility-layered-overdraw | cycles in `end_frame` | 22.1M [21.5–22.2] | 17.4M [17.4–18.0] |
+| | CPU frame, p50 | 5.449 ms [5.431–5.467] | **5.627 ms [5.624–5.662]** |
+| | GPU frame (profiled) | 7.36 ms [7.30–7.43] | 6.29 ms [6.26–6.32] |
+| | peak private memory | 2019 MiB [2016–2020] | 1129 MiB [1128–1130] |
 | | working set | 1087 MiB | 260 MiB |
 | | GPU memory | 1725 MiB | 696 MiB |
+
+The CPU frame waits for the oldest of three frames in flight, so it is GPU-bound; the
+profiled GPU frame inserts a wait per frame and is the GPU's time alone.
 
 Golden frames: 1662 of 1667 bit-identical; the 5 others
 (`motion_producer_audit-procedural_foliage_wind…` 000–004) differ between two runs of wgpu
@@ -130,18 +133,15 @@ too.
 
 Where the gate is not met:
 
-- **visibility-layered-overdraw is 4.7 % slower per frame.** The frame waits on the GPU. The
-  cause is the price of #269 on this driver: `vs_main_scene` reads `SV_StartInstanceLocation`
-  (0.2 ms a frame). With the first instance read from the constants instead, which drops it
-  for indirect draws, as wgpu's count path does here, the frame is 5.40 ms. The fix-up of
-  shader model 6.0 is slower still (5.86 ms). wgpu takes `multi_draw_indexed_indirect_count`
-  here, the path #269 is about, so its number is for draws without their first instance.
-- **material-draws is 2 % slower per frame**, outside the spread, with fewer cycles and less
-  GPU time when profiled. Not explained. Ruled out: the barriers (leaving out those around
-  dispatches and passes gains at most 1 %), the sweep before bind groups (no change), the
-  start locations (no change). Not tried: a GPU capture (PIX) of both.
-- **Peak private memory on material-draws** is 1091 MiB against 1087, inside the spread of
-  the Direct3D 12 runs (1082–1097) but not below wgpu's.
+- **visibility-layered-overdraw is 3.3 % slower per frame**, with less GPU time when
+  profiled. Both backends take `multi_draw_indexed_indirect_count` here. On wgpu's DX12 that
+  path loses the first instance (#269): every draw reads `gpu_draws.records[0]`, which is
+  wrong and stays in cache. Here each draw reads its own record. Reading the first instance
+  costs 0.2 ms a frame on this driver: from the constants instead (dropping it, as wgpu
+  does), the frame was 5.40 ms against wgpu's 5.35 in the same session. Reading it from an
+  identity vertex buffer per instance instead of `SV_StartInstanceLocation` cost the same.
+  The fix-up of shader model 6.0 is slower still. So the number compares a right frame with a
+  wrong one; no way to read the first instance for less was found.
 - **The debug layer was not run** (above).
 
 ## The window (`native/windows`)
