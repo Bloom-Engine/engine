@@ -19,7 +19,19 @@ use std::sync::{Arc, Mutex};
 pub struct Surface<'window> {
     layer: Retained<CAMetalLayer>,
     configured: Mutex<Option<(Arc<Shared>, SurfaceConfiguration)>>,
+    #[cfg(target_os = "macos")]
+    unseen: Mutex<Unseen>,
     window: PhantomData<&'window ()>,
+}
+
+/// How long the window has said it is not visible while it is ordered in, and
+/// whether it was found in front of the others at the last look.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Unseen {
+    since: Option<std::time::Instant>,
+    looked: Option<std::time::Instant>,
+    in_front: bool,
 }
 
 // Acquiring and configuring a layer are for any thread, one at a time.
@@ -86,6 +98,8 @@ impl Instance {
         Ok(Surface {
             layer: layer.ok_or("no layer")?,
             configured: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            unseen: Mutex::new(Unseen::default()),
             window: PhantomData,
         })
     }
@@ -205,24 +219,79 @@ impl Surface<'_> {
     }
 
     /// A drawable presented to a window nobody sees comes back only after a second.
+    ///
+    /// macOS can leave a window's occlusionState at "not visible" for good
+    /// when another app comes forward while the window first appears
+    /// (docs/known-issues-macos-window.md): the window is on screen and in
+    /// front, but would never be drawn. So a window that is ordered in, not
+    /// minimised and not hidden, and that has said "not visible" for
+    /// UNSEEN_GRACE, is asked once a second whether it is in front of every
+    /// other window at one of five points; if it is, it is drawn to anyway.
     #[cfg(target_os = "macos")]
     fn hidden(&self) -> bool {
-        use objc2::runtime::NSObject;
+        use objc2::runtime::{AnyClass, NSObject};
+        use objc2_foundation::{NSPoint, NSRect};
+        use std::time::{Duration, Instant};
         const VISIBLE: usize = 1 << 1;
+        const UNSEEN_GRACE: Duration = Duration::from_secs(3);
+        const LOOK_EVERY: Duration = Duration::from_secs(1);
+        let mut window: Option<Retained<NSObject>> = None;
         let mut layer = Some(Retained::into_super(self.layer.clone()));
         while let Some(at) = layer {
             // The view's own layer has the view as its delegate.
             if let Some(view) = at.delegate() {
-                let window: Option<Retained<NSObject>> =
-                    unsafe { objc2::msg_send![&*view, window] };
-                return window.is_some_and(|window| {
-                    let state: usize = unsafe { objc2::msg_send![&*window, occlusionState] };
-                    state & VISIBLE == 0
-                });
+                window = unsafe { objc2::msg_send![&*view, window] };
+                break;
             }
             layer = at.superlayer();
         }
-        false
+        let Some(window) = window else {
+            return false;
+        };
+        let mut unseen = self.unseen.lock().unwrap_or_else(|e| e.into_inner());
+        let state: usize = unsafe { objc2::msg_send![&*window, occlusionState] };
+        if state & VISIBLE != 0 {
+            *unseen = Unseen::default();
+            return false;
+        }
+        let ordered_in: bool = unsafe { objc2::msg_send![&*window, isVisible] };
+        let minimised: bool = unsafe { objc2::msg_send![&*window, isMiniaturized] };
+        let app_hidden = AnyClass::get(c"NSApplication").is_some_and(|class| {
+            let app: Option<Retained<NSObject>> =
+                unsafe { objc2::msg_send![class, sharedApplication] };
+            app.is_some_and(|app| unsafe { objc2::msg_send![&*app, isHidden] })
+        });
+        if !ordered_in || minimised || app_hidden {
+            *unseen = Unseen::default();
+            return true;
+        }
+        let now = Instant::now();
+        let since = *unseen.since.get_or_insert(now);
+        if now.duration_since(since) < UNSEEN_GRACE {
+            return true;
+        }
+        if unseen
+            .looked
+            .is_none_or(|looked| now.duration_since(looked) >= LOOK_EVERY)
+        {
+            unseen.looked = Some(now);
+            let number: isize = unsafe { objc2::msg_send![&*window, windowNumber] };
+            let frame: NSRect = unsafe { objc2::msg_send![&*window, frame] };
+            let class = AnyClass::get(c"NSWindow");
+            unseen.in_front = class.is_some_and(|class| {
+                [(0.5, 0.5), (0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8)].iter().any(|&(u, v)| {
+                    let point = NSPoint::new(
+                        frame.origin.x + u * frame.size.width,
+                        frame.origin.y + v * frame.size.height,
+                    );
+                    let top: isize = unsafe {
+                        objc2::msg_send![class, windowNumberAtPoint: point, belowWindowWithWindowNumber: 0isize]
+                    };
+                    top == number
+                })
+            });
+        }
+        !unseen.in_front
     }
 }
 
