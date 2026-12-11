@@ -413,3 +413,48 @@ for 3 images in 40 frames of two passes.
 15. **The number of images** is the latency asked for plus one, held to the surface's limits. Some drivers
     want one more than their minimum for a take never to block; watch frame times with FIFO.
 16. **Usage.** The images get the attachment usage and, where the surface allows, copy source and destination.
+
+## First run on a phone (Pixel 4a, Adreno 618), 2026-12-11
+
+One hour, headless from `adb shell`, the golden test binary cross-compiled with the NDK (features
+`mp3,hot-reload,models3d,image-extras`, no Jolt: the test target does not link the Jolt library for Android).
+Test: `golden_shapes_2d`. No frame was produced on either backend.
+
+**What works.** A process started from `adb shell` gets a Vulkan device with no window: both wgpu-Vulkan and the
+native backend find the Adreno 618, create the device, and compile pipelines (2D, froxel, radiance cache bake,
+Hi-Z, bloom, SSAO, composite and others: up to 20 before the fault).
+
+**Fault 1, the known one, is not a backend matter.** Both backends die at the same instruction,
+`libllvm-glnext.so` +0xa7fe84 under `QGLCCompileToIRShader` under `vkCreateGraphicsPipelines`, fault address 0x8
+(section 1 of `android-known-issues.md`). With one pipeline in the driver at a time and one prewarm thread, the
+native backend dies there 3 runs of 3 while `scene_depth_prepass_pipeline` is the only pipeline compiling.
+Changing the vertex shader text of that run, one change at a time:
+
+| change to `vs_main_scene` | result |
+|---|---|
+| none | fault 1 at `scene_depth_prepass_pipeline` |
+| bounds checks left to the device (the `robust` shader variant) | fault 1 |
+| no `@invariant` on the position | fault 1 |
+| `dissolve` at location 7 instead of 13 | fault 1 |
+| the morph `textureLoad` and `textureDimensions` taken out (so no coordinates, signed or not) | fault 1 |
+| the two `foliage_wind_local` calls replaced by `in.position` | **no fault 1**: 7 runs of 7, the depth prepass pipelines compile |
+
+So the signed-coordinate line is not what crashes the compiler, and the foliage wind code in the vertex stage is
+what it needs. Not narrowed further: which part of `common/foliage_wind.wgsl` (it has two branches,
+`cloth_wind_world` and `foliage_wind_world`), and whether the main scene pipeline's fragment stage compiles (the
+runs ended in fault 2 before every scene pipeline had finished).
+
+**Fault 2, new, seen on the native backend only so far.** Without the wind code every run (7 of 7) dies on the
+frame thread inside `vulkan.adreno.so` (+0xc9df4, fault address 0xf0) in `vkCmdDispatch`, the first dispatch of
+the Hi-Z chain (`record_hiz_chain`, the linearize step). It is not known whether wgpu-Vulkan has it: wgpu never
+got past fault 1, and the text-replacing hook was only in the native backend. A null read in the driver at a
+dispatch points at something bound, or not bound, at that moment; the linearize group has a depth view sampled in
+a compute stage and a storage view of one mip. This is the first thing to settle on the next phone run: the same
+shader change on wgpu-Vulkan tells whether it is the backend's.
+
+**The validation layer** was not tried: no frame was reached, and the hour went to the two faults.
+
+**The aids** are kept outside the commits, in `target/vulkan/`: `adreno-search-objects.patch` (a text-replace
+switch for shader sources and a switch that lets one thread at a time make a pipeline),
+`adreno-search-lazy-pipeline.patch` (a log line when a compile starts; `BLOOM_PREWARM_WORKERS`), and
+`phone_try.sh`. The folder on the phone was removed.
