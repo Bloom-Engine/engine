@@ -121,7 +121,7 @@ by the evening.
 - The test this stopped: does the signed morph coordinate (5fb17fc6) end the crash in the Adreno shader compiler on
   the Pixel 4a? Two builds of bethlehem-perf 2235e4c9, one with only that line, 8 launches each in turns: all 16
   died at library load, the engine never started. **The question is open.** Recipe and the 16 logcats:
-  `~/projects/bloom/engine-vulkan-phone/target/phone/` (`RECIPE.txt`, `crash/`).
+  kept outside the repository by the session that ran them (`RECIPE.txt`, `crash/`).
 
 ## Seen on 10 December while testing the staging pool fix (written down, not chased)
 
