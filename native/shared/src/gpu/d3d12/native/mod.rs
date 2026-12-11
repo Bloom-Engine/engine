@@ -14,6 +14,7 @@ mod counts;
 mod descriptors;
 mod device;
 mod errors;
+mod indirect;
 mod objects;
 mod rays;
 mod recorder;

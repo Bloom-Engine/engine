@@ -15,6 +15,7 @@
 //! This is the conservative tracker the ticket asks for first: every barrier waits for all
 //! that came before (`D3D12_BARRIER_SYNC_ALL`).
 
+use super::buffer::{Heap, RawBuffer};
 use super::core::{lock, must, Com, Core};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -215,6 +216,11 @@ pub struct Pool {
     next: usize,
     lists: Vec<List>,
     used: usize,
+    /// Where indirect draws' records are written (`indirect.rs`), from `written` on. Used
+    /// again with the pool; one too small waits in `retired` until then.
+    scratch: Option<RawBuffer>,
+    written: u64,
+    retired: Vec<RawBuffer>,
 }
 
 impl Pool {
@@ -231,6 +237,9 @@ impl Pool {
             next: 0,
             lists: Vec::new(),
             used: 0,
+            scratch: None,
+            written: 0,
+            retired: Vec::new(),
         }
     }
 
@@ -271,6 +280,8 @@ impl Pool {
             must(unsafe { allocator.Reset() }, "a command allocator reset");
         }
         self.used = 0;
+        self.written = 0;
+        self.retired.clear();
     }
 }
 
@@ -473,6 +484,30 @@ impl Recorder {
         let list = self.pool.begin(&self.core);
         self.open = Some(list.clone());
         list
+    }
+
+    /// The list before the render pass that is being recorded: it runs before the pass and
+    /// ends with the pass's barriers.
+    pub fn before(&self) -> &List {
+        self.before.as_ref().expect("gpu: a pass that began")
+    }
+
+    /// `bytes` of memory the GPU may write, until the pool is used again: its resource,
+    /// the offset there and its address.
+    pub fn scratch(&mut self, bytes: u64) -> (Com<ID3D12Resource>, u64, u64) {
+        let pool = &mut self.pool;
+        let fits = |scratch: &RawBuffer| pool.written + bytes <= scratch.size;
+        if !pool.scratch.as_ref().is_some_and(fits) {
+            let size = pool.scratch.as_ref().map_or(0, |s| s.size * 2);
+            let size = size.max(bytes).max(64 << 10);
+            let made = RawBuffer::new(&self.core, size, Heap::Device, true);
+            pool.retired.extend(pool.scratch.replace(made));
+            pool.written = 0;
+        }
+        let scratch = pool.scratch.as_ref().expect("made above");
+        let at = pool.written;
+        pool.written = (at + bytes).next_multiple_of(256);
+        (scratch.raw.clone(), at, scratch.address + at)
     }
 
     /// The render pass has ended and `require` was called for all it used.

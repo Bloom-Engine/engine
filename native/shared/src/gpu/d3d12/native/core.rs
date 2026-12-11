@@ -52,10 +52,9 @@ impl Drop for Loaded {
     }
 }
 
-/// Command signatures for indirect commands without root constants.
+/// Command signatures for indirect commands without root constants. Draws have theirs per
+/// root signature (`indirect.rs`).
 pub struct Signatures {
-    pub draw: Com<ID3D12CommandSignature>,
-    pub draw_indexed: Com<ID3D12CommandSignature>,
     pub dispatch: Com<ID3D12CommandSignature>,
 }
 
@@ -78,6 +77,8 @@ pub struct Core {
     /// A view of nothing, for the elements of an array a group leaves empty.
     pub null_view: Slot,
     pub signatures: Signatures,
+    /// What rewrites indirect draws' arguments (`indirect.rs`): set once the device is made.
+    pub indirect: std::sync::OnceLock<super::indirect::Fixup>,
     /// The shader model shaders are cooked for (`cook::ShaderModel`).
     pub shader_model: crate::gpu::d3d12::cook::ShaderModel,
     pub counters: ::wgpu::wgt::InternalCounters,
@@ -125,6 +126,7 @@ impl Core {
             gpu_heap: GpuHeap::new(&raw),
             samplers: SamplerHeap::new(&raw),
             signatures,
+            indirect: std::sync::OnceLock::new(),
             shader_model,
             counters: Default::default(),
             loaded,

@@ -12,8 +12,9 @@ use super::copies::{TexelCopyBufferInfo, TexelCopyTextureInfo};
 use super::core::{Com, Core, Kept};
 use super::counts::Counted;
 use super::device::{Open, Shared};
+use super::indirect;
 use super::objects::{Group, Root, Signature, SPECIAL};
-use super::recorder::{self, List, Recorded, Recorder};
+use super::recorder::{self, write_barriers, List, Recorded, Recorder};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::targets::{LoadOp, RenderTargets};
 use crate::gpu::Label;
@@ -661,42 +662,57 @@ impl RenderPass<'_> {
         };
     }
 
-    fn indirect(
-        &mut self,
-        signature: &ID3D12CommandSignature,
-        arguments: &Buffer,
-        at: u64,
-        count: u32,
-    ) {
+    /// `count` draws whose arguments are at `at` in `arguments`, with naga's first vertex
+    /// and first instance set per draw: their arguments are rewritten as records first, in
+    /// the list before the pass (`indirect.rs`).
+    fn indirect(&mut self, indexed: bool, arguments: &Buffer, at: u64, count: u32) {
+        if count == 0 {
+            return;
+        }
         self.prepare(0, 0);
+        let Some(pipeline) = self.pipeline.clone() else {
+            panic!("gpu: a draw without a pipeline")
+        };
+        let core = self.recorder.core.clone();
+        let fixup = core
+            .indirect
+            .get()
+            .expect("gpu: the pipeline that rewrites indirect draws");
+        let bytes = u64::from(count) * u64::from(indirect::stride(indexed));
+        let (scratch, offset, address) = self.recorder.scratch(bytes);
+        let before = self.recorder.before().clone();
+        // What wrote the arguments, before the shader reads them. Between the shader and
+        // the draws: the pass's barriers, at the end of that list.
+        write_barriers(&before, true, &[]);
+        let written = arguments.raw().address + at;
+        fixup.record(&before, written, address, count, indirect::words(indexed));
+        let signature = pipeline.draws(&core.raw, indexed);
         unsafe {
             self.list
-                .ExecuteIndirect(signature, count, &arguments.raw().raw.0, at, None, 0)
+                .ExecuteIndirect(&signature.0, count, &scratch.0, offset, None, 0)
         };
+        // The draws set naga's constants.
+        self.constants = None;
     }
 
     #[inline(always)]
     pub fn draw_indirect(&mut self, arguments: &Buffer, at: u64) {
-        let signature = self.signatures.signatures.draw.clone();
-        self.indirect(&signature, arguments, at, 1);
+        self.indirect(false, arguments, at, 1);
     }
 
     #[inline(always)]
     pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
-        let signature = self.signatures.signatures.draw_indexed.clone();
-        self.indirect(&signature, arguments, at, 1);
+        self.indirect(true, arguments, at, 1);
     }
 
     #[inline(always)]
     pub fn multi_draw_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
-        let signature = self.signatures.signatures.draw.clone();
-        self.indirect(&signature, arguments, at, count);
+        self.indirect(false, arguments, at, count);
     }
 
     #[inline(always)]
     pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
-        let signature = self.signatures.signatures.draw_indexed.clone();
-        self.indirect(&signature, arguments, at, count);
+        self.indirect(true, arguments, at, count);
     }
 
     pub fn multi_draw_indirect_count(&mut self, _: &Buffer, _: u64, _: &Buffer, _: u64, _: u32) {

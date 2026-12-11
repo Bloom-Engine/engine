@@ -482,8 +482,6 @@ impl Adapter {
             Com(made.expect("made"))
         };
         let signatures = Signatures {
-            draw: signature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 16),
-            draw_indexed: signature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, 20),
             dispatch: signature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 12),
         };
         let shader_model = self.shader_model();
@@ -510,7 +508,11 @@ impl Adapter {
             desc.required_limits.clone(),
             self.get_info(),
         ));
-        ready(Ok((Device(shared.clone()), Queue(shared))))
+        let device = Device(shared.clone());
+        if let Some(fixup) = super::indirect::Fixup::new(&device) {
+            let _ = shared.core.indirect.set(fixup);
+        }
+        ready(Ok((device, Queue(shared))))
     }
 }
 

@@ -281,6 +281,8 @@ pub struct Signature {
     pub arrays: Vec<(u32, u32, u32)>,
     /// (group, binding) of the uniform buffers with a dynamic offset.
     pub dynamic_uniforms: Vec<(u32, u32)>,
+    /// The command signatures of indirect draws, not indexed and indexed (`indirect.rs`).
+    draws: std::sync::OnceLock<[Com<ID3D12CommandSignature>; 2]>,
 }
 
 impl std::fmt::Debug for Signature {
@@ -420,7 +422,17 @@ impl Signature {
             groups,
             arrays,
             dynamic_uniforms,
+            draws: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The command signature of indirect draws with this root signature.
+    pub fn draws(&self, device: &ID3D12Device10, indexed: bool) -> &Com<ID3D12CommandSignature> {
+        let draws = self.draws.get_or_init(|| {
+            let made = |indexed| super::indirect::signature(device, &self.raw, indexed);
+            [made(false), made(true)]
+        });
+        &draws[indexed as usize]
     }
 }
 
