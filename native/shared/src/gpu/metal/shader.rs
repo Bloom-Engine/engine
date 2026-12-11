@@ -25,7 +25,7 @@ pub const SIZES: usize = 30;
 /// Writable texture `n` of group `g` is at `g * TEXTURES + n`.
 pub const TEXTURES: usize = 6;
 /// What a direct group may have, and where. Its buffers are at `direct_buffer`: these
-/// many, one more without a dynamic offset, and another if it has no scene either.
+/// many, and up to two more (`group::direct`).
 pub const DIRECT_BUFFERS: usize = 3;
 /// The textures of direct group `g` are from the first number to below the next, after the
 /// writable ones. Group 2, the material's, has the most. The last is 95; every GPU since

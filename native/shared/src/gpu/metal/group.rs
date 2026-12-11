@@ -82,30 +82,43 @@ fn writes(entry: &BindGroupLayoutEntry) -> bool {
 
 /// Whether a group with this index has few enough members to set each one. A
 /// shader then starts without fetching an argument buffer, about a microsecond of
-/// the GPU's for each dispatch and each pass over the screen.
-fn direct(entries: &[BindGroupLayoutEntry], index: usize) -> bool {
+/// the GPU's for each dispatch and each pass over the screen, and samples a material's
+/// textures faster.
+///
+/// Many buffers are better in an argument buffer: on an M1 Max the scene's main pass
+/// took 303 us with the lighting group (5 buffers) in one, and 361 without. But on the
+/// A12Z Metal then compiles the scene's shaders to code that rounds differently from
+/// wgpu's. `tier1` are the GPUs of its kind, and there such a group is direct too.
+fn direct(entries: &[BindGroupLayoutEntry], index: usize, tier1: bool) -> bool {
     let count = |is: fn(&BindingType) -> bool| {
         let members = entries.iter().filter(|e| place(e) == Place::Member);
         members.filter(|e| is(&e.ty)).count()
     };
+    let compute = entries
+        .iter()
+        .all(|e| e.visibility == ShaderStages::COMPUTE);
     let no = |kind| !entries.iter().any(|entry| place(entry) == kind);
-    let free = usize::from(no(Place::Dynamic)) * (1 + usize::from(no(Place::Scene)));
+    let more = match (compute, tier1) {
+        _ if !no(Place::Dynamic) => 0,
+        (_, true) if no(Place::Scene) => 2,
+        (false, false) => 0,
+        _ => 1,
+    };
     !entries.iter().any(|entry| place(entry) == Place::Array)
-        && count(|ty| matches!(ty, BindingType::Buffer { .. }))
-            <= DIRECT_BUFFERS + free
+        && count(|ty| matches!(ty, BindingType::Buffer { .. })) <= DIRECT_BUFFERS + more
         && count(|ty| matches!(ty, BindingType::Texture { .. }))
             <= DIRECT_TEXTURES[index + 1] - DIRECT_TEXTURES[index]
-        && count(|ty| matches!(ty, BindingType::Sampler(_)))
-            <= DIRECT_SAMPLERS[index].0
+        && count(|ty| matches!(ty, BindingType::Sampler(_))) <= DIRECT_SAMPLERS[index].0
 }
 
 impl GroupLayout {
     pub fn new(device: Device, entries: &[BindGroupLayoutEntry]) -> Self {
         let mut entries = entries.to_vec();
         entries.sort_by_key(|entry| entry.binding);
+        let tier1 = device.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier1;
         Self {
             device,
-            direct: std::array::from_fn(|index| direct(&entries, index)),
+            direct: std::array::from_fn(|index| direct(&entries, index, tier1)),
             entries,
             encoder: Mutex::new(None),
         }
