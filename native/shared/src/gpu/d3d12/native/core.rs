@@ -52,9 +52,11 @@ impl Drop for Loaded {
     }
 }
 
-/// Command signatures for indirect commands without root constants. Draws have theirs per
-/// root signature (`indirect.rs`).
+/// Command signatures for indirect commands without root constants. Draws that set naga's
+/// constants have theirs per root signature (`indirect.rs`).
 pub struct Signatures {
+    pub draw: Com<ID3D12CommandSignature>,
+    pub draw_indexed: Com<ID3D12CommandSignature>,
     pub dispatch: Com<ID3D12CommandSignature>,
 }
 

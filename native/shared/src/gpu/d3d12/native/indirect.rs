@@ -15,6 +15,12 @@
 //!
 //! The shader is WGSL, made like any other pipeline: it is cooked into the pack with the
 //! engine's shaders.
+//!
+//! Only where shaders are of a model below 6.8. In 6.8 a vertex shader reads the first vertex
+//! and instance from the system (`cook::start_locations`), which takes them from the draw's
+//! arguments: indirect draws are then as they are, which on `bloom-render-perf`'s
+//! visibility-layered-overdraw is 0.48 ms a frame less on an AMD Radeon 760M than with the
+//! constants. `BLOOM_D3D12_SHADER_MODEL=6.0` takes this way on any device.
 
 use super::core::Com;
 use super::Device;
@@ -54,7 +60,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) a
 /// Threads in a workgroup of the shader.
 const WORKGROUP: u32 = 64;
 
-/// The compute pipeline that writes the records.
+/// The compute pipeline that writes the records. Made where shaders are below 6.8 only.
 pub struct Fixup {
     pub pso: Com<ID3D12PipelineState>,
     pub signature: Com<ID3D12RootSignature>,

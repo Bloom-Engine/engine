@@ -670,10 +670,24 @@ impl RenderPass<'_> {
             return;
         }
         self.prepare(0, 0);
+        let core = self.recorder.core.clone();
+        // Shaders of 6.8 read where a draw starts from the system: the arguments as they are.
+        if core.shader_model.has_start_locations() {
+            let signatures = &core.signatures;
+            let signature = match indexed {
+                true => &signatures.draw_indexed,
+                false => &signatures.draw,
+            };
+            let resource = &arguments.raw().raw.0;
+            unsafe {
+                self.list
+                    .ExecuteIndirect(&signature.0, count, resource, at, None, 0)
+            };
+            return;
+        }
         let Some(pipeline) = self.pipeline.clone() else {
             panic!("gpu: a draw without a pipeline")
         };
-        let core = self.recorder.core.clone();
         let fixup = core
             .indirect
             .get()

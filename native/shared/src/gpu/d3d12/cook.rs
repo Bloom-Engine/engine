@@ -30,8 +30,13 @@
 //!   wgpu has it; a storage buffer a root SRV or UAV, where wgpu adds the offset in the
 //!   shader). The shader does not see the difference but for wgpu's restricted indexing of a
 //!   root CBV, which this keeps: the request names those bindings (`Own`).
-//! - One shader model per variant of the pack (`ShaderModel`): what the device has, held to
-//!   what DXC knows, as wgpu decides it.
+//! - One shader model per variant of the pack (`ShaderModel`): 6.8 where the device has it,
+//!   else 6.0.
+//! - **The first vertex and instance** of a draw are naga's root constants, but in a vertex
+//!   shader of 6.8 they are the system's `SV_StartVertexLocation` and
+//!   `SV_StartInstanceLocation`, which the GPU takes from an indirect draw's own arguments
+//!   (`start_locations`): indirect draws then need no constants of their own (#269,
+//!   `native/indirect.rs`).
 
 use naga::back::hlsl;
 use std::collections::BTreeMap;
@@ -41,9 +46,16 @@ use std::collections::BTreeMap;
 pub struct ShaderModel(pub u8);
 
 impl ShaderModel {
-    /// The models a pack is cooked in by default: the first, and the one that has ray queries.
+    /// The models a pack is cooked in by default: the first, and the first in which a vertex
+    /// shader can read where a draw starts.
     pub const LOWEST: Self = Self(0);
-    pub const HIGHEST: Self = Self(7);
+    pub const HIGHEST: Self = Self(8);
+
+    /// A vertex shader reads the draw's first vertex and instance from the system
+    /// (`SV_StartVertexLocation`, `SV_StartInstanceLocation`), not from naga's constants.
+    pub fn has_start_locations(self) -> bool {
+        self.0 >= 8
+    }
 
     pub fn naga(self) -> hlsl::ShaderModel {
         use hlsl::ShaderModel as M;
@@ -320,12 +332,72 @@ pub fn hlsl(
     let mut reflection = writer
         .write(&module, &info, fragment.as_ref())
         .map_err(|error| format!("{name}: {error}"))?;
+    drop(writer);
     let entry = reflection
         .entry_point_names
         .pop()
         .ok_or_else(|| format!("{name}: no entry point written"))?
         .map_err(|error| format!("{name}: {error}"))?;
+    if stage == naga::ShaderStage::Vertex && own.shader_model.has_start_locations() {
+        source = start_locations(&source, &entry).map_err(|error| format!("{name}: {error}"))?;
+    }
     Ok((entry, source))
+}
+
+/// naga's first vertex and instance (`_NagaConstants.first_vertex`, `.first_instance`) as the
+/// system's, in naga's HLSL of a vertex entry point: two more inputs of the entry point. naga
+/// reads the constants only in the entry point, where it adds them to `SV_VertexID` and
+/// `SV_InstanceID`.
+pub fn start_locations(source: &str, entry: &str) -> Result<String, String> {
+    const VERTEX: &str = "_NagaConstants.first_vertex";
+    const INSTANCE: &str = "_NagaConstants.first_instance";
+    if !source.contains(VERTEX) && !source.contains(INSTANCE) {
+        return Ok(source.to_owned());
+    }
+    // The entry point: `<type> <entry>(<inputs>)`, at the start of a line, maybe followed by
+    // a semantic; its inputs may run over several lines.
+    let called = format!(" {entry}(");
+    let open = source
+        .match_indices(&called)
+        .map(|(at, _)| at)
+        .find(|&at| {
+            let line = source[..at].rfind('\n').map_or(0, |n| n + 1);
+            !source[line..].starts_with([' ', '\t'])
+        })
+        .ok_or("no entry point to give the start locations")?
+        + called.len();
+    let mut depth = 1;
+    let close = open
+        + source[open..]
+            .find(|c| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .ok_or("the entry point's inputs do not end")?;
+    // Only what the shader reads.
+    let mut inputs = Vec::new();
+    let mut out = source.to_owned();
+    if source.contains(VERTEX) {
+        inputs.push("int _bloom_start_vertex : SV_StartVertexLocation");
+        out = out.replace(VERTEX, "_bloom_start_vertex");
+    }
+    if source.contains(INSTANCE) {
+        inputs.push("uint _bloom_start_instance : SV_StartInstanceLocation");
+        out = out.replace(INSTANCE, "_bloom_start_instance");
+    }
+    if inputs.is_empty() {
+        return Ok(out);
+    }
+    let comma = if source[open..close].trim().is_empty() { "" } else { ", " };
+    // `open` and `close` are of `source`, and the entry point's line comes before any use of
+    // the constants it replaced (they are read in its body): the same in `out`.
+    let inputs = format!("{comma}{}", inputs.join(", "));
+    out.insert_str(close, &inputs);
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ DXC

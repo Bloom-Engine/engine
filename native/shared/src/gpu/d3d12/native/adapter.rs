@@ -189,6 +189,10 @@ impl Instance {
         }))
     }
 
+    pub(super) fn loaded(&self) -> Option<&Arc<Loaded>> {
+        self.0.as_ref()
+    }
+
     /// In the system's order for speed, software (WARP) last. `BLOOM_D3D12_ADAPTER=<part of a
     /// name>` puts the GPUs of that name before all others: a comparison with another backend
     /// on a computer with two GPUs must be on one of them.
@@ -324,9 +328,11 @@ impl Adapter {
         self.found.expect("gpu: an adapter the backend can use")
     }
 
-    /// The model shaders are cooked for: 6.7 where the device has it, else 6.0.
+    /// The model shaders are cooked for: 6.8 where the device has it, else 6.0.
+    /// `BLOOM_D3D12_SHADER_MODEL=6.0` asks for 6.0 anyway, to test that variant.
     fn shader_model(&self) -> ShaderModel {
-        match self.has().shader_model >= ShaderModel::HIGHEST.0 {
+        let lowest = std::env::var("BLOOM_D3D12_SHADER_MODEL").as_deref() == Ok("6.0");
+        match self.has().shader_model >= ShaderModel::HIGHEST.0 && !lowest {
             true => ShaderModel::HIGHEST,
             false => ShaderModel::LOWEST,
         }
@@ -482,6 +488,8 @@ impl Adapter {
             Com(made.expect("made"))
         };
         let signatures = Signatures {
+            draw: signature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 16),
+            draw_indexed: signature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, 20),
             dispatch: signature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 12),
         };
         let shader_model = self.shader_model();
@@ -509,8 +517,10 @@ impl Adapter {
             self.get_info(),
         ));
         let device = Device(shared.clone());
-        if let Some(fixup) = super::indirect::Fixup::new(&device) {
-            let _ = shared.core.indirect.set(fixup);
+        if !shared.core.shader_model.has_start_locations() {
+            if let Some(fixup) = super::indirect::Fixup::new(&device) {
+                let _ = shared.core.indirect.set(fixup);
+            }
         }
         ready(Ok((device, Queue(shared))))
     }
