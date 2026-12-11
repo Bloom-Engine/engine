@@ -11,13 +11,93 @@ use crate::gpu::cooked::{self, Key, Request, Stage};
 /// This backend's section of a pack: SPIR-V for Vulkan 1.1.
 pub const TAG: [u8; 4] = *b"SPV1";
 
-/// The cooker's version, part of every key: a pack made by another cooker misses. **Raise
-/// the number after the dash when naga is updated or `cook.rs` changes what it writes.**
-const COOKER: &[u8] = b"naga29.0.1-1";
+/// Raised by hand as an extra, when something changes what a cooked module means without
+/// changing the cooker's source or what naga writes.
+const EXTRA: u8 = 1;
+
+/// A WGSL text with a bit of everything, cooked once in every variant to see what the naga
+/// of this build writes.
+const CANARY: &str = "
+struct U { m: mat4x4<f32>, n: u32 }
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var t: texture_2d<f32>;
+@group(0) @binding(2) var s: sampler;
+@group(0) @binding(3) var<storage, read_write> data: array<vec4<f32>>;
+@group(1) @binding(0) var many: binding_array<texture_2d<f32>>;
+var<workgroup> kept: array<vec3<f32>, 8>;
+override scale: f32 = 1.0;
+struct V { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32> }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+    var o: V;
+    let x = f32(i & 1u);
+    o.p = u.m * vec4<f32>(x, f32(i >> 1u), 0.0, 1.0);
+    o.uv = vec2<f32>(x, scale);
+    return o;
+}
+@fragment fn fs(v: V) -> @location(0) vec4<f32> {
+    var c = textureSample(t, s, v.uv);
+    for (var k = 0u; k < u.n; k++) {
+        c += textureLoad(many[k], vec2<i32>(0), 0);
+    }
+    return c;
+}
+@compute @workgroup_size(8) fn cs(
+    @builtin(local_invocation_index) l: u32,
+    @builtin(global_invocation_id) g: vec3<u32>,
+) {
+    kept[l] = data[g.x].xyz;
+    workgroupBarrier();
+    data[g.x] = vec4<f32>(kept[(l + 1u) % 8u], scale);
+}";
+
+/// The cooker's version, part of every key, so that a pack made by another cooker misses
+/// and is never taken for a current one. Nobody has to remember to raise it: it is a hash
+/// of the cooker's source with its options (`cook.rs`, as compiled into this build) and of
+/// what this build's naga writes for `CANARY` in every variant. The version of naga in
+/// Cargo.lock is not read: the lock that counts is the app crate's, which this crate cannot
+/// name, and the canary asks naga itself. A change of naga that leaves the canary's modules
+/// as they were would not be seen; `EXTRA` is for that.
+fn cooker() -> &'static [u8; 33] {
+    static COOKER: std::sync::OnceLock<[u8; 33]> = std::sync::OnceLock::new();
+    COOKER.get_or_init(|| {
+        let source = cooked::hash(include_bytes!("cook.rs"));
+        let mut written = Vec::new();
+        let stages = [
+            (naga::ShaderStage::Vertex, "vs"),
+            (naga::ShaderStage::Fragment, "fs"),
+            (naga::ShaderStage::Compute, "cs"),
+        ];
+        for (checks, zero) in VARIANTS {
+            for (stage, entry) in stages {
+                let constants = [("scale".to_owned(), 2.0)];
+                let size = |_, _| Some(4);
+                match cook::cook_entry(CANARY, stage, Some(entry), &constants, checks, zero, &size) {
+                    Ok((_, words)) => written.extend(words.iter().flat_map(|w| w.to_le_bytes())),
+                    // Still the same on every run of this build.
+                    Err(error) => written.extend(error.as_bytes()),
+                }
+            }
+        }
+        let canary = cooked::hash(&written);
+        let mut bytes = [EXTRA; 33];
+        for (at, part) in source.iter().chain(&canary).enumerate() {
+            bytes[1 + 8 * at..9 + 8 * at].copy_from_slice(&part.to_le_bytes());
+        }
+        bytes
+    })
+}
+
+/// Every variant a Vulkan device may want.
+const VARIANTS: [(Checks, bool); 4] = [
+    (Checks::InShader, false),
+    (Checks::ByDevice, false),
+    (Checks::InShader, true),
+    (Checks::ByDevice, true),
+];
 
 fn variant(checks: Checks, zero: bool) -> Vec<u8> {
     let mut bytes = vec![checks as u8, u8::from(zero)];
-    bytes.extend(COOKER);
+    bytes.extend(cooker());
     bytes
 }
 
@@ -62,6 +142,25 @@ pub fn module(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// The canary cooks: a cooker whose canary fails would still have a version, a useless one.
+    #[test]
+    fn the_canary_cooks_in_every_variant() {
+        for (checks, zero) in VARIANTS {
+            for (stage, entry) in [
+                (naga::ShaderStage::Vertex, "vs"),
+                (naga::ShaderStage::Fragment, "fs"),
+                (naga::ShaderStage::Compute, "cs"),
+            ] {
+                let constants = [("scale".to_owned(), 2.0)];
+                let size = |_, _| Some(4);
+                cook::cook_entry(CANARY, stage, Some(entry), &constants, checks, zero, &size)
+                    .unwrap_or_else(|error| panic!("{entry} {checks:?} {zero}: {error}"));
+            }
+        }
+        assert_ne!(variant(Checks::InShader, false), variant(Checks::InShader, true));
+        println!("cooker {:02x?}", cooker());
+    }
 
     /// Cooks the requests of a folder (`BLOOM_COOK_RECORD` of a run wrote it) in every variant,
     /// has spirv-val judge every module, and writes the pack:

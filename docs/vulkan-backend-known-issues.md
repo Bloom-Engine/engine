@@ -277,8 +277,13 @@ What this is not yet:
   `BLOOM_COOK_RECORD`, and what a later run still misses is named in its log. No game has been recorded.
 - **naga is still in the binary**: a miss is cooked in the process, and the bind group layouts a pipeline
   without a layout takes from its shader are still read by naga. A build without naga needs those stored too.
-- The key holds a version of the cooker (`COOKER` in `vulkan/cooked.rs`), **raised by hand** when naga is
-  updated or `cook.rs` changes what it writes. Forgetting it means an old pack is taken for a current one.
+- The key holds a version of the cooker that nobody has to remember to raise: a hash of the cooker's source
+  with its options (`cook.rs` as compiled into the build) and of what the build's naga writes for a canary
+  shader in every variant (`cooker()` in `vulkan/cooked.rs`). Shown on 11 December: a pack made before one
+  option of the cooker was changed (`force_loop_bounding`) is refused by a binary built after it, and taken
+  again when the option is restored. The naga version in Cargo.lock is not read, because the lock that counts
+  is the app crate's; a change of naga that leaves the canary's modules as they were would not be seen, and a
+  number raised by hand (`EXTRA`) remains for that.
 - Four modules (one compute shader, four variants) are kept although `spirv-val` reports
   `VUID-StandaloneSpirv-None-10684` (naga's stride on arrays of workgroup memory, wgpu issue 7696): wgpu runs
   such modules too. The step counts them.
