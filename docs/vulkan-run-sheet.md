@@ -79,8 +79,8 @@ UTF-8. If it stops with a Python error, send the error text.
 ## What to expect, from the Mac
 
 - Golden tests on Bloom's backend: 14 tests fail saying the backend has no ray queries (it has none yet), and
-  `golden_many_point_lights_clustered_scene` fails on every backend. On the Mac: 89 passed, 15 failed, and of
-  1,667 frames 0 differed from wgpu's beyond the 10 that differ between two runs of wgpu. On a GPU with ray
+  `golden_many_point_lights_clustered_scene` fails on every backend. On the Mac, through this script: 83 passed, 15 failed, 6 ignored
+  (measurements that are not run), and of 1,667 frames 0 differed from wgpu's beyond the 10 that differ between two runs of wgpu. On a GPU with ray
   queries wgpu runs those 14 tests and Bloom's backend does not: their frames are listed as missing on one side.
 - Validation on Bloom's backend on the Mac: only `vertexAttributeAccessBeyondStride`, a rule for MoltenVK. **On a
   real driver the count for `native-validation` should be empty**, but for `VUID-StandaloneSpirv-None-10684`,
