@@ -164,6 +164,8 @@ pub struct Recorder {
     before: Option<vk::CommandBuffer>,
     /// Open: where commands go.
     open: Option<vk::CommandBuffer>,
+    /// `open` has held a render pass.
+    held_pass: bool,
     tracked: Vec<Tracked>,
     index: HashMap<vk::Image, usize>,
     pending: Vec<vk::ImageMemoryBarrier<'static>>,
@@ -185,6 +187,7 @@ impl Recorder {
             done: Vec::new(),
             before: None,
             open: None,
+            held_pass: false,
             tracked: Vec::new(),
             index: HashMap::new(),
             pending: Vec::new(),
@@ -197,6 +200,20 @@ impl Recorder {
             Some(commands) => commands,
             None => *self.open.insert(self.pool.begin(&self.core.raw)),
         }
+    }
+
+    /// Where the dispatches of a compute pass go: not after a render pass in one command buffer
+    /// on the drivers that cannot have it (`Core::dispatch_apart`).
+    pub fn commands_for_dispatches(&mut self) -> vk::CommandBuffer {
+        if self.held_pass && self.core.dispatch_apart {
+            debug_assert!(self.before.is_none());
+            if let Some(open) = self.open.take() {
+                unsafe { self.core.raw.end_command_buffer(open) }.expect("gpu: commands ended");
+                self.done.push(open);
+            }
+            self.held_pass = false;
+        }
+        self.commands()
     }
 
     /// Where this recorder keeps `image`.
@@ -344,6 +361,7 @@ impl Recorder {
     pub fn begin_pass(&mut self) -> vk::CommandBuffer {
         debug_assert!(self.before.is_none() && self.pending.is_empty());
         self.before = Some(self.commands());
+        self.held_pass = true;
         *self.open.insert(self.pool.begin(&self.core.raw))
     }
 

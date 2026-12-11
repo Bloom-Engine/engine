@@ -190,7 +190,7 @@ impl CommandEncoder {
     pub fn begin_compute_pass(&mut self, _: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
         let core = &self.shared.core;
         let recorder = self.recorder.as_mut().expect("gpu: an encoder not finished");
-        let commands = recorder.commands();
+        let commands = recorder.commands_for_dispatches();
         ComputePass {
             pass: record::ComputePass::begin(&core.raw, commands),
             recorder,

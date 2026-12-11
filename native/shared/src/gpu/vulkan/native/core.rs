@@ -52,6 +52,8 @@ pub struct Core {
     pub physical: vk::PhysicalDevice,
     pub raw: ash::Device,
     pub family: u32,
+    /// A dispatch must not follow a render pass in one command buffer: see `dispatch_apart`.
+    pub dispatch_apart: bool,
     /// Vulkan wants one thread at a time on a queue.
     pub queue: Mutex<vk::Queue>,
     pub memory: Mutex<Allocator>,
@@ -70,6 +72,24 @@ impl std::fmt::Debug for Core {
     }
 }
 
+/// Whether a dispatch gets a command buffer that has held no render pass.
+///
+/// The Adreno 618 driver of a Pixel 4a (build 85da404, Vulkan 1.1) reads through a null pointer
+/// in `vkCmdDispatch` when the command buffer has held a render pass before: every dispatch after
+/// the first render pass of a frame, whatever its pipeline and groups (the validation layer has
+/// nothing to say about the same commands on other drivers). wgpu never meets it: each of its
+/// passes has a command buffer of its own. So for Qualcomm's drivers, all of them until one is
+/// known to be free of it. `BLOOM_VULKAN_DISPATCH_APART=1` or `=0` decides for any driver, to
+/// run this path where it is not needed and to try a driver without it.
+fn dispatch_apart(instance: &ash::Instance, physical: vk::PhysicalDevice) -> bool {
+    const QUALCOMM: u32 = 0x5143;
+    match std::env::var("BLOOM_VULKAN_DISPATCH_APART").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => unsafe { instance.get_physical_device_properties(physical) }.vendor_id == QUALCOMM,
+    }
+}
+
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -78,6 +98,7 @@ impl Core {
     pub fn new(loaded: Arc<Loaded>, physical: vk::PhysicalDevice, raw: ash::Device, family: u32) -> Self {
         let queue = unsafe { raw.get_device_queue(family, 0) };
         Self {
+            dispatch_apart: dispatch_apart(&loaded.raw, physical),
             memory: Mutex::new(Allocator::new(&loaded.raw, physical)),
             passes: Mutex::new(Passes::new(raw.clone())),
             counters: Default::default(),
