@@ -61,6 +61,14 @@ administrator rights.
   barriers. A command that does not say what it uses (zero fills, the fix-up of 6.0) gets one
   before and after; a recorder's first command always gets one. Before, every dispatch, copy
   and pass got one: 0.1 ms a frame on material-draws, its whole gap to wgpu.
+- **A render pass is recorded on a tape** (`native/tape.rs`) and written into the open
+  command list when it ends, after its barriers. Before, each pass had a list of its own so
+  that its barriers could go at the end of the list before: a list per pass cost about 1.5 %
+  of a frame and halved what end_frame costs on the CPU when it went.
+- **Each shader stage is compiled once per process** (`cook::cook_entry`): DXIL kept by
+  (HLSL, entry point, profile), as wgpu's DX12 backend keeps its shader cache; pipelines
+  share stages, and a third of the compiles were repeats. Cooking reads the shader module as
+  it was parsed when made, not the WGSL again.
 - **Freed when no longer used.** A buffer or texture dropped while nothing can use it is
   freed before the next one is made. Before this, everything dropped before the first
   submission waited for it: the quality preset's new targets sat beside the old ones, and
@@ -105,24 +113,24 @@ so the CPU counter is the thread's cycles (`QueryThreadCycleTime`).
 
 | | | wgpu | Direct3D 12 |
 |---|---|---|---|
-| static-ultra | cycles in `end_frame` | 8.20M [8.16–8.23] | 3.56M [3.48–3.73] |
-| | CPU frame, p50 | 7.275 ms [7.267–7.311] | 7.221 ms [7.200–7.259] |
-| | GPU frame (profiled) | 6.98 ms [6.98–6.98] | 6.90 ms [6.90–6.90] |
-| | peak private memory | 1078 MiB [1078–1087] | 1067 MiB [1067–1069] |
-| | working set | 415 MiB | 191 MiB |
+| static-ultra | cycles in `end_frame` | 8.25M [8.14–8.29] | 1.62M [1.49–1.75] |
+| | CPU frame, p50 | 7.291 ms [7.255–7.335] | 7.126 ms [7.125–7.185] |
+| | GPU frame (profiled) | 6.95 ms [6.94–6.97] | 6.82 ms [6.81–6.82] |
+| | peak private memory | 1081 MiB [1078–1086] | 1067 MiB [1056–1075] |
+| | working set | 419 MiB | 169 MiB |
 | | GPU memory (DXGI, this process) | 828 MiB | 667 MiB |
-| material-draws | cycles in `end_frame` | 7.33M [7.11–7.85] | 3.48M [3.39–3.61] |
-| | CPU frame, p50 | 4.718 ms [4.707–4.793] | 4.738 ms [4.728–4.753] |
-| | GPU frame (profiled) | 3.99 ms [3.97–4.01] | 3.97 ms [3.96–3.97] |
-| | peak private memory | 1086 MiB [1084–1091] | 1082 MiB [1081–1093] |
-| | working set | 423 MiB | 189 MiB |
+| material-draws | cycles in `end_frame` | 7.34M [7.16–8.02] | 2.13M [1.96–2.21] |
+| | CPU frame, p50 | 4.749 ms [4.718–4.987] | 4.694 ms [4.674–4.696] |
+| | GPU frame (profiled) | 4.03 ms [4.01–4.04] | 3.97 ms [3.95–3.99] |
+| | peak private memory | 1089 MiB [1085–1091] | **1092 MiB [1085–1094]** |
+| | working set | 427 MiB | 169 MiB |
 | | GPU memory | 829 MiB | 692 MiB |
-| visibility-layered-overdraw | cycles in `end_frame` | 22.1M [21.5–22.2] | 17.4M [17.4–18.0] |
-| | CPU frame, p50 | 5.449 ms [5.431–5.467] | **5.627 ms [5.624–5.662]** |
-| | GPU frame (profiled) | 7.36 ms [7.30–7.43] | 6.29 ms [6.26–6.32] |
-| | peak private memory | 2019 MiB [2016–2020] | 1129 MiB [1128–1130] |
-| | working set | 1087 MiB | 260 MiB |
-| | GPU memory | 1725 MiB | 696 MiB |
+| visibility-layered-overdraw | cycles in `end_frame` | 21.7M [21.6–22.2] | 16.6M [15.8–16.8] |
+| | CPU frame, p50 | 5.451 ms [5.447–5.462] | **5.587 ms [5.574–5.598]** |
+| | GPU frame (profiled) | 7.40 ms [7.29–7.50] | 6.04 ms [5.99–6.10] |
+| | peak private memory | 2018 MiB [2015–2019] | 1127 MiB [1126–1128] |
+| | working set | 1087 MiB | 231 MiB |
+| | GPU memory | 1725 MiB | 695 MiB |
 
 The CPU frame waits for the oldest of three frames in flight, so it is GPU-bound; the
 profiled GPU frame inserts a wait per frame and is the GPU's time alone.
@@ -133,7 +141,7 @@ too.
 
 Where the gate is not met:
 
-- **visibility-layered-overdraw is 3.3 % slower per frame**, with less GPU time when
+- **visibility-layered-overdraw is 2.5 % slower per frame**, with less GPU time when
   profiled. Both backends take `multi_draw_indexed_indirect_count` here. On wgpu's DX12 that
   path loses the first instance (#269): every draw reads `gpu_draws.records[0]`, which is
   wrong and stays in cache. Here each draw reads its own record. Reading the first instance
@@ -142,7 +150,15 @@ Where the gate is not met:
   identity vertex buffer per instance instead of `SV_StartInstanceLocation` cost the same.
   The fix-up of shader model 6.0 is slower still. So the number compares a right frame with a
   wrong one; no way to read the first instance for less was found.
+- **Peak private memory on material-draws** is 1092 MiB against 1089, the ranges overlapping
+  (1085–1094 against 1085–1091). The peak comes while shaders compile, two at a time
+  (below); three or four at a time start faster and peak at 1111–1129 MiB. After the
+  compiles the process holds less than wgpu's: after 1,600 frames 805 MiB against 1010.
 - **The debug layer was not run** (above).
+
+Startup, whole runs of 60 frames without a pack: static-ultra 1.9 s against wgpu's 1.5,
+material-draws 1.7 against 1.3, visibility-layered-overdraw 4.2 against 2.1. Before the
+cache of compiled stages (above) it was 2.9, 2.7 and 5.7 s.
 
 ## The window (`native/windows`)
 
