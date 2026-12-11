@@ -1862,12 +1862,9 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
             })
     };
     let Some(adapter) = adapter else {
-        // With a backend named, "not applicable" would pass in silence in a run that claims that
-        // backend: it is a failure there, and the message says why.
+        // With a backend named, "not applicable" must not pass in silence: it is a failure there.
         if named.is_some() {
-            return Err(String::from(
-                "WGPU_BACKEND is set, and that backend has no adapter with ray queries: this test cannot run on it",
-            ));
+            return Err("WGPU_BACKEND names a backend that has no ray queries here".into());
         }
         return Ok(None);
     };
