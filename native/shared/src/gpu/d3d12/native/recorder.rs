@@ -537,9 +537,12 @@ impl Recorder {
     /// barrier gets one, from copies to copies (a later queue write must win, as in wgpu).
     pub fn commands_for_copy_into(&mut self, buffer: &ID3D12Resource, range: Range<u64>) -> List {
         let list = self.commands().clone();
-        if !self.synced {
+        // After a command that did not say what it used (a fill of the same buffer, say),
+        // copies wait as all commands do.
+        if !self.synced || self.unknown {
             self.barriers(&list);
         }
+        self.note(&[(buffer.as_raw() as usize, true)]);
         let ranges = self.copied.entry(buffer.as_raw() as usize).or_default();
         let at = ranges.partition_point(|r| r.end <= range.start);
         if ranges.get(at).is_some_and(|r| r.start < range.end) {

@@ -24,12 +24,14 @@ administrator rights.
     root signature sets them from each record: [3 constants, draw]. A small compute shader,
     recorded before the pass, writes those records from the engine's arguments into scratch
     memory of the encoder (`native/indirect.rs`).
-  - Checked by `tests/indirect_first_instance.rs` (8 draws, many at once and one at a time,
-    plain and indexed) on both models. With the first instance zeroed on purpose, it fails as
+  - Checked by `tests/indirect_first_instance.rs` (8 draws, many at once, one at a time and
+    5 of 8 counted by the GPU, plain and indexed) on both models. With the first instance zeroed on purpose, it fails as
     #269 describes ([1, 0, 0, 0, 0, 0, 0, 0]).
   - `native/windows` keeps GPU-driven submission on with this backend; the override that
     turns it off on wgpu's DX12 is compiled out with the feature.
-  - Indirect draws with a count buffer are not offered (wgpu's own fault in #269 is there).
+  - Indirect draws with a count buffer (`MULTI_DRAW_INDIRECT_COUNT`) are offered, with the
+    first instance kept, on both shader models: the renderer takes the same counted path as
+    on wgpu, where #269 drops it.
 - **Ray queries (DXR): only on wgpu.** Bloom's Vulkan backend has none, so this backend has
   none either (`native/rays.rs`). The golden tests that need them skip.
 - **Zeroing at first use.** A buffer or texture is zeroed by the first submission after it is
@@ -50,6 +52,15 @@ administrator rights.
   | wgpu's Direct3D 12 | 1081 MiB | 1.4 s |
 
   A game that ships a cooked pack compiles nothing.
+- **A barrier for all memory only where a command needs one** (`native/recorder.rs`). Each
+  barrier still waits for all that came before (`SYNC_ALL`); what changed is where one is
+  written. The recorder keeps what the commands since the last one used and whether they
+  wrote it: bind groups list their buffers and storage textures when made, a render pass adds
+  its vertex, index and indirect buffers, copies name their ends. A command that writes what
+  those used, or uses what they wrote, gets one. Sampled textures are left to their layout
+  barriers. A command that does not say what it uses (zero fills, the fix-up of 6.0) gets one
+  before and after; a recorder's first command always gets one. Before, every dispatch, copy
+  and pass got one: 0.1 ms a frame on material-draws, its whole gap to wgpu.
 - **Freed when no longer used.** A buffer or texture dropped while nothing can use it is
   freed before the next one is made. Before this, everything dropped before the first
   submission waited for it: the quality preset's new targets sat beside the old ones, and
@@ -87,34 +98,34 @@ administrator rights.
 
 ## The gate, against wgpu's Direct3D 12 (DXC) on the same computer and commit
 
-`bloom-render-perf` at 1920×1080, 180 frames of warm-up, 300 measured; the two backends in
+`bloom-render-perf` at 1920Ã—1080, 180 frames of warm-up, 300 measured; the two backends in
 ABBA order, 4 runs each, then 2 each with `--profile-passes` for GPU time. Medians, with the
 range of the runs in brackets. Instructions cannot be counted without administrator rights,
 so the CPU counter is the thread's cycles (`QueryThreadCycleTime`).
 
 | | | wgpu | Direct3D 12 |
 |---|---|---|---|
-| static-ultra | cycles in `end_frame` | 8.22M [8.06–8.24] | 3.53M [3.45–3.54] |
-| | CPU frame, p50 | 7.244 ms [7.217–7.255] | 7.234 ms [7.190–7.394] |
-| | GPU frame (profiled) | 7.07 ms [6.91–7.23] | 6.80 ms [6.76–6.85] |
-| | peak private memory | 1078 MiB [1074–1084] | 1066 MiB [1056–1135] |
+| static-ultra | cycles in `end_frame` | 8.22M [8.06â€“8.24] | 3.53M [3.45â€“3.54] |
+| | CPU frame, p50 | 7.244 ms [7.217â€“7.255] | 7.234 ms [7.190â€“7.394] |
+| | GPU frame (profiled) | 7.07 ms [6.91â€“7.23] | 6.80 ms [6.76â€“6.85] |
+| | peak private memory | 1078 MiB [1074â€“1084] | 1066 MiB [1056â€“1135] |
 | | working set | 415 MiB | 192 MiB |
 | | GPU memory (DXGI, this process) | 828 MiB | 667 MiB |
-| material-draws | cycles in `end_frame` | 7.18M [7.08–7.27] | 3.65M [3.36–3.84] |
-| | CPU frame, p50 | 4.702 ms [4.691–4.722] | **4.799 ms [4.776–4.806]** |
-| | GPU frame (profiled) | 4.00 ms [3.98–4.03] | 3.96 ms [3.95–3.96] |
-| | peak private memory | 1087 MiB [1086–1088] | 1091 MiB [1082–1097] |
+| material-draws | cycles in `end_frame` | 7.18M [7.08â€“7.27] | 3.65M [3.36â€“3.84] |
+| | CPU frame, p50 | 4.702 ms [4.691â€“4.722] | **4.799 ms [4.776â€“4.806]** |
+| | GPU frame (profiled) | 4.00 ms [3.98â€“4.03] | 3.96 ms [3.95â€“3.96] |
+| | peak private memory | 1087 MiB [1086â€“1088] | 1091 MiB [1082â€“1097] |
 | | working set | 424 MiB | 191 MiB |
 | | GPU memory | 829 MiB | 692 MiB |
-| visibility-layered-overdraw | cycles in `end_frame` | 21.6M [20.7–22.5] | 16.8M [16.1–17.2] |
-| | CPU frame, p50 | 5.393 ms [5.344–5.417] | **5.648 ms [5.611–5.669]** |
-| | GPU frame (profiled) | 10.12 ms [10.08–10.17] | 8.05 ms [8.02–8.07] |
-| | peak private memory | 2019 MiB [2017–2021] | 1129 MiB [1129–1172] |
+| visibility-layered-overdraw | cycles in `end_frame` | 21.6M [20.7â€“22.5] | 16.8M [16.1â€“17.2] |
+| | CPU frame, p50 | 5.393 ms [5.344â€“5.417] | **5.648 ms [5.611â€“5.669]** |
+| | GPU frame (profiled) | 10.12 ms [10.08â€“10.17] | 8.05 ms [8.02â€“8.07] |
+| | peak private memory | 2019 MiB [2017â€“2021] | 1129 MiB [1129â€“1172] |
 | | working set | 1087 MiB | 260 MiB |
 | | GPU memory | 1725 MiB | 696 MiB |
 
 Golden frames: 1662 of 1667 bit-identical; the 5 others
-(`motion_producer_audit-procedural_foliage_wind…` 000–004) differ between two runs of wgpu
+(`motion_producer_audit-procedural_foliage_windâ€¦` 000â€“004) differ between two runs of wgpu
 too.
 
 Where the gate is not met:
@@ -130,7 +141,7 @@ Where the gate is not met:
   dispatches and passes gains at most 1 %), the sweep before bind groups (no change), the
   start locations (no change). Not tried: a GPU capture (PIX) of both.
 - **Peak private memory on material-draws** is 1091 MiB against 1087, inside the spread of
-  the Direct3D 12 runs (1082–1097) but not below wgpu's.
+  the Direct3D 12 runs (1082â€“1097) but not below wgpu's.
 - **The debug layer was not run** (above).
 
 ## The window (`native/windows`)
