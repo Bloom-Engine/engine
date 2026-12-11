@@ -7,10 +7,9 @@
 //! Buffers have no layout with enhanced barriers: a barrier for all memory covers them.
 //!
 //! A render pass does not know what it samples until its bind groups are set, and its barriers
-//! must come before it. So a pass has a command list of its own, and its barriers go to the
-//! end of the list before, which is closed only when the pass ends. Two lists are open at
-//! once then, so a pool has two allocators and a new list takes the one the open list does
-//! not use.
+//! must come before it. So a pass is recorded on a tape (`tape.rs`); when it ends, its
+//! barriers are written into the open list and then the pass. Commands a pass puts before
+//! itself (the fix-up of indirect draws) go straight into the open list.
 //!
 //! Every barrier waits for all that came before (`D3D12_BARRIER_SYNC_ALL`). A barrier for all
 //! memory is written only where a command needs one: where it writes what a command since
@@ -324,8 +323,10 @@ pub struct Recorder {
     pool: Pool,
     /// Closed, in the order they run.
     done: Vec<List>,
-    /// Open, and waiting for the barriers of the render pass recorded after it.
-    before: Option<List>,
+    /// A render pass is being recorded on `tape`.
+    in_pass: bool,
+    /// The commands of the render pass being recorded.
+    pub tape: super::tape::Tape,
     /// Open: where commands go.
     open: Option<List>,
     tracked: Vec<Tracked>,
@@ -358,7 +359,8 @@ impl Recorder {
             number: RECORDERS.fetch_add(1, Relaxed),
             pool,
             done: Vec::new(),
-            before: None,
+            in_pass: false,
+            tape: Default::default(),
             open: None,
             tracked: Vec::new(),
             index: HashMap::new(),
@@ -566,21 +568,17 @@ impl Recorder {
         list
     }
 
-    /// A render pass begins: it gets a list of its own, and the one before stays open for its
-    /// barriers.
-    pub fn begin_pass(&mut self) -> List {
-        debug_assert!(self.before.is_none() && self.pending.is_empty());
-        let before = self.commands().clone();
-        self.before = Some(before);
-        let list = self.pool.begin(&self.core);
-        self.open = Some(list.clone());
-        list
+    /// A render pass begins: its commands go on `tape` until it ends.
+    pub fn begin_pass(&mut self) {
+        debug_assert!(!self.in_pass && self.tape.is_empty());
+        self.in_pass = true;
     }
 
-    /// The list before the render pass that is being recorded: it runs before the pass and
-    /// ends with the pass's barriers.
-    pub fn before(&self) -> &List {
-        self.before.as_ref().expect("gpu: a pass that began")
+    /// Where the render pass being recorded puts commands that run before it: the open list,
+    /// before the pass's barriers.
+    pub fn before(&mut self) -> List {
+        debug_assert!(self.in_pass);
+        self.commands().clone()
     }
 
     /// `bytes` of memory the GPU may write, until the pool is used again: its resource,
@@ -603,19 +601,20 @@ impl Recorder {
 
     /// The render pass has ended and `require` was called for all it used.
     pub fn end_pass(&mut self) {
-        let before = self.before.take().expect("gpu: a pass that began");
+        debug_assert!(self.in_pass);
+        self.in_pass = false;
+        let list = self.commands().clone();
         let uses = std::mem::take(&mut self.pass);
         let memory = self.hazard(&uses);
-        self.barriers_if(&before, memory);
+        self.barriers_if(&list, memory);
         self.note(&uses);
         self.pass = uses;
         self.pass.clear();
-        close(&before);
-        self.done.push(before);
+        self.tape.play(&list);
     }
 
     pub fn finish(mut self) -> Recorded {
-        debug_assert!(self.before.is_none());
+        debug_assert!(!self.in_pass);
         if let Some(open) = self.open.take() {
             close(&open);
             self.done.push(open);

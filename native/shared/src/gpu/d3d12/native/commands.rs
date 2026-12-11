@@ -206,7 +206,6 @@ impl Bindings {
 }
 
 pub struct RenderPass<'encoder> {
-    list: List,
     recorder: &'encoder mut Recorder,
     number: u64,
     stamp: Option<(QuerySet, u32)>,
@@ -329,45 +328,42 @@ impl CommandEncoder {
             let stencil = raw.format.has_stencil_aspect();
             (handle.handle, depth.load, stencil)
         });
-        let list = recorder.begin_pass();
+        recorder.begin_pass();
+        let tape = &mut recorder.tape;
         let stamp = targets.timestamps.as_ref().and_then(|t| {
             if let Some(index) = t.beginning_of_pass_write_index {
-                stamp(&list, t.query_set, index);
+                tape.stamp(&t.query_set.0 .0 .0, index);
             }
             t.end_of_pass_write_index
                 .map(|index| (t.query_set.clone(), index))
         });
-        unsafe {
-            let dsv = depth.as_ref().map(|(handle, ..)| handle as *const _);
-            list.OMSetRenderTargets(colors.len() as u32, Some(colors.as_ptr()), false, dsv);
-            for (handle, value) in &clears {
-                list.ClearRenderTargetView(*handle, value, None);
-            }
-            if let Some((handle, LoadOp::Clear(value), stencil)) = depth {
-                let flags = match stencil {
-                    true => D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
-                    false => D3D12_CLEAR_FLAG_DEPTH,
-                };
-                list.ClearDepthStencilView(handle, flags, value, 0, None);
-            }
-            let (width, height) = extent;
-            list.RSSetViewports(&[D3D12_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: width as f32,
-                Height: height as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            }]);
-            list.RSSetScissorRects(&[RECT {
-                left: 0,
-                top: 0,
-                right: width as i32,
-                bottom: height as i32,
-            }]);
+        tape.targets(&colors, depth.as_ref().map(|(handle, ..)| *handle));
+        for (handle, value) in &clears {
+            tape.clear_color(*handle, *value);
         }
+        if let Some((handle, LoadOp::Clear(value), stencil)) = depth {
+            let flags = match stencil {
+                true => D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
+                false => D3D12_CLEAR_FLAG_DEPTH,
+            };
+            tape.clear_depth(handle, flags, value);
+        }
+        let (width, height) = extent;
+        tape.viewport(D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: width as f32,
+            Height: height as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        });
+        tape.scissor(RECT {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        });
         RenderPass {
-            list,
             recorder,
             number: PASSES.fetch_add(1, Relaxed),
             stamp,
@@ -499,7 +495,7 @@ impl CommandEncoder {
 impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
         if let Some((set, index)) = &self.stamp {
-            stamp(&self.list, set, *index);
+            self.recorder.tape.stamp(&set.0 .0 .0, *index);
         }
         self.recorder.end_pass();
     }
@@ -559,17 +555,13 @@ impl RenderPass<'_> {
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
         let pipeline = pipeline.0.as_ref().expect("gpu: a pipeline that was made");
-        let list = &self.list;
-        unsafe {
-            list.SetPipelineState(&pipeline.raw.0);
-            list.IASetPrimitiveTopology(pipeline.topology);
-        }
+        let tape = &mut self.recorder.tape;
+        tape.pipeline(&pipeline.raw.0, pipeline.topology);
         if self.bindings.signature(&pipeline.signature) {
             let signature = &pipeline.signature;
-            unsafe { list.SetGraphicsRootSignature(&signature.raw.0) };
+            tape.signature(&signature.raw.0);
             if let Some(param) = signature.samplers {
-                let heap = self.signatures.samplers.gpu_start;
-                unsafe { list.SetGraphicsRootDescriptorTable(param, heap) };
+                tape.table(param, self.signatures.samplers.gpu_start);
             }
             self.constants = None;
             self.pipeline = Some(signature.clone());
@@ -604,7 +596,7 @@ impl RenderPass<'_> {
                 IndexFormat::Uint32 => DXGI_FORMAT_R32_UINT,
             },
         };
-        unsafe { self.list.IASetIndexBuffer(Some(&view)) };
+        self.recorder.tape.index(view);
     }
 
     #[inline(always)]
@@ -617,7 +609,7 @@ impl RenderPass<'_> {
             MinDepth: near,
             MaxDepth: far,
         };
-        unsafe { self.list.RSSetViewports(&[viewport]) };
+        self.recorder.tape.viewport(viewport);
     }
 
     #[inline(always)]
@@ -628,64 +620,54 @@ impl RenderPass<'_> {
             right: (x + w) as i32,
             bottom: (y + h) as i32,
         };
-        unsafe { self.list.RSSetScissorRects(&[rect]) };
+        self.recorder.tape.scissor(rect);
     }
 
     /// What a draw needs set first: groups, vertex buffers, naga's constants.
     #[inline(always)]
     fn prepare(&mut self, first_vertex: i32, first_instance: u32) {
-        let list = &self.list;
+        let tape = std::cell::RefCell::new(&mut self.recorder.tape);
         if let Some(signature) = &self.pipeline {
             self.bindings.flush(
                 signature,
-                |param, table| unsafe { list.SetGraphicsRootDescriptorTable(param, table) },
-                |param, address, kind| unsafe {
-                    match kind {
-                        Root::Cbv => list.SetGraphicsRootConstantBufferView(param, address),
-                        Root::Srv => list.SetGraphicsRootShaderResourceView(param, address),
-                        Root::Uav => list.SetGraphicsRootUnorderedAccessView(param, address),
-                    }
-                },
+                |param, table| tape.borrow_mut().table(param, table),
+                |param, address, kind| tape.borrow_mut().root(param, address, kind),
             );
         }
+        let tape = tape.into_inner();
         if self.vertex_dirty != 0 {
             let used = 16 - self.vertex_dirty.leading_zeros() as usize;
-            unsafe { list.IASetVertexBuffers(0, Some(&self.vertex[..used])) };
+            tape.vertex(&self.vertex[..used]);
             self.vertex_dirty = 0;
         }
         let constants = [first_vertex as u32, first_instance];
         if self.constants != Some(constants) {
             self.constants = Some(constants);
-            let values = [constants[0], constants[1], 0];
-            unsafe { list.SetGraphicsRoot32BitConstants(SPECIAL, 3, values.as_ptr().cast(), 0) };
+            tape.constants([constants[0], constants[1], 0]);
         }
     }
 
     #[inline(always)]
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
         self.prepare(vertices.start as i32, instances.start);
-        unsafe {
-            self.list.DrawInstanced(
-                vertices.end - vertices.start,
-                instances.end - instances.start,
-                vertices.start,
-                instances.start,
-            )
-        };
+        self.recorder.tape.draw(
+            vertices.end - vertices.start,
+            instances.end - instances.start,
+            vertices.start,
+            instances.start,
+        );
     }
 
     #[inline(always)]
     pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
         self.prepare(base_vertex, instances.start);
-        unsafe {
-            self.list.DrawIndexedInstanced(
-                indices.end - indices.start,
-                instances.end - instances.start,
-                indices.start,
-                base_vertex,
-                instances.start,
-            )
-        };
+        self.recorder.tape.draw_indexed(
+            indices.end - indices.start,
+            instances.end - instances.start,
+            indices.start,
+            base_vertex,
+            instances.start,
+        );
     }
 
     /// `count` draws whose arguments are at `at` in `arguments`, with naga's first vertex
@@ -708,11 +690,7 @@ impl RenderPass<'_> {
         if let Some((buffer, _)) = counted {
             self.reads(id(&buffer.raw().raw.0));
         }
-        let counter = counted.map(|(buffer, at)| (buffer.raw().raw.0.clone(), at));
-        let (counter, counter_at) = match &counter {
-            Some((buffer, at)) => (Some(buffer), *at),
-            None => (None, 0),
-        };
+        let counter = counted.map(|(buffer, at)| (&buffer.raw().raw.0 as &ID3D12Resource, at));
         self.prepare(0, 0);
         let core = self.recorder.core.clone();
         // Shaders of 6.8 read where a draw starts from the system: the arguments as they are.
@@ -723,10 +701,9 @@ impl RenderPass<'_> {
                 false => &signatures.draw,
             };
             let resource = &arguments.raw().raw.0;
-            unsafe {
-                self.list
-                    .ExecuteIndirect(&signature.0, count, resource, at, counter, counter_at)
-            };
+            self.recorder
+                .tape
+                .indirect(&signature.0, count, resource, at, counter);
             return;
         }
         let Some(pipeline) = self.pipeline.clone() else {
@@ -738,7 +715,7 @@ impl RenderPass<'_> {
             .expect("gpu: the pipeline that rewrites indirect draws");
         let bytes = u64::from(count) * u64::from(indirect::stride(indexed));
         let (scratch, offset, address) = self.recorder.scratch(bytes);
-        let before = self.recorder.before().clone();
+        let before = self.recorder.before();
         // What wrote the arguments, before the shader reads them. Between the shader and
         // the draws: the pass's barriers, at the end of that list.
         write_barriers(&before, true, &[]);
@@ -747,10 +724,9 @@ impl RenderPass<'_> {
         // The pass reads what the shader wrote: not counted, so the pass has a barrier.
         self.recorder.unknown();
         let signature = pipeline.draws(&core.raw, indexed);
-        unsafe {
-            self.list
-                .ExecuteIndirect(&signature.0, count, &scratch.0, offset, counter, counter_at)
-        };
+        self.recorder
+            .tape
+            .indirect(&signature.0, count, &scratch.0, offset, counter);
         // The draws set naga's constants.
         self.constants = None;
     }

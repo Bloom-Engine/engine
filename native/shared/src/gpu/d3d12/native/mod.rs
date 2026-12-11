@@ -19,6 +19,7 @@ mod objects;
 mod rays;
 mod recorder;
 mod surface;
+mod tape;
 mod texture;
 mod uploads;
 
