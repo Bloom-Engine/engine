@@ -6,7 +6,7 @@ Seen on a Pixel 4a (Adreno 618, Android 13, driver build 85da404, compiler EV031
 ## 1. The Adreno shader compiler crashes on the scene depth-prepass pipelines
 
 **On:** bethlehem-perf 2235e4c9 and gpu-layer. **Not on:** main 6fdcb0f9 with the uncommitted edits that were in
-`~/projects/bloom/engine` on 10 December (main alone did not compile for this game).
+the engine checkout on 10 December (main alone did not compile for this game).
 
 **Repro:** build the game for Android against bethlehem-perf and start it. It dies about a second after start: 3 of 4
 launches of the unmodified engine this way (the fourth died of problem 2) and 4 of 4 with two log lines added.
