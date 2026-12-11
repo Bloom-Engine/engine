@@ -495,11 +495,12 @@ pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
     // Apple TV: one at a time. The Apple TV HD has 2 GB, and each compile in flight adds to
     // the memory of Metal's compiler service (see `create_checked`).
     let most = if cfg!(target_os = "tvos") { 1 } else { 8 };
-    // BLOOM_PREWARM_WORKERS=<n>: to find out whether a driver's fault needs compiles in parallel.
+    // BLOOM_PREWARM_WORKERS=<n>: a knob for diagnosis only, to find out whether a driver's fault
+    // needs compiles in parallel. It is read in every build and overrules the limit above.
     let asked = std::env::var("BLOOM_PREWARM_WORKERS")
         .ok()
         .and_then(|n| n.parse().ok());
-    let most = asked.unwrap_or(most);
+    let most = asked.map_or(most, |n: usize| n.max(1));
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
