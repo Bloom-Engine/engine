@@ -145,7 +145,11 @@ impl Adapter {
                 "the browser's device lacks {missing:?}"
             ))));
         }
-        let device = Device::new(desc.required_features, self.limits(), self.get_info());
+        let device = Device::new(
+            desc.required_features,
+            desc.required_limits.clone(),
+            self.get_info(),
+        );
         ready(Ok((device.clone(), Queue(device))))
     }
 }

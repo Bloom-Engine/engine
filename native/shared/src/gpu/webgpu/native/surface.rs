@@ -105,11 +105,18 @@ impl Surface<'_> {
     /// The canvas's size is the page's to set; the configuration's is not applied.
     pub fn configure(&self, _: &Device, config: &SurfaceConfiguration) {
         let premultiplied = matches!(config.alpha_mode, CompositeAlphaMode::PreMultiplied) as u32;
+        let views: Vec<u32> = config
+            .view_formats
+            .iter()
+            .map(|format| names::format(*format))
+            .collect();
         unsafe {
             imports::canvas_configure(
                 names::format(config.format),
                 usage_bits(config.usage),
                 premultiplied,
+                views.as_ptr(),
+                views.len() as u32,
             )
         };
         *self.configured.lock().unwrap() = Some((config.format, config.usage));

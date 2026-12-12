@@ -61,7 +61,13 @@ extern "C" {
         constants: *const u32,
     ) -> u32;
 
-    pub fn canvas_configure(format: u32, usage: u32, alpha: u32);
+    pub fn canvas_configure(
+        format: u32,
+        usage: u32,
+        alpha: u32,
+        views: *const u32,
+        view_count: u32,
+    );
     pub fn canvas_texture() -> u32;
     pub fn pipeline_bind_group_layout(pipeline: u32, index: u32) -> u32;
     pub fn canvas_format() -> u32;

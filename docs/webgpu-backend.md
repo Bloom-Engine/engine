@@ -20,9 +20,16 @@ the default. It empties as the shared names become Bloom's own.
   then `run`. 100 tests: 75 pass and 25 fail, the same list as on wgpu in the browser (22 need a file,
   3 are not for a browser); 1,402 frames, 1,401 identical to wgpu's, the other one differs between two
   runs of either backend alone; no validation error from the browser.
-- Not done: nothing measured for cost per frame; not run in Safari, on a phone or with a canvas from
-  the engine (only the smoke check draws to one); `native/web` does not build with the feature yet;
-  object counters answer zero; an error scope's answer goes to the console, not to the caller.
+- `native/web` builds with the feature (`wasm-pack build ... -- --features webgpu-backend`, then
+  `native/web/use_bloom_gpu.py pkg`, which `build.sh` runs); `bloom_glue.js` asks for the device before the
+  engine starts. `tools/ci/web_smoke.py` passes on that package, canvas included.
+- Cost of a frame, `tools/web_cost.py`: the smoke check's 3D scene on a requestAnimationFrame loop, 300
+  frames, nothing read back, Chrome 158 headless on an Apple M1 Max, same commit for both. Calls from
+  wasm into JavaScript: 236 a frame against wgpu's 597. CPU from `bloom_begin_drawing` to the return of
+  `bloom_end_drawing`, median of a run, seven runs each taken in turn: 0.375 to 0.41 ms against 0.46 to
+  0.495 ms. On the golden scenes: 119 calls a steady frame against 562, and never more than wgpu in any test.
+- Not done: Safari, a phone; a game (only the smoke page and the golden tests have run); object
+  counters answer zero; an error scope's answer goes to the console, not to the caller.
 
 ## Scope
 

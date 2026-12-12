@@ -30,19 +30,11 @@ from tools.ci import web_smoke  # noqa: E402  (its server-less parts: Chrome, th
 
 WORKER = r"""
 import init from "./goldens.js";
-import { createBloomGpu } from "./bloom_gpu.js";
+import { requestBloomGpu } from "./bloom_gpu.js";
 const post = (kind, data) => postMessage({ kind, ...data });
 const devices = [];
 const request = GPUAdapter.prototype.requestDevice;
 GPUAdapter.prototype.requestDevice = async function (...a) { const d = await request.apply(this, a); devices.push(d); return d; };
-// What the engine's web build asks of a device: what the adapter has, of what the backend knows.
-const FEATURES = ["texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable",
-  "depth32float-stencil8", "indirect-first-instance", "rg11b10ufloat-renderable", "bgra8unorm-storage", "float32-blendable"];
-const limitsOf = (adapter) => {
-  const limits = {};
-  for (const name in adapter.limits) if (typeof adapter.limits[name] === "number" && !/^(min|maxSubgroup|minSubgroup)/.test(name)) limits[name] = adapter.limits[name];
-  return limits;
-};
 const turn = () => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = () => done(); c.port2.postMessage(0); });
 let memory, test = "", frames = 0;
 // The cost of each frame: calls from wasm into JavaScript (counted only when asked: counting slows them) and
@@ -79,10 +71,8 @@ onmessage = async (m) => {
     // Bloom's own backend takes the device from the page, made before the engine starts.
     const own = WebAssembly.Module.imports(m.data.module).some((i) => i.module === "bloom_gpu");
     if (own) {
-      const adapter = await navigator.gpu.requestAdapter();
-      const device = await adapter.requestDevice({ requiredFeatures: [...adapter.features].filter((f) => FEATURES.includes(f)), requiredLimits: limitsOf(adapter) });
-      device.addEventListener("uncapturederror", (e) => post("line", { text: "gpu error: " + e.error.message.slice(0, 400) }));
-      globalThis.__bloomGpu = createBloomGpu(device, null);
+      globalThis.__bloomGpu = await requestBloomGpu(null);
+      globalThis.__bloomGpu.device.addEventListener("uncapturederror", (e) => post("line", { text: "gpu error: " + e.error.message.slice(0, 400) }));
     }
     if (m.data.count) {
       const instantiate = WebAssembly.instantiate;

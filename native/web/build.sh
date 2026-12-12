@@ -83,6 +83,8 @@ cd "$WEB_CRATE"
 wasm-pack build --target web --out-dir pkg --no-typescript 2>&1 | tail -3
 echo "  Output: $WEB_CRATE/pkg/"
 
+python3 "$WEB_CRATE/use_bloom_gpu.py" "$WEB_CRATE/pkg"
+
 # 2. Optimize WASM binary (if wasm-opt is available)
 if command -v wasm-opt &> /dev/null; then
   echo "[2/4] Optimizing WASM with wasm-opt..."

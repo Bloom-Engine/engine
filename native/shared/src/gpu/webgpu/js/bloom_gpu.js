@@ -58,6 +58,25 @@ export const NAMES = {
   storageAccess: ["write-only", "read-only", "read-write"],
 };
 
+/** The features the backend knows, in the order of the bits `features()` answers with. */
+const FEATURES = ["texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable",
+  "depth32float-stencil8", "depth-clip-control", "indirect-first-instance", "rg11b10ufloat-renderable", "bgra8unorm-storage",
+  "shader-f16", "dual-source-blending", "float32-blendable", "clip-distances"];
+
+/** Asks the browser for a device with everything the adapter has, of what the backend knows, and makes
+ *  the backend's side for it. A page does this before the engine starts: the engine does not wait for
+ *  a device. Null without WebGPU. */
+export async function requestBloomGpu(canvas) {
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+  if (!adapter) return null;
+  const requiredLimits = {};
+  for (const name in adapter.limits) {
+    if (typeof adapter.limits[name] === "number" && !/^min|Subgroup/.test(name)) requiredLimits[name] = adapter.limits[name];
+  }
+  const requiredFeatures = FEATURES.filter((name) => adapter.features.has(name));
+  return createBloomGpu(await adapter.requestDevice({ requiredFeatures, requiredLimits }), canvas);
+}
+
 /** The device, the queue, and the table of objects. `canvas` may be left out when nothing is shown.
  *  `exports` are set once the module is instantiated. */
 export function createBloomGpu(device, canvas) {
@@ -86,9 +105,6 @@ export function createBloomGpu(device, canvas) {
   // The pass the pass commands go to. Rust says so (`pass_select`) only when it changes, so a draw
   // carries no handle.
   let pass = null;
-  const FEATURES = ["texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable",
-    "depth32float-stencil8", "depth-clip-control", "indirect-first-instance", "rg11b10ufloat-renderable", "bgra8unorm-storage",
-    "shader-f16", "dual-source-blending", "float32-blendable", "clip-distances"];
 
   // Pipeline constants in a record: a count, then for each its name (where, how long) and its
   // value as the two halves of an f64.
@@ -240,8 +256,9 @@ export function createBloomGpu(device, canvas) {
 
     // ---- the canvas -----------------------------------------------------------------------
     /** `alpha`: 0 opaque, 1 premultiplied. */
-    canvas_configure(format, usage, alpha) {
-      canvas.getContext("webgpu").configure({ device, format: N.format[format], usage, alphaMode: alpha ? "premultiplied" : "opaque" });
+    canvas_configure(format, usage, alpha, views, viewCount) {
+      const viewFormats = Array.from(words().subarray(views >> 2, (views >> 2) + viewCount), (f) => N.format[f]);
+      canvas.getContext("webgpu").configure({ device, format: N.format[format], usage, viewFormats, alphaMode: alpha ? "premultiplied" : "opaque" });
     },
     /** The texture the page shows after this frame. Dropped by the caller when the frame is submitted. */
     canvas_texture() {
@@ -446,6 +463,7 @@ export function createBloomGpu(device, canvas) {
 
   return {
     imports,
+    device,
     /** The table, for the page: a canvas's current texture is put into it each frame. */
     put,
     objects,
