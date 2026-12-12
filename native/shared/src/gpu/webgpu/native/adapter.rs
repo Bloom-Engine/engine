@@ -1,0 +1,151 @@
+//! The adapter and the device. The page makes the browser's device before the engine starts
+//! (`js/bloom_gpu.js` is given it), because a browser hands it over as a promise and the engine
+//! does not wait. So an "adapter" here describes that device, and a request for a device
+//! answers at once.
+
+use super::super::imports;
+use super::device::{Device, Queue};
+use super::surface::Surface;
+use super::{
+    AdapterInfo, Backend, Backends, DeviceDescriptor, DeviceType, Features, InstanceDescriptor,
+    Limits,
+};
+use std::future::{ready, Ready};
+
+#[derive(Debug, Default)]
+pub struct Instance(());
+
+#[derive(Debug, Clone)]
+pub struct Adapter(());
+
+pub type RequestAdapterOptions<'a, 'b> = super::borrowed::RequestAdapterOptionsOf<&'a Surface<'b>>;
+
+#[derive(Debug)]
+pub struct RequestDeviceError(String);
+
+impl std::fmt::Display for RequestDeviceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RequestDeviceError {}
+
+impl Instance {
+    pub fn new(_: InstanceDescriptor) -> Self {
+        Self(())
+    }
+
+    pub fn request_adapter(
+        &self,
+        _: &RequestAdapterOptions<'_, '_>,
+    ) -> Ready<Result<Adapter, super::borrowed::RequestAdapterError>> {
+        ready(Ok(Adapter(())))
+    }
+
+    pub fn enumerate_adapters(&self, _: Backends) -> Ready<Vec<Adapter>> {
+        ready(vec![Adapter(())])
+    }
+}
+
+fn limit(name: &str) -> f64 {
+    unsafe { imports::limit(name.as_ptr(), name.len()) }
+}
+
+impl Adapter {
+    pub fn get_info(&self) -> AdapterInfo {
+        AdapterInfo {
+            name: "the browser's WebGPU".into(),
+            vendor: 0,
+            device: 0,
+            device_type: DeviceType::Other,
+            device_pci_bus_id: String::new(),
+            driver: String::new(),
+            driver_info: String::new(),
+            backend: Backend::BrowserWebGpu,
+            subgroup_min_size: 4,
+            subgroup_max_size: 64,
+            transient_saves_memory: false,
+        }
+    }
+
+    /// What the page's device has, of what the engine asks about. No timestamps: two reads in
+    /// the renderer would read an unmapped buffer (docs/webgpu-backend.md).
+    pub fn features(&self) -> Features {
+        let bits = unsafe { imports::features() };
+        // The order of FEATURES in bloom_gpu.js.
+        let names = [
+            Features::TEXTURE_COMPRESSION_BC,
+            Features::TEXTURE_COMPRESSION_ETC2,
+            Features::TEXTURE_COMPRESSION_ASTC,
+            Features::FLOAT32_FILTERABLE,
+            Features::DEPTH32FLOAT_STENCIL8,
+            Features::DEPTH_CLIP_CONTROL,
+            Features::INDIRECT_FIRST_INSTANCE,
+            Features::RG11B10UFLOAT_RENDERABLE,
+            Features::BGRA8UNORM_STORAGE,
+            Features::SHADER_F16,
+            Features::DUAL_SOURCE_BLENDING,
+        ];
+        let mut out = Features::empty();
+        for (bit, name) in names.into_iter().enumerate() {
+            out.set(name, bits & (1 << bit) != 0);
+        }
+        out
+    }
+
+    pub fn limits(&self) -> Limits {
+        let n = |name: &str| limit(name) as u32;
+        Limits {
+            max_texture_dimension_1d: n("maxTextureDimension1D"),
+            max_texture_dimension_2d: n("maxTextureDimension2D"),
+            max_texture_dimension_3d: n("maxTextureDimension3D"),
+            max_texture_array_layers: n("maxTextureArrayLayers"),
+            max_bind_groups: n("maxBindGroups"),
+            max_bindings_per_bind_group: n("maxBindingsPerBindGroup"),
+            max_dynamic_uniform_buffers_per_pipeline_layout: n(
+                "maxDynamicUniformBuffersPerPipelineLayout",
+            ),
+            max_dynamic_storage_buffers_per_pipeline_layout: n(
+                "maxDynamicStorageBuffersPerPipelineLayout",
+            ),
+            max_sampled_textures_per_shader_stage: n("maxSampledTexturesPerShaderStage"),
+            max_samplers_per_shader_stage: n("maxSamplersPerShaderStage"),
+            max_storage_buffers_per_shader_stage: n("maxStorageBuffersPerShaderStage"),
+            max_storage_textures_per_shader_stage: n("maxStorageTexturesPerShaderStage"),
+            max_uniform_buffers_per_shader_stage: n("maxUniformBuffersPerShaderStage"),
+            max_uniform_buffer_binding_size: limit("maxUniformBufferBindingSize") as _,
+            max_storage_buffer_binding_size: limit("maxStorageBufferBindingSize") as _,
+            max_vertex_buffers: n("maxVertexBuffers"),
+            max_buffer_size: limit("maxBufferSize") as u64,
+            max_vertex_attributes: n("maxVertexAttributes"),
+            max_vertex_buffer_array_stride: n("maxVertexBufferArrayStride"),
+            min_uniform_buffer_offset_alignment: n("minUniformBufferOffsetAlignment"),
+            min_storage_buffer_offset_alignment: n("minStorageBufferOffsetAlignment"),
+            max_inter_stage_shader_variables: n("maxInterStageShaderVariables"),
+            max_color_attachments: n("maxColorAttachments"),
+            max_color_attachment_bytes_per_sample: n("maxColorAttachmentBytesPerSample"),
+            max_compute_workgroup_storage_size: n("maxComputeWorkgroupStorageSize"),
+            max_compute_invocations_per_workgroup: n("maxComputeInvocationsPerWorkgroup"),
+            max_compute_workgroup_size_x: n("maxComputeWorkgroupSizeX"),
+            max_compute_workgroup_size_y: n("maxComputeWorkgroupSizeY"),
+            max_compute_workgroup_size_z: n("maxComputeWorkgroupSizeZ"),
+            max_compute_workgroups_per_dimension: n("maxComputeWorkgroupsPerDimension"),
+            ..Limits::downlevel_defaults()
+        }
+    }
+
+    pub fn request_device(
+        &self,
+        desc: &DeviceDescriptor<'_>,
+    ) -> Ready<Result<(Device, Queue), RequestDeviceError>> {
+        let missing = desc.required_features - self.features();
+        if !missing.is_empty() {
+            return ready(Err(RequestDeviceError(format!(
+                "the browser's device lacks {missing:?}"
+            ))));
+        }
+        let device = Device::new(desc.required_features, self.limits(), self.get_info());
+        ready(Ok((device.clone(), Queue(device))))
+    }
+}

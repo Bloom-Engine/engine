@@ -6,8 +6,9 @@
 
 pub use ::wgpu::util::{DrawIndexedIndirectArgs, TextureDataOrder};
 pub use ::wgpu::wgt::{
-    PollError, PollStatus, PollType as PollTypeOf, RequestAdapterOptions as RequestAdapterOptionsOf,
-    TexelCopyBufferInfo as TexelCopyBufferInfoOf, TexelCopyTextureInfo as TexelCopyTextureInfoOf,
+    PollError, PollStatus, PollType as PollTypeOf,
+    RequestAdapterOptions as RequestAdapterOptionsOf, TexelCopyBufferInfo as TexelCopyBufferInfoOf,
+    TexelCopyTextureInfo as TexelCopyTextureInfoOf,
 };
 pub use ::wgpu::{
     rwh, vertex_attr_array, AccelerationStructureFlags, AccelerationStructureGeometryFlags,
@@ -28,4 +29,8 @@ pub use ::wgpu::{
     TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension, Trace,
     VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode, COPY_BUFFER_ALIGNMENT,
     COPY_BYTES_PER_ROW_ALIGNMENT,
+};
+pub use ::wgpu::{
+    RequestAdapterError, StencilFaceState, StencilOperation, SurfaceCapabilities,
+    UncapturedErrorHandler,
 };

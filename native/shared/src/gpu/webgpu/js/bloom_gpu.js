@@ -162,7 +162,7 @@ export function createBloomGpu(device, canvas) {
     pipeline_layout_create(ptr, count) {
       const m = words();
       const bindGroupLayouts = [];
-      for (let i = ptr >> 2, end = i + count; i < end; i++) bindGroupLayouts.push(objects[m[i]]);
+      for (let i = ptr >> 2, end = i + count; i < end; i++) bindGroupLayouts.push(objects[m[i]] ?? null);
       return put(device.createPipelineLayout({ bindGroupLayouts }));
     },
     /** One record of words; `pipeline.rs` writes it and says what each word is. */
@@ -174,7 +174,7 @@ export function createBloomGpu(device, canvas) {
         i += 2;
         return s;
       };
-      const layout = objects[m[i++]], vsModule = objects[m[i++]], vsEntry = str(), fsModule = m[i++], fsEntry = str();
+      const layout = objects[m[i++]] ?? "auto", vsModule = objects[m[i++]], vsEntry = str(), fsModule = m[i++], fsEntry = str();
       const primitive = { topology: N.topology[m[i++]], frontFace: N.frontFace[m[i++]], cullMode: N.cull[m[i++]] };
       const strip = m[i++];
       if (strip) primitive.stripIndexFormat = N.indexFormat[strip - 1];
@@ -216,7 +216,7 @@ export function createBloomGpu(device, canvas) {
       return put(device.createRenderPipeline(descriptor));
     },
     compute_pipeline_create(layout, module, entry, entryLen) {
-      return put(device.createComputePipeline({ layout: objects[layout], compute: { module: objects[module], entryPoint: text(entry, entryLen) } }));
+      return put(device.createComputePipeline({ layout: objects[layout] ?? "auto", compute: { module: objects[module], entryPoint: text(entry, entryLen) } }));
     },
 
     // ---- the canvas -----------------------------------------------------------------------
@@ -228,6 +228,12 @@ export function createBloomGpu(device, canvas) {
     canvas_texture() {
       return put(canvas.getContext("webgpu").getCurrentTexture());
     },
+    /** The layout the browser made for a pipeline created without one. */
+    pipeline_bind_group_layout(pipeline, index) {
+      return put(objects[pipeline].getBindGroupLayout(index));
+    },
+    /** The format the browser prefers for a canvas, as its index. */
+    canvas_format: () => N.format.indexOf(navigator.gpu.getPreferredCanvasFormat()),
     canvas_width: () => canvas.width,
     canvas_height: () => canvas.height,
 

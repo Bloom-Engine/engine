@@ -1,0 +1,118 @@
+//! The device and the queue: what is asked of the page's device as a whole.
+
+use super::super::imports;
+use super::commands::CommandBuffer;
+use super::core;
+use super::{AdapterInfo, ErrorFilter, Features, Limits};
+use std::future::{ready, Ready};
+use std::sync::Arc;
+
+#[derive(Debug)]
+pub struct Shared {
+    features: Features,
+    limits: Limits,
+    info: AdapterInfo,
+}
+
+#[derive(Debug, Clone)]
+pub struct Device(Arc<Shared>);
+
+#[derive(Debug, Clone)]
+pub struct Queue(pub(super) Device);
+
+/// A page's submissions are not numbered: nothing can wait for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubmissionIndex(());
+
+pub type PollType = super::borrowed::PollTypeOf<SubmissionIndex>;
+
+/// An error scope of the browser's device. What it caught is known only later, so `pop` says
+/// "nothing" and the browser's answer goes to the console (`bloom_gpu.js`).
+#[derive(Debug)]
+pub struct ErrorScope(bool);
+
+impl ErrorScope {
+    pub fn pop(mut self) -> Ready<Option<super::Error>> {
+        self.0 = true;
+        unsafe { imports::error_scope_pop() };
+        ready(None)
+    }
+}
+
+impl Drop for ErrorScope {
+    fn drop(&mut self) {
+        if !self.0 {
+            unsafe { imports::error_scope_pop() };
+        }
+    }
+}
+
+impl Device {
+    pub(super) fn new(features: Features, limits: Limits, info: AdapterInfo) -> Self {
+        Self(Arc::new(Shared {
+            features,
+            limits,
+            info,
+        }))
+    }
+
+    pub fn features(&self) -> Features {
+        self.0.features
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.0.limits.clone()
+    }
+
+    pub fn adapter_info(&self) -> AdapterInfo {
+        self.0.info.clone()
+    }
+
+    /// A page cannot wait for its GPU: this returns at once, whatever was asked. Code that maps
+    /// a buffer, polls and reads is wrong in a browser. The golden tests' build is the one
+    /// exception (`web_goldens`): there a wait suspends until the browser reports the work done.
+    pub fn poll(
+        &self,
+        _until: PollType,
+    ) -> Result<super::borrowed::PollStatus, super::borrowed::PollError> {
+        #[cfg(feature = "web-goldens")]
+        if !matches!(_until, PollType::Poll) {
+            crate::web_goldens::wait_for_gpu();
+        }
+        Ok(super::borrowed::PollStatus::QueueEmpty)
+    }
+
+    pub fn push_error_scope(&self, filter: ErrorFilter) -> ErrorScope {
+        let filter = match filter {
+            ErrorFilter::Validation => 0,
+            ErrorFilter::OutOfMemory => 1,
+            ErrorFilter::Internal => 2,
+        };
+        unsafe { imports::error_scope_push(filter) };
+        ErrorScope(false)
+    }
+
+    /// The browser reports an error nobody caught to the console by itself.
+    pub fn on_uncaptured_error(&self, _handler: Arc<dyn super::borrowed::UncapturedErrorHandler>) {}
+}
+
+impl Queue {
+    pub fn submit(&self, commands: impl IntoIterator<Item = CommandBuffer>) -> SubmissionIndex {
+        let buffers: Vec<CommandBuffer> = commands.into_iter().collect();
+        let handles: Vec<u32> = buffers.iter().map(CommandBuffer::handle).collect();
+        unsafe { imports::submit(handles.as_ptr(), handles.len() as u32) };
+        SubmissionIndex(())
+    }
+
+    pub fn on_submitted_work_done(&self, callback: impl FnOnce() + Send + 'static) {
+        let token = core::later(move |_| callback());
+        unsafe { imports::work_done(token) };
+    }
+
+    /// No timestamps are offered (`Adapter::features`).
+    pub fn get_timestamp_period(&self) -> f32 {
+        1.0
+    }
+}
+
+pub fn frame_ended(_device: &Device, _queue: &Queue) {}
