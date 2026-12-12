@@ -251,9 +251,44 @@ one pipeline-overridable constant (`BLOOM_DETAILED_SURFACE`, 3 modules); no imme
 | Argument buffers | naga writes direct bindings only. A pass over its output gathers each group's arguments into a struct. **Tested, see 5c** |
 | Includes, substitutions | resolved by the same Rust code at cook time; each variant is one module, named by the hash of its final text |
 | Overridable constants | resolved by naga at cook time, one module per value. Two values exist, so this stays small |
-| Cache | `metallib` per module and platform (macOS, iOS, tvOS, visionOS have separate ones), keyed by text hash and compiler version. Compiling offline needs Apple's Metal Toolchain (a separate Xcode download, not installed on the Mac used here) |
-| Shipping | one archive beside the assets, loaded by `ShaderId`; a pipeline archive (`MTLBinaryArchive`) can follow |
+| Cache | `metallib` per module and platform (macOS, iOS, tvOS, visionOS have separate ones). **Done for the Mac, see 5e**: keyed by the translated MSL, the language version and the system; compiled offline with Apple's Metal Toolchain (a separate Xcode download) |
+| Shipping | one pack beside the assets (`gpu/cooked.rs`, section `MTL1`); a pipeline archive (`MTLBinaryArchive`) can follow (5e) |
 | Game materials | cooked with the game; hot reload in development translates at run time with the same code |
+
+## 5e. Cooked Metal libraries (`MTL1`)
+
+`gpu/metal/cooked.rs`, metal-native only. A pipeline's stages are still translated in the process (`shader.rs`: the translation needs the
+pipeline's layouts); what is cooked is Metal's compile of the result. A request's text is the translated MSL; the variant is the system, the language
+version and the hash of `metal/cooked.rs`. With a pack (`BLOOM_COOKED_SHADERS`, or `use_pack`) a library is loaded with `newLibraryWithData`. A miss, or
+a metallib that does not load, is compiled in the process as before, with a line on stderr naming the request; `BLOOM_COOK_STRICT=1` makes a miss an
+error. The pack is made by `metal::cooked::tests::pack_requests`, run by hand on a `BLOOM_COOK_RECORD` folder (`xcrun metal` / `metallib`,
+`-std=metal3.x`, the lowest system version with that language, `-fpreserve-invariance`; fast math is the default of both compilers).
+
+Measured on an M1 Max (12 December 2026):
+
+- golden_render with a pack of its 159 requests (3.5 MB), strict: every frame identical to the run without a pack, except the frames that also differ
+  between two runs without one.
+- Instructions per frame on render-perf's three scenes: unchanged, with and without a pack.
+- First frame with Metal's library cache missing: static-ultra 1.41-2.75 s compiling in the process, 0.14-0.49 s from a pack; material-draws
+  1.54-2.67 s against 0.13-0.20 s. Warm starts are the same.
+
+**What a pack does not remove.** It removes the MSL compile, about 1.3 s of wall time at a cold start of render-perf. The compile of AIR to the GPU's
+code when a pipeline state is made stays: Metal caches it by the AIR, and on a first install it is paid with or without a pack (2.2-3.1 s summed over
+threads where it was cold). Only a binary archive per GPU family would remove it.
+
+Rulings and planned work:
+
+- **Language versions.** A pack carries every language version that the game's lowest supported system can ask for (3.2 from macOS 15 / iOS 18, 3.1
+  from 14 / 17, 3.0 before). A miss is slower, never broken. tvOS is not built until an Apple TV is available; simulators compile in the process
+  (the variant does not tell them from devices, so their library fails to load and is compiled).
+- **Not yet wired into the apps.** No platform crate calls `use_pack` with the bundle's path yet, as for Vulkan; next after the vocabulary's first slice.
+- **Planned, its own step with its own decision: naga out of shipping metal-native builds** (about 760 KB of code on iOS, 2026-12-12). The key would come
+  from the WGSL request, as Vulkan's does (text, entry, constants, arrays, and the layouts' places in `own`), and the payload would carry the metallib
+  and `Translated`'s metadata, so a hit needs no naga. The in-process path would go behind a feature (`metal-compile`) that shipping builds leave off,
+  and a miss there is an error naming the request. It turns a slow path into a failing one, so it waits until the shipping wiring has run in the real
+  game with a strict check and the recording is proven complete.
+- **Later candidate: `MTLBinaryArchive`** for the GPU-code step. Per GPU family (Apple GPUs of each generation, and each Mac family), so it is built on a
+  device of that family or in CI on one, and shipped per family or built on the player's device at first start (which only moves the cost). No work yet.
 
 ## 5b. Bringing Metal up
 
