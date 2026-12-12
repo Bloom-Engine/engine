@@ -36,7 +36,7 @@ vulkan-reference = ["wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom
 # Tests only, with metal-native: names the textures bound before their first write (src/gpu/metal/native/unwritten.rs).
 unwritten-check = ["metal-native"]
 # On Apple's systems: Metal without wgpu (src/gpu/metal/native).
-metal-native = ["dep:block2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
+metal-native = ["dep:block2", "dep:dispatch2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
 # EN-014 — 3D model loading (glTF + DDS) and the ModelManager. Pure-2D
 # games disable this via Perry's `[native-library."<pkg>"]` feature
 # forwarding to drop gltf/gltf_json/image_dds from the binary entirely.
@@ -115,6 +115,8 @@ web-time = { version = "0.2", optional = true }
 objc2 = "0.6"
 block2 = { version = "0.6", optional = true }
 objc2-metal = { version = "0.3", optional = true }
+# Cooked libraries handed to Metal as bytes (src/gpu/metal/cooked.rs); objc2-metal already takes it.
+dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["block2"] }
 objc2-foundation = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 raw-window-metal = { version = "1.1", optional = true }

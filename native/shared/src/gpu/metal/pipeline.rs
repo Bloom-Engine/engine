@@ -206,19 +206,12 @@ pub fn function(
     let entry = stage.entry.as_deref();
     let translated = translate(&stage.shader, kind, entry, &constants, layouts, points)
         .map_err(BuildError::Shader)?;
-    let options = MTLCompileOptions::new();
-    options.setLanguageVersion(match super::shader::language() {
-        (3, 2) => MTLLanguageVersion::Version3_2,
-        (3, 1) => MTLLanguageVersion::Version3_1,
-        _ => MTLLanguageVersion::Version3_0,
-    });
-    options.setPreserveInvariance(true);
-    let library = device
-        .newLibraryWithSource_options_error(&NSString::from_str(&translated.source), Some(&options))
-        .map_err(|error| {
-            let error = error.localizedDescription();
-            BuildError::Metal(format!("{error}\n{}", translated.source))
-        })?;
+    let cooked = match kind {
+        naga::ShaderStage::Vertex => crate::gpu::cooked::Stage::Vertex,
+        naga::ShaderStage::Fragment => crate::gpu::cooked::Stage::Fragment,
+        _ => crate::gpu::cooked::Stage::Compute,
+    };
+    let library = super::cooked::library(device, &translated.source, &translated.function, cooked)?;
     let function = library
         .newFunctionWithName(&NSString::from_str(&translated.function))
         .ok_or_else(|| BuildError::Metal("the library lacks the function".into()))?;
