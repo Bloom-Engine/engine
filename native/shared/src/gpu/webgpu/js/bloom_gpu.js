@@ -58,8 +58,9 @@ export const NAMES = {
   storageAccess: ["write-only", "read-only", "read-write"],
 };
 
-/** The device, the queue, and the table of objects. `exports` are set once the module is instantiated. */
-export function createBloomGpu(device) {
+/** The device, the queue, and the table of objects. `canvas` may be left out when nothing is shown.
+ *  `exports` are set once the module is instantiated. */
+export function createBloomGpu(device, canvas) {
   const objects = [undefined]; // index 0 is "none"
   const free = [];
   const put = (o) => {
@@ -210,6 +211,21 @@ export function createBloomGpu(device) {
       }
       return put(device.createRenderPipeline(descriptor));
     },
+    compute_pipeline_create(layout, module, entry, entryLen) {
+      return put(device.createComputePipeline({ layout: objects[layout], compute: { module: objects[module], entryPoint: text(entry, entryLen) } }));
+    },
+
+    // ---- the canvas -----------------------------------------------------------------------
+    /** `alpha`: 0 opaque, 1 premultiplied. */
+    canvas_configure(format, usage, alpha) {
+      canvas.getContext("webgpu").configure({ device, format: N.format[format], usage, alphaMode: alpha ? "premultiplied" : "opaque" });
+    },
+    /** The texture the page shows after this frame. Dropped by the caller when the frame is submitted. */
+    canvas_texture() {
+      return put(canvas.getContext("webgpu").getCurrentTexture());
+    },
+    canvas_width: () => canvas.width,
+    canvas_height: () => canvas.height,
 
     // ---- the queue ------------------------------------------------------------------------
     write_buffer(buffer, offset, ptr, len) {

@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[6]))
 from tools.ci import web_smoke  # noqa: E402
 
-PAGE = """<!doctype html><meta charset="utf-8"><body><script type="module">
+PAGE = """<!doctype html><meta charset="utf-8"><body><canvas id="c" width="64" height="48"></canvas><script type="module">
 import { createBloomGpu } from "./bloom_gpu.js";
 const out = {};
 try {
@@ -16,12 +16,22 @@ try {
   const device = await adapter.requestDevice();
   const errors = [];
   device.addEventListener("uncapturederror", (e) => errors.push(e.error.message));
-  const gpu = createBloomGpu(device);
+  const gpu = createBloomGpu(device, document.getElementById("c"));
   const { instance } = await WebAssembly.instantiateStreaming(fetch("./smoke.wasm"), { bloom_gpu: gpu.imports });
   gpu.setExports(instance.exports);
   instance.exports.start();
+  instance.exports.start_compute();
+  out.canvas_width = instance.exports.show();
+  // The canvas as the page will show it, read through a 2D canvas in the same task: its texture is gone after.
+  const copy = document.createElement("canvas");
+  copy.width = 64; copy.height = 48;
+  const c2d = copy.getContext("2d");
+  c2d.drawImage(document.getElementById("c"), 0, 0);
+  out.canvas = Array.from(c2d.getImageData(32, 24, 1, 1).data);
   await device.queue.onSubmittedWorkDone();
-  for (let n = 0; n < 200 && instance.exports.result() === 0; n++) await new Promise((r) => setTimeout(r, 10));
+  const pending = () => instance.exports.result() === 0 || instance.exports.compute_result() === 0;
+  for (let n = 0; n < 200 && pending(); n++) await new Promise((r) => setTimeout(r, 10));
+  out.compute = instance.exports.compute_result();
   out.result = instance.exports.result();
   out.inside = (instance.exports.pixel(8, 56) >>> 0).toString(16);
   out.outside = (instance.exports.pixel(56, 8) >>> 0).toString(16);
@@ -66,7 +76,8 @@ def main():
             chrome.terminate()
             chrome.wait(timeout=10)
     print(json.dumps(r))
-    good = r.get("result") == 1 and not r.get("errors") and r.get("live") == 0
+    good = (r.get("result") == 1 and r.get("compute") == 1 and r.get("canvas") == [32, 112, 223, 255] and r.get("canvas_width") == 64
+            and not r.get("errors") and r.get("live") == 0)
     print("PASS" if good else "FAIL")
     sys.exit(0 if good else 1)
 

@@ -69,6 +69,95 @@ extern "C" {
     fn buffer_map(buffer: u32, write: u32, offset: f64, size: f64, token: u32);
     fn buffer_read(buffer: u32, offset: f64, ptr: *mut u8, len: usize);
     fn buffer_unmap(buffer: u32);
+    fn compute_pipeline_create(layout: u32, module: u32, entry: *const u8, entry_len: usize)
+        -> u32;
+    fn compute_pass_begin();
+    fn dispatch(x: u32, y: u32, z: u32);
+    fn copy_buffer_to_buffer(from: u32, from_offset: f64, to: u32, to_offset: f64, size: f64);
+    fn canvas_configure(format: u32, usage: u32, alpha: u32);
+    fn canvas_texture() -> u32;
+    fn canvas_width() -> u32;
+}
+
+const COMPUTE: &str = "
+@group(0) @binding(0) var<storage, read_write> d: array<u32>;
+@compute @workgroup_size(4) fn main(@builtin(global_invocation_id) id: vec3<u32>) { d[id.x] = d[id.x] * 3u + id.x; }";
+
+static mut SUMS: [u32; 4] = [0; 4];
+static mut COMPUTE_HANDLES: [u32; 6] = [0; 6];
+static mut COMPUTE_RESULT: i32 = 0;
+
+/// A compute pass over a storage buffer, read back. The answer comes with token 8.
+#[no_mangle]
+pub unsafe extern "C" fn start_compute() {
+    let (label, label_len) = text("smoke compute");
+    let (code, code_len) = text(COMPUTE);
+    let shader = shader_create(code, code_len, label, label_len);
+    // binding 0: a storage buffer for the compute stage.
+    let layout_entries = [0u32, 4, 0, 1, 0, 16, 0, 0];
+    let group_layout = bind_group_layout_create(layout_entries.as_ptr(), 1);
+    let data = buffer_create(16.0, 0x80 | 0x08 | 0x04, 0, label, label_len);
+    let values = [10u32, 20, 30, 40];
+    write_buffer(data, 0.0, values.as_ptr().cast(), 16);
+    let group_entries = [0u32, data, 0, 0];
+    let group = bind_group_create(group_layout, group_entries.as_ptr(), 1);
+    let layouts = [group_layout];
+    let pipeline_layout = pipeline_layout_create(layouts.as_ptr(), 1);
+    let (entry, entry_len) = text("main");
+    let pipeline = compute_pipeline_create(pipeline_layout, shader, entry, entry_len);
+    let readback = buffer_create(16.0, 0x08 | 0x01, 0, label, label_len);
+    encoder_begin();
+    compute_pass_begin();
+    set_pipeline(pipeline);
+    set_bind_group(0, group);
+    dispatch(1, 1, 1);
+    pass_end();
+    copy_buffer_to_buffer(data, 0.0, readback, 0.0, 16.0);
+    encoder_submit();
+    buffer_map(readback, 0, 0.0, 16.0, 8);
+    *core::ptr::addr_of_mut!(COMPUTE_HANDLES) =
+        [shader, group_layout, data, group, pipeline_layout, readback];
+    drop(pipeline);
+}
+
+/// Clears the canvas to a colour through its current texture. Returns the canvas's width.
+#[no_mangle]
+pub unsafe extern "C" fn show() -> u32 {
+    canvas_configure(22, 0x10, 0); // bgra8unorm, a render target, opaque
+    let texture = canvas_texture();
+    let view = texture_view_create(texture, 0, 0, 0, 0, 0, 0, 0);
+    let pass: [u32; 18] = [
+        1,
+        0,
+        2,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        view,
+        0,
+        1,
+        0,
+        0.125f32.to_bits(),
+        0.4375f32.to_bits(),
+        0.875f32.to_bits(),
+        1.0f32.to_bits(),
+    ];
+    encoder_begin();
+    render_pass_begin(pass.as_ptr());
+    pass_end();
+    encoder_submit();
+    drop(view);
+    drop(texture);
+    canvas_width()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn compute_result() -> i32 {
+    COMPUTE_RESULT
 }
 
 // Indices into the lists of bloom_gpu.js.
@@ -231,6 +320,21 @@ pub unsafe extern "C" fn start() {
 /// 1: the picture is the expected one. Negative: which check failed.
 #[no_mangle]
 pub unsafe extern "C" fn bloom_gpu_mapped(token: u32, ok: u32) {
+    if token == 8 {
+        let readback = COMPUTE_HANDLES[5];
+        let sums = &mut *core::ptr::addr_of_mut!(SUMS);
+        buffer_read(readback, 0.0, sums.as_mut_ptr().cast(), 16);
+        buffer_unmap(readback);
+        COMPUTE_RESULT = if ok == 1 && *sums == [30, 61, 92, 123] {
+            1
+        } else {
+            -1
+        };
+        for handle in *core::ptr::addr_of!(COMPUTE_HANDLES) {
+            drop(handle);
+        }
+        return;
+    }
     let result = &mut *core::ptr::addr_of_mut!(RESULT);
     if token != 7 || ok != 1 {
         *result = -1;
