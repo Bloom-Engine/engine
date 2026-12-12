@@ -37,14 +37,14 @@ impl LightingUploadBatch {
 }
 
 pub(super) struct LightingUploadTracker {
-    last_uploaded: LightingUniforms,
+    last_uploaded: Box<LightingUniforms>,
     frame_stats: LightingUploadStats,
 }
 
 impl LightingUploadTracker {
     pub(super) fn new(initial: LightingUniforms) -> Self {
         Self {
-            last_uploaded: initial,
+            last_uploaded: Box::new(initial),
             frame_stats: LightingUploadStats::default(),
         }
     }
@@ -53,9 +53,9 @@ impl LightingUploadTracker {
         self.frame_stats = LightingUploadStats::default();
     }
 
-    pub(super) fn plan(&mut self, current: LightingUniforms) -> LightingUploadBatch {
-        let current_bytes = bytemuck::bytes_of(&current);
-        let previous_bytes = bytemuck::bytes_of(&self.last_uploaded);
+    pub(super) fn plan(&mut self, current: &LightingUniforms) -> LightingUploadBatch {
+        let current_bytes = bytemuck::bytes_of(current);
+        let previous_bytes = bytemuck::bytes_of(&*self.last_uploaded);
         let ranges = REGIONS
             .clone()
             .map(|region| changed_word_range(current_bytes, previous_bytes, region));
@@ -66,7 +66,7 @@ impl LightingUploadTracker {
                 .byte_count
                 .saturating_add((range.end - range.start) as u64);
         }
-        self.last_uploaded = current;
+        *self.last_uploaded = *current;
         LightingUploadBatch { ranges }
     }
 
@@ -108,7 +108,7 @@ mod tests {
         let mut tracker = LightingUploadTracker::new(lighting);
         tracker.begin_frame();
 
-        assert_eq!(tracker.plan(lighting).ranges().count(), 0);
+        assert_eq!(tracker.plan(&lighting).ranges().count(), 0);
         assert_eq!(tracker.frame_stats().write_count, 0);
         assert_eq!(tracker.frame_stats().byte_count, 0);
     }
@@ -123,7 +123,7 @@ mod tests {
 
         let mut tracker = LightingUploadTracker::new(initial);
         tracker.begin_frame();
-        let batch = tracker.plan(changed);
+        let batch = tracker.plan(&changed);
         let ranges: Vec<_> = batch.ranges().cloned().collect();
 
         assert_eq!(ranges.len(), 3);
@@ -141,7 +141,7 @@ mod tests {
 
         let mut tracker = LightingUploadTracker::new(initial);
         tracker.begin_frame();
-        let batch = tracker.plan(changed);
+        let batch = tracker.plan(&changed);
 
         assert_eq!(batch.ranges().count(), 1);
         assert_eq!(tracker.frame_stats().write_count, 1);

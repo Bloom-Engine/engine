@@ -66,6 +66,9 @@ struct Lighting {
     probe_step: vec4<f32>,
     probe_sh: array<mat4x4<f32>, 48>,
     bounce: vec4<f32>, // rgb + strength (set_bounce_light; 0 = off)
+    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid)
+    bounce_origin: vec4<f32>, // x0, z0, 1/cell, cells a side (0 = no grid)
+    bounce_cells: array<vec4<u32>, 128>, // two unorm8x4 words a cell: ground albedo rgb + sunlit share, walls rgb + view share
 };
 
 override BLOOM_DETAILED_SURFACE: bool = true;
@@ -107,11 +110,40 @@ fn indirect_irradiance(p: vec3<f32>, n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> 
 
 // Opt-in light bounced off sunlit ground (from below) and sunlit walls (from the sides): what a street in shade receives
 // that the sky alone does not give it. Zero unless the game sets it for the frame.
-fn bounce_irradiance(n: vec3<f32>) -> vec3<f32> {
+// With a bounce grid (set_bounce_grid) each surface takes the colour of the ground and the walls round it: what the cell's
+// sunlit earth and stone give back, from below (the ground fills the lower half of a wall's view) and from the sides.
+fn bounce_cell(i: i32, j: i32) -> i32 {
+    let s = i32(lighting.bounce_origin.w);
+    return clamp(j, 0, s - 1) * s + clamp(i, 0, s - 1);
+}
+fn bounce_word(w: i32) -> vec4<f32> {
+    let v = lighting.bounce_cells[w / 4];
+    let k = w % 4;
+    var u = v.x;
+    if (k == 1) { u = v.y; } else if (k == 2) { u = v.z; } else if (k == 3) { u = v.w; }
+    return unpack4x8unorm(u);
+}
+fn bounce_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if (lighting.bounce.a <= 0.0) { return vec3<f32>(0.0); }
     let down = 0.5 - 0.5 * n.y;
     let side = 1.0 - abs(n.y);
-    return lighting.bounce.rgb * (lighting.bounce.a * (0.55 * down + 0.45 * side));
+    if (lighting.bounce_origin.w < 1.0) {
+        return lighting.bounce.rgb * (lighting.bounce.a * (0.55 * down + 0.45 * side));
+    }
+    let g = (p.xz - lighting.bounce_origin.xy) * lighting.bounce_origin.z - vec2<f32>(0.5);
+    let c = floor(g);
+    let f = g - c;
+    let i = i32(c.x);
+    let j = i32(c.y);
+    let a = bounce_cell(i, j);
+    let b = bounce_cell(i + 1, j);
+    let d = bounce_cell(i, j + 1);
+    let e = bounce_cell(i + 1, j + 1);
+    let gr = mix(mix(bounce_word(2 * a), bounce_word(2 * b), f.x), mix(bounce_word(2 * d), bounce_word(2 * e), f.x), f.y);
+    let wl = mix(mix(bounce_word(2 * a + 1), bounce_word(2 * b + 1), f.x), mix(bounce_word(2 * d + 1), bounce_word(2 * e + 1), f.x), f.y);
+    let from_ground = gr.rgb * (gr.a * lighting.bounce_terms.x * down);
+    let from_walls = wl.rgb * (wl.a * lighting.bounce_terms.y * side);
+    return lighting.bounce.rgb * lighting.bounce.a * (from_ground + from_walls);
 }
 
 struct MaterialFactors {
@@ -1533,7 +1565,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (lighting.probe_origin.w > 0.0) {
         lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
     }
-    lit += bounce_irradiance(n) * light_diffuse * occlusion;
+    lit += bounce_irradiance(in.world_pos, n) * light_diffuse * occlusion;
 
     // Legacy primary directional (kept for back-compat). Shadow-
     // mapped: only this primary light casts because we currently

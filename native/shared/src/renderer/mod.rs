@@ -575,7 +575,8 @@ pub struct Renderer {
     uniform_bind_group_3d: gpu::BindGroup,
 
     // Lighting uniforms
-    lighting_uniforms: LightingUniforms,
+    // (boxed: 25 KB inline made the renderer, moved by value through its constructors in debug builds, overflow test stacks)
+    lighting_uniforms: Box<LightingUniforms>,
     lighting_upload_tracker: lighting_upload::LightingUploadTracker,
     frame_resource_stats: frame_resource_stats::FrameResourceStats,
     steady_state_frame_resource_stats: frame_resource_stats::FrameResourceStats,
@@ -8092,7 +8093,7 @@ impl Renderer {
             uniform_slot_count: 0,
             uniform_buffer_3d,
             uniform_bind_group_3d,
-            lighting_uniforms,
+            lighting_uniforms: Box::new(lighting_uniforms),
             lighting_upload_tracker: lighting_upload::LightingUploadTracker::new(lighting_uniforms),
             frame_resource_stats: frame_resource_stats::FrameResourceStats::default(),
             steady_state_frame_resource_stats: Default::default(),
@@ -12543,8 +12544,8 @@ impl Renderer {
     }
 
     fn flush_lighting_uniforms(&mut self) {
-        let batch = self.lighting_upload_tracker.plan(self.lighting_uniforms);
-        let bytes = bytemuck::bytes_of(&self.lighting_uniforms);
+        let batch = self.lighting_upload_tracker.plan(&self.lighting_uniforms);
+        let bytes = bytemuck::bytes_of(&*self.lighting_uniforms);
         for range in batch.ranges() {
             self.queue.write_buffer(
                 &self.lighting_buffer,
@@ -12623,11 +12624,14 @@ impl Renderer {
         // So are the cut-out card settings in frame_misc.yzw (x is rewritten every frame).
         let preserved_env_intensity = self.lighting_uniforms.camera_pos[3];
         let preserved_frame_misc = self.lighting_uniforms.frame_misc;
-        // Baked irradiance belongs to the loaded scene, including across begin_frame.
-        self.lighting_uniforms = LightingUniforms {
+        // Baked irradiance belongs to the loaded scene, including across begin_frame; so does the bounce grid
+        // (set_bounce_grid; the bounce's strength and terms are per frame and go back to off here).
+        *self.lighting_uniforms = LightingUniforms {
             probe_origin: self.lighting_uniforms.probe_origin,
             probe_step: self.lighting_uniforms.probe_step,
             probe_sh: self.lighting_uniforms.probe_sh,
+            bounce_origin: self.lighting_uniforms.bounce_origin,
+            bounce_cells: self.lighting_uniforms.bounce_cells,
             ..LightingUniforms::defaults()
         };
         self.lighting_uniforms.camera_pos[3] = preserved_env_intensity;

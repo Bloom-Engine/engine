@@ -109,6 +109,15 @@ pub fn bloom_set_bounce_light(r: f64, g: f64, b: f64, intensity: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
+    engine().renderer.set_bounce_terms(ground, wall);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_bounce_grid(data: String) -> f64 {
+    engine().renderer.set_bounce_grid(&data) as u8 as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_irradiance_intensity(value: f64) -> f64 {
     engine().renderer.set_irradiance_intensity(value as f32);
     1.0

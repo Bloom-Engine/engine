@@ -75,6 +75,20 @@ declare function bloom_set_bounce_light(r: number, g: number, b: number, intensi
 export function setBounceLight(r: number, g: number, b: number, intensity: number): void {
   bloom_set_bounce_light(r, g, b, intensity);
 }
+declare function bloom_set_bounce_terms(ground: number, wall: number): number;
+/** Opt-in, for this frame, with a bounce grid only: the weights of the light given back by the sunlit ground (from below) and
+ *  the sunlit walls (from the sides). The grid gives each surface the colours round it; setBounceLight's colour is then the
+ *  sun's and its intensity the overall scale. */
+export function setBounceTerms(ground: number, wall: number): void {
+  bloom_set_bounce_terms(ground, wall);
+}
+declare function bloom_set_bounce_grid(data: string): number;
+/** The bounce grid (kept until set again): "x0 z0 cell 16" then 16x16 cells, z rows of x, eight numbers each: the ground's
+ *  albedo r g b and the share of it the sun reaches, the walls' albedo r g b and the share of the view they fill. Empty
+ *  string removes it. False if malformed. */
+export function setBounceGrid(data: string): boolean {
+  return bloom_set_bounce_grid(data) !== 0;
+}
 declare function bloom_set_fiber_material_profile(suffix: string, value: number): number;
 /** Skinned glTF suffix. Use (0, 1] for hair cards, 2 for individual fibre ribbons, [-1, 0) for fleece, -2 for woven costume or 0 to clear.
  * Woven costume reads coverage and yarn type from the otherwise unused red channel of its metallic-roughness map. */
