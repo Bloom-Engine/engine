@@ -263,7 +263,10 @@ export function createBloomGpu(device, canvas, adapter) {
 
     // ---- the canvas -----------------------------------------------------------------------
     /** `alpha`: 0 opaque, 1 premultiplied. */
-    canvas_configure(format, usage, alpha, views, viewCount) {
+    canvas_configure(format, usage, alpha, views, viewCount, width, height) {
+      // The canvas takes the size of the configuration, as wgpu's does. 0: left as the page set it.
+      if (width && canvas.width !== width) canvas.width = width;
+      if (height && canvas.height !== height) canvas.height = height;
       const viewFormats = Array.from(words().subarray(views >> 2, (views >> 2) + viewCount), (f) => N.format[f]);
       canvas.getContext("webgpu").configure({ device, format: N.format[format], usage, viewFormats, alphaMode: alpha ? "premultiplied" : "opaque" });
     },

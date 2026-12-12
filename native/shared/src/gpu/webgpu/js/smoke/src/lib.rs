@@ -88,7 +88,15 @@ extern "C" {
         to_offset: f64,
         size: f64,
     );
-    fn canvas_configure(format: u32, usage: u32, alpha: u32, views: *const u32, view_count: u32);
+    fn canvas_configure(
+        format: u32,
+        usage: u32,
+        alpha: u32,
+        views: *const u32,
+        view_count: u32,
+        width: u32,
+        height: u32,
+    );
     fn canvas_texture() -> u32;
     fn canvas_width() -> u32;
 }
@@ -140,7 +148,7 @@ pub unsafe extern "C" fn start_compute() {
 /// Clears the canvas to a colour through its current texture. Returns the canvas's width.
 #[no_mangle]
 pub unsafe extern "C" fn show() -> u32 {
-    canvas_configure(22, 0x10, 0, std::ptr::null(), 0); // bgra8unorm, a render target, opaque
+    canvas_configure(22, 0x10, 0, std::ptr::null(), 0, 0, 0); // bgra8unorm, a render target, opaque
     let texture = canvas_texture();
     let view = texture_view_create(texture, 0, 0, 0, 0, 0, 0, 0);
     let pass: [u32; 18] = [

@@ -28,7 +28,14 @@ the default. It empties as the shared names become Bloom's own.
   wasm into JavaScript: 236 a frame against wgpu's 597. CPU from `bloom_begin_drawing` to the return of
   `bloom_end_drawing`, median of a run, seven runs each taken in turn: 0.375 to 0.41 ms against 0.46 to
   0.495 ms. On the golden scenes: 119 calls a steady frame against 562, and never more than wgpu in any test.
-- Not done: Safari, a phone; a game (only the smoke page and the golden tests have run); object
+- A canvas resize (larger at twice the pixel ratio, then smaller) and a destroyed device, on the smoke
+  page: the same on both backends. Frames go on drawing, no validation error, no exception; the resized
+  pictures differ in 28 of 180,000 values, by 1.
+- `native/web/build.sh` with `BLOOM_WEB_FEATURES=webgpu-backend` builds and splices a game for the
+  backend. No example game runs in a browser today on either backend: `examples/pbr-spheres` starts the
+  engine and then stops in Perry's runtime ("Invalid array length"), and pong and five others do not
+  compile (`bloom/core` exports no `Color`).
+- Not done: Safari, a phone; a game that runs; object
   counters answer zero; an error scope's answer goes to the console, not to the caller.
 
 ## Scope
