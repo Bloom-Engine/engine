@@ -1,16 +1,16 @@
 //! Recording: the encoder and its passes.
 
-use super::copies::TexelCopyTextureInfo;
 use super::device::{Open, Shared};
 use super::objects::Group;
 use super::recorder::{Recorded, Recorder};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::targets::{LoadOp, RenderTargets, StoreOp};
 use crate::gpu::vulkan::{convert, record};
+use crate::gpu::Extent3d;
 use crate::gpu::Label;
 use crate::gpu::TexelCopyBufferInfo;
+use crate::gpu::TexelCopyTextureInfo;
 use crate::gpu::{CommandEncoderDescriptor, IndexFormat, QuerySetDescriptor};
-use ::wgpu::Extent3d;
 use ash::vk;
 use std::mem::ManuallyDrop;
 use std::ops::Range;

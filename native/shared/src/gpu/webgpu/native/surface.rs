@@ -70,8 +70,8 @@ fn preferred() -> TextureFormat {
 }
 
 impl Surface<'_> {
-    pub fn get_capabilities(&self, _: &Adapter) -> super::borrowed::SurfaceCapabilities {
-        super::borrowed::SurfaceCapabilities {
+    pub fn get_capabilities(&self, _: &Adapter) -> super::SurfaceCapabilities {
+        super::SurfaceCapabilities {
             formats: vec![preferred()],
             present_modes: vec![PresentMode::Fifo],
             alpha_modes: vec![

@@ -3,10 +3,9 @@
 use super::recorder::Recorder;
 use super::Texture;
 use crate::gpu::TexelCopyBufferLayout;
-use ::wgpu::{Extent3d, TextureAspect, TextureDimension};
+use crate::gpu::TexelCopyTextureInfo;
+use crate::gpu::{Extent3d, TextureAspect, TextureDimension};
 use ash::vk;
-
-pub type TexelCopyTextureInfo<'a> = ::wgpu::wgt::TexelCopyTextureInfo<&'a Texture>;
 
 fn aspect(texture: &Texture, aspect: TextureAspect) -> vk::ImageAspectFlags {
     match aspect {

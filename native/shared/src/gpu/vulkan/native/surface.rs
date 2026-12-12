@@ -12,7 +12,7 @@ use super::device::Shared;
 use super::{Adapter, Device, Instance, Texture};
 use crate::gpu::vulkan::convert;
 use crate::gpu::SurfaceTargetUnsafe;
-use ::wgpu::{
+use crate::gpu::{
     CompositeAlphaMode, Extent3d, PresentMode, SurfaceCapabilities, SurfaceConfiguration,
     TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
 };

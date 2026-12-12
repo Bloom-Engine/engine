@@ -5,6 +5,7 @@
 #![cfg_attr(bloom_hybrid, allow(dead_code))]
 
 use super::targets::MAX_COLOR_TARGETS;
+use super::Extent3d;
 use super::{wgpu_textures, TexelCopyTextureInfo};
 use super::{wgpu_vocab, BlasBuildEntry, Tlas};
 use super::{
@@ -12,7 +13,7 @@ use super::{
     RenderTargets, StoreOp,
 };
 use super::{CommandEncoderDescriptor, IndexFormat, TexelCopyBufferInfo};
-use ::wgpu::{ComputePassDescriptor, Extent3d, QuerySet};
+use ::wgpu::{ComputePassDescriptor, QuerySet};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -158,8 +159,11 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
-        self.0
-            .copy_buffer_to_texture(wgpu_vocab::buffer_copy(from), wgpu_textures::copy(to), size);
+        self.0.copy_buffer_to_texture(
+            wgpu_vocab::buffer_copy(from),
+            wgpu_textures::copy(to),
+            wgpu_vocab::extent(size),
+        );
     }
 
     #[inline(always)]
@@ -169,8 +173,11 @@ impl CommandEncoder {
         to: TexelCopyBufferInfo<'_>,
         size: Extent3d,
     ) {
-        self.0
-            .copy_texture_to_buffer(wgpu_textures::copy(from), wgpu_vocab::buffer_copy(to), size);
+        self.0.copy_texture_to_buffer(
+            wgpu_textures::copy(from),
+            wgpu_vocab::buffer_copy(to),
+            wgpu_vocab::extent(size),
+        );
     }
 
     #[inline(always)]
@@ -180,8 +187,11 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
-        self.0
-            .copy_texture_to_texture(wgpu_textures::copy(from), wgpu_textures::copy(to), size);
+        self.0.copy_texture_to_texture(
+            wgpu_textures::copy(from),
+            wgpu_textures::copy(to),
+            wgpu_vocab::extent(size),
+        );
     }
 
     forward! {

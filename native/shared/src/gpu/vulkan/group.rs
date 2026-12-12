@@ -9,9 +9,9 @@
 //! sets each, so a pool's sizes are exact and a set is freed by itself.
 
 use super::convert;
+use crate::gpu::BindGroupLayoutEntry;
 use ash::vk;
 use std::sync::{Arc, Mutex};
-use wgpu::BindGroupLayoutEntry;
 
 const SETS_PER_POOL: u32 = 64;
 
@@ -250,7 +250,7 @@ impl BindGroup {
         let dynamic = |entry: &&BindGroupLayoutEntry| {
             matches!(
                 entry.ty,
-                wgpu::BindingType::Buffer {
+                crate::gpu::BindingType::Buffer {
                     has_dynamic_offset: true,
                     ..
                 }

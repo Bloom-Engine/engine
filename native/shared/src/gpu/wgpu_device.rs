@@ -69,13 +69,13 @@ impl Queue {
         texture: super::TexelCopyTextureInfo<'_>,
         data: &[u8],
         layout: super::TexelCopyBufferLayout,
-        size: ::wgpu::Extent3d,
+        size: super::Extent3d,
     ) {
         self.0.write_texture(
             super::wgpu_textures::copy(texture),
             data,
             super::wgpu_vocab::buffer_layout(layout),
-            size,
+            super::wgpu_vocab::extent(size),
         );
     }
 }
@@ -214,7 +214,7 @@ pub trait DeviceExt {
     fn create_texture_with_data(
         &self,
         queue: &Queue,
-        desc: &::wgpu::TextureDescriptor<'_>,
+        desc: &super::TextureDescriptor<'_>,
         order: super::vocab::util::TextureDataOrder,
         data: &[u8],
     ) -> super::Texture;
@@ -235,13 +235,15 @@ impl DeviceExt for Device {
     fn create_texture_with_data(
         &self,
         queue: &Queue,
-        desc: &::wgpu::TextureDescriptor<'_>,
+        desc: &super::TextureDescriptor<'_>,
         order: super::vocab::util::TextureDataOrder,
         data: &[u8],
     ) -> super::Texture {
         let order = super::wgpu_vocab::texture_data_order(order);
+        let view_formats = super::wgpu_vocab::formats(desc.view_formats);
+        let desc = super::wgpu_vocab::texture(desc, &view_formats);
         super::Texture(::wgpu::util::DeviceExt::create_texture_with_data(
-            &self.0, &queue.0, desc, order, data,
+            &self.0, &queue.0, &desc, order, data,
         ))
     }
 }

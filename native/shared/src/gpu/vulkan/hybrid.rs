@@ -34,8 +34,11 @@ use super::super::{BlasBuildEntry, Tlas};
 use super::super::{ColorTarget, DepthTarget, LoadOp, RenderTargets, StoreOp, MAX_COLOR_TARGETS};
 use super::halves::{self, ImageUse, Kept, Shared, Viewed};
 use super::record;
-use crate::gpu::{CommandEncoderDescriptor, IndexFormat, TexelCopyBufferInfo, TexelCopyTextureInfo};
-use ::wgpu::{ComputePassDescriptor, Extent3d, QuerySet};
+use crate::gpu::Extent3d;
+use crate::gpu::{
+    CommandEncoderDescriptor, IndexFormat, TexelCopyBufferInfo, TexelCopyTextureInfo,
+};
+use ::wgpu::{ComputePassDescriptor, QuerySet};
 use ash::vk;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;

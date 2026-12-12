@@ -19,9 +19,9 @@ pub struct RenderPipelineSource {
         Vec<crate::gpu::VertexAttribute>,
     )>,
     pub primitive: crate::gpu::PrimitiveState,
-    pub depth: Option<wgpu::DepthStencilState>,
+    pub depth: Option<crate::gpu::DepthStencilState>,
     pub samples: u32,
-    pub fragment: Option<(Stage, Vec<Option<wgpu::ColorTargetState>>)>,
+    pub fragment: Option<(Stage, Vec<Option<crate::gpu::ColorTargetState>>)>,
 }
 
 #[derive(Debug)]
@@ -53,7 +53,7 @@ pub struct RenderPipeline(Option<Built>);
 #[derive(Debug)]
 pub struct Built {
     pub state: PipelineState,
-    pub depth: Option<(DepthState, wgpu::DepthBiasState)>,
+    pub depth: Option<(DepthState, crate::gpu::DepthBiasState)>,
     pub primitive: MTLPrimitiveType,
     pub cull: MTLCullMode,
     pub winding: MTLWinding,

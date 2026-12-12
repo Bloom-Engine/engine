@@ -7,8 +7,8 @@ use crate::gpu::descriptors::*;
 use crate::gpu::metal::{self, GroupLayout, Kept, Resource, ShaderSource};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
 use crate::gpu::{BindGroupLayoutDescriptor, MapMode};
+use crate::gpu::{BindGroupLayoutEntry, SamplerDescriptor};
 use ::wgpu::wgt::HalCounters;
-use ::wgpu::{BindGroupLayoutEntry, SamplerDescriptor};
 use objc2_metal::*;
 use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::Arc;
@@ -300,11 +300,11 @@ impl Device {
                 None => {
                     let mut used = used_by(
                         vertex.module,
-                        ::wgpu::ShaderStages::VERTEX,
+                        crate::gpu::ShaderStages::VERTEX,
                         vertex.entry_point,
                     );
                     if let Some(fragment) = &desc.fragment {
-                        let stage = ::wgpu::ShaderStages::FRAGMENT;
+                        let stage = crate::gpu::ShaderStages::FRAGMENT;
                         merge(
                             &mut used,
                             used_by(fragment.module, stage, fragment.entry_point),
@@ -344,7 +344,7 @@ impl Device {
         let layouts = match desc.layout {
             Some(layout) => layout.0.clone(),
             None => {
-                let stage = ::wgpu::ShaderStages::COMPUTE;
+                let stage = crate::gpu::ShaderStages::COMPUTE;
                 self.layouts_of(used_by(desc.module, stage, desc.entry_point))
                     .into()
             }
@@ -376,15 +376,15 @@ impl Device {
 /// The bindings an entry point uses, for a pipeline without a layout.
 fn used_by(
     module: &ShaderModule,
-    stage: ::wgpu::ShaderStages,
+    stage: crate::gpu::ShaderStages,
     entry: Option<&str>,
 ) -> Vec<(u32, BindGroupLayoutEntry)> {
     let Ok((module, info)) = module.0.parsed() else {
         return Vec::new();
     };
     let kind = match stage {
-        ::wgpu::ShaderStages::VERTEX => naga::ShaderStage::Vertex,
-        ::wgpu::ShaderStages::FRAGMENT => naga::ShaderStage::Fragment,
+        crate::gpu::ShaderStages::VERTEX => naga::ShaderStage::Vertex,
+        crate::gpu::ShaderStages::FRAGMENT => naga::ShaderStage::Fragment,
         _ => naga::ShaderStage::Compute,
     };
     let mut points = module.entry_points.iter();
@@ -420,13 +420,13 @@ fn merge(all: &mut Vec<(u32, BindGroupLayoutEntry)>, more: Vec<(u32, BindGroupLa
     }
 }
 
-fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::BindingType {
-    use ::wgpu::{BindingType as B, TextureSampleType as S, TextureViewDimension as D};
+fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> crate::gpu::BindingType {
+    use crate::gpu::{BindingType as B, TextureSampleType as S, TextureViewDimension as D};
     match ty {
         naga::TypeInner::Sampler { comparison } => B::Sampler(if *comparison {
-            ::wgpu::SamplerBindingType::Comparison
+            crate::gpu::SamplerBindingType::Comparison
         } else {
-            ::wgpu::SamplerBindingType::Filtering
+            crate::gpu::SamplerBindingType::Filtering
         }),
         naga::TypeInner::AccelerationStructure { .. } => B::AccelerationStructure {
             vertex_return: false,
@@ -461,12 +461,12 @@ fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::Bind
                 }
                 naga::ImageClass::Storage { access, .. } => B::StorageTexture {
                     access: if access.contains(naga::StorageAccess::STORE) {
-                        ::wgpu::StorageTextureAccess::ReadWrite
+                        crate::gpu::StorageTextureAccess::ReadWrite
                     } else {
-                        ::wgpu::StorageTextureAccess::ReadOnly
+                        crate::gpu::StorageTextureAccess::ReadOnly
                     },
                     // Metal's bindings do not know the format, and nothing here reads it.
-                    format: ::wgpu::TextureFormat::Rgba8Unorm,
+                    format: crate::gpu::TextureFormat::Rgba8Unorm,
                     view_dimension,
                 },
                 naga::ImageClass::External => panic!("gpu: no external textures"),
@@ -474,10 +474,10 @@ fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::Bind
         }
         _ => B::Buffer {
             ty: match space {
-                naga::AddressSpace::Storage { access } => ::wgpu::BufferBindingType::Storage {
+                naga::AddressSpace::Storage { access } => crate::gpu::BufferBindingType::Storage {
                     read_only: !access.contains(naga::StorageAccess::STORE),
                 },
-                _ => ::wgpu::BufferBindingType::Uniform,
+                _ => crate::gpu::BufferBindingType::Uniform,
             },
             has_dynamic_offset: false,
             min_binding_size: None,

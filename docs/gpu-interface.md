@@ -492,10 +492,14 @@ pass its gate while it names wgpu. The vocabulary replaces those names with Bloo
   (attribution at the top of `vocab.rs`).
 - **The wgpu backend converts at its boundary**, in `wgpu_vocab.rs`, where a call hands a value to wgpu: on the
   stack, one `match` per enum, flags by their bits (Bloom's bit for a name is wgpu's), no allocation on a per-frame
-  path (WGSL stays a borrowed `Cow`; a pipeline's vertex layouts and a structure's geometry sizes are copied when it
-  is made or built). Where the renderer reached wgpu through `Deref` (`push_error_scope`, `BufferSlice::map_async`,
+  path (WGSL stays a borrowed `Cow`; a pipeline's vertex layouts, colour targets and depth-stencil state, a
+  layout's entries, a texture's view formats, a surface's configuration and a structure's geometry sizes are
+  copied when it is made, configured or built; a view's descriptor, a copy's size and place and a texture's
+  size and format convert by value on every call). Where the renderer reached wgpu through `Deref` (`push_error_scope`, `BufferSlice::map_async`,
   `create_surface_unsafe`, `adapter_info`, `get_info`, `create_query_set`, `Queue::write_texture`), the wrapper
-  now has the method itself. The cost is part of what "ours against wgpu" measures (the table under "Done").
+  now has the method itself. A wgpu object whose methods take vocabulary (`Texture`, `TextureView`, `Surface`,
+  `SurfaceTexture`) is the backend's own `#[repr(transparent)]` newtype over wgpu's, without `Deref`
+  (`wgpu_textures.rs`); a surface texture hands its texture out and takes it back when presented or dropped. The cost is part of what "ours against wgpu" measures (the table under "Done").
 - **The backends of Bloom's own use the names as they are**: no conversion.
 
 Slices:
@@ -514,16 +518,26 @@ Slices:
    `QuerySetDescriptor`; the acceleration structure flags and descriptors, `BlasGeometrySizeDescriptors`, and
    `BlasGeometries`/`BlasTriangleGeometry`, which the three native backends each defined alike. The `WGPU_*`
    environment variables read as before. `RequestAdapterError` keeps wgpu's `Backends` until slice 4.
-3. The `TextureFormat` group (what contains a format).
+3. **The `TextureFormat` group** (done, branch `vocab-slice3`), what contains a format: `TextureFormat` (its
+   variants, ASTC's `AstcBlock` and `AstcChannel`, `TextureChannel`, and the methods except the three that need
+   `Features`; `is_bcn` and `is_astc` match the variants), `TextureAspect`, `TextureSampleType`; `Extent3d`,
+   `Origin3d`, `TextureDimension`, `TextureViewDimension`, `TextureUsages`, `TextureDescriptor`,
+   `TextureViewDescriptor`, `TexelCopyTextureInfo` (the three native backends each defined it alike);
+   `SurfaceConfiguration`, `SurfaceCapabilities`, `PresentMode`, `CompositeAlphaMode`; `ColorTargetState`,
+   `BlendState`, `BlendComponent`, `BlendFactor`, `BlendOperation`, `ColorWrites`, `DepthStencilState`,
+   `StencilState`, `StencilFaceState`, `StencilOperation`, `DepthBiasState`, `CompareFunction`;
+   `BindGroupLayoutEntry`, `BindingType`, `BufferBindingType`, `BufferSize`, `SamplerBindingType`,
+   `StorageTextureAccess`, `ShaderStages`; `SamplerDescriptor`, `AddressMode`, `FilterMode`, `MipmapFilterMode`,
+   `SamplerBorderColor`. A test in the wgpu backend holds every flag type's bits to wgpu's, name for name, and
+   every format's conversion and block answers to wgpu's. `borrowed.rs` keeps 16 names, all slice 4's.
 4. The device group (`Features`, `Limits`, `DeviceDescriptor`) and the answer types.
 5. The rule: no backend list names wgpu; `tools/gpu_facade.py --check` fails if one does.
 
 What each slice keeps callable when it makes a name Bloom's (from the backends that use them):
-`TextureFormat`'s `block_*` and aspect methods; `TextureDescriptor::mip_level_size` and `array_layer_count`;
 `Features`' set operations; `Limits`: a plain struct with readable fields, `Clone`, struct update from
 `downlevel_defaults()` (the browser backend compares 30 fields one by one); `InternalCounters`;
-`PollStatus`/`PollError`; `RequestAdapterError`; `SurfaceCapabilities`; `StencilFaceState`/`StencilOperation`;
-`UncapturedErrorHandler`.
+`PollStatus`/`PollError`; `RequestAdapterError`; `UncapturedErrorHandler`; `TextureFormat::guaranteed_format_features`,
+`required_features` and `sample_type`, which slice 3 left with wgpu because they answer in `Features`.
 
 Each slice's gate compares the golden frames by hash. Four tests vary between two runs of the same build (M1 Max,
 wgpu): gltf_transmission_uses_physical_retained_and_cached_paths (frames 1-3),
@@ -594,6 +608,7 @@ when the Mac is busy), 0.5% for retained nodes, 1.5% for 600 material draws.
 | Own types for queue, command buffer, sampler, bindings | `end_frame` static -0.1%, retained nodes 0.0%, 600 draws -0.2%: within noise |
 | Vocabulary slice 1 (section 8), 5 rounds against main ca6582cc | `end_frame` static +0.14%, layered overdraw -0.07%, 600 draws -0.11%; `draw` +0.05 to +0.13%: within noise (spread 0.1 to 1.7%) |
 | Vocabulary slice 2 (section 8), 9 rounds against main 9d1e3d57 | `end_frame` static -0.12%, layered overdraw -0.16%, 600 draws -0.01%; `draw` -0.08 to +0.05%: within noise (spread 0.1 to 1.9%). Goldens 100/0/6 both sides; 8 of 1,816 frames differ, all from the four tests above |
+| Vocabulary slice 3 (section 8), 15 rounds against main 2472bb0f | `end_frame` static +0.25%, layered overdraw +0.17%, 600 draws +0.01%; `draw` +0.03 to +0.21%: within noise (spread 0.2 to 1.6%); the wrappers alone (first commit) +0.24%, +0.05%, -0.01%. One `create_view`: +23 instructions with the default descriptor (1,728 to 1,751), a known cost of the wgpu reference backend only, which copies the view descriptor into wgpu's (not `repr(C)`, so it cannot be passed by pointer; moving the enums by layout instead of `match` did not remove it); the native backends take the descriptor as it is and do not pay it. All three workloads make one view per frame: 23 of 2.66M `end_frame` instructions in the static scene. With a full descriptor -1.5% (22,607 to 22,274), not explained, not chased. Cold first frame and peak memory on static-ultra within noise. Goldens 100/0/6 both sides; 10 of 1,816 frames differ, all from the four tests above |
 
 ## How the audit was made, and its limits
 

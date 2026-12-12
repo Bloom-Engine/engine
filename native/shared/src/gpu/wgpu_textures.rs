@@ -2,7 +2,7 @@
 //! wgpu's call. There is no `Deref`: what is listed here is all a native backend has to provide.
 //! Transparent, inlined: no allocation, reference count or lock that wgpu's own type lacks.
 
-use super::Device;
+use super::{wgpu_vocab, Device, TexelCopyTextureInfo};
 use std::mem::ManuallyDrop;
 
 /// A texture: wgpu's.
@@ -15,13 +15,10 @@ pub struct Texture(pub(super) ::wgpu::Texture);
 #[repr(transparent)]
 pub struct TextureView(pub(super) ::wgpu::TextureView);
 
-/// Where a copy reads or writes a texture.
-pub type TexelCopyTextureInfo<'a> = ::wgpu::wgt::TexelCopyTextureInfo<&'a Texture>;
-
 impl Texture {
     #[inline(always)]
-    pub fn create_view(&self, desc: &::wgpu::TextureViewDescriptor<'_>) -> TextureView {
-        TextureView(self.0.create_view(desc))
+    pub fn create_view(&self, desc: &super::TextureViewDescriptor<'_>) -> TextureView {
+        TextureView(self.0.create_view(&wgpu_vocab::view(desc)))
     }
 
     #[inline(always)]
@@ -35,14 +32,14 @@ impl Texture {
         TexelCopyTextureInfo {
             texture: self,
             mip_level: 0,
-            origin: ::wgpu::Origin3d::ZERO,
-            aspect: ::wgpu::TextureAspect::All,
+            origin: super::Origin3d::ZERO,
+            aspect: super::TextureAspect::All,
         }
     }
 
     #[inline(always)]
-    pub fn size(&self) -> ::wgpu::Extent3d {
-        self.0.size()
+    pub fn size(&self) -> super::Extent3d {
+        wgpu_vocab::extent_of(self.0.size())
     }
 
     #[inline(always)]
@@ -71,18 +68,18 @@ impl Texture {
     }
 
     #[inline(always)]
-    pub fn dimension(&self) -> ::wgpu::TextureDimension {
-        self.0.dimension()
+    pub fn dimension(&self) -> super::TextureDimension {
+        wgpu_vocab::dimension_of(self.0.dimension())
     }
 
     #[inline(always)]
-    pub fn format(&self) -> ::wgpu::TextureFormat {
-        self.0.format()
+    pub fn format(&self) -> super::TextureFormat {
+        wgpu_vocab::format_of(self.0.format())
     }
 
     #[inline(always)]
-    pub fn usage(&self) -> ::wgpu::TextureUsages {
-        self.0.usage()
+    pub fn usage(&self) -> super::TextureUsages {
+        wgpu_vocab::texture_usages_of(self.0.usage())
     }
 }
 
@@ -102,8 +99,8 @@ pub(super) fn copy(info: TexelCopyTextureInfo<'_>) -> ::wgpu::TexelCopyTextureIn
     ::wgpu::TexelCopyTextureInfo {
         texture: &info.texture.0,
         mip_level: info.mip_level,
-        origin: info.origin,
-        aspect: info.aspect,
+        origin: wgpu_vocab::origin(info.origin),
+        aspect: wgpu_vocab::aspect(info.aspect),
     }
 }
 
@@ -117,8 +114,12 @@ pub(super) fn views<'a>(views: &'a [&'a TextureView]) -> &'a [&'a ::wgpu::Textur
 
 impl Device {
     #[inline(always)]
-    pub fn create_texture(&self, desc: &::wgpu::TextureDescriptor<'_>) -> Texture {
-        Texture(self.wgpu().create_texture(desc))
+    pub fn create_texture(&self, desc: &super::TextureDescriptor<'_>) -> Texture {
+        let view_formats = wgpu_vocab::formats(desc.view_formats);
+        Texture(
+            self.wgpu()
+                .create_texture(&wgpu_vocab::texture(desc, &view_formats)),
+        )
     }
 }
 
@@ -129,13 +130,14 @@ pub struct Surface<'window>(pub(super) ::wgpu::Surface<'window>);
 
 impl Surface<'_> {
     #[inline(always)]
-    pub fn configure(&self, device: &Device, config: &::wgpu::SurfaceConfiguration) {
-        self.0.configure(device.wgpu(), config);
+    pub fn configure(&self, device: &Device, config: &super::SurfaceConfiguration) {
+        self.0
+            .configure(device.wgpu(), &wgpu_vocab::surface_configuration(config));
     }
 
     #[inline(always)]
-    pub fn get_capabilities(&self, adapter: &super::Adapter) -> ::wgpu::SurfaceCapabilities {
-        self.0.get_capabilities(adapter)
+    pub fn get_capabilities(&self, adapter: &super::Adapter) -> super::SurfaceCapabilities {
+        wgpu_vocab::surface_capabilities_of(self.0.get_capabilities(adapter))
     }
 
     /// What the adapter would choose for a window of this size, if it can draw to the surface.
@@ -145,8 +147,10 @@ impl Surface<'_> {
         adapter: &super::Adapter,
         width: u32,
         height: u32,
-    ) -> Option<::wgpu::SurfaceConfiguration> {
-        self.0.get_default_config(adapter, width, height)
+    ) -> Option<super::SurfaceConfiguration> {
+        self.0
+            .get_default_config(adapter, width, height)
+            .map(wgpu_vocab::surface_configuration_of)
     }
 
     #[inline(always)]

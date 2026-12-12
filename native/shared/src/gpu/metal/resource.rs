@@ -4,9 +4,9 @@
 
 use super::{convert, Blit, Buffer, CommandBuffer, Device, Texture};
 use crate::gpu::{BufferDescriptor, BufferUsages};
+use crate::gpu::{TextureDescriptor, TextureDimension, TextureUsages};
 use objc2_foundation::{NSRange, NSString};
 use objc2_metal::*;
-use wgpu::{TextureDescriptor, TextureDimension, TextureUsages};
 
 pub fn new_buffer(device: &Device, desc: &BufferDescriptor<'_>) -> Buffer {
     let read = desc.usage.contains(BufferUsages::MAP_READ);

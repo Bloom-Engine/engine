@@ -7,13 +7,11 @@ use super::core::Handle;
 use super::names;
 use super::{
     BindGroup, Buffer, BufferSlice, CommandEncoderDescriptor, ComputePipeline, Device, Extent3d,
-    IndexFormat, QuerySetDescriptor, RenderPipeline, TexelCopyBufferInfo, Texture,
+    IndexFormat, QuerySetDescriptor, RenderPipeline, TexelCopyBufferInfo, TexelCopyTextureInfo,
 };
 use crate::gpu::{Label, LoadOp, RenderTargets, StoreOp, MAX_COLOR_TARGETS};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-
-pub type TexelCopyTextureInfo<'a> = super::borrowed::TexelCopyTextureInfoOf<&'a Texture>;
 
 /// The pass the JavaScript side sends pass commands to.
 static CURRENT: AtomicU32 = AtomicU32::new(0);

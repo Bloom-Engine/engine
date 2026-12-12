@@ -55,9 +55,9 @@ pub struct RenderPipelineSource<'a> {
     pub fragment: Option<Stage<'a>>,
     pub buffers: &'a [crate::gpu::VertexBufferLayout<'a>],
     pub primitive: crate::gpu::PrimitiveState,
-    pub depth_stencil: Option<wgpu::DepthStencilState>,
+    pub depth_stencil: Option<crate::gpu::DepthStencilState>,
     pub multisample: crate::gpu::MultisampleState,
-    pub targets: &'a [Option<wgpu::ColorTargetState>],
+    pub targets: &'a [Option<crate::gpu::ColorTargetState>],
 }
 
 pub struct RenderPipeline {
@@ -349,9 +349,9 @@ mod tests {
         }
         .expect("a sampler");
 
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        let entry = |binding, ty| crate::gpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: crate::gpu::ShaderStages::FRAGMENT,
             ty,
             count: None,
         };
@@ -361,13 +361,13 @@ mod tests {
                 // out of order on purpose: the layout sorts
                 entry(
                     1,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    crate::gpu::BindingType::Sampler(crate::gpu::SamplerBindingType::Filtering),
                 ),
                 entry(
                     0,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    crate::gpu::BindingType::Texture {
+                        sample_type: crate::gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: crate::gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                 ),
@@ -409,7 +409,7 @@ mod tests {
                 primitive: crate::gpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: crate::gpu::MultisampleState::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                targets: &[Some(crate::gpu::TextureFormat::Rgba8Unorm.into())],
             },
         );
 
