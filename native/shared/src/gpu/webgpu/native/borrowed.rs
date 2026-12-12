@@ -4,7 +4,7 @@
 //! names here. The backend cannot pass its gate or become the browser's default while this file
 //! has a name in it (`tools/gpu_facade.py` counts them).
 
-pub use ::wgpu::wgt::{InternalCounters, PollError, PollStatus, PollType as PollTypeOf};
+pub use ::wgpu::wgt::{InternalCounters, PollError, PollStatus};
 pub use ::wgpu::{
     rwh, DeviceDescriptor, Error, ExperimentalFeatures, Features, Limits, Trace,
     COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT,

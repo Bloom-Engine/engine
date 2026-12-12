@@ -5,11 +5,7 @@
 //! compares it with what the code uses.
 
 // Objects, descriptors, formats and usages.
-pub use ::wgpu::{
-    ComputePassDescriptor, ComputePassTimestampWrites, DeviceDescriptor, Error,
-    ExperimentalFeatures, Features, Limits, PollType, QuerySet, RenderPassTimestampWrites,
-    SubmissionIndex, Trace,
-};
+pub use ::wgpu::{DeviceDescriptor, Error, ExperimentalFeatures, Features, Limits, Trace};
 
 // Constants, the vertex attribute macro and window handles.
 pub use ::wgpu::{rwh, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT};
@@ -19,7 +15,7 @@ pub use ::wgpu::{rwh, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT};
 pub use ::naga;
 
 // Created from Bloom's descriptors (`types.rs`).
-pub use super::wgpu_device::{Adapter, Device, Instance, Queue};
+pub use super::wgpu_device::{Adapter, Device, Instance, QuerySet, Queue, SubmissionIndex};
 
 // Textures and the surface.
 pub use super::wgpu_textures::{

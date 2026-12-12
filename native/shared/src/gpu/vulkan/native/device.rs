@@ -8,6 +8,7 @@ use super::core::{lock, Core, Dropped};
 use super::recorder::{Pool, Recorded, Recorder};
 use super::uploads::{Staging, Zero};
 use crate::gpu::AdapterInfo;
+use crate::gpu::PollType;
 use ::wgpu::{Features, Limits};
 use ash::vk;
 use std::collections::VecDeque;
@@ -63,8 +64,6 @@ struct Submission {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubmissionIndex(u64);
-
-pub type PollType = ::wgpu::wgt::PollType<SubmissionIndex>;
 
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]

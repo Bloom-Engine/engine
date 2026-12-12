@@ -27,11 +27,8 @@ pub use ::wgpu::{
 
 pub use adapter::{Adapter, Instance};
 pub use buffer::{Buffer, BufferSlice};
-pub use commands::{
-    CommandBuffer, CommandEncoder, ComputePass, ComputePassDescriptor, ComputePassTimestampWrites,
-    QuerySet, RenderPass, RenderPassTimestampWrites,
-};
-pub use device::{frame_ended, Device, PollType, Queue, SubmissionIndex};
+pub use commands::{CommandBuffer, CommandEncoder, ComputePass, QuerySet, RenderPass};
+pub use device::{frame_ended, Device, Queue, SubmissionIndex};
 pub use objects::{
     BindGroup, BindGroupLayout, ComputePipeline, PipelineCache, PipelineLayout, RenderPipeline,
     Sampler, ShaderModule,

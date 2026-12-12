@@ -25,15 +25,12 @@ pub use ::wgpu::{
 };
 
 pub use adapter::{Adapter, Instance};
-pub use commands::{
-    CommandBuffer, CommandEncoder, ComputePass, ComputePassDescriptor, ComputePassTimestampWrites,
-    QuerySet, RenderPass, RenderPassTimestampWrites,
-};
+pub use commands::{CommandBuffer, CommandEncoder, ComputePass, QuerySet, RenderPass};
 pub use objects::{
     BindGroup, BindGroupLayout, Buffer, BufferSlice, ComputePipeline, PipelineCache,
     PipelineLayout, RenderPipeline, Sampler, ShaderModule,
 };
-pub use queue::{frame_ended, Device, PollType, Queue, SubmissionIndex};
+pub use queue::{frame_ended, Device, Queue, SubmissionIndex};
 pub use rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
 pub use surface::{CurrentSurfaceTexture, Surface, SurfaceTexture};
 pub use texture::{Texture, TextureView};

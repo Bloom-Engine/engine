@@ -50,15 +50,41 @@ type Submitted = super::CommandBuffer;
 #[cfg(bloom_hybrid)]
 type Submitted = super::hybrid::CommandBuffer;
 
+/// A set of queries: wgpu's, as the backend's own type, because Bloom's timestamp writes name it.
+#[repr(transparent)]
+#[derive(Debug, Clone)]
+pub struct QuerySet(pub(super) ::wgpu::QuerySet);
+
+/// What a submission returns, to wait for: wgpu's, as the backend's own type, because Bloom's
+/// `PollType` names it.
+#[repr(transparent)]
+#[derive(Debug, Clone)]
+pub struct SubmissionIndex(pub(super) ::wgpu::SubmissionIndex);
+
 impl Queue {
     #[inline(always)]
-    pub fn submit(&self, commands: impl IntoIterator<Item = Submitted>) -> ::wgpu::SubmissionIndex {
+    pub fn submit(&self, commands: impl IntoIterator<Item = Submitted>) -> SubmissionIndex {
         #[cfg(not(bloom_hybrid))]
         let commands = commands.into_iter().map(|commands| commands.0);
         #[cfg(feature = "vulkan-hybrid")]
-        return super::hybrid::submit(&self.0, commands);
+        return SubmissionIndex(super::hybrid::submit(&self.0, commands));
         #[cfg(not(feature = "vulkan-hybrid"))]
-        self.0.submit(commands)
+        SubmissionIndex(self.0.submit(commands))
+    }
+}
+
+/// Bloom's `PollType` in wgpu's terms.
+#[inline(always)]
+fn poll_type(poll: super::PollType) -> ::wgpu::PollType {
+    match poll {
+        super::PollType::Wait {
+            submission_index,
+            timeout,
+        } => ::wgpu::PollType::Wait {
+            submission_index: submission_index.map(|index| index.0),
+            timeout,
+        },
+        super::PollType::Poll => ::wgpu::PollType::Poll,
     }
 }
 
@@ -166,8 +192,15 @@ impl Device {
         super::wgpu_vocab::adapter_info(self.0.adapter_info())
     }
 
-    pub fn create_query_set(&self, desc: &super::QuerySetDescriptor<'_>) -> ::wgpu::QuerySet {
-        self.0.create_query_set(&super::wgpu_vocab::query_set(desc))
+    pub fn create_query_set(&self, desc: &super::QuerySetDescriptor<'_>) -> QuerySet {
+        QuerySet(self.0.create_query_set(&super::wgpu_vocab::query_set(desc)))
+    }
+
+    /// Looks at the device's work, or waits for it.
+    #[cfg(not(all(target_arch = "wasm32", feature = "web-goldens")))]
+    #[inline(always)]
+    pub fn poll(&self, poll: super::PollType) -> Result<::wgpu::PollStatus, ::wgpu::PollError> {
+        self.0.poll(poll_type(poll))
     }
 
     /// Catches the errors `filter` names until the guard is popped or dropped.
@@ -184,12 +217,9 @@ impl Device {
     /// (`flush_sdf_cache_writes`, the morph timing, the GPU profiler's `frame_end`) are a
     /// fault there if a game reaches them.
     #[cfg(all(target_arch = "wasm32", feature = "web-goldens"))]
-    pub fn poll(
-        &self,
-        poll_type: ::wgpu::PollType,
-    ) -> Result<::wgpu::PollStatus, ::wgpu::PollError> {
-        let wait = !matches!(poll_type, ::wgpu::PollType::Poll);
-        let status = self.0.poll(poll_type);
+    pub fn poll(&self, poll: super::PollType) -> Result<::wgpu::PollStatus, ::wgpu::PollError> {
+        let wait = poll.is_wait();
+        let status = self.0.poll(poll_type(poll));
         if wait {
             crate::web_goldens::wait_for_gpu();
         }

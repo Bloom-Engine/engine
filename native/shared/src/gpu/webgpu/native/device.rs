@@ -3,7 +3,7 @@
 use super::super::imports;
 use super::commands::CommandBuffer;
 use super::core;
-use super::{AdapterInfo, ErrorFilter, Features, Limits};
+use super::{AdapterInfo, ErrorFilter, Features, Limits, PollType};
 use std::future::{ready, Ready};
 use std::sync::Arc;
 
@@ -23,8 +23,6 @@ pub struct Queue(pub(super) Device);
 /// A page's submissions are not numbered: nothing can wait for one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubmissionIndex(());
-
-pub type PollType = super::borrowed::PollTypeOf<SubmissionIndex>;
 
 /// An error scope of the browser's device. What it caught is known only later, so `pop` says
 /// "nothing" and the browser's answer goes to the console (`bloom_gpu.js`).

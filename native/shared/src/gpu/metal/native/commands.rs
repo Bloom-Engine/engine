@@ -7,11 +7,12 @@ use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipel
 use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
 use crate::gpu::targets::MAX_COLOR_TARGETS;
 use crate::gpu::totals::Drawn;
+use crate::gpu::ComputePassDescriptor;
 use crate::gpu::Extent3d;
+use crate::gpu::RenderTargets;
 use crate::gpu::TexelCopyBufferInfo;
 use crate::gpu::TexelCopyTextureInfo;
 use crate::gpu::{CommandEncoderDescriptor, IndexFormat, QuerySetDescriptor};
-use crate::gpu::{Label, RenderTargets};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{ns_string, NSRange, NSString};
@@ -66,26 +67,6 @@ struct Samples(Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>);
 // As Metal's other objects.
 unsafe impl Send for Samples {}
 unsafe impl Sync for Samples {}
-
-#[derive(Clone, Debug)]
-pub struct RenderPassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ComputePassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ComputePassDescriptor<'a> {
-    pub label: Label<'a>,
-    pub timestamp_writes: Option<ComputePassTimestampWrites<'a>>,
-}
 
 impl Device {
     pub fn create_command_encoder(&self, desc: &CommandEncoderDescriptor<'_>) -> CommandEncoder {

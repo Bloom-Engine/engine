@@ -6,8 +6,8 @@ use super::recorder::{Recorded, Recorder};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::targets::{LoadOp, RenderTargets, StoreOp};
 use crate::gpu::vulkan::{convert, record};
+use crate::gpu::ComputePassDescriptor;
 use crate::gpu::Extent3d;
-use crate::gpu::Label;
 use crate::gpu::TexelCopyBufferInfo;
 use crate::gpu::TexelCopyTextureInfo;
 use crate::gpu::{CommandEncoderDescriptor, IndexFormat, QuerySetDescriptor};
@@ -134,26 +134,6 @@ fn stamp(core: &super::core::Core, commands: vk::CommandBuffer, pool: vk::QueryP
     // When all before it has run: the stage wgpu asks for too.
     let stage = vk::PipelineStageFlags::BOTTOM_OF_PIPE;
     unsafe { core.raw.cmd_write_timestamp(commands, stage, pool, index) };
-}
-
-#[derive(Clone, Debug)]
-pub struct RenderPassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ComputePassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ComputePassDescriptor<'a> {
-    pub label: Label<'a>,
-    pub timestamp_writes: Option<ComputePassTimestampWrites<'a>>,
 }
 
 impl Device {

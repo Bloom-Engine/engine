@@ -7,6 +7,7 @@
 use super::fresh::{FirstUses, Zero};
 use super::uploads::{Staging, Uploads};
 use crate::gpu::metal::{self, Dropped, List};
+use crate::gpu::PollType;
 use ::wgpu::{Features, Limits};
 use objc2_metal::*;
 use std::collections::VecDeque;
@@ -76,8 +77,6 @@ impl Submission {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubmissionIndex(u64);
-
-pub type PollType = ::wgpu::wgt::PollType<SubmissionIndex>;
 
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]
