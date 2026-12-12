@@ -1,6 +1,8 @@
 //! Temporal history: particles, skinning, alpha-tested cards, emissive switches
 //! and render-scale steps. Split from temporal_history.rs.
 
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 #[allow(unused_imports)]
 use super::*;
 

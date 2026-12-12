@@ -1,4 +1,6 @@
 use super::super::*;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 fn glass_transform(x: f32, angle: f32) -> [[f32; 4]; 4] {
     let (sin, cos) = angle.sin_cos();

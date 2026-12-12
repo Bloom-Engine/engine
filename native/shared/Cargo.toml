@@ -13,6 +13,9 @@ jolt = []
 # the dep tree entirely.
 hot-reload = ["dep:notify"]
 web = ["dep:web-time"]
+# The golden tests in a browser (tools/web_goldens.py): compiles the frame capture and its
+# diagnostics, which a web game does not have. Never in a shipped build.
+web-goldens = ["web"]
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
 frame-buffer-check = []
 # Tests only: compares what each graph step declares with what wgpu's usage tracking saw (renderer/graph/check.rs).
@@ -146,6 +149,11 @@ harness = false
 name = "vulkan_surface"
 harness = false
 required-features = ["vulkan-backend"]
+
+# The golden tests in a browser: its `test` attribute takes the place of the built-in one
+# there. Native builds do not compile it.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+bloom-web-test-macro = { path = "web-test-macro" }
 
 [dev-dependencies]
 log = "0.4"

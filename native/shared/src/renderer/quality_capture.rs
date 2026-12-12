@@ -898,9 +898,9 @@ impl Renderer {
                 total = total.saturating_add(bytes(palette));
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
         let (_, cached_motion_bytes) = self.cached_model_motion_stats();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "web-goldens")))]
         let cached_motion_bytes = 0;
         let (_, unkeyed_skin_motion_bytes) = self.unkeyed_skin_motion_stats();
         total

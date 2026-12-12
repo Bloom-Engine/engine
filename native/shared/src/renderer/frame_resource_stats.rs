@@ -25,7 +25,7 @@ pub(super) enum BindGroupCreationSite {
 
 impl BindGroupCreationSite {
     const COUNT: usize = 13;
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     const ALL: [Self; Self::COUNT] = [
         Self::SceneCompose,
         Self::SsrTemporal,
@@ -42,7 +42,7 @@ impl BindGroupCreationSite {
         Self::VisibilityBuffer,
     ];
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::SceneCompose => "scene_compose",
@@ -113,32 +113,32 @@ impl FrameResourceStats {
         self.physical_buffer_creations = self.physical_buffer_creations.saturating_add(count);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) const fn graph_compiles(&self) -> u32 {
         self.graph_compiles
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) const fn pipeline_creations(&self) -> u32 {
         self.pipeline_creations
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) const fn command_encoder_creations(&self) -> u32 {
         self.command_encoder_creations
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) const fn physical_texture_creations(&self) -> u32 {
         self.physical_texture_creations
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) const fn physical_buffer_creations(&self) -> u32 {
         self.physical_buffer_creations
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) fn total_bind_group_creations(&self) -> u32 {
         self.bind_group_creations
             .iter()
@@ -146,7 +146,7 @@ impl FrameResourceStats {
             .fold(0, u32::saturating_add)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) fn bind_group_creations(
         &self,
     ) -> impl Iterator<Item = (BindGroupCreationSite, u32)> + '_ {

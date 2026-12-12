@@ -20,9 +20,19 @@ use bloom_shared::models::{
 };
 use bloom_shared::renderer::capabilities::{RendererCapabilities, RendererCapabilityTier};
 use bloom_shared::renderer::{Renderer, Vertex3D};
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+// In a browser (tools/web_goldens.py): a clock a page has, and a wait that lets the page run.
+#[cfg(target_arch = "wasm32")]
+use bloom_shared::web_goldens::Instant;
+#[cfg(target_arch = "wasm32")]
+mod pollster {
+    pub use bloom_shared::web_goldens::block_on;
+}
 
 #[path = "golden_render/metrics.rs"]
 mod metrics;
@@ -33,12 +43,12 @@ use metrics::{calculate_diff_metrics, select_outlier_gate};
 mod bloom;
 #[path = "golden_render/cloth_wind.rs"]
 mod cloth_wind;
-#[path = "golden_render/froxel_clustered.rs"]
-mod froxel_clustered;
 #[path = "golden_render/fractional_dynamic.rs"]
 mod fractional_dynamic;
 #[path = "golden_render/frame_objects.rs"]
 mod frame_objects;
+#[path = "golden_render/froxel_clustered.rs"]
+mod froxel_clustered;
 #[path = "golden_render/joint_pages.rs"]
 mod joint_pages;
 #[path = "golden_render/layered_pbr_motion.rs"]
@@ -512,6 +522,13 @@ fn root() -> std::path::PathBuf {
 /// With `BLOOM_FRAME_DUMP_DIR` set, every frame a golden test captures is also
 /// written there as `<test>-<n>.png`, so two builds can be compared byte for
 /// byte (`tools/compare_frames.py`); the goldens themselves have a tolerance.
+#[cfg(target_arch = "wasm32")]
+fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
+    // A page has no folder: the runner takes the frame and names it as a native run would.
+    bloom_shared::web_goldens::send_frame(width, height, rgba);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
     thread_local!(static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
     let Some(dir) = std::env::var_os("BLOOM_FRAME_DUMP_DIR") else {
@@ -1760,7 +1777,24 @@ struct RtDeviceContext {
     adapter: AdapterMetadata,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static RT_DEVICE: OnceLock<Result<Option<RtDeviceContext>, String>> = OnceLock::new();
+
+/// A browser's device cannot be kept in a static (it is not `Sync` there), and has no ray
+/// queries to keep one for: every ray-traced golden takes its "no such adapter" path.
+#[cfg(target_arch = "wasm32")]
+struct NoRtDevice;
+#[cfg(target_arch = "wasm32")]
+static RT_DEVICE: NoRtDevice = NoRtDevice;
+#[cfg(target_arch = "wasm32")]
+impl NoRtDevice {
+    fn get_or_init(
+        &self,
+        _create: fn() -> Result<Option<RtDeviceContext>, String>,
+    ) -> &'static Result<Option<RtDeviceContext>, String> {
+        Box::leak(Box::new(Ok(None)))
+    }
+}
 
 fn lock_rt_goldens() -> MutexGuard<'static, ()> {
     RT_GOLDEN_LOCK

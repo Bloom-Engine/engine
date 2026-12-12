@@ -7,6 +7,8 @@
 //! black. Few of the other golden frames hold a pixel above the threshold, so
 //! they do not show whether the chain draws.
 
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 #[allow(unused_imports)]
 use super::*;
 

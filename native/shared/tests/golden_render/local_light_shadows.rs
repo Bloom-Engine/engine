@@ -7,6 +7,8 @@
 //! lamp's light and the green cube must keep it; and a lamp that did not ask
 //! for a shadow must draw exactly as it does with the feature off.
 
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 #[allow(unused_imports)]
 use super::*;
 

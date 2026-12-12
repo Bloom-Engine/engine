@@ -7,6 +7,8 @@
 //! picture, and it must brighten the dark background, where only its own
 //! in-scattered light can.
 
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 #[allow(unused_imports)]
 use super::*;
 

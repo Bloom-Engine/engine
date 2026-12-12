@@ -7,6 +7,8 @@
 //! a change to the cloth shader is compared by, bit for bit (`BLOOM_FRAME_DUMP_DIR`): no other
 //! golden test draws cloth.
 
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 #[allow(unused_imports)]
 use super::*;
 
