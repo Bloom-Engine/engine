@@ -13,7 +13,7 @@ use super::{
     RenderTargets, StoreOp,
 };
 use super::{CommandEncoderDescriptor, IndexFormat, TexelCopyBufferInfo};
-use ::wgpu::{ComputePassDescriptor, QuerySet};
+use super::{ComputePassDescriptor, QuerySet};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -128,7 +128,13 @@ impl CommandEncoder {
                     stencil_ops: None,
                 }
             }),
-            timestamp_writes: targets.timestamps.clone(),
+            timestamp_writes: targets.timestamps.as_ref().map(|writes| {
+                ::wgpu::RenderPassTimestampWrites {
+                    query_set: &writes.query_set.0,
+                    beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                    end_of_pass_write_index: writes.end_of_pass_write_index,
+                }
+            }),
             occlusion_query_set: None,
             multiview_mask: None,
         }))
@@ -136,7 +142,16 @@ impl CommandEncoder {
 
     #[inline(always)]
     pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
-        ComputePass(self.0.begin_compute_pass(desc))
+        ComputePass(self.0.begin_compute_pass(&::wgpu::ComputePassDescriptor {
+            label: desc.label,
+            timestamp_writes: desc.timestamp_writes.as_ref().map(|writes| {
+                ::wgpu::ComputePassTimestampWrites {
+                    query_set: &writes.query_set.0,
+                    beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                    end_of_pass_write_index: writes.end_of_pass_write_index,
+                }
+            }),
+        }))
     }
 
     #[inline(always)]
@@ -200,7 +215,17 @@ impl CommandEncoder {
         fn clear_buffer(buffer: &Buffer, at: u64, size: Option<u64>);
         fn push_debug_group(label: &str);
         fn pop_debug_group();
-        fn resolve_query_set(set: &QuerySet, queries: Range<u32>, to: &Buffer, to_at: u64);
+    }
+
+    #[inline(always)]
+    pub fn resolve_query_set(
+        &mut self,
+        set: &QuerySet,
+        queries: Range<u32>,
+        to: &Buffer,
+        to_at: u64,
+    ) {
+        self.0.resolve_query_set(&set.0, queries, to, to_at);
     }
 }
 

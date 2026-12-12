@@ -3,7 +3,7 @@
 use super::super::imports;
 use super::commands::CommandBuffer;
 use super::core;
-use super::{AdapterInfo, ErrorFilter, Features, Limits};
+use super::{AdapterInfo, ErrorFilter, Features, Limits, PollType};
 use std::future::{ready, Ready};
 use std::sync::Arc;
 
@@ -23,8 +23,6 @@ pub struct Queue(pub(super) Device);
 /// A page's submissions are not numbered: nothing can wait for one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubmissionIndex(());
-
-pub type PollType = super::borrowed::PollTypeOf<SubmissionIndex>;
 
 /// An error scope of the browser's device. What it caught is known only later, so `pop` says
 /// "nothing" and the browser's answer goes to the console (`bloom_gpu.js`).
@@ -71,22 +69,19 @@ impl Device {
     /// A page cannot wait for its GPU: this returns at once, whatever was asked. Code that maps
     /// a buffer, polls and reads is wrong in a browser. The golden tests' build is the one
     /// exception (`web_goldens`): there a wait suspends until the browser reports the work done.
-    pub fn poll(
-        &self,
-        _until: PollType,
-    ) -> Result<super::borrowed::PollStatus, super::borrowed::PollError> {
+    pub fn poll(&self, _until: PollType) -> Result<super::PollStatus, super::PollError> {
         #[cfg(feature = "web-goldens")]
         if !matches!(_until, PollType::Poll) {
             crate::web_goldens::wait_for_gpu();
         }
-        Ok(super::borrowed::PollStatus::QueueEmpty)
+        Ok(super::PollStatus::QueueEmpty)
     }
 
     /// The objects the engine holds, counted in the handle table when asked: nothing is counted
     /// while a frame is drawn. Texture memory and fences are not known here and stay zero.
     /// Without wgpu's feature `counters` (any build but the tests') the answer is nothing.
-    pub fn get_internal_counters(&self) -> super::borrowed::InternalCounters {
-        let counters = super::borrowed::InternalCounters::default();
+    pub fn get_internal_counters(&self) -> super::InternalCounters {
+        let counters = super::InternalCounters::default();
         let hal = &counters.hal;
         let live = [
             &hal.buffers,
@@ -120,7 +115,7 @@ impl Device {
     }
 
     /// The browser reports an error nobody caught to the console by itself.
-    pub fn on_uncaptured_error(&self, _handler: Arc<dyn super::borrowed::UncapturedErrorHandler>) {}
+    pub fn on_uncaptured_error(&self, _handler: Arc<dyn super::UncapturedErrorHandler>) {}
 }
 
 impl Queue {

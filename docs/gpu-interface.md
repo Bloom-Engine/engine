@@ -530,14 +530,28 @@ Slices:
    `StorageTextureAccess`, `ShaderStages`; `SamplerDescriptor`, `AddressMode`, `FilterMode`, `MipmapFilterMode`,
    `SamplerBorderColor`. A test in the wgpu backend holds every flag type's bits to wgpu's, name for name, and
    every format's conversion and block answers to wgpu's. `borrowed.rs` keeps 16 names, all slice 4's.
-4. The device group (`Features`, `Limits`, `DeviceDescriptor`) and the answer types.
+4. **The device group and the answers** (done, branch `vocab-slice4`): `Features` (the 18 Bloom asks for or
+   reads, converted by name: Bloom's bits are its own, and what an adapter reports beyond them is dropped),
+   `Limits` (wgpu-types 29's struct, defaults and methods, converted field by field over a complete list:
+   wgpu's own `with_limits!` leaves out two fields), `DeviceDescriptor`, `ExperimentalFeatures`, `MemoryHints`,
+   `Trace` (`Directory` and `Memory` only with the crate's `trace` feature, which render-perf turns on), `Error`
+   and `UncapturedErrorHandler`, `PollType`, `PollStatus`, `PollError`, `InternalCounters` (`HalCounters`,
+   `InternalCounter`), `RequestAdapterError` (now with Bloom's `Backends`), `RenderPassTimestampWrites`,
+   `ComputePassTimestampWrites`, `ComputePassDescriptor` (the three native backends each defined them alike),
+   `COPY_BUFFER_ALIGNMENT`, `COPY_BYTES_PER_ROW_ALIGNMENT`, and `rwh` (the raw-window-handle crate, which wgpu
+   uses too). The wgpu backend's `QuerySet` and `SubmissionIndex` are its own newtypes; its `Adapter` and
+   `Device` have their own `features`, `limits`, `request_device`, `get_internal_counters`,
+   `on_uncaptured_error` and an `ErrorScope` whose `pop` answers in Bloom's `Error`. No backend's list names
+   wgpu, and `borrowed.rs` is empty. The device plan's report writes the requested features as
+   `Features(A | B)`, not in wgpu's debug form; `tools/quality` checks only that it is a string.
 5. The rule: no backend list names wgpu; `tools/gpu_facade.py --check` fails if one does.
 
-What each slice keeps callable when it makes a name Bloom's (from the backends that use them):
+What each slice kept callable when it made a name Bloom's (from the backends that use them):
 `Features`' set operations; `Limits`: a plain struct with readable fields, `Clone`, struct update from
 `downlevel_defaults()` (the browser backend compares 30 fields one by one); `InternalCounters`;
-`PollStatus`/`PollError`; `RequestAdapterError`; `UncapturedErrorHandler`; `TextureFormat::guaranteed_format_features`,
-`required_features` and `sample_type`, which slice 3 left with wgpu because they answer in `Features`.
+`PollStatus`/`PollError`; `RequestAdapterError`; `UncapturedErrorHandler`. `TextureFormat::guaranteed_format_features`,
+`required_features` and `sample_type`, which slice 3 left out because they answer in `Features`, have no caller
+and stay out.
 
 Each slice's gate compares the golden frames by hash. Four tests vary between two runs of the same build (M1 Max,
 wgpu): gltf_transmission_uses_physical_retained_and_cached_paths (frames 1-3),
@@ -609,6 +623,7 @@ when the Mac is busy), 0.5% for retained nodes, 1.5% for 600 material draws.
 | Vocabulary slice 1 (section 8), 5 rounds against main ca6582cc | `end_frame` static +0.14%, layered overdraw -0.07%, 600 draws -0.11%; `draw` +0.05 to +0.13%: within noise (spread 0.1 to 1.7%) |
 | Vocabulary slice 2 (section 8), 9 rounds against main 9d1e3d57 | `end_frame` static -0.12%, layered overdraw -0.16%, 600 draws -0.01%; `draw` -0.08 to +0.05%: within noise (spread 0.1 to 1.9%). Goldens 100/0/6 both sides; 8 of 1,816 frames differ, all from the four tests above |
 | Vocabulary slice 3 (section 8), 15 rounds against main 2472bb0f | `end_frame` static +0.25%, layered overdraw +0.17%, 600 draws +0.01%; `draw` +0.03 to +0.21%: within noise (spread 0.2 to 1.6%); the wrappers alone (first commit) +0.24%, +0.05%, -0.01%. One `create_view`: +23 instructions with the default descriptor (1,728 to 1,751), a known cost of the wgpu reference backend only, which copies the view descriptor into wgpu's (not `repr(C)`, so it cannot be passed by pointer; moving the enums by layout instead of `match` did not remove it); the native backends take the descriptor as it is and do not pay it. All three workloads make one view per frame: 23 of 2.66M `end_frame` instructions in the static scene. With a full descriptor -1.5% (22,607 to 22,274), not explained, not chased. Cold first frame and peak memory on static-ultra within noise. Goldens 100/0/6 both sides; 10 of 1,816 frames differ, all from the four tests above |
+| Vocabulary slice 4 (section 8), 15 rounds against main 682af979 | `end_frame` static +0.24%, layered overdraw +0.06%, 600 draws +0.13%; `draw` -0.08 to +0.01%: within noise (spread 0.1 to 4.1%); the wrappers alone (first commit) +0.18%, +0.04%, +0.16%. Nothing converts per frame but a pass's descriptor and a poll's answer. One `begin_compute_pass`: 2,852 instructions on main in 5 of 5 launches, 2,959 with the wrappers in 5 of 5, 2,859 or 2,959 with the swap (3 and 2 of 5): at most +107, a cost of the wgpu reference backend only (it copies the descriptor into wgpu's; the native backends take it as it is), cause not established, as with the 23 of slice 3; 8 to 11 passes a frame, at most 0.04% of `end_frame`; a `poll` 2,374 to 2,485 on all three. `create_view` with the default descriptor reads 3,227 or 3,327 on main too: a step of 100 that comes with the build, not the code. Cold first frame and peak memory on static-ultra within noise. Goldens 100/0/6 both sides; 10 of 1,816 frames differ, all from the four tests above |
 
 ## How the audit was made, and its limits
 

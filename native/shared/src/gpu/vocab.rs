@@ -14,16 +14,24 @@ use std::borrow::Cow;
 use super::Label;
 
 mod binding;
+mod device;
 mod format;
 mod instance;
+mod limits;
+mod passes;
 mod pipeline;
 mod rays;
 mod state;
 mod texture;
 pub use binding::*;
+pub use device::*;
 pub use format::*;
 pub use instance::*;
+pub use limits::*;
+pub use passes::*;
 pub use pipeline::*;
+/// Window and display handles: the crate wgpu uses too.
+pub use raw_window_handle as rwh;
 pub use rays::*;
 pub use state::*;
 pub use texture::*;

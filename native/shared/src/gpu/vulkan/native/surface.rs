@@ -164,7 +164,7 @@ pub enum CurrentSurfaceTexture {
 #[allow(unused_variables)]
 unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::SurfaceKHR, String> {
     #[allow(unused_imports)]
-    use ::wgpu::rwh::{RawDisplayHandle as D, RawWindowHandle as W};
+    use crate::gpu::rwh::{RawDisplayHandle as D, RawWindowHandle as W};
     let (entry, instance) = (&loaded.entry, &loaded.raw);
     let failed = |error: vk::Result| format!("gpu: no surface: {error}");
     match target {

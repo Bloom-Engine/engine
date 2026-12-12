@@ -6,10 +6,11 @@ use super::super::imports;
 use super::core::Handle;
 use super::names;
 use super::{
-    BindGroup, Buffer, BufferSlice, CommandEncoderDescriptor, ComputePipeline, Device, Extent3d,
-    IndexFormat, QuerySetDescriptor, RenderPipeline, TexelCopyBufferInfo, TexelCopyTextureInfo,
+    BindGroup, Buffer, BufferSlice, CommandEncoderDescriptor, ComputePassDescriptor,
+    ComputePipeline, Device, Extent3d, IndexFormat, QuerySetDescriptor, RenderPipeline,
+    TexelCopyBufferInfo, TexelCopyTextureInfo,
 };
-use crate::gpu::{Label, LoadOp, RenderTargets, StoreOp, MAX_COLOR_TARGETS};
+use crate::gpu::{LoadOp, RenderTargets, StoreOp, MAX_COLOR_TARGETS};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -40,26 +41,6 @@ impl CommandBuffer {
 /// Timestamps are not offered in a browser (`Adapter::features`); the name is the renderer's.
 #[derive(Debug)]
 pub struct QuerySet(());
-
-#[derive(Clone, Debug)]
-pub struct RenderPassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ComputePassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ComputePassDescriptor<'a> {
-    pub label: Label<'a>,
-    pub timestamp_writes: Option<ComputePassTimestampWrites<'a>>,
-}
 
 #[derive(Debug)]
 pub struct RenderPass<'encoder> {

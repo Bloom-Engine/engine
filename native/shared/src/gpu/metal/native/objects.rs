@@ -6,9 +6,9 @@ use super::{errors, Device};
 use crate::gpu::descriptors::*;
 use crate::gpu::metal::{self, GroupLayout, Kept, Resource, ShaderSource};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
+use crate::gpu::HalCounters;
 use crate::gpu::{BindGroupLayoutDescriptor, MapMode};
 use crate::gpu::{BindGroupLayoutEntry, SamplerDescriptor};
-use ::wgpu::wgt::HalCounters;
 use objc2_metal::*;
 use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::Arc;
@@ -193,7 +193,7 @@ fn stage(
     }
 }
 
-fn check(label: ::wgpu::Label<'_>, built: Result<(), metal::BuildError>) {
+fn check(label: crate::gpu::Label<'_>, built: Result<(), metal::BuildError>) {
     let label = label.unwrap_or("(unlabeled)");
     match built {
         Ok(()) => {}

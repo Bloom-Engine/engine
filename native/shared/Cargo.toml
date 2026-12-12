@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
+# `gpu::Trace::Directory` and `Memory`, wgpu's API trace: only with wgpu's own `trace` feature, which
+# the crate that turns this on enables itself (render-perf). Named here without it, so that
+# Cargo.lock does not take the trace's dependencies into every build.
+trace = []
 default = ["mp3", "jolt", "hot-reload", "models3d", "image-extras"]
 mp3 = ["dep:minimp3"]
 jolt = []

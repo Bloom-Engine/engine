@@ -8,7 +8,8 @@ use super::core::{lock, Core, Dropped};
 use super::recorder::{Pool, Recorded, Recorder};
 use super::uploads::{Staging, Zero};
 use crate::gpu::AdapterInfo;
-use ::wgpu::{Features, Limits};
+use crate::gpu::PollType;
+use crate::gpu::{Features, Limits};
 use ash::vk;
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering::SeqCst;
@@ -63,8 +64,6 @@ struct Submission {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubmissionIndex(u64);
-
-pub type PollType = ::wgpu::wgt::PollType<SubmissionIndex>;
 
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]
@@ -330,8 +329,8 @@ impl Device {
         self.0.limits.clone()
     }
 
-    pub fn poll(&self, until: PollType) -> Result<::wgpu::wgt::PollStatus, ::wgpu::wgt::PollError> {
-        use ::wgpu::wgt::{PollError, PollStatus};
+    pub fn poll(&self, until: PollType) -> Result<crate::gpu::PollStatus, crate::gpu::PollError> {
+        use crate::gpu::{PollError, PollStatus};
         let waited = match until {
             PollType::Poll => false,
             PollType::Wait {
