@@ -2187,7 +2187,7 @@ impl SceneGraph {
                     gpu::BufferUsages::INDEX | gpu::BufferUsages::STORAGE
                 };
                 if !reused_resources && resource_key.is_some() {
-                    let build_started = std::time::Instant::now();
+                    let build_started = crate::Instant::now();
                     let layout = node.vertex_layout();
                     node.gpu_vb_layout = layout;
                     let (vertex_buffer, vertex_bytes) = {

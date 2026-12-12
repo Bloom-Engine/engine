@@ -76,7 +76,7 @@ impl<P> Lazy<P> {
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
                 .expect("lazy pipeline initializer already taken");
-            let started = log_enabled().then(std::time::Instant::now);
+            let started = log_enabled().then(crate::Instant::now);
             let pipeline = init();
             if let Some(t) = started {
                 let thread = std::thread::current();
@@ -420,7 +420,7 @@ impl Prewarming {
     /// number of threads still compiling then. Those are let go: they run on until the process
     /// ends and are cut off wherever they are, as every prewarm thread was before this.
     fn stop_within(&mut self, limit: std::time::Duration) -> usize {
-        let until = std::time::Instant::now() + limit;
+        let until = crate::Instant::now() + limit;
         for (stop, _) in &self.batches {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -433,7 +433,7 @@ impl Prewarming {
                 let _ = thread.join();
             }
             running = still;
-            if running.is_empty() || std::time::Instant::now() >= until {
+            if running.is_empty() || crate::Instant::now() >= until {
                 return running.len();
             }
             std::thread::sleep(std::time::Duration::from_millis(2));

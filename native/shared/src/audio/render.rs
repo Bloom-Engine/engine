@@ -764,7 +764,7 @@ impl AudioRenderer {
 
     pub fn mix(&mut self, output: &mut [f32]) {
         #[cfg(not(target_arch = "wasm32"))]
-        let started = std::time::Instant::now();
+        let started = crate::Instant::now();
         self.mix_block(output);
         let clipped = output.iter().filter(|s| s.abs() > 1.0).count() as u64;
         let stats = &self.stats;

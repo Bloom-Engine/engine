@@ -132,7 +132,7 @@ pub(crate) fn read_instances(bytes: &[u8]) -> Option<Vec<f32>> {
 
 /// Everything of `job` that can be done without the renderer.
 pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
-    let started = std::time::Instant::now();
+    let started = crate::Instant::now();
     let mut done = Done {
         tile: job.tile,
         level: job.level,

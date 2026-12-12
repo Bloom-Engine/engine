@@ -118,6 +118,26 @@ impl<'a> Deref for BufferSlice<'a> {
 
 impl Device {
     pub fn create_shader_module(&self, desc: ::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
+        // In a browser the WGSL goes to the browser's own compiler as it is, and
+        // that one refuses a derivative or an implicit-level texture sample after
+        // a branch it cannot prove equal for every pixel ("derivative
+        // uniformity"). naga has no such rule, so no native build ever applied
+        // it, and the scene shader has many such places. The directive turns the
+        // rule off for the module: the browser then compiles what every other
+        // platform compiles. It goes on the source's first line, so the line
+        // numbers of the browser's other messages stay the source's.
+        #[cfg(target_arch = "wasm32")]
+        let desc = match desc.source {
+            ::wgpu::ShaderSource::Wgsl(source) if !source.contains("derivative_uniformity") => {
+                ::wgpu::ShaderModuleDescriptor {
+                    label: desc.label,
+                    source: ::wgpu::ShaderSource::Wgsl(
+                        format!("diagnostic(off,derivative_uniformity);{source}").into(),
+                    ),
+                }
+            }
+            _ => desc,
+        };
         #[cfg(bloom_hybrid)]
         let metal = hybrid::shader(&desc);
         ShaderModule(

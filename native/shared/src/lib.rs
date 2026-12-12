@@ -3,6 +3,13 @@
 // the crate root rather than leaving 16+ warnings in every build.
 #![allow(static_mut_refs)]
 
+/// The clock. In a browser std's own panics ("time not implemented on this
+/// platform"), so code the web build runs names this one, not `std::time::Instant`.
+#[cfg(not(feature = "web"))]
+pub(crate) use std::time::Instant;
+#[cfg(feature = "web")]
+pub(crate) use web_time::Instant;
+
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
 pub mod app_services;

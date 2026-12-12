@@ -13463,7 +13463,7 @@ impl Renderer {
             if sample && crate::app_services::device_info::gpu_sample_drains() {
                 let _ = self.device.poll(gpu::PollType::Wait { submission_index: None, timeout: None });
             }
-            let sample_start = std::time::Instant::now();
+            let sample_start = crate::Instant::now();
             let gpu_clock = formats::gpu_frame_clock();
             self.submit_frame_commands(encoder.finish());
             profiler.end("queue_submit");
