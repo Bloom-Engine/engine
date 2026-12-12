@@ -1,15 +1,15 @@
 # Bloom's WebGPU backend for the browser
 
 Issue 288. Status: **both halves exist and draw the golden suite's pictures; the backend is not the
-web default and cannot be yet (see the debt below).** It lives in `native/shared/src/gpu/webgpu/` behind
-the feature `webgpu-backend`; without that feature the browser build uses wgpu's WebGPU as before.
+web default yet.** It lives in `native/shared/src/gpu/webgpu/` behind the feature `webgpu-backend`;
+without that feature the browser build uses wgpu's WebGPU as before.
 
-**Debt: `native/shared/src/gpu/webgpu/native/borrowed.rs`, 30 lines of code borrowing 105 names.** The shared names of
-`crate::gpu` that are still wgpu's types (formats, descriptors, features, limits) reach the backend
-through this one file, as Vulkan's backend takes them. No other file of the backend names wgpu;
-`tools/gpu_facade.py` prints the count and fails if another does. While the file has a line, wgpu is
-still compiled into the build, nothing is saved in size, and the backend cannot pass its gate or become
-the default. It empties as the shared names become Bloom's own.
+**No debt to wgpu.** The shared names of `crate::gpu` (formats, descriptors, features, limits) are
+Bloom's own since the vocabulary slices (pull requests 303 to 306), and `borrowed.rs`, the one file that
+took them from wgpu, is gone. No file of the backend names wgpu; `tools/gpu_facade.py --check` fails
+if one does. wgpu is still a dependency of the crate, for the reference backend.
+
+Before it is the default: Safari and Firefox run; an error scope's answer reaches the caller.
 
 - `js/bloom_gpu.js`: the table of the browser's objects and the imports, one call per command,
   descriptors assembled there from words. `js/smoke` checks it by itself from a wasm module without the

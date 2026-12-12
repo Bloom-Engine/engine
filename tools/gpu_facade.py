@@ -265,21 +265,15 @@ def exported():
 
 
 WEBGPU = "native/shared/src/gpu/webgpu"
-BORROWED = WEBGPU + "/native/borrowed.rs"
 
 
 def webgpu_debt():
-    """Bloom's WebGPU backend may name wgpu in one file only, its scaffolding (docs/webgpu-backend.md).
-    Returns the problems elsewhere; prints how many lines of code that file still has."""
+    """No file of Bloom's WebGPU backend may name wgpu (docs/webgpu-backend.md). Returns the problems."""
     problems = []
     for path in sorted((ROOT / WEBGPU).rglob("*.rs")):
         rel = path.relative_to(ROOT).as_posix()
         code = [(n, l) for n, l in enumerate(path.read_text().splitlines(), 1) if l.strip() and not l.strip().startswith("//")]
-        if rel == BORROWED:
-            names = len(re.findall(r"\b[A-Z]\w+", " ".join(l for _, l in code)))
-            print(f"note: {BORROWED} borrows from wgpu: {len(code)} lines of code, {names} names. The backend cannot pass its gate while it has one.")
-            continue
-        problems += [f"{rel}:{n}: names wgpu; only {BORROWED} may" for n, l in code if re.search(r"\bwgpu(_types)?::", l)]
+        problems += [f"{rel}:{n}: names wgpu; no file of this backend may" for n, l in code if re.search(r"\bwgpu(_types)?::", l)]
     return problems
 
 
