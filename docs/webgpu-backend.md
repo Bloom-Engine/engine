@@ -35,6 +35,10 @@ the default. It empties as the shared names become Bloom's own.
   backend. No example game runs in a browser today on either backend: `examples/pbr-spheres` starts the
   engine and then stops in Perry's runtime ("Invalid array length"), and pong and five others do not
   compile (`bloom/core` exports no `Color`).
+- With goldens and fixtures read from the runner (`tests/golden_render/files.rs`): 83 of 100 pass on both
+  backends, the same 17 failing: 14 write captures to a folder, 3 are not for a browser (a sleep, wgpu's
+  counters, and `lighting_upload::golden_many_point_lights`, whose frame graph compiles once after
+  warm-up in a browser build on either backend).
 - Not done: Safari, a phone; a game that runs; object
   counters answer zero; an error scope's answer goes to the console, not to the caller.
 
