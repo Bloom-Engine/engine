@@ -63,23 +63,30 @@ const FEATURES = ["texture-compression-bc", "texture-compression-etc2", "texture
   "depth32float-stencil8", "depth-clip-control", "indirect-first-instance", "rg11b10ufloat-renderable", "bgra8unorm-storage",
   "shader-f16", "dual-source-blending", "float32-blendable", "clip-distances"];
 
-/** Asks the browser for a device with everything the adapter has, of what the backend knows, and makes
- *  the backend's side for it. A page does this before the engine starts: the engine does not wait for
- *  a device. Null without WebGPU. */
-export async function requestBloomGpu(canvas) {
+/** Asks the browser for a device and makes the backend's side for it. A page does this before the
+ *  engine starts, because the engine does not wait for a device; so the page names what the engine will
+ *  ask for, and the engine refuses a device that is anything else (`Adapter::request_device`).
+ *  `features`: names, taken when the adapter has them. `limits`: "all" for every limit at the adapter's
+ *  value, or the names of the limits to raise to the adapter's value, the others staying at the
+ *  specification's defaults. Null without WebGPU. */
+export async function requestBloomGpu(canvas, { features = [], limits = [] } = {}) {
   const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) return null;
   const requiredLimits = {};
-  for (const name in adapter.limits) {
-    if (typeof adapter.limits[name] === "number" && !/^min|Subgroup/.test(name)) requiredLimits[name] = adapter.limits[name];
+  if (limits === "all") {
+    for (const name in adapter.limits) {
+      if (typeof adapter.limits[name] === "number" && !/Subgroup/.test(name)) requiredLimits[name] = adapter.limits[name];
+    }
+  } else {
+    for (const name of limits) requiredLimits[name] = adapter.limits[name];
   }
-  const requiredFeatures = FEATURES.filter((name) => adapter.features.has(name));
-  return createBloomGpu(await adapter.requestDevice({ requiredFeatures, requiredLimits }), canvas);
+  const requiredFeatures = features.filter((name) => adapter.features.has(name));
+  return createBloomGpu(await adapter.requestDevice({ requiredFeatures, requiredLimits }), canvas, adapter);
 }
 
 /** The device, the queue, and the table of objects. `canvas` may be left out when nothing is shown.
  *  `exports` are set once the module is instantiated. */
-export function createBloomGpu(device, canvas) {
+export function createBloomGpu(device, canvas, adapter) {
   const objects = [undefined]; // index 0 is "none"
   const free = [];
   const put = (o) => {
@@ -441,6 +448,10 @@ export function createBloomGpu(device, canvas) {
     /** A limit by its name in the WebGPU specification. */
     limit(ptr, len) {
       return device.limits[text(ptr, len)] ?? 0;
+    },
+    /** A limit of the adapter the device came from: what could have been asked for. */
+    adapter_limit(ptr, len) {
+      return (adapter ?? device).limits[text(ptr, len)] ?? 0;
     },
     /** A bit for each name of FEATURES that the device has. */
     features() {

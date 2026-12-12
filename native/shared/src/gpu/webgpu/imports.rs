@@ -168,6 +168,7 @@ extern "C" {
     pub fn buffer_unmap(buffer: u32);
 
     pub fn limit(ptr: *const u8, len: usize) -> f64;
+    pub fn adapter_limit(ptr: *const u8, len: usize) -> f64;
     pub fn features() -> u32;
     pub fn error_scope_push(filter: u32);
     pub fn error_scope_pop();
