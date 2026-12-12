@@ -202,7 +202,7 @@ def receive_exact(stream: socket.socket, length: int) -> bytes:
 
 
 class DevTools:
-    def __init__(self, url: str, timeout: float = 10.0):
+    def __init__(self, url: str, timeout: float = 10.0, origin: bool = True):
         from urllib.parse import urlparse
 
         parsed = urlparse(url)
@@ -218,7 +218,10 @@ class DevTools:
             "Connection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {key}\r\n"
             "Sec-WebSocket-Version: 13\r\n"
-            "Origin: http://127.0.0.1\r\n\r\n"
+            # A Chrome not started with --remote-allow-origins (the one on a phone)
+            # refuses a connection that names an origin, and takes one that names none.
+            + ("Origin: http://127.0.0.1\r\n" if origin else "")
+            + "\r\n"
         )
         self.stream.sendall(request.encode("ascii"))
         response = bytearray()

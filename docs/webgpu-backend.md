@@ -46,7 +46,12 @@ the default. It empties as the shared names become Bloom's own.
 - Live objects are counted in the handle table when a test asks (`live`), never in a frame; texture
   memory is not known and stays zero. With it the 1,000-frame leak test runs on the own backend and
   passes (98 of 100); on wgpu in a browser it cannot, wgpu counts nothing there.
-- Not done: Safari, a phone; a game that runs; an error scope's answer goes to the console, not to the caller.
+- A phone (Pixel 4a, Chrome 158, Adreno 6xx; `tools/web_cost.py --adb --canvas=WxH`, 300 frames, the
+  same scene): CPU milliseconds a frame, median, own against wgpu: 2.0 against 2.5 at 641x217; 2.9
+  against 3.8 at 1279x721, and 2.8 against 3.7 with the order of the two runs reversed. No validation
+  error. At the phone's whole screen (1080x2340) Android ends Chrome for memory during warm-up on either
+  backend. Calls a frame were not counted there; the golden suite has not run on a phone.
+- Not done: Safari; a game that runs; an error scope's answer goes to the console, not to the caller.
 
 ## Scope
 
