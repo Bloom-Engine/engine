@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 #[path = "refractive_quality.rs"]
 mod refractive_quality;

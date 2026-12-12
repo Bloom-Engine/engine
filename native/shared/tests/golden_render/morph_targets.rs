@@ -6,6 +6,8 @@ use super::temporal_history::{configure_taa_motion_corpus, evaluate_motion_recov
 #[allow(unused_imports)]
 use super::*;
 use bloom_shared::morph_targets::{MorphTargets, MorphTargetsBuilder};
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 use std::sync::Arc;
 
 const IDENTITY: [[f32; 4]; 4] = [

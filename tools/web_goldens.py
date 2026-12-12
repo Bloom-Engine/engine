@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""The golden tests in a browser, so two WebGPU backends can be compared on its GPU.
+
+    web_goldens.py build <name> [cargo arguments]   the tests as a page, e.g. `build wgpu`
+    web_goldens.py list <name>                      the tests it holds
+    web_goldens.py run <name> <folder> [tests]      runs them in headless Chrome and writes their frames to
+                                                    <folder>/<name>, named as BLOOM_FRAME_DUMP_DIR names them
+Then: compare_frames.py <folder>/wgpu <folder>/native
+
+The test bodies are the native ones, unchanged. They wait for the GPU, which a page cannot do, so the page runs them
+with JavaScript Promise Integration (native/shared/src/web_goldens.rs says how). Chrome has it and Safari does not:
+this is a test tool for Chrome. Each test runs in a worker of its own, so a panic costs that test only.
+
+A page has no files: a test that reads a fixture or a golden fails there. The frames are what counts, as on a device
+(device_goldens.py)."""
+import functools, http.server, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+ROOT = Path(__file__).resolve().parent.parent
+SHARED = ROOT / "native/shared"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", SHARED / "target"))
+TRIPLE = "wasm32-unknown-unknown"
+FEATURES = "web-goldens,models3d,image-extras"
+PREFIX = "golden_render::"
+SECONDS_PER_TEST = float(os.environ.get("BLOOM_WEB_GOLDEN_SECONDS", "120"))
+
+sys.path.insert(0, str(ROOT))
+from tools.ci import web_smoke  # noqa: E402  (its server-less parts: Chrome, the DevTools socket)
+
+WORKER = r"""
+import init from "./goldens.js";
+const post = (kind, data) => postMessage({ kind, ...data });
+const devices = [];
+const request = GPUAdapter.prototype.requestDevice;
+GPUAdapter.prototype.requestDevice = async function (...a) { const d = await request.apply(this, a); devices.push(d); return d; };
+const turn = () => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = () => done(); c.port2.postMessage(0); });
+let memory, test = "", frames = 0;
+const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len).slice());
+globalThis.__bloomGoldens = {
+  tick: new WebAssembly.Suspending(turn),
+  gpu_done: new WebAssembly.Suspending(async () => { await Promise.all(devices.map((d) => d.queue.onSubmittedWorkDone())); await turn(); }),
+  frame: (ptr, len, width, height) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", `/frame?test=${encodeURIComponent(test)}&n=${frames++}&w=${width}&h=${height}`, false);
+    x.send(new Uint8Array(memory.buffer, ptr, len).slice());
+  },
+  line: (ptr, len) => post("line", { text: text(ptr, len) }),
+};
+onmessage = async (m) => {
+  test = m.data.test;
+  const started = performance.now();
+  try {
+    const wasm = await init({ module_or_path: m.data.module });
+    memory = wasm.memory;
+    wasm.bloom_goldens_start();
+    await WebAssembly.promising(wasm[m.data.name])();
+    post("done", { ok: true, ms: performance.now() - started, frames });
+  } catch (e) {
+    post("done", { ok: false, ms: performance.now() - started, frames, error: String(e).slice(0, 300) });
+  }
+};
+"""
+
+PAGE = r"""<!doctype html><meta charset="utf-8"><body><script type="module">
+const module = await WebAssembly.compileStreaming(fetch("./goldens_bg.wasm"));
+const names = WebAssembly.Module.exports(module).map((e) => e.name).filter((n) => /^(test|ignored):/.test(n));
+const adapter = await navigator.gpu?.requestAdapter();
+globalThis.__about = { names, jspi: typeof WebAssembly.Suspending === "function", agent: navigator.userAgent,
+  adapter: adapter ? [adapter.info.vendor, adapter.info.architecture, adapter.info.device, adapter.info.description].join(" ").trim() : null };
+globalThis.__run = (name, test, seconds) => new Promise((done) => {
+  const worker = new Worker("./worker.js", { type: "module" });
+  const lines = [];
+  const end = (result) => { clearTimeout(timer); worker.terminate(); done(JSON.stringify({ ...result, lines })); };
+  const timer = setTimeout(() => end({ ok: false, error: `no end after ${seconds} s` }), seconds * 1000);
+  worker.onmessage = (m) => (m.data.kind === "line" ? lines.push(m.data.text) : end(m.data));
+  worker.onerror = (e) => end({ ok: false, error: "worker: " + e.message });
+  worker.postMessage({ module, name, test });
+});
+document.title = "ready";
+</script>
+"""
+
+
+def run(*a, **k):
+    return subprocess.run([str(x) for x in a], check=True, **k)
+
+
+def site(name):
+    return ROOT / f"target/gpu-layer/web/{name}"
+
+
+def bindgen():
+    """wasm-bindgen's tool, of the version the tests were compiled against; it refuses any other."""
+    lock = (SHARED / "Cargo.lock").read_text()
+    version = re.search(r'name = "wasm-bindgen"\nversion = "([^"]+)"', lock).group(1)
+    home = Path(os.environ.get("BLOOM_WASM_BINDGEN_ROOT", TARGET / f"wasm-bindgen-{version}"))
+    tool = home / "bin/wasm-bindgen"
+    if not tool.exists():
+        run("cargo", "install", "wasm-bindgen-cli", "--version", version, "--locked", "--root", home)
+    print(f"wasm-bindgen {version} ({tool})")
+    return tool
+
+
+def build(name, arguments):
+    out = run("cargo", "test", "--release", "--no-run", "--test", "golden_render", "--target", TRIPLE, "--no-default-features",
+              "--features", FEATURES, "--message-format=json-render-diagnostics", *arguments, cwd=SHARED,
+              env=dict(os.environ, CARGO_TARGET_DIR=str(TARGET)), stdout=subprocess.PIPE, text=True).stdout
+    tests = [m["executable"] for m in map(json.loads, out.splitlines()) if m.get("executable") and m["target"]["name"] == "golden_render"]
+    to = site(name)
+    shutil.rmtree(to, ignore_errors=True)
+    to.mkdir(parents=True)
+    run(bindgen(), "--target", "web", "--out-dir", to, "--out-name", "goldens", tests[-1])
+    # The four calls of web_goldens.rs come as imports of a module "bloom_goldens". The worker gives them as an object,
+    # because two of them must be suspending functions, which a module cannot export.
+    glue = to / "goldens.js"
+    text = re.sub(r'^import \* as (import\d+) from "bloom_goldens";?\n', "", glue.read_text(), flags=re.M)
+    text, count = re.subn(r'"bloom_goldens": import\d+', '"bloom_goldens": globalThis.__bloomGoldens', text)
+    if count == 0 or "import * as" in text:
+        sys.exit("the bindings' shape is not the expected one: bloom_goldens is not imported as a module")
+    glue.write_text(text)
+    (to / "worker.js").write_text(WORKER)
+    (to / "index.html").write_text(PAGE)
+    print(f"{to}: {(to / 'goldens_bg.wasm').stat().st_size / 1e6:.1f} MB")
+
+
+def png(width, height, rgba):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    row = width * 4
+    raw = b"".join(b"\0" + rgba[y * row:(y + 1) * row] for y in range(height))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    frames = None
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        q = parse_qs(urlparse(self.path).query)
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        width, height = int(q["w"][0]), int(q["h"][0])
+        test = re.sub(r"[^A-Za-z0-9_:]", "_", q["test"][0]).replace("::", "-")
+        if len(body) == width * height * 4:
+            (self.frames / f"{test}-{int(q['n'][0]):03}.png").write_bytes(png(width, height, body))
+        self.send_response(204)
+        self.end_headers()
+
+
+class Browser:
+    def __init__(self, folder, frames):
+        Handler.frames = frames
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(folder)))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        url = f"http://127.0.0.1:{self.server.server_address[1]}/index.html"
+        self.profile = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        chrome = os.environ.get("BLOOM_CHROME") or web_smoke.browser_path(None)
+        self.process = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+                                         "--remote-allow-origins=*", f"--remote-debugging-port={port}", f"--user-data-dir={self.profile.name}", url],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.devtools = web_smoke.DevTools(web_smoke.devtools_target(port, url, time.monotonic() + 30), SECONDS_PER_TEST + 30)
+        end = time.monotonic() + 60
+        while self.value("document.title") != "ready":
+            if time.monotonic() > end:
+                sys.exit("the page did not come up")
+            time.sleep(0.2)
+        self.about = self.value("globalThis.__about")
+
+    def value(self, expression):
+        return web_smoke.evaluated_value(self.devtools, expression)
+
+    def close(self):
+        self.process.terminate()
+        self.process.wait(timeout=10)
+        self.server.shutdown()
+        self.profile.cleanup()
+
+
+def main():
+    if len(sys.argv) < 3 or sys.argv[1] not in ("build", "list", "run"):
+        sys.exit(__doc__)
+    command, name = sys.argv[1], sys.argv[2]
+    if command == "build":
+        return build(name, sys.argv[3:])
+    if command == "run" and len(sys.argv) < 4:
+        sys.exit(__doc__)
+    frames = Path(sys.argv[3] if command == "run" else tempfile.mkdtemp()) / name
+    shutil.rmtree(frames, ignore_errors=True)
+    frames.mkdir(parents=True)
+    browser = Browser(site(name), frames)
+    try:
+        about = browser.about
+        tests = sorted(n.split(":", 1)[1].removeprefix(PREFIX) for n in about["names"] if n.startswith("test:"))
+        ignored = sorted(n.split(":", 1)[1].removeprefix(PREFIX) for n in about["names"] if n.startswith("ignored:"))
+        if command == "list":
+            print("\n".join(tests + [f"{t} (ignored)" for t in ignored]))
+            return
+        print(f"golden adapter: {about['adapter']} | {re.search(r'Chrome/[0-9.]+', about['agent']).group(0)} | jspi {about['jspi']}", flush=True)
+        if not about["jspi"] or not about["adapter"]:
+            sys.exit("this browser cannot run the tests: it needs WebGPU and JavaScript Promise Integration")
+        wanted = sys.argv[4:]
+        chosen = [t for t in tests if not wanted or any(w in t for w in wanted)]
+        results, started = {}, time.monotonic()
+        for test in chosen:
+            r = json.loads(browser.value(f"globalThis.__run({json.dumps('test:' + PREFIX + test)}, {json.dumps(test)}, {SECONDS_PER_TEST})"))
+            results[test] = r
+            written = len(list(frames.glob(test.replace("::", "-") + "-*.png")))
+            print(f"test {test} ... {'ok' if r['ok'] else 'FAILED'} ({r.get('ms', 0) / 1000:.1f} s, {written} frames)", flush=True)
+            if not r["ok"]:
+                for line in (r.get("lines") or [])[-3:] + [r.get("error", "")]:
+                    print(f"    {line[:300]}", flush=True)
+        passed = sum(r["ok"] for r in results.values())
+        total = len(list(frames.glob("*.png")))
+        print(f"test result: {passed} passed; {len(results) - passed} failed; {len(ignored)} ignored; {total} frames; {time.monotonic() - started:.0f} s")
+        (frames / "result.json").write_text(json.dumps({"about": about["adapter"], "agent": about["agent"], "tests": results}, indent=1))
+    finally:
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()

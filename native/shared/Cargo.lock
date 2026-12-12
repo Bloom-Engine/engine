@@ -152,6 +152,7 @@ dependencies = [
  "block2",
  "bloom-geometry-format",
  "bloom-scene-format",
+ "bloom-web-test-macro",
  "bytemuck",
  "cmake",
  "dispatch2",
@@ -181,6 +182,10 @@ dependencies = [
  "wgpu",
  "wgpu-core",
 ]
+
+[[package]]
+name = "bloom-web-test-macro"
+version = "0.0.0"
 
 [[package]]
 name = "bumpalo"

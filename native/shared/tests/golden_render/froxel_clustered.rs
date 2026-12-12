@@ -12,6 +12,8 @@
 //! reach the other tests that make renderers on their own threads.
 
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 const CHILD_OUTPUT: &str = "BLOOM_FROXEL_PARITY_OUT";
 

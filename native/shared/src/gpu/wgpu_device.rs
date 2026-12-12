@@ -109,6 +109,26 @@ impl Device {
         &self.0
     }
 
+    /// The golden tests in a browser only (`web_goldens`). In a page wgpu's `poll` returns at
+    /// once, whatever was asked: nothing can be waited for there. In this build a `Wait`
+    /// suspends until the browser reports the submitted work done, so code that maps a buffer,
+    /// polls and reads keeps its meaning. A shipped web build has no such wait: the places in
+    /// the renderer that read straight after a poll and are compiled for wasm32
+    /// (`flush_sdf_cache_writes`, the morph timing, the GPU profiler's `frame_end`) are a
+    /// fault there if a game reaches them.
+    #[cfg(all(target_arch = "wasm32", feature = "web-goldens"))]
+    pub fn poll(
+        &self,
+        poll_type: ::wgpu::PollType,
+    ) -> Result<::wgpu::PollStatus, ::wgpu::PollError> {
+        let wait = !matches!(poll_type, ::wgpu::PollType::Poll);
+        let status = self.0.poll(poll_type);
+        if wait {
+            crate::web_goldens::wait_for_gpu();
+        }
+        status
+    }
+
     #[cfg(not(bloom_hybrid))]
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         Buffer::new(self.0.create_buffer(&::wgpu::BufferDescriptor {
