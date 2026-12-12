@@ -21,6 +21,10 @@ extern "C" {
     fn gpu_done();
     fn frame(pixels: *const u8, len: usize, width: u32, height: u32);
     fn line(text: *const u8, len: usize);
+    /// Fetches a file of the crate's folder. Its length, or -1 if there is none.
+    fn file(path: *const u8, len: usize) -> i32;
+    /// Copies the file just fetched to `to`.
+    fn file_take(to: *mut u8);
 }
 
 /// `pollster::block_on` for a page: polls, and lets the browser run between polls.
@@ -44,6 +48,15 @@ pub fn wait_for_gpu() {
 /// `BLOOM_FRAME_DUMP_DIR` would have it.
 pub fn send_frame(width: u32, height: u32, rgba: &[u8]) {
     unsafe { frame(rgba.as_ptr(), rgba.len(), width, height) }
+}
+
+/// A file of the crate's folder (a golden, a fixture), by its path from there. A page has no
+/// folders: the runner's server reads it. Nothing can be written.
+pub fn read_file(path: &str) -> Option<Vec<u8>> {
+    let length = unsafe { file(path.as_ptr(), path.len()) };
+    let mut bytes = vec![0; usize::try_from(length).ok()?];
+    unsafe { file_take(bytes.as_mut_ptr()) };
+    Some(bytes)
 }
 
 /// A line for the runner's log. Standard output goes nowhere in a page.

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""What a frame costs the CPU in a browser: the smoke check's 3D scene on a requestAnimationFrame loop.
+
+    python3 tools/web_cost.py <package folder> [frames] [--count]
+
+The package is wasm-pack's output for native/web (after native/web/use_bloom_gpu.py when it was built
+with `--features webgpu-backend`). Prints one line of JSON: milliseconds of CPU from bloom_begin_drawing
+to the return of bloom_end_drawing, per frame, and with --count the calls from wasm into JavaScript per
+frame (counting slows the calls: take the milliseconds from a run without it). Nothing is read back.
+Headless Chrome; the page is cross-origin isolated so that the clock has 5 microsecond steps.
+"""
+import functools
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools" / "ci"))
+import web_smoke  # noqa: E402
+
+HOOK = """<script>
+globalThis.__cost = { ms: [], calls: [], crossings: 0 };
+if (new URLSearchParams(location.search).has("count")) {
+  const counted = (imports) => {
+    for (const [module, items] of Object.entries(imports)) {
+      const wrapped = {};
+      for (const [name, item] of Object.entries(items)) wrapped[name] = typeof item === "function" ? (...a) => (globalThis.__cost.crossings++, item(...a)) : item;
+      imports[module] = wrapped;
+    }
+    return imports;
+  };
+  for (const name of ["instantiate", "instantiateStreaming"]) {
+    const real = WebAssembly[name];
+    WebAssembly[name] = (source, imports) => real(source, counted(imports));
+  }
+}
+</script>
+<script type="module">"""
+
+
+def page():
+    html = web_smoke.SMOKE_HTML
+    begin = "    bloom.bloom_begin_drawing();\n    bloom.bloom_clear_background(23, 34, 55, 255);"
+    end = "    bloom.bloom_end_drawing();\n    await new Promise((resolve) => requestAnimationFrame(resolve));\n    await device.queue.onSubmittedWorkDone();"
+    for piece in (begin, end, '<script type="module">'):
+        if html.count(piece) != 1:
+            sys.exit("tools/ci/web_smoke.py's page changed: web_cost.py no longer fits it")
+    html = html.replace(begin, "    const __from = performance.now(), __calls = globalThis.__cost.crossings;\n" + begin)
+    html = html.replace(end, "    bloom.bloom_end_drawing();\n    globalThis.__cost.ms.push(performance.now() - __from);\n"
+                        "    globalThis.__cost.calls.push(globalThis.__cost.crossings - __calls);\n"
+                        "    await new Promise((resolve) => requestAnimationFrame(resolve));")
+    return html.replace('<script type="module">', HOOK)
+
+
+class Isolated(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        super().end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+def main():
+    arguments = [a for a in sys.argv[1:] if a != "--count"]
+    count = "--count" in sys.argv[1:]
+    package, frames = Path(arguments[0]), int(arguments[1]) if len(arguments) > 1 else 300
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
+        site = Path(work) / "site"
+        site.mkdir()
+        shutil.copytree(package, site / "pkg")
+        for name in ("native/web/bloom_glue.js", "native/web/jolt_bridge.js", "examples/renderer-test/assets/DamagedHelmet.glb"):
+            shutil.copy2(ROOT / name, site)
+        (site / "index.html").write_text(page())
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Isolated, directory=str(site)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/index.html" + ("?count" if count else "")
+        port = web_smoke.free_local_port()
+        chrome = os.environ.get("BLOOM_CHROME") or web_smoke.browser_path(None)
+        process = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+                                    "--window-size=640,360", "--remote-allow-origins=*", f"--remote-debugging-port={port}",
+                                    f"--user-data-dir={work}/profile", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            devtools = web_smoke.DevTools(web_smoke.devtools_target(port, url, time.monotonic() + 30), 300.0)
+            value = lambda expression: web_smoke.evaluated_value(devtools, expression)
+            end = time.monotonic() + 90
+            def up():
+                try:  # the page may still be loading: it has nothing to evaluate in yet
+                    return value("document.documentElement.dataset.bloomSmoke || ''") == "pass"
+                except RuntimeError:
+                    return False
+
+            while not up():
+                if time.monotonic() > end:
+                    sys.exit("the page did not come up: " + str(value("document.getElementById('loading').textContent")))
+                time.sleep(0.2)
+            value("window.__bloomSmokePrepareTsr(1.0, 60, true)")
+            value("(globalThis.__cost.ms.length = 0, globalThis.__cost.calls.length = 0)")
+            value(f"(async () => {{ for (let i = 0; i < {frames}; i++) await window.__bloomSmokeRenderTsrFrame(-0.042 + 0.0005 * i); return 0; }})()")
+            cost = json.loads(value("JSON.stringify(globalThis.__cost)"))
+            done = value("window.__bloomSmokeFinishTsr().then((r) => JSON.stringify(r.validationError))")
+            ms, calls = sorted(cost["ms"]), sorted(cost["calls"])
+            middle = lambda v: v[len(v) // 2]
+            print(json.dumps({
+                "own_backend": "bloomOwnGpu" in (package / "bloom_web.js").read_text(), "frames": len(ms), "isolated": value("crossOriginIsolated"),
+                "canvas": value("[document.getElementById('bloom-canvas').width, document.getElementById('bloom-canvas').height]"),
+                "ms_mean": round(sum(ms) / len(ms), 4), "ms_median": round(middle(ms), 4), "ms_p10": round(ms[len(ms) // 10], 4),
+                "ms_p90": round(ms[len(ms) * 9 // 10], 4),
+                "calls_median": middle(calls) if count else None, "calls_mean": round(sum(calls) / len(calls), 1) if count else None,
+                "validation_error": json.loads(done),
+            }))
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

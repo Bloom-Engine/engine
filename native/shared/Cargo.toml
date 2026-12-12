@@ -16,6 +16,9 @@ web = ["dep:web-time"]
 # The golden tests in a browser (tools/web_goldens.py): compiles the frame capture and its
 # diagnostics, which a web game does not have. Never in a shipped build.
 web-goldens = ["web"]
+# Bloom's own WebGPU backend for the browser (src/gpu/webgpu, docs/webgpu-backend.md): the backend of
+# the build, with wgpu's not compiled. Being brought up.
+webgpu-backend = ["web"]
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
 frame-buffer-check = []
 # Tests only: compares what each graph step declares with what wgpu's usage tracking saw (renderer/graph/check.rs).

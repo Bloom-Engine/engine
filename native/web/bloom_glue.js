@@ -66,7 +66,21 @@ export async function bootBloomGame() {
 
   // 1. Load Bloom engine WASM.
   setStatus('Loading engine…');
-  await init();
+  // A build with Bloom's own WebGPU backend (use_bloom_gpu.py marks it) takes the browser's device
+  // from the page: it is asked for here, before the engine starts.
+  if (bloom.bloomOwnGpu) {
+    const { requestBloomGpu } = await import('./pkg/bloom_gpu.js');
+    const gpu = await requestBloomGpu(document.getElementById('bloom-canvas'), {
+      // What native/web/src/lib.rs asks of its device; the engine refuses a device that differs.
+      features: ['texture-compression-bc'],
+      limits: ['maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxTextureArrayLayers'],
+    });
+    if (!gpu) throw new Error('This browser has no WebGPU');
+    globalThis.__bloomGpu = gpu;
+    gpu.setExports(await init());
+  } else {
+    await init();
+  }
   bloomModule = bloom;
 
   // 2. Initialise Jolt physics (WASM build of Jolt). The jolt_bridge.js module
