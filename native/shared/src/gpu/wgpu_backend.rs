@@ -8,28 +8,26 @@
 pub use ::wgpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureUpdateMode, AddressMode, AstcBlock, AstcChannel, Backend, BackendOptions,
-    Backends, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlasGeometries,
-    BlasGeometrySizeDescriptors, BlasTriangleGeometry, BlasTriangleGeometrySizeDescriptor,
-    BlendComponent, BlendFactor, BlendOperation, BlendState, BufferAddress, BufferAsyncError,
-    BufferBindingType, BufferSize, Color, ColorTargetState, ColorWrites, CommandEncoderDescriptor,
-    CompareFunction, CompositeAlphaMode, ComputePassDescriptor, ComputePassTimestampWrites,
-    CreateBlasDescriptor, CreateTlasDescriptor, CurrentSurfaceTexture, DepthBiasState,
-    DepthStencilState, DeviceDescriptor, DeviceType, Dx12Compiler, Error, ErrorFilter,
-    ExperimentalFeatures, Extent3d, Face, Features, FilterMode, FrontFace, IndexFormat,
-    InstanceDescriptor, InstanceFlags, Limits, MapMode, MipmapFilterMode, MultisampleState,
-    Origin3d, PipelineCache, PipelineCompilationOptions, PollType, PolygonMode, PowerPreference,
-    PresentMode, PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType,
-    RenderPassTimestampWrites, RequestAdapterOptions, SamplerBindingType, SamplerDescriptor,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, StencilState, StorageTextureAccess,
-    SubmissionIndex, Surface, SurfaceConfiguration, SurfaceTarget, SurfaceTargetUnsafe,
-    SurfaceTexture, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
-    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
-    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, Trace,
-    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    Backends, BindGroupLayoutEntry, BindingType, BlasGeometries, BlasGeometrySizeDescriptors,
+    BlasTriangleGeometry, BlasTriangleGeometrySizeDescriptor, BlendComponent, BlendFactor,
+    BlendOperation, BlendState, BufferAddress, BufferBindingType, BufferSize, Color,
+    ColorTargetState, ColorWrites, CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode,
+    ComputePassDescriptor, ComputePassTimestampWrites, CreateBlasDescriptor, CreateTlasDescriptor,
+    CurrentSurfaceTexture, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType,
+    Dx12Compiler, Error, ExperimentalFeatures, Extent3d, Face, Features, FilterMode, FrontFace,
+    IndexFormat, InstanceDescriptor, InstanceFlags, Limits, MipmapFilterMode, MultisampleState,
+    Origin3d, PollType, PolygonMode, PowerPreference, PresentMode, PrimitiveState,
+    PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType, RenderPassTimestampWrites,
+    RequestAdapterOptions, SamplerBindingType, SamplerDescriptor, ShaderStages, StencilState,
+    StorageTextureAccess, SubmissionIndex, Surface, SurfaceConfiguration, SurfaceTexture,
+    TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor, TextureViewDimension, Trace, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 // Constants, the vertex attribute macro and window handles.
-pub use ::wgpu::{rwh, vertex_attr_array, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT};
+pub use ::wgpu::{rwh, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT};
 
 // The shader translator. The crate itself, not `wgpu::naga` (the same crate),
 // which wgpu leaves out when it runs on the browser's WebGPU.
@@ -40,8 +38,8 @@ pub use super::wgpu_device::{Adapter, Device, Instance, Queue};
 
 // What draws are made with.
 pub use super::wgpu_objects::{
-    BindGroup, BindGroupLayout, Buffer, BufferSlice, ComputePipeline, PipelineLayout,
-    RenderPipeline, Sampler, ShaderModule,
+    BindGroup, BindGroupLayout, Buffer, BufferSlice, ComputePipeline, PipelineCache,
+    PipelineLayout, RenderPipeline, Sampler, ShaderModule,
 };
 
 // What rays are traced through.
@@ -66,6 +64,6 @@ pub mod native_check {
 
 pub mod util {
     pub use super::super::types::BufferInitDescriptor;
+    pub use super::super::vocab::util::{DrawIndexedIndirectArgs, TextureDataOrder};
     pub use super::super::wgpu_device::DeviceExt;
-    pub use ::wgpu::util::{DrawIndexedIndirectArgs, TextureDataOrder};
 }

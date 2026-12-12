@@ -139,9 +139,7 @@ fn layout_entry(entry: &BindGroupLayoutEntry) -> [u32; 8] {
 
 impl Device {
     pub fn create_shader_module(&self, desc: ShaderModuleDescriptor<'_>) -> ShaderModule {
-        let ShaderSource::Wgsl(text) = desc.source else {
-            panic!("gpu: the browser takes WGSL only");
-        };
+        let ShaderSource::Wgsl(text) = desc.source;
         // Chrome refuses a derivative after a branch on a value that differs between pixels,
         // which the engine's shaders have; naga does not. The directive turns that check off.
         let text = match text.contains("derivative_uniformity") {
@@ -351,3 +349,7 @@ impl Device {
         made(handle, ComputePipeline)
     }
 }
+
+/// A pipeline cache. This backend keeps none yet: a descriptor's `cache` is `None`.
+#[derive(Clone, Debug)]
+pub struct PipelineCache(());

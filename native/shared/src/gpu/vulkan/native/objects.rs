@@ -16,7 +16,8 @@ use crate::gpu::descriptors::{
 };
 use crate::gpu::vulkan::group::{self, GroupLayout, Resource};
 use crate::gpu::vulkan::{convert, cooked, pipeline};
-use ::wgpu::{BindGroupLayoutDescriptor, BindGroupLayoutEntry, SamplerDescriptor};
+use crate::gpu::BindGroupLayoutDescriptor;
+use ::wgpu::{BindGroupLayoutEntry, SamplerDescriptor};
 use ash::vk;
 use std::any::Any;
 use std::ops::Range;
@@ -142,7 +143,7 @@ fn cooked(
     module: &ShaderModule,
     stage: naga::ShaderStage,
     entry: Option<&str>,
-    options: &::wgpu::PipelineCompilationOptions<'_>,
+    options: &crate::gpu::PipelineCompilationOptions<'_>,
     layout: &pipeline::PipelineLayout,
 ) -> Result<(String, Vec<u32>), String> {
     let mut arrays = Vec::new();
@@ -179,10 +180,12 @@ fn cooked(
 }
 
 impl Device {
-    pub fn create_shader_module(&self, desc: ::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
+    pub fn create_shader_module(
+        &self,
+        desc: crate::gpu::ShaderModuleDescriptor<'_>,
+    ) -> ShaderModule {
         let text = match &desc.source {
-            ::wgpu::ShaderSource::Wgsl(text) => text.to_string(),
-            _ => panic!("gpu: shaders are WGSL"),
+            crate::gpu::ShaderSource::Wgsl(text) => text.to_string(),
         };
         let parsed = naga::front::wgsl::parse_str(&text)
             .map_err(|error| error.emit_to_string(&text))
@@ -621,3 +624,7 @@ fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::Bind
 pub(super) fn raw_buffer(buffer: &Buffer) -> vk::Buffer {
     buffer.raw().raw
 }
+
+/// A pipeline cache. This backend keeps none yet: a descriptor's `cache` is `None`.
+#[derive(Clone, Debug)]
+pub struct PipelineCache(());

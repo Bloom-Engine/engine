@@ -67,6 +67,31 @@ impl Instance {
         Self(::wgpu::Instance::new(desc))
     }
 
+    /// A surface for raw window handles.
+    ///
+    /// # Safety
+    /// The handles stay valid for as long as the surface lives.
+    pub unsafe fn create_surface_unsafe<'window>(
+        &self,
+        target: super::vocab::SurfaceTargetUnsafe,
+    ) -> Result<::wgpu::Surface<'window>, ::wgpu::CreateSurfaceError> {
+        // SAFETY: the caller's, as above.
+        unsafe {
+            self.0
+                .create_surface_unsafe(super::wgpu_vocab::surface_target_unsafe(target))
+        }
+    }
+
+    /// A surface for a canvas.
+    #[cfg(target_arch = "wasm32")]
+    pub fn create_surface<'window>(
+        &self,
+        target: super::vocab::SurfaceTarget<'window>,
+    ) -> Result<::wgpu::Surface<'window>, ::wgpu::CreateSurfaceError> {
+        self.0
+            .create_surface(super::wgpu_vocab::surface_target(target))
+    }
+
     pub fn request_adapter(
         &self,
         options: &::wgpu::RequestAdapterOptions<'_, '_>,
@@ -109,6 +134,12 @@ impl Device {
         &self.0
     }
 
+    /// Catches the errors `filter` names until the guard is popped or dropped.
+    pub fn push_error_scope(&self, filter: super::vocab::ErrorFilter) -> ::wgpu::ErrorScopeGuard {
+        self.0
+            .push_error_scope(super::wgpu_vocab::error_filter(filter))
+    }
+
     /// The golden tests in a browser only (`web_goldens`). In a page wgpu's `poll` returns at
     /// once, whatever was asked: nothing can be waited for there. In this build a `Wait`
     /// suspends until the browser reports the submitted work done, so code that maps a buffer,
@@ -148,7 +179,7 @@ pub trait DeviceExt {
         &self,
         queue: &Queue,
         desc: &::wgpu::TextureDescriptor<'_>,
-        order: ::wgpu::util::TextureDataOrder,
+        order: super::vocab::util::TextureDataOrder,
         data: &[u8],
     ) -> ::wgpu::Texture;
 }
@@ -169,9 +200,10 @@ impl DeviceExt for Device {
         &self,
         queue: &Queue,
         desc: &::wgpu::TextureDescriptor<'_>,
-        order: ::wgpu::util::TextureDataOrder,
+        order: super::vocab::util::TextureDataOrder,
         data: &[u8],
     ) -> ::wgpu::Texture {
+        let order = super::wgpu_vocab::texture_data_order(order);
         ::wgpu::util::DeviceExt::create_texture_with_data(&self.0, &queue.0, desc, order, data)
     }
 }

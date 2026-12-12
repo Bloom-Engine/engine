@@ -11,7 +11,7 @@ use super::device::{Shared, State};
 use super::recorder::ImageState;
 use super::{texture, Buffer, Device, Queue, Texture};
 use crate::gpu::types::{BufferDescriptor, BufferInitDescriptor, BufferUsages};
-use ::wgpu::util::TextureDataOrder;
+use crate::gpu::util::TextureDataOrder;
 use ::wgpu::{Extent3d, TexelCopyBufferLayout, TextureDescriptor};
 use ash::vk;
 use std::sync::{Arc, Weak};

@@ -7,8 +7,9 @@ use super::queue::{Shared, State};
 use super::{Buffer, Device, Queue, TexelCopyTextureInfo, Texture};
 use crate::gpu::metal::{self, Blit};
 use crate::gpu::types::{BufferDescriptor, BufferInitDescriptor};
+use crate::gpu::util::TextureDataOrder;
 use crate::gpu::BufferUsages;
-use ::wgpu::{util::TextureDataOrder, Extent3d, TexelCopyBufferLayout, TextureDescriptor};
+use ::wgpu::{Extent3d, TexelCopyBufferLayout, TextureDescriptor};
 use objc2_metal::*;
 
 #[derive(Debug)]

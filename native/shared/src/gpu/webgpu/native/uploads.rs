@@ -4,8 +4,9 @@ use super::super::imports;
 use super::names;
 use super::{
     Buffer, Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo,
-    Texture, TextureAspect, TextureDataOrder, TextureDescriptor, TextureDimension,
+    Texture, TextureAspect, TextureDescriptor, TextureDimension,
 };
+use crate::gpu::util::TextureDataOrder;
 use crate::gpu::{BufferDescriptor, BufferInitDescriptor, BufferUsages};
 
 impl Queue {

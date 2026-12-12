@@ -479,6 +479,42 @@ barriers with stages (6.1 to 6.4), memory placed by the application (1), descrip
 shaders compiled offline (5), a fixed number of frames in flight with application-owned fences (1, 2), and command memory per thread and frame (4).
 Open: how tile or compression metadata is tied to load and store ops.
 
+## 8. The vocabulary: Bloom's own names for what is not an object
+
+The objects (devices, buffers, pipelines, passes) are each backend's own. The plain data they are made from and
+answer with (formats, limits, descriptors, enums) was still wgpu's, lent to every backend by `pub use ::wgpu::{…}`:
+in `wgpu_backend.rs`, in each native backend's `mod.rs`, and in the browser backend's `borrowed.rs`, which may not
+pass its gate while it names wgpu. The vocabulary replaces those names with Bloom's own, slice by slice, in
+`src/gpu/vocab.rs`, one file for every backend, with no `::wgpu` name in it.
+
+- **Same names, same shapes.** A call site does not change when a name becomes Bloom's: the renderer and the
+  platform crates compile as they were. Where a definition's text follows wgpu's, it is used under wgpu's licence
+  (attribution at the top of `vocab.rs`).
+- **The wgpu backend converts at its boundary**, in `wgpu_vocab.rs`, where a call hands a value to wgpu: on the
+  stack, one `match` per enum, no allocation (WGSL stays a borrowed `Cow`). Where the renderer reached wgpu through
+  `Deref` (`push_error_scope`, `BufferSlice::map_async`, `create_surface_unsafe`), the wrapper now has the method
+  itself. The cost is part of what "ours against wgpu" measures (the table under "Done").
+- **The backends of Bloom's own use the names as they are**: no conversion.
+
+Slices:
+
+1. **What wgpu itself defined** (done, branch `vocab-slice1`): `ShaderSource` (WGSL only: nothing hands over
+   another kind), `ShaderModuleDescriptor`, `BindGroupLayoutDescriptor`, `PipelineCompilationOptions`, `MapMode`,
+   `ErrorFilter`, `BufferAsyncError`, `SurfaceTarget` (the web canvas), `SurfaceTargetUnsafe` (raw handles; a
+   `CAMetalLayer` on Apple's systems), `vertex_attr_array!`, `util::DrawIndexedIndirectArgs`,
+   `util::TextureDataOrder`. `PipelineCache` is each backend's (wgpu's own on wgpu, empty elsewhere; none is made).
+2. Plain enums and bitflags.
+3. `TextureFormat`, `Features`, `Limits`.
+4. The remaining descriptors.
+5. The rule: no backend list names wgpu; `tools/gpu_facade.py --check` fails if one does.
+
+What each slice keeps callable when it makes a name Bloom's (from the backends that use them):
+`TextureFormat`'s `block_*` and aspect methods; `TextureDescriptor::mip_level_size` and `array_layer_count`;
+`Features`' set operations; `Limits`: a plain struct with readable fields, `Clone`, struct update from
+`downlevel_defaults()` (the browser backend compares 30 fields one by one); `AdapterInfo`; `InternalCounters`;
+`PollStatus`/`PollError`; `RequestAdapterError`; `SurfaceCapabilities`; `StencilFaceState`/`StencilOperation`;
+`UncapturedErrorHandler`.
+
 ## Costs that must not come in
 
 | Cost | Where the interface could cause it | Kept out by |
@@ -539,6 +575,7 @@ when the Mac is busy), 0.5% for retained nodes, 1.5% for 600 material draws.
 | `FrameBuffer` for uniform buffers (34 then, 33 now) | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws -0.1%: within noise |
 | Own types for pipelines, layouts, bind groups, buffers | `end_frame` static +0.5%, retained nodes -0.1%, 600 draws -0.1%: within noise |
 | Own types for queue, command buffer, sampler, bindings | `end_frame` static -0.1%, retained nodes 0.0%, 600 draws -0.2%: within noise |
+| Vocabulary slice 1 (section 8), 5 rounds against main ca6582cc | `end_frame` static +0.14%, layered overdraw -0.07%, 600 draws -0.11%; `draw` +0.05 to +0.13%: within noise (spread 0.1 to 1.7%) |
 
 ## How the audit was made, and its limits
 
