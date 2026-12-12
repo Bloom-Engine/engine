@@ -117,8 +117,8 @@ impl Drop for Blit {
 }
 
 /// A sampler that may be in an argument buffer.
-pub fn create_sampler(device: &Device, desc: &wgpu::SamplerDescriptor<'_>) -> Sampler {
-    use wgpu::{AddressMode, FilterMode, MipmapFilterMode};
+pub fn create_sampler(device: &Device, desc: &crate::gpu::SamplerDescriptor<'_>) -> Sampler {
+    use crate::gpu::{AddressMode, FilterMode, MipmapFilterMode};
     let address = |mode| match mode {
         AddressMode::ClampToEdge => MTLSamplerAddressMode::ClampToEdge,
         AddressMode::Repeat => MTLSamplerAddressMode::Repeat,

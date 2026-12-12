@@ -304,8 +304,8 @@ pub fn blend_operation(operation: BlendOperation) -> u32 {
     }
 }
 
-pub fn stencil_operation(operation: super::borrowed::StencilOperation) -> u32 {
-    use super::borrowed::StencilOperation::*;
+pub fn stencil_operation(operation: super::StencilOperation) -> u32 {
+    use super::StencilOperation::*;
     match operation {
         Keep => 0,
         Zero => 1,

@@ -5,13 +5,15 @@
 #![cfg_attr(bloom_hybrid, allow(dead_code))]
 
 use super::targets::MAX_COLOR_TARGETS;
+use super::Extent3d;
+use super::{wgpu_textures, TexelCopyTextureInfo};
 use super::{wgpu_vocab, BlasBuildEntry, Tlas};
 use super::{
     BindGroup, Buffer, BufferSlice, ColorTarget, ComputePipeline, Device, LoadOp, RenderPipeline,
     RenderTargets, StoreOp,
 };
 use super::{CommandEncoderDescriptor, IndexFormat, TexelCopyBufferInfo};
-use ::wgpu::{ComputePassDescriptor, Extent3d, QuerySet, TexelCopyTextureInfo};
+use ::wgpu::{ComputePassDescriptor, QuerySet};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -82,7 +84,7 @@ fn operations<V, W>(
 #[inline(always)]
 fn color_attachment<'a>(target: &ColorTarget<'a>) -> ::wgpu::RenderPassColorAttachment<'a> {
     ::wgpu::RenderPassColorAttachment {
-        view: target.view,
+        view: &target.view.0,
         depth_slice: None,
         resolve_target: None,
         ops: operations(target.load, target.store, wgpu_vocab::color),
@@ -121,7 +123,7 @@ impl CommandEncoder {
             color_attachments: &color[..targets.color.len()],
             depth_stencil_attachment: targets.depth.as_ref().map(|depth| {
                 ::wgpu::RenderPassDepthStencilAttachment {
-                    view: depth.view,
+                    view: &depth.view.0,
                     depth_ops: Some(operations(depth.load, depth.store, |depth| depth)),
                     stencil_ops: None,
                 }
@@ -157,8 +159,11 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
-        self.0
-            .copy_buffer_to_texture(wgpu_vocab::buffer_copy(from), to, size);
+        self.0.copy_buffer_to_texture(
+            wgpu_vocab::buffer_copy(from),
+            wgpu_textures::copy(to),
+            wgpu_vocab::extent(size),
+        );
     }
 
     #[inline(always)]
@@ -168,17 +173,29 @@ impl CommandEncoder {
         to: TexelCopyBufferInfo<'_>,
         size: Extent3d,
     ) {
-        self.0
-            .copy_texture_to_buffer(from, wgpu_vocab::buffer_copy(to), size);
+        self.0.copy_texture_to_buffer(
+            wgpu_textures::copy(from),
+            wgpu_vocab::buffer_copy(to),
+            wgpu_vocab::extent(size),
+        );
+    }
+
+    #[inline(always)]
+    pub fn copy_texture_to_texture(
+        &mut self,
+        from: TexelCopyTextureInfo<'_>,
+        to: TexelCopyTextureInfo<'_>,
+        size: Extent3d,
+    ) {
+        self.0.copy_texture_to_texture(
+            wgpu_textures::copy(from),
+            wgpu_textures::copy(to),
+            wgpu_vocab::extent(size),
+        );
     }
 
     forward! {
         fn copy_buffer_to_buffer(from: &Buffer, from_at: u64, to: &Buffer, to_at: u64, size: u64);
-        fn copy_texture_to_texture(
-            from: TexelCopyTextureInfo<'_>,
-            to: TexelCopyTextureInfo<'_>,
-            size: Extent3d,
-        );
         /// Fill with zeros, to the end if there is no size.
         fn clear_buffer(buffer: &Buffer, at: u64, size: Option<u64>);
         fn push_debug_group(label: &str);

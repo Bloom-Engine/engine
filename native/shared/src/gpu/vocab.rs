@@ -11,14 +11,22 @@
 
 use std::borrow::Cow;
 
-use super::{BindGroupLayoutEntry, Label};
+use super::Label;
 
+mod binding;
+mod format;
 mod instance;
 mod pipeline;
 mod rays;
+mod state;
+mod texture;
+pub use binding::*;
+pub use format::*;
 pub use instance::*;
 pub use pipeline::*;
 pub use rays::*;
+pub use state::*;
+pub use texture::*;
 
 /// The source of a shader module: WGSL text, the one form the renderer hands over.
 #[derive(Clone, Debug)]

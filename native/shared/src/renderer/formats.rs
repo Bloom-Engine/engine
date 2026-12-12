@@ -34,9 +34,9 @@ mod taa_history_format_tests {
     #[test]
     fn depth_reactive_and_confidence_fit_the_original_webgpu_memory_contract() {
         assert_eq!(TAA_DEPTH_HISTORY_FORMAT.block_copy_size(None), Some(4));
-        let features = TAA_DEPTH_HISTORY_FORMAT.guaranteed_format_features(gpu::Features::empty());
-        let required = gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING;
-        assert!(features.allowed_usages.contains(required));
+        // Rg16Float is guaranteed renderable and sampleable without features: the wgpu backend's
+        // `rg16float_renders_and_samples_without_features` holds wgpu to it.
+        assert_eq!(TAA_DEPTH_HISTORY_FORMAT, gpu::TextureFormat::Rg16Float);
     }
 
     #[test]

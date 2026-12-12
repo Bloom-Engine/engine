@@ -247,7 +247,7 @@ pub struct Viewed {
     pub serial: u64,
     pub mips: Range<u32>,
     pub layers: Range<u32>,
-    pub format: ::wgpu::TextureFormat,
+    pub format: crate::gpu::TextureFormat,
     /// Of the view's first mip.
     pub width: u32,
     pub height: u32,
@@ -282,7 +282,7 @@ impl Viewed {
             height: (size.height >> mips.start).max(1),
             mips,
             layers,
-            format: texture.format(),
+            format: crate::gpu::wgpu_vocab::format_of(texture.format()),
             samples: texture.sample_count(),
         }
     }
@@ -345,8 +345,8 @@ unsafe impl Sync for SamplerHalf {}
 
 pub type Sampler = Kept<SamplerHalf>;
 
-pub fn create_sampler(shared: &Device, desc: &::wgpu::SamplerDescriptor<'_>) -> Sampler {
-    use ::wgpu::{
+pub fn create_sampler(shared: &Device, desc: &crate::gpu::SamplerDescriptor<'_>) -> Sampler {
+    use crate::gpu::{
         AddressMode as A, FilterMode as F, MipmapFilterMode as M, SamplerBorderColor as B,
     };
     let address = |mode| match mode {
@@ -421,13 +421,13 @@ impl Drop for SamplerHalf {
 pub struct GroupLayout {
     /// None for a layout only wgpu knows.
     shared: Device,
-    entries: Vec<::wgpu::BindGroupLayoutEntry>,
+    entries: Vec<crate::gpu::BindGroupLayoutEntry>,
     made: OnceLock<Arc<group::GroupLayout>>,
 }
 
 impl GroupLayout {
     #[allow(clippy::new_ret_no_self)]
-    pub fn new(shared: Device, entries: &[::wgpu::BindGroupLayoutEntry]) -> Kept<GroupLayout> {
+    pub fn new(shared: Device, entries: &[crate::gpu::BindGroupLayoutEntry]) -> Kept<GroupLayout> {
         let layout = GroupLayout {
             entries: entries.to_vec(),
             made: OnceLock::new(),
@@ -527,7 +527,7 @@ impl BindGroup {
                             let ty = layout.entries.iter().find(|e| e.binding == *binding);
                             let storage = matches!(
                                 ty.map(|entry| entry.ty),
-                                Some(::wgpu::BindingType::StorageTexture { .. })
+                                Some(crate::gpu::BindingType::StorageTexture { .. })
                             );
                             // The layouts wgpu has such textures in.
                             let layout = if storage {
@@ -627,9 +627,9 @@ pub struct RenderPipelineSource {
         Vec<crate::gpu::VertexAttribute>,
     )>,
     pub primitive: crate::gpu::PrimitiveState,
-    pub depth: Option<::wgpu::DepthStencilState>,
+    pub depth: Option<crate::gpu::DepthStencilState>,
     pub multisample: crate::gpu::MultisampleState,
-    pub fragment: Option<(Stage, Vec<Option<::wgpu::ColorTargetState>>)>,
+    pub fragment: Option<(Stage, Vec<Option<crate::gpu::ColorTargetState>>)>,
 }
 
 pub struct RenderPipeline {

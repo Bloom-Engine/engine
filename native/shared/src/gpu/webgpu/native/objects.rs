@@ -305,7 +305,7 @@ impl Device {
         match &desc.depth_stencil {
             None => r.push(0),
             Some(depth) => {
-                let face = |face: &super::borrowed::StencilFaceState| {
+                let face = |face: &super::StencilFaceState| {
                     [
                         names::compare(Some(face.compare)),
                         names::stencil_operation(face.fail_op),

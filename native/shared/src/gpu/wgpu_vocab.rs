@@ -25,10 +25,11 @@ pub(super) fn shader_module(
 #[inline]
 pub(super) fn bind_group_layout<'a>(
     desc: &BindGroupLayoutDescriptor<'a>,
+    entries: &'a [::wgpu::BindGroupLayoutEntry],
 ) -> ::wgpu::BindGroupLayoutDescriptor<'a> {
     ::wgpu::BindGroupLayoutDescriptor {
         label: desc.label,
-        entries: desc.entries,
+        entries,
     }
 }
 
@@ -192,7 +193,7 @@ pub(super) fn request_adapter<'a, 'w>(
     ::wgpu::RequestAdapterOptions {
         power_preference: power_preference(options.power_preference),
         force_fallback_adapter: options.force_fallback_adapter,
-        compatible_surface: options.compatible_surface,
+        compatible_surface: options.compatible_surface.map(|surface| &surface.0),
     }
 }
 
@@ -344,5 +345,473 @@ pub(super) fn geometry_sizes(
     let super::BlasGeometrySizeDescriptors::Triangles { descriptors } = sizes;
     ::wgpu::BlasGeometrySizeDescriptors::Triangles {
         descriptors: descriptors.iter().map(geometry_size).collect(),
+    }
+}
+
+// Slice 3: textures, surfaces, pipeline state, bindings, samplers.
+
+/// Formats: the same variants, and ASTC's block and channel.
+macro_rules! formats {
+    ($($variant:ident),* $(,)?) => {
+        #[inline(always)]
+        pub(super) fn format(value: super::TextureFormat) -> ::wgpu::TextureFormat {
+            use super::TextureFormat as F;
+            match value {
+                $(F::$variant => ::wgpu::TextureFormat::$variant,)*
+                F::Astc { block, channel } => ::wgpu::TextureFormat::Astc {
+                    block: astc_block(block),
+                    channel: astc_channel(channel),
+                },
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn format_of(value: ::wgpu::TextureFormat) -> super::TextureFormat {
+            use ::wgpu::TextureFormat as F;
+            match value {
+                $(F::$variant => super::TextureFormat::$variant,)*
+                F::Astc { block, channel } => super::TextureFormat::Astc {
+                    block: astc_block_of(block),
+                    channel: astc_channel_of(channel),
+                },
+            }
+        }
+    };
+}
+
+formats! { R8Unorm, R8Snorm, R8Uint, R8Sint, R16Uint, R16Sint, R16Unorm, R16Snorm, R16Float, Rg8Unorm, Rg8Snorm, Rg8Uint, Rg8Sint, R32Uint, R32Sint, R32Float, Rg16Uint, Rg16Sint, Rg16Unorm, Rg16Snorm, Rg16Float, Rgba8Unorm, Rgba8UnormSrgb, Rgba8Snorm, Rgba8Uint, Rgba8Sint, Bgra8Unorm, Bgra8UnormSrgb, Rgb9e5Ufloat, Rgb10a2Uint, Rgb10a2Unorm, Rg11b10Ufloat, R64Uint, Rg32Uint, Rg32Sint, Rg32Float, Rgba16Uint, Rgba16Sint, Rgba16Unorm, Rgba16Snorm, Rgba16Float, Rgba32Uint, Rgba32Sint, Rgba32Float, Stencil8, Depth16Unorm, Depth24Plus, Depth24PlusStencil8, Depth32Float, Depth32FloatStencil8, NV12, P010, Bc1RgbaUnorm, Bc1RgbaUnormSrgb, Bc2RgbaUnorm, Bc2RgbaUnormSrgb, Bc3RgbaUnorm, Bc3RgbaUnormSrgb, Bc4RUnorm, Bc4RSnorm, Bc5RgUnorm, Bc5RgSnorm, Bc6hRgbUfloat, Bc6hRgbFloat, Bc7RgbaUnorm, Bc7RgbaUnormSrgb, Etc2Rgb8Unorm, Etc2Rgb8UnormSrgb, Etc2Rgb8A1Unorm, Etc2Rgb8A1UnormSrgb, Etc2Rgba8Unorm, Etc2Rgba8UnormSrgb, EacR11Unorm, EacR11Snorm, EacRg11Unorm, EacRg11Snorm }
+
+same! {
+    astc_block: super::AstcBlock => ::wgpu::AstcBlock { B4x4, B5x4, B5x5, B6x5, B6x6, B8x5, B8x6, B8x8, B10x5, B10x6, B10x8, B10x10, B12x10, B12x12 }
+    astc_block_of: ::wgpu::AstcBlock => super::AstcBlock { B4x4, B5x4, B5x5, B6x5, B6x6, B8x5, B8x6, B8x8, B10x5, B10x6, B10x8, B10x10, B12x10, B12x12 }
+    astc_channel: super::AstcChannel => ::wgpu::AstcChannel { Unorm, UnormSrgb, Hdr }
+    astc_channel_of: ::wgpu::AstcChannel => super::AstcChannel { Unorm, UnormSrgb, Hdr }
+    dimension: super::TextureDimension => ::wgpu::TextureDimension { D1, D2, D3 }
+    dimension_of: ::wgpu::TextureDimension => super::TextureDimension { D1, D2, D3 }
+    view_dimension: super::TextureViewDimension => ::wgpu::TextureViewDimension {
+        D1, D2, D2Array, Cube, CubeArray, D3
+    }
+    aspect: super::TextureAspect => ::wgpu::TextureAspect {
+        All, StencilOnly, DepthOnly, Plane0, Plane1, Plane2
+    }
+    present_mode: super::PresentMode => ::wgpu::PresentMode {
+        AutoVsync, AutoNoVsync, Fifo, FifoRelaxed, Immediate, Mailbox
+    }
+    present_mode_of: ::wgpu::PresentMode => super::PresentMode {
+        AutoVsync, AutoNoVsync, Fifo, FifoRelaxed, Immediate, Mailbox
+    }
+    alpha_mode: super::CompositeAlphaMode => ::wgpu::CompositeAlphaMode {
+        Auto, Opaque, PreMultiplied, PostMultiplied, Inherit
+    }
+    alpha_mode_of: ::wgpu::CompositeAlphaMode => super::CompositeAlphaMode {
+        Auto, Opaque, PreMultiplied, PostMultiplied, Inherit
+    }
+    blend_factor: super::BlendFactor => ::wgpu::BlendFactor {
+        Zero, One, Src, OneMinusSrc, SrcAlpha, OneMinusSrcAlpha, Dst, OneMinusDst, DstAlpha,
+        OneMinusDstAlpha, SrcAlphaSaturated, Constant, OneMinusConstant, Src1, OneMinusSrc1,
+        Src1Alpha, OneMinusSrc1Alpha
+    }
+    blend_operation: super::BlendOperation => ::wgpu::BlendOperation {
+        Add, Subtract, ReverseSubtract, Min, Max
+    }
+    stencil_operation: super::StencilOperation => ::wgpu::StencilOperation {
+        Keep, Zero, Replace, Invert, IncrementClamp, DecrementClamp, IncrementWrap, DecrementWrap
+    }
+    compare: super::CompareFunction => ::wgpu::CompareFunction {
+        Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always
+    }
+    sampler_binding: super::SamplerBindingType => ::wgpu::SamplerBindingType {
+        Filtering, NonFiltering, Comparison
+    }
+    storage_access: super::StorageTextureAccess => ::wgpu::StorageTextureAccess {
+        WriteOnly, ReadOnly, ReadWrite, Atomic
+    }
+    address_mode: super::AddressMode => ::wgpu::AddressMode {
+        ClampToEdge, Repeat, MirrorRepeat, ClampToBorder
+    }
+    filter_mode: super::FilterMode => ::wgpu::FilterMode { Nearest, Linear }
+    mipmap_filter: super::MipmapFilterMode => ::wgpu::MipmapFilterMode { Nearest, Linear }
+    border_color: super::SamplerBorderColor => ::wgpu::SamplerBorderColor {
+        TransparentBlack, OpaqueBlack, OpaqueWhite, Zero
+    }
+}
+
+same_bits! {
+    texture_usages: super::TextureUsages => ::wgpu::TextureUsages as u32;
+    texture_usages_of: ::wgpu::TextureUsages => super::TextureUsages as u32;
+    color_writes: super::ColorWrites => ::wgpu::ColorWrites as u32;
+    shader_stages: super::ShaderStages => ::wgpu::ShaderStages as u32;
+}
+
+#[inline(always)]
+pub(super) fn extent(size: super::Extent3d) -> ::wgpu::Extent3d {
+    ::wgpu::Extent3d {
+        width: size.width,
+        height: size.height,
+        depth_or_array_layers: size.depth_or_array_layers,
+    }
+}
+
+#[inline(always)]
+pub(super) fn extent_of(size: ::wgpu::Extent3d) -> super::Extent3d {
+    super::Extent3d {
+        width: size.width,
+        height: size.height,
+        depth_or_array_layers: size.depth_or_array_layers,
+    }
+}
+
+#[inline(always)]
+pub(super) fn origin(at: super::Origin3d) -> ::wgpu::Origin3d {
+    ::wgpu::Origin3d {
+        x: at.x,
+        y: at.y,
+        z: at.z,
+    }
+}
+
+/// A list of formats in wgpu's terms. Made with a texture or a configuration, not per frame;
+/// most are empty and allocate nothing.
+pub(super) fn formats(formats: &[super::TextureFormat]) -> Vec<::wgpu::TextureFormat> {
+    formats.iter().map(|f| format(*f)).collect()
+}
+
+pub(super) fn texture<'a>(
+    desc: &super::TextureDescriptor<'a>,
+    view_formats: &'a [::wgpu::TextureFormat],
+) -> ::wgpu::TextureDescriptor<'a> {
+    ::wgpu::TextureDescriptor {
+        label: desc.label,
+        size: extent(desc.size),
+        mip_level_count: desc.mip_level_count,
+        sample_count: desc.sample_count,
+        dimension: dimension(desc.dimension),
+        format: format(desc.format),
+        usage: texture_usages(desc.usage),
+        view_formats,
+    }
+}
+
+#[inline(always)]
+pub(super) fn view<'a>(
+    desc: &super::TextureViewDescriptor<'a>,
+) -> ::wgpu::TextureViewDescriptor<'a> {
+    ::wgpu::TextureViewDescriptor {
+        label: desc.label,
+        format: desc.format.map(format),
+        dimension: desc.dimension.map(view_dimension),
+        usage: desc.usage.map(texture_usages),
+        aspect: aspect(desc.aspect),
+        base_mip_level: desc.base_mip_level,
+        mip_level_count: desc.mip_level_count,
+        base_array_layer: desc.base_array_layer,
+        array_layer_count: desc.array_layer_count,
+    }
+}
+
+pub(super) fn sampler<'a>(desc: &super::SamplerDescriptor<'a>) -> ::wgpu::SamplerDescriptor<'a> {
+    ::wgpu::SamplerDescriptor {
+        label: desc.label,
+        address_mode_u: address_mode(desc.address_mode_u),
+        address_mode_v: address_mode(desc.address_mode_v),
+        address_mode_w: address_mode(desc.address_mode_w),
+        mag_filter: filter_mode(desc.mag_filter),
+        min_filter: filter_mode(desc.min_filter),
+        mipmap_filter: mipmap_filter(desc.mipmap_filter),
+        lod_min_clamp: desc.lod_min_clamp,
+        lod_max_clamp: desc.lod_max_clamp,
+        compare: desc.compare.map(compare),
+        anisotropy_clamp: desc.anisotropy_clamp,
+        border_color: desc.border_color.map(border_color),
+    }
+}
+
+pub(super) fn surface_configuration(
+    config: &super::SurfaceConfiguration,
+) -> ::wgpu::SurfaceConfiguration {
+    ::wgpu::SurfaceConfiguration {
+        usage: texture_usages(config.usage),
+        format: format(config.format),
+        width: config.width,
+        height: config.height,
+        present_mode: present_mode(config.present_mode),
+        desired_maximum_frame_latency: config.desired_maximum_frame_latency,
+        alpha_mode: alpha_mode(config.alpha_mode),
+        view_formats: formats(&config.view_formats),
+    }
+}
+
+pub(super) fn surface_configuration_of(
+    config: ::wgpu::SurfaceConfiguration,
+) -> super::SurfaceConfiguration {
+    super::SurfaceConfiguration {
+        usage: texture_usages_of(config.usage),
+        format: format_of(config.format),
+        width: config.width,
+        height: config.height,
+        present_mode: present_mode_of(config.present_mode),
+        desired_maximum_frame_latency: config.desired_maximum_frame_latency,
+        alpha_mode: alpha_mode_of(config.alpha_mode),
+        view_formats: config.view_formats.into_iter().map(format_of).collect(),
+    }
+}
+
+pub(super) fn surface_capabilities_of(
+    caps: ::wgpu::SurfaceCapabilities,
+) -> super::SurfaceCapabilities {
+    super::SurfaceCapabilities {
+        formats: caps.formats.into_iter().map(format_of).collect(),
+        present_modes: caps
+            .present_modes
+            .into_iter()
+            .map(present_mode_of)
+            .collect(),
+        alpha_modes: caps.alpha_modes.into_iter().map(alpha_mode_of).collect(),
+        usages: texture_usages_of(caps.usages),
+    }
+}
+
+fn blend_component(c: super::BlendComponent) -> ::wgpu::BlendComponent {
+    ::wgpu::BlendComponent {
+        src_factor: blend_factor(c.src_factor),
+        dst_factor: blend_factor(c.dst_factor),
+        operation: blend_operation(c.operation),
+    }
+}
+
+/// A pipeline's colour targets in wgpu's terms, kept while the pipeline is made.
+pub(super) fn color_targets(
+    targets: &[Option<super::ColorTargetState>],
+) -> Vec<Option<::wgpu::ColorTargetState>> {
+    targets
+        .iter()
+        .map(|target| {
+            target.as_ref().map(|t| ::wgpu::ColorTargetState {
+                format: format(t.format),
+                blend: t.blend.map(|b| ::wgpu::BlendState {
+                    color: blend_component(b.color),
+                    alpha: blend_component(b.alpha),
+                }),
+                write_mask: color_writes(t.write_mask),
+            })
+        })
+        .collect()
+}
+
+fn stencil_face(face: super::StencilFaceState) -> ::wgpu::StencilFaceState {
+    ::wgpu::StencilFaceState {
+        compare: compare(face.compare),
+        fail_op: stencil_operation(face.fail_op),
+        depth_fail_op: stencil_operation(face.depth_fail_op),
+        pass_op: stencil_operation(face.pass_op),
+    }
+}
+
+pub(super) fn depth_stencil(state: &super::DepthStencilState) -> ::wgpu::DepthStencilState {
+    ::wgpu::DepthStencilState {
+        format: format(state.format),
+        depth_write_enabled: state.depth_write_enabled,
+        depth_compare: state.depth_compare.map(compare),
+        stencil: ::wgpu::StencilState {
+            front: stencil_face(state.stencil.front),
+            back: stencil_face(state.stencil.back),
+            read_mask: state.stencil.read_mask,
+            write_mask: state.stencil.write_mask,
+        },
+        bias: ::wgpu::DepthBiasState {
+            constant: state.bias.constant,
+            slope_scale: state.bias.slope_scale,
+            clamp: state.bias.clamp,
+        },
+    }
+}
+
+fn binding_type(ty: super::BindingType) -> ::wgpu::BindingType {
+    use super::BindingType as B;
+    match ty {
+        B::Buffer {
+            ty,
+            has_dynamic_offset,
+            min_binding_size,
+        } => ::wgpu::BindingType::Buffer {
+            ty: match ty {
+                super::BufferBindingType::Uniform => ::wgpu::BufferBindingType::Uniform,
+                super::BufferBindingType::Storage { read_only } => {
+                    ::wgpu::BufferBindingType::Storage { read_only }
+                }
+            },
+            has_dynamic_offset,
+            min_binding_size,
+        },
+        B::Sampler(ty) => ::wgpu::BindingType::Sampler(sampler_binding(ty)),
+        B::Texture {
+            sample_type,
+            view_dimension: dim,
+            multisampled,
+        } => ::wgpu::BindingType::Texture {
+            sample_type: match sample_type {
+                super::TextureSampleType::Float { filterable } => {
+                    ::wgpu::TextureSampleType::Float { filterable }
+                }
+                super::TextureSampleType::Depth => ::wgpu::TextureSampleType::Depth,
+                super::TextureSampleType::Sint => ::wgpu::TextureSampleType::Sint,
+                super::TextureSampleType::Uint => ::wgpu::TextureSampleType::Uint,
+            },
+            view_dimension: view_dimension(dim),
+            multisampled,
+        },
+        B::StorageTexture {
+            access,
+            format: f,
+            view_dimension: dim,
+        } => ::wgpu::BindingType::StorageTexture {
+            access: storage_access(access),
+            format: format(f),
+            view_dimension: view_dimension(dim),
+        },
+        B::AccelerationStructure { vertex_return } => {
+            ::wgpu::BindingType::AccelerationStructure { vertex_return }
+        }
+        B::ExternalTexture => ::wgpu::BindingType::ExternalTexture,
+    }
+}
+
+/// A layout's entries in wgpu's terms, kept while the layout is made.
+pub(super) fn layout_entries(
+    entries: &[super::BindGroupLayoutEntry],
+) -> Vec<::wgpu::BindGroupLayoutEntry> {
+    entries
+        .iter()
+        .map(|e| ::wgpu::BindGroupLayoutEntry {
+            binding: e.binding,
+            visibility: shader_stages(e.visibility),
+            ty: binding_type(e.ty),
+            count: e.count,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bloom's flags have wgpu's bits, name for name: the conversions copy bits, and the Vulkan
+    /// and browser backends hand the bits on as they are.
+    #[test]
+    fn flags_have_wgpus_bits() {
+        macro_rules! check {
+            ($($ours:ty => $theirs:ty),* $(,)?) => {$(
+                for (name, flag) in <$ours>::FLAGS {
+                    let theirs = <$theirs>::from_name(name)
+                        .unwrap_or_else(|| panic!("wgpu has no {}::{name}", stringify!($theirs)));
+                    assert_eq!(flag.bits() as u64, theirs.bits() as u64, "{name}");
+                }
+                for (name, _) in <$theirs>::all().iter_names() {
+                    assert!(
+                        <$ours>::FLAGS.iter().any(|(ours, _)| *ours == name),
+                        "{} has no {name}",
+                        stringify!($ours)
+                    );
+                }
+            )*};
+        }
+        check! {
+            super::super::Backends => ::wgpu::Backends,
+            super::super::InstanceFlags => ::wgpu::InstanceFlags,
+            super::super::BufferUsages => ::wgpu::BufferUsages,
+            super::super::AccelerationStructureFlags => ::wgpu::AccelerationStructureFlags,
+            super::super::AccelerationStructureGeometryFlags => ::wgpu::AccelerationStructureGeometryFlags,
+            super::super::PipelineStatisticsTypes => ::wgpu::PipelineStatisticsTypes,
+            super::super::TextureUsages => ::wgpu::TextureUsages,
+            super::super::ColorWrites => ::wgpu::ColorWrites,
+            super::super::ShaderStages => ::wgpu::ShaderStages,
+        }
+    }
+
+    /// Every format converts to the same wgpu format and back, and answers block questions as
+    /// wgpu does.
+    #[test]
+    fn formats_match_wgpus() {
+        use ::wgpu::TextureFormat as W;
+        let mut all: Vec<W> = vec![];
+        for f in [
+            W::R8Unorm,
+            W::Rg16Float,
+            W::Rgba8UnormSrgb,
+            W::Bgra8Unorm,
+            W::Rgb10a2Unorm,
+            W::Rg11b10Ufloat,
+            W::Rgba16Float,
+            W::Rgba32Float,
+            W::Depth32Float,
+            W::Depth24PlusStencil8,
+            W::Depth32FloatStencil8,
+            W::Stencil8,
+            W::Depth16Unorm,
+            W::Bc1RgbaUnorm,
+            W::Bc7RgbaUnormSrgb,
+            W::Etc2Rgb8Unorm,
+            W::EacRg11Snorm,
+            W::NV12,
+            W::P010,
+        ] {
+            all.push(f);
+        }
+        for block in [
+            ::wgpu::AstcBlock::B4x4,
+            ::wgpu::AstcBlock::B10x6,
+            ::wgpu::AstcBlock::B12x12,
+        ] {
+            for channel in [
+                ::wgpu::AstcChannel::Unorm,
+                ::wgpu::AstcChannel::UnormSrgb,
+                ::wgpu::AstcChannel::Hdr,
+            ] {
+                all.push(W::Astc { block, channel });
+            }
+        }
+        for theirs in all {
+            let ours = format_of(theirs);
+            assert_eq!(format(ours), theirs);
+            assert_eq!(
+                ours.block_dimensions(),
+                theirs.block_dimensions(),
+                "{theirs:?}"
+            );
+            assert_eq!(
+                ours.block_copy_size(None),
+                theirs.block_copy_size(None),
+                "{theirs:?}"
+            );
+            assert_eq!(
+                ours.has_depth_aspect(),
+                theirs.has_depth_aspect(),
+                "{theirs:?}"
+            );
+            assert_eq!(
+                ours.has_stencil_aspect(),
+                theirs.has_stencil_aspect(),
+                "{theirs:?}"
+            );
+            assert_eq!(ours.is_srgb(), theirs.is_srgb(), "{theirs:?}");
+            assert_eq!(ours.is_compressed(), theirs.is_compressed(), "{theirs:?}");
+            assert_eq!(ours.is_bcn(), theirs.is_bcn(), "{theirs:?}");
+            assert_eq!(ours.is_astc(), theirs.is_astc(), "{theirs:?}");
+            assert_eq!(
+                format(ours.remove_srgb_suffix()),
+                theirs.remove_srgb_suffix()
+            );
+            assert_eq!(format(ours.add_srgb_suffix()), theirs.add_srgb_suffix());
+        }
+    }
+
+    /// The renderer's TAA history format needs no features to be rendered to and sampled.
+    #[test]
+    fn rg16float_renders_and_samples_without_features() {
+        let features =
+            ::wgpu::TextureFormat::Rg16Float.guaranteed_format_features(::wgpu::Features::empty());
+        let required =
+            ::wgpu::TextureUsages::RENDER_ATTACHMENT | ::wgpu::TextureUsages::TEXTURE_BINDING;
+        assert!(features.allowed_usages.contains(required));
     }
 }

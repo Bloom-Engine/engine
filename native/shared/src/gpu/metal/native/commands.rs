@@ -3,16 +3,15 @@
 use super::copies::{copy_extent, Image};
 use super::fresh::{First, FirstUses};
 use super::queue::{Open, Shared};
-use super::{
-    BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, TexelCopyTextureInfo,
-};
+use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
 use crate::gpu::targets::MAX_COLOR_TARGETS;
 use crate::gpu::totals::Drawn;
+use crate::gpu::Extent3d;
 use crate::gpu::TexelCopyBufferInfo;
+use crate::gpu::TexelCopyTextureInfo;
 use crate::gpu::{CommandEncoderDescriptor, IndexFormat, QuerySetDescriptor};
 use crate::gpu::{Label, RenderTargets};
-use ::wgpu::Extent3d;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{ns_string, NSRange, NSString};
@@ -124,7 +123,7 @@ impl Device {
 
 pub(super) fn first_of_copy(to: &TexelCopyTextureInfo<'_>, size: Extent3d) -> First {
     let all = to.texture.is_one_image()
-        && to.origin == ::wgpu::Origin3d::ZERO
+        && to.origin == crate::gpu::Origin3d::ZERO
         && size == to.texture.size();
     if all {
         First::WriteAll

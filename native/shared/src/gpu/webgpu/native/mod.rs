@@ -21,7 +21,7 @@ pub use borrowed::*;
 pub use buffer::{Buffer, BufferSlice};
 pub use commands::{
     CommandBuffer, CommandEncoder, ComputePass, ComputePassDescriptor, ComputePassTimestampWrites,
-    QuerySet, RenderPass, RenderPassTimestampWrites, TexelCopyTextureInfo,
+    QuerySet, RenderPass, RenderPassTimestampWrites,
 };
 pub use device::{frame_ended, Device, ErrorScope, PollType, Queue, SubmissionIndex};
 pub use objects::{
@@ -34,12 +34,18 @@ pub use texture::{Texture, TextureView};
 
 // Bloom's own vocabulary (gpu/vocab.rs).
 pub use super::super::vocab::{
-    AdapterInfo, Backend, Backends, BindGroupLayoutDescriptor, BlasGeometries,
-    BlasGeometrySizeDescriptors, BufferAsyncError, CommandEncoderDescriptor, CreateBlasDescriptor,
-    CreateTlasDescriptor, DeviceType, ErrorFilter, Face, FrontFace, IndexFormat,
-    InstanceDescriptor, MapMode, PrimitiveTopology, QuerySetDescriptor, RequestAdapterOptions,
-    ShaderModuleDescriptor, ShaderSource, SurfaceTarget, SurfaceTargetUnsafe, TexelCopyBufferInfo,
-    TexelCopyBufferLayout, VertexFormat, VertexStepMode,
+    AdapterInfo, AddressMode, AstcBlock, AstcChannel, Backend, Backends, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingType, BlasGeometries, BlasGeometrySizeDescriptors, BlendFactor,
+    BlendOperation, BufferAsyncError, BufferBindingType, CommandEncoderDescriptor, CompareFunction,
+    CompositeAlphaMode, CreateBlasDescriptor, CreateTlasDescriptor, DeviceType, ErrorFilter,
+    Extent3d, Face, FilterMode, FrontFace, IndexFormat, InstanceDescriptor, MapMode,
+    MipmapFilterMode, Origin3d, PresentMode, PrimitiveTopology, QuerySetDescriptor,
+    RequestAdapterOptions, SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor,
+    ShaderSource, StencilFaceState, StencilOperation, StorageTextureAccess, SurfaceCapabilities,
+    SurfaceConfiguration, SurfaceTarget, SurfaceTargetUnsafe, TexelCopyBufferInfo,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewDescriptor,
+    TextureViewDimension, VertexFormat, VertexStepMode,
 };
 
 pub mod util {

@@ -32,6 +32,11 @@ macro_rules! flags {
                 self.0
             }
 
+            /// The flags of these bits; bits that are no flag are dropped.
+            pub const fn from_bits_truncate(bits: u32) -> Self {
+                Self(bits & Self::all().0)
+            }
+
             pub const fn intersects(self, other: Self) -> bool {
                 self.0 & other.0 != 0
             }
@@ -105,6 +110,8 @@ flags! {
     QUERY_RESOLVE = 9;
     /// Geometry an acceleration structure is built from.
     BLAS_INPUT = 10;
+    /// Instances a top-level acceleration structure is built from.
+    TLAS_INPUT = 11;
 }
 
 impl Default for BufferUsages {

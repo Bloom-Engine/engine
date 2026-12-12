@@ -167,9 +167,9 @@ impl Device {
         )
     }
 
-    pub fn create_sampler(&self, desc: &::wgpu::SamplerDescriptor<'_>) -> Sampler {
+    pub fn create_sampler(&self, desc: &super::SamplerDescriptor<'_>) -> Sampler {
         Sampler(
-            self.wgpu().create_sampler(desc),
+            self.wgpu().create_sampler(&wgpu_vocab::sampler(desc)),
             #[cfg(bloom_hybrid)]
             metal::create_sampler(&hybrid::device(self.wgpu()), desc),
         )
@@ -179,9 +179,10 @@ impl Device {
         &self,
         desc: &BindGroupLayoutDescriptor<'_>,
     ) -> BindGroupLayout {
+        let entries = wgpu_vocab::layout_entries(desc.entries);
         BindGroupLayout(
             self.wgpu()
-                .create_bind_group_layout(&wgpu_vocab::bind_group_layout(desc)),
+                .create_bind_group_layout(&wgpu_vocab::bind_group_layout(desc, &entries)),
             #[cfg(bloom_hybrid)]
             metal::GroupLayout::new(hybrid::device(self.wgpu()), desc.entries).into(),
         )
@@ -213,8 +214,10 @@ impl Device {
                     BindingResource::SamplerArray(_) => {
                         W::SamplerArray(next_array.next().expect("collected above"))
                     }
-                    BindingResource::TextureView(view) => W::TextureView(view),
-                    BindingResource::TextureViewArray(views) => W::TextureViewArray(views),
+                    BindingResource::TextureView(view) => W::TextureView(&view.0),
+                    BindingResource::TextureViewArray(views) => {
+                        W::TextureViewArray(super::wgpu_textures::views(views))
+                    }
                     BindingResource::AccelerationStructure(tlas) => {
                         W::AccelerationStructure(&tlas.0)
                     }
@@ -255,6 +258,11 @@ impl Device {
     pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
         let attributes = wgpu_vocab::vertex_attributes(desc.vertex.buffers);
         let buffers = wgpu_vocab::vertex_buffers(desc.vertex.buffers, &attributes);
+        let targets = desc
+            .fragment
+            .as_ref()
+            .map(|fragment| wgpu_vocab::color_targets(fragment.targets))
+            .unwrap_or_default();
         RenderPipeline(
             self.wgpu()
                 .create_render_pipeline(&::wgpu::RenderPipelineDescriptor {
@@ -269,7 +277,7 @@ impl Device {
                         buffers: &buffers,
                     },
                     primitive: wgpu_vocab::primitive(desc.primitive),
-                    depth_stencil: desc.depth_stencil.clone(),
+                    depth_stencil: desc.depth_stencil.as_ref().map(wgpu_vocab::depth_stencil),
                     multisample: wgpu_vocab::multisample(desc.multisample),
                     fragment: desc
                         .fragment
@@ -280,7 +288,7 @@ impl Device {
                             compilation_options: wgpu_vocab::compilation_options(
                                 &fragment.compilation_options,
                             ),
-                            targets: fragment.targets,
+                            targets: &targets,
                         }),
                     multiview_mask: desc.multiview_mask,
                     cache: desc.cache.map(|cache| &cache.0),
