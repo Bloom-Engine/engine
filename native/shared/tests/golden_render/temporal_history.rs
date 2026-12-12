@@ -362,9 +362,8 @@ fn realtime_path_tracing_capture_exposes_svgf_history_without_normal_frame_resou
     assert!(normal_paths.contains("\"pt_diagnostic_persistent_bytes\":0"));
     assert!(normal_paths.contains("\"pt_diagnostic_resources_live\":false"));
 
-    let directory =
-        std::env::temp_dir().join(format!("bloom-pt-diagnostics-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    let directory = files::temp_dir().join(format!("bloom-pt-diagnostics-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     eng.begin_frame();
     draw_pt_motion_frame(&mut eng, frame);
@@ -374,7 +373,7 @@ fn realtime_path_tracing_capture_exposes_svgf_history_without_normal_frame_resou
         "qualification frame did not execute the realtime PT pass"
     );
 
-    let reasons = image::open(directory.join("pt-rejection-reason.png"))
+    let reasons = files::open_image(directory.join("pt-rejection-reason.png"))
         .expect("PT capture did not emit temporal rejection reasons")
         .to_rgb8();
     let accepted = reasons
@@ -383,14 +382,14 @@ fn realtime_path_tracing_capture_exposes_svgf_history_without_normal_frame_resou
             (pixel[0] < 40 && pixel[1] > 140 && pixel[2] < 60) || (pixel[0] < 40 && pixel[2] > 200)
         })
         .count();
-    let motion = image::open(directory.join("pt-motion.png"))
+    let motion = files::open_image(directory.join("pt-motion.png"))
         .expect("PT capture did not emit motion vectors")
         .to_rgb8();
-    let reprojection = image::open(directory.join("pt-reprojected-uv.png"))
+    let reprojection = files::open_image(directory.join("pt-reprojected-uv.png"))
         .expect("PT capture did not emit reprojected UVs")
         .to_rgb8();
     let valid_reprojection = reprojection.pixels().filter(|pixel| pixel[2] > 200).count();
-    let confidence = image::open(directory.join("pt-temporal-confidence.png"))
+    let confidence = files::open_image(directory.join("pt-temporal-confidence.png"))
         .expect("PT capture did not emit temporal confidence")
         .to_rgb8();
     let accumulated = confidence
@@ -398,7 +397,7 @@ fn realtime_path_tracing_capture_exposes_svgf_history_without_normal_frame_resou
         .filter(|pixel| pixel[1] > 16 && pixel[2] > 16)
         .count();
     let metrics: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(directory.join("hdr-scene.metrics.json"))
+        &files::read(directory.join("hdr-scene.metrics.json"))
             .expect("PT capture did not emit raw HDR metrics"),
     )
     .unwrap();
@@ -426,7 +425,7 @@ fn realtime_path_tracing_capture_exposes_svgf_history_without_normal_frame_resou
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept PT diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }
 
@@ -475,8 +474,8 @@ fn realtime_path_tracing_rigid_motion_bounds_trails_and_keeps_history() {
 
     eng.scene.set_transform(node, transform(2.0, 0.8));
     let directory =
-        std::env::temp_dir().join(format!("bloom-pt-rigid-motion-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+        files::temp_dir().join(format!("bloom-pt-rigid-motion-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     let mut frames = Vec::new();
     for _ in 0..24 {
@@ -484,11 +483,11 @@ fn realtime_path_tracing_rigid_motion_bounds_trails_and_keeps_history() {
     }
     evaluate_motion_recovery("pt-rigid", &old_pose, &frames);
 
-    let motion = image::open(directory.join("pt-motion.png"))
+    let motion = files::open_image(directory.join("pt-motion.png"))
         .expect("moving PT capture did not emit motion vectors")
         .to_rgb8();
     let moving = motion.pixels().filter(|pixel| pixel[2] > 16).count();
-    let reasons = image::open(directory.join("pt-rejection-reason.png"))
+    let reasons = files::open_image(directory.join("pt-rejection-reason.png"))
         .expect("moving PT capture did not emit rejection reasons")
         .to_rgb8();
     let mut motion_history = 0usize;
@@ -522,7 +521,7 @@ fn realtime_path_tracing_rigid_motion_bounds_trails_and_keeps_history() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept PT rigid-motion diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }
 
@@ -675,9 +674,8 @@ fn realtime_path_tracing_resets_are_byte_exact_fresh_seeds() {
 
     let _ = render(&mut eng, 16, |eng| draw(eng, camera_a));
     eng.renderer.reset_temporal_history();
-    let directory =
-        std::env::temp_dir().join(format!("bloom-pt-reset-seed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    let directory = files::temp_dir().join(format!("bloom-pt-reset-seed-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     let cut_b = capture(&mut eng, camera_b);
     let cut_metrics = calculate_diff_metrics(&fresh_b, &cut_b, W, H);
@@ -686,7 +684,7 @@ fn realtime_path_tracing_resets_are_byte_exact_fresh_seeds() {
         "explicit PT reset retained pixels from the prior camera"
     );
     assert_eq!(eng.renderer.path_tracing_sample_count(), 1);
-    let reasons = image::open(directory.join("pt-rejection-reason.png"))
+    let reasons = files::open_image(directory.join("pt-rejection-reason.png"))
         .expect("PT reset capture did not emit rejection reasons")
         .to_rgb8();
     let non_seed = reasons
@@ -716,7 +714,7 @@ fn realtime_path_tracing_resets_are_byte_exact_fresh_seeds() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept PT reset diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }
 
@@ -825,8 +823,8 @@ fn taa_capture_emits_per_pixel_diagnostics_without_retaining_resources() {
     }
 
     let directory =
-        std::env::temp_dir().join(format!("bloom-taa-diagnostics-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+        files::temp_dir().join(format!("bloom-taa-diagnostics-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     eng.begin_frame();
     draw_frame(&mut eng, 0.25);
@@ -843,7 +841,7 @@ fn taa_capture_emits_per_pixel_diagnostics_without_retaining_resources() {
         "taa-detail-lock",
     ] {
         let path = directory.join(format!("{name}.png"));
-        let bytes = std::fs::read(&path)
+        let bytes = files::read(&path)
             .unwrap_or_else(|error| panic!("missing diagnostic {path:?}: {error}"));
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(
@@ -851,7 +849,7 @@ fn taa_capture_emits_per_pixel_diagnostics_without_retaining_resources() {
             "diagnostic {path:?} is unexpectedly empty"
         );
         if name == "taa-rejection-reason" {
-            let pixels = image::open(&path).unwrap().to_rgb8();
+            let pixels = files::open_image(&path).unwrap().to_rgb8();
             let first = pixels.get_pixel(0, 0);
             assert!(
                 pixels.pixels().any(|pixel| pixel != first),
@@ -902,7 +900,7 @@ fn taa_capture_emits_per_pixel_diagnostics_without_retaining_resources() {
                 "motion capture must exercise history clamping"
             );
         } else if name == "taa-temporal-confidence" {
-            let pixels = image::open(&path).unwrap().to_rgb8();
+            let pixels = files::open_image(&path).unwrap().to_rgb8();
             let growing = pixels
                 .pixels()
                 .filter(|pixel| pixel[1] > pixel[0].saturating_add(2))
@@ -929,7 +927,7 @@ fn taa_capture_emits_per_pixel_diagnostics_without_retaining_resources() {
                 "accepted pixels must retain temporal history"
             );
         } else if name == "taa-reactive-history" {
-            let pixels = image::open(&path).unwrap().to_rgb8();
+            let pixels = files::open_image(&path).unwrap().to_rgb8();
             let current = pixels.pixels().filter(|pixel| pixel[0] > 8).count();
             let history = pixels.pixels().filter(|pixel| pixel[1] > 8).count();
             let union = pixels.pixels().filter(|pixel| pixel[2] > 8).count();
@@ -942,7 +940,7 @@ fn taa_capture_emits_per_pixel_diagnostics_without_retaining_resources() {
                 "reactive diagnostics must expose current, history, and union coverage"
             );
         } else if name == "taa-history-policy" {
-            let pixels = image::open(&path).unwrap().to_rgb8();
+            let pixels = files::open_image(&path).unwrap().to_rgb8();
             let clamped = pixels.pixels().filter(|pixel| pixel[0] > 2).count();
             let current_weighted = pixels.pixels().filter(|pixel| pixel[1] > 2).count();
             let rejected = pixels.pixels().filter(|pixel| pixel[2] > 2).count();
@@ -961,7 +959,7 @@ fn taa_capture_emits_per_pixel_diagnostics_without_retaining_resources() {
                 "history-policy diagnostics must expose clamp, blend, and rejection decisions"
             );
         } else if name == "taa-reconstruction-footprint" {
-            let pixels = image::open(&path).unwrap().to_rgb8();
+            let pixels = files::open_image(&path).unwrap().to_rgb8();
             let reconstructed = pixels.pixels().filter(|pixel| pixel[0] > 2).count();
             let varying = pixels.pixels().filter(|pixel| pixel[1] > 2).count();
             let rectified = pixels.pixels().filter(|pixel| pixel[2] > 2).count();
@@ -980,7 +978,7 @@ fn taa_capture_emits_per_pixel_diagnostics_without_retaining_resources() {
                  local variance, rectification pressure, and their actionable overlap"
             );
         } else if name == "taa-detail-lock" {
-            let pixels = image::open(&path).unwrap().to_rgb8();
+            let pixels = files::open_image(&path).unwrap().to_rgb8();
             let current_locks = pixels.pixels().filter(|pixel| pixel[0] > 127).count();
             let incoming_locks = pixels.pixels().filter(|pixel| pixel[1] > 127).count();
             let outgoing_locks = pixels.pixels().filter(|pixel| pixel[2] > 127).count();
@@ -1007,7 +1005,7 @@ fn taa_capture_emits_per_pixel_diagnostics_without_retaining_resources() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept TAA diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }
 
@@ -1682,15 +1680,15 @@ fn immediate_primitive_motion_writes_velocity_and_bounds_trails() {
     }
     let old_pose = capture_pose(&mut eng, -1.6);
     let directory =
-        std::env::temp_dir().join(format!("bloom-immediate-motion-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+        files::temp_dir().join(format!("bloom-immediate-motion-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     let mut frames = Vec::new();
     for _ in 0..24 {
         frames.push(capture_pose(&mut eng, 1.6));
     }
 
-    let motion = image::open(directory.join("taa-motion.png"))
+    let motion = files::open_image(directory.join("taa-motion.png"))
         .expect("immediate primitive motion did not emit the TAA velocity map")
         .to_rgb8();
     let moving_pixels = motion.pixels().filter(|pixel| pixel[2] > 8).count();
@@ -1726,6 +1724,6 @@ fn immediate_primitive_motion_writes_velocity_and_bounds_trails() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept immediate motion diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }

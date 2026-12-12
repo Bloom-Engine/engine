@@ -30,32 +30,85 @@ from tools.ci import web_smoke  # noqa: E402  (its server-less parts: Chrome, th
 
 WORKER = r"""
 import init from "./goldens.js";
+import { requestBloomGpu } from "./bloom_gpu.js";
 const post = (kind, data) => postMessage({ kind, ...data });
 const devices = [];
 const request = GPUAdapter.prototype.requestDevice;
 GPUAdapter.prototype.requestDevice = async function (...a) { const d = await request.apply(this, a); devices.push(d); return d; };
+// The mappings asked for and not yet answered. "The GPU's work is done" does not say they are: the
+// browser may answer a mapping a little later, and a test reads the buffer as soon as its wait returns.
+const mappings = new Set();
+const mapAsync = GPUBuffer.prototype.mapAsync;
+GPUBuffer.prototype.mapAsync = function (...a) {
+  const asked = mapAsync.apply(this, a);
+  const settled = asked.then(() => {}, () => {}).finally(() => mappings.delete(settled));
+  mappings.add(settled);
+  return asked;
+};
 const turn = () => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = () => done(); c.port2.postMessage(0); });
-let memory, test = "", frames = 0;
+let memory, test = "", frames = 0, fetched = null;
+// The cost of each frame: calls from wasm into JavaScript (counted only when asked: counting slows them) and
+// milliseconds the test ran between two frames, without the time it was suspended or sending a frame.
+const costs = [];
+let crossings = 0, away = 0, since = 0;
+const counted = (imports) => {
+  for (const [module, items] of Object.entries(imports)) {
+    if (items === globalThis.__bloomGoldens) continue;
+    const wrapped = {};
+    for (const [name, item] of Object.entries(items)) wrapped[name] = typeof item === "function" ? (...a) => (crossings++, item(...a)) : item;
+    imports[module] = wrapped;
+  }
+  return imports;
+};
+// Said before anything that can fail to return, so that a test that never ends tells where it stopped.
+const at = (stage) => post("stage", { stage: `${stage}, frame ${frames}` });
+const waited = (wait, stage) => async () => { at(stage); const from = performance.now(); await wait(); away += performance.now() - from; at("running after " + stage); };
 const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len).slice());
 globalThis.__bloomGoldens = {
-  tick: new WebAssembly.Suspending(turn),
-  gpu_done: new WebAssembly.Suspending(async () => { await Promise.all(devices.map((d) => d.queue.onSubmittedWorkDone())); await turn(); }),
+  tick: new WebAssembly.Suspending(waited(turn, "a turn of the browser")),
+  gpu_done: new WebAssembly.Suspending(waited(async () => { await Promise.all(devices.map((d) => d.queue.onSubmittedWorkDone())); await Promise.all([...mappings]); await turn(); }, "the GPU's work")),
   frame: (ptr, len, width, height) => {
+    costs.push([crossings, Math.round((performance.now() - since - away) * 1000) / 1000]);
+    at("sending a frame");
     const x = new XMLHttpRequest();
     x.open("POST", `/frame?test=${encodeURIComponent(test)}&n=${frames++}&w=${width}&h=${height}`, false);
     x.send(new Uint8Array(memory.buffer, ptr, len).slice());
+    crossings = 0, away = 0, since = performance.now();
+    at("running after a frame");
   },
   line: (ptr, len) => post("line", { text: text(ptr, len) }),
+  // A file of native/shared, for a test that reads a golden or a fixture: its length or -1, then its bytes.
+  file: (ptr, len) => {
+    const x = new XMLHttpRequest();
+    x.open("GET", "/file?path=" + encodeURIComponent(text(ptr, len)), false);
+    x.responseType = "arraybuffer";
+    x.send();
+    fetched = x.status === 200 ? new Uint8Array(x.response) : null;
+    return fetched ? fetched.length : -1;
+  },
+  file_take: (to) => new Uint8Array(memory.buffer, to, fetched.length).set(fetched),
 };
 onmessage = async (m) => {
   test = m.data.test;
   const started = performance.now();
   try {
+    // Bloom's own backend takes the device from the page, made before the engine starts.
+    const own = WebAssembly.Module.imports(m.data.module).some((i) => i.module === "bloom_gpu");
+    if (own) {
+      globalThis.__bloomGpu = await requestBloomGpu(null, { limits: "all" });  // what tests/golden_render.rs asks: every limit, no feature
+      globalThis.__bloomGpu.device.addEventListener("uncapturederror", (e) => post("line", { text: "gpu error: " + e.error.message.slice(0, 400) }));
+    }
+    if (m.data.count) {
+      const instantiate = WebAssembly.instantiate;
+      WebAssembly.instantiate = (module, imports) => instantiate(module, counted(imports));
+    }
     const wasm = await init({ module_or_path: m.data.module });
+    if (own) globalThis.__bloomGpu.setExports(wasm);
     memory = wasm.memory;
     wasm.bloom_goldens_start();
+    since = performance.now();
     await WebAssembly.promising(wasm[m.data.name])();
-    post("done", { ok: true, ms: performance.now() - started, frames });
+    post("done", { ok: true, ms: performance.now() - started, frames, costs });
   } catch (e) {
     post("done", { ok: false, ms: performance.now() - started, frames, error: String(e).slice(0, 300) });
   }
@@ -68,14 +121,15 @@ const names = WebAssembly.Module.exports(module).map((e) => e.name).filter((n) =
 const adapter = await navigator.gpu?.requestAdapter();
 globalThis.__about = { names, jspi: typeof WebAssembly.Suspending === "function", agent: navigator.userAgent,
   adapter: adapter ? [adapter.info.vendor, adapter.info.architecture, adapter.info.device, adapter.info.description].join(" ").trim() : null };
-globalThis.__run = (name, test, seconds) => new Promise((done) => {
+globalThis.__run = (name, test, seconds, count) => new Promise((done) => {
   const worker = new Worker("./worker.js", { type: "module" });
   const lines = [];
+  let stage = "starting";
   const end = (result) => { clearTimeout(timer); worker.terminate(); done(JSON.stringify({ ...result, lines })); };
-  const timer = setTimeout(() => end({ ok: false, error: `no end after ${seconds} s` }), seconds * 1000);
-  worker.onmessage = (m) => (m.data.kind === "line" ? lines.push(m.data.text) : end(m.data));
+  const timer = setTimeout(() => end({ ok: false, error: `no end after ${seconds} s; last: ${stage}` }), seconds * 1000);
+  worker.onmessage = (m) => (m.data.kind === "stage" ? (stage = m.data.stage) : m.data.kind === "line" ? lines.push(m.data.text) : end(m.data));
   worker.onerror = (e) => end({ ok: false, error: "worker: " + e.message });
-  worker.postMessage({ module, name, test });
+  worker.postMessage({ module, name, test, count });
 });
 document.title = "ready";
 </script>
@@ -114,14 +168,17 @@ def build(name, arguments):
     # The four calls of web_goldens.rs come as imports of a module "bloom_goldens". The worker gives them as an object,
     # because two of them must be suspending functions, which a module cannot export.
     glue = to / "goldens.js"
-    text = re.sub(r'^import \* as (import\d+) from "bloom_goldens";?\n', "", glue.read_text(), flags=re.M)
+    text = re.sub(r'^import \* as (import\d+) from "bloom_(goldens|gpu)";?\n', "", glue.read_text(), flags=re.M)
     text, count = re.subn(r'"bloom_goldens": import\d+', '"bloom_goldens": globalThis.__bloomGoldens', text)
+    # Bloom's own WebGPU backend (the build has `--features webgpu-backend`): its imports come from bloom_gpu.js.
+    text, own = re.subn(r'"bloom_gpu": import\d+', '"bloom_gpu": globalThis.__bloomGpu.imports', text)
+    shutil.copy(SHARED / "src/gpu/webgpu/js/bloom_gpu.js", to)
     if count == 0 or "import * as" in text:
         sys.exit("the bindings' shape is not the expected one: bloom_goldens is not imported as a module")
     glue.write_text(text)
     (to / "worker.js").write_text(WORKER)
     (to / "index.html").write_text(PAGE)
-    print(f"{to}: {(to / 'goldens_bg.wasm').stat().st_size / 1e6:.1f} MB")
+    print(f"{to}: {(to / 'goldens_bg.wasm').stat().st_size / 1e6:.1f} MB, {'Bloom\'s own WebGPU backend' if own else 'wgpu'}")
 
 
 def png(width, height, rgba):
@@ -137,6 +194,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path != "/file":
+            return super().do_GET()
+        # Only files of the crate's folder, whatever the path says.
+        wanted = (SHARED / parse_qs(url.query)["path"][0]).resolve()
+        if SHARED.resolve() not in wanted.parents or not wanted.is_file():
+            return self.send_error(404)
+        body = wanted.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         q = parse_qs(urlparse(self.path).query)
@@ -161,16 +232,20 @@ class Browser:
         url = f"http://127.0.0.1:{self.server.server_address[1]}/index.html"
         self.profile = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         chrome = os.environ.get("BLOOM_CHROME") or web_smoke.browser_path(None)
-        self.process = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+        self.process = subprocess.Popen([chrome, "--headless=new", "--disable-features=MacAppCodeSignClone", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
                                          "--remote-allow-origins=*", f"--remote-debugging-port={port}", f"--user-data-dir={self.profile.name}", url],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.devtools = web_smoke.DevTools(web_smoke.devtools_target(port, url, time.monotonic() + 30), SECONDS_PER_TEST + 30)
-        end = time.monotonic() + 60
-        while self.value("document.title") != "ready":
-            if time.monotonic() > end:
-                sys.exit("the page did not come up")
-            time.sleep(0.2)
-        self.about = self.value("globalThis.__about")
+        try:
+            self.devtools = web_smoke.DevTools(web_smoke.devtools_target(port, url, time.monotonic() + 30), SECONDS_PER_TEST + 30)
+            end = time.monotonic() + 60
+            while self.value("document.title") != "ready":
+                if time.monotonic() > end:
+                    sys.exit("the page did not come up")
+                time.sleep(0.2)
+            self.about = self.value("globalThis.__about")
+        except BaseException:
+            self.close()  # or the Chrome started above outlives this script
+            raise
 
     def value(self, expression):
         return web_smoke.evaluated_value(self.devtools, expression)
@@ -180,6 +255,11 @@ class Browser:
         self.process.wait(timeout=10)
         self.server.shutdown()
         self.profile.cleanup()
+
+
+# Count the calls from wasm into JavaScript of each frame (result.json, "costs": [calls, milliseconds] a frame).
+# The milliseconds are always there; with the count on they are not to be trusted.
+COUNT = os.environ.get("BLOOM_WEB_GOLDEN_COUNT") == "1"
 
 
 def main():
@@ -193,6 +273,9 @@ def main():
     frames = Path(sys.argv[3] if command == "run" else tempfile.mkdtemp()) / name
     shutil.rmtree(frames, ignore_errors=True)
     frames.mkdir(parents=True)
+    # The page and the worker are this script's: a change to them needs no new build.
+    (site(name) / "worker.js").write_text(WORKER)
+    (site(name) / "index.html").write_text(PAGE)
     browser = Browser(site(name), frames)
     try:
         about = browser.about
@@ -208,7 +291,7 @@ def main():
         chosen = [t for t in tests if not wanted or any(w in t for w in wanted)]
         results, started = {}, time.monotonic()
         for test in chosen:
-            r = json.loads(browser.value(f"globalThis.__run({json.dumps('test:' + PREFIX + test)}, {json.dumps(test)}, {SECONDS_PER_TEST})"))
+            r = json.loads(browser.value(f"globalThis.__run({json.dumps('test:' + PREFIX + test)}, {json.dumps(test)}, {SECONDS_PER_TEST}, {json.dumps(COUNT)})"))
             results[test] = r
             written = len(list(frames.glob(test.replace("::", "-") + "-*.png")))
             print(f"test {test} ... {'ok' if r['ok'] else 'FAILED'} ({r.get('ms', 0) / 1000:.1f} s, {written} frames)", flush=True)

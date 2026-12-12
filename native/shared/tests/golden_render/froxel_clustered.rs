@@ -85,11 +85,15 @@ fn froxel_reference_loop_child_capture() {
         "BLOOM_DISABLE_FROXEL=1 left the clustered path on: the parity test would compare it with itself"
     );
     let (_, _, rgba) = render_scene(&mut eng);
-    std::fs::write(&output, rgba).expect("write the reference-loop frame");
+    files::write(&output, rgba).expect("write the reference-loop frame");
 }
 
 #[test]
 fn froxel_clustered_matches_reference_loop() {
+    if cfg!(target_arch = "wasm32") {
+        eprintln!("skip: a page cannot start this test again as a process of its own");
+        return;
+    }
     if std::env::var_os(CHILD_OUTPUT).is_some() {
         return;
     }
@@ -106,9 +110,9 @@ fn froxel_clustered_matches_reference_loop() {
     let (w, h, clustered) = render_scene(&mut eng);
     drop(eng);
 
-    let output = std::env::temp_dir().join(format!(
+    let output = files::temp_dir().join(format!(
         "bloom-froxel-parity-{}-reference.rgba",
-        std::process::id()
+        files::process_id()
     ));
     let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
         .arg("--exact")
@@ -119,8 +123,8 @@ fn froxel_clustered_matches_reference_loop() {
         .status()
         .expect("launch the reference-loop child");
     assert!(status.success(), "the reference-loop child failed");
-    let reference = std::fs::read(&output).expect("read the reference-loop frame");
-    let _ = std::fs::remove_file(&output);
+    let reference = files::read(&output).expect("read the reference-loop frame");
+    let _ = files::remove_file(&output);
     assert_eq!(
         reference.len(),
         clustered.len(),
@@ -137,15 +141,15 @@ fn froxel_clustered_matches_reference_loop() {
     let share = differing as f64 / clustered.len() as f64;
     if max > MAX_CHANNEL_DIFF || share > MAX_DIFFERING_CHANNELS {
         let dir = golden_artifact_dir("froxel_parity");
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = image::save_buffer(
+        let _ = files::create_dir_all(&dir);
+        let _ = files::save_buffer(
             dir.join("clustered.png"),
             &clustered,
             w,
             h,
             image::ColorType::Rgba8,
         );
-        let _ = image::save_buffer(
+        let _ = files::save_buffer(
             dir.join("reference.png"),
             &reference,
             w,

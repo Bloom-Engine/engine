@@ -262,9 +262,31 @@ def exported():
     return {n for group in groups for n in re.findall(r"\w+", group)} - {"Label"}
 
 
+WEBGPU = "native/shared/src/gpu/webgpu"
+BORROWED = WEBGPU + "/native/borrowed.rs"
+
+
+def webgpu_debt():
+    """Bloom's WebGPU backend may name wgpu in one file only, its scaffolding (docs/webgpu-backend.md).
+    Returns the problems elsewhere; prints how many lines of code that file still has."""
+    problems = []
+    for path in sorted((ROOT / WEBGPU).rglob("*.rs")):
+        rel = path.relative_to(ROOT).as_posix()
+        code = [(n, l) for n, l in enumerate(path.read_text().splitlines(), 1) if l.strip() and not l.strip().startswith("//")]
+        if rel == BORROWED:
+            names = len(re.findall(r"\b[A-Z]\w+", " ".join(l for _, l in code)))
+            print(f"note: {BORROWED} borrows from wgpu: {len(code)} lines of code, {names} names. The backend cannot pass its gate while it has one.")
+            continue
+        problems += [f"{rel}:{n}: names wgpu; only {BORROWED} may" for n, l in code if re.search(r"\bwgpu(_types)?::", l)]
+    return problems
+
+
 def main():
     check = "--check" in sys.argv[1:]
     failures, changed, used = 0, 0, {}
+    for problem in webgpu_debt():
+        print(problem)
+        failures += 1
     for rel in rust_files():
         path = ROOT / rel
         src = path.read_text()

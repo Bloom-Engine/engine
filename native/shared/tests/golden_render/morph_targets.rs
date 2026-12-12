@@ -281,14 +281,14 @@ fn a_morph_alone_writes_velocity_and_leaves_no_trail() {
         }
         let old_pose = capture(&mut eng, 0.05);
         let directory =
-            std::env::temp_dir().join(format!("bloom-morph-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
+            files::temp_dir().join(format!("bloom-morph-{label}-{}", files::process_id()));
+        let _ = files::remove_dir_all(&directory);
         eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
         let mut frames = Vec::new();
         for _ in 0..24 {
             frames.push(capture(&mut eng, 1.0));
         }
-        let motion = image::open(directory.join("taa-motion.png"))
+        let motion = files::open_image(directory.join("taa-motion.png"))
             .expect("morph capture did not emit the TAA velocity map")
             .to_rgb8();
         let moving = motion.pixels().filter(|p| p[2] > 8).count();
@@ -296,7 +296,7 @@ fn a_morph_alone_writes_velocity_and_leaves_no_trail() {
         if keyed {
             evaluate_motion_recovery("morph-only", &old_pose, &frames);
         }
-        let _ = std::fs::remove_dir_all(&directory);
+        let _ = files::remove_dir_all(&directory);
         moving
     };
     let keyed = run("keyed", true);

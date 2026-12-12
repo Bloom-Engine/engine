@@ -530,7 +530,9 @@ def main() -> int:
     screenshot.unlink(missing_ok=True)
     profile = tempfile.mkdtemp(prefix="bloom-web-smoke-")
     debug_port = free_local_port()
-    command = [browser, "--headless=new"]
+    # No copy of Chrome.app for code signing (macOS): Chrome leaves one in the
+    # user's cache folder at every start, about 30 MB each.
+    command = [browser, "--headless=new", "--disable-features=MacAppCodeSignClone"]
     command.extend(
         [
             "--no-sandbox",

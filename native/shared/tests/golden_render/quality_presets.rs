@@ -498,7 +498,7 @@ fn profile_fractional_taa_native_advantage() {
     );
     if let Ok(output) = std::env::var("BLOOM_PROFILE_FRACTIONAL_TAA_OUT") {
         let output = std::path::PathBuf::from(output);
-        std::fs::create_dir_all(&output).expect("create fractional throughput output");
+        files::create_dir_all(&output).expect("create fractional throughput output");
         let adapter: serde_json::Value =
             serde_json::from_str(&eng.renderer.quality_adapter_json()).expect("adapter JSON");
         let runtime: serde_json::Value =
@@ -551,7 +551,7 @@ fn profile_fractional_taa_native_advantage() {
             "steady_state_resources": runtime["steady_state_resources"].clone(),
             "passed": passed,
         });
-        std::fs::write(
+        files::write(
             output.join("result.json"),
             serde_json::to_string_pretty(&result).expect("serialize throughput result") + "\n",
         )
@@ -571,7 +571,7 @@ fn profile_fractional_taa_native_advantage() {
             gpu_advantage * 100.0,
             minimum_advantage * 100.0,
         );
-        std::fs::write(output.join("summary.md"), summary)
+        files::write(output.join("summary.md"), summary)
             .expect("write fractional throughput summary");
     }
     assert!(
@@ -768,7 +768,7 @@ fn glossy_textured_temporal_reconstruction_tracks_supersampled_reference() {
 
     if let Some(directory) = std::env::var_os("BLOOM_KEEP_GLOSSY_TEMPORAL") {
         let directory = PathBuf::from(directory);
-        std::fs::create_dir_all(&directory).expect("create glossy temporal artifact directory");
+        files::create_dir_all(&directory).expect("create glossy temporal artifact directory");
         for (name, pixels) in [
             ("reference.png", &reference),
             ("native-no-taa.png", &no_taa),
@@ -777,7 +777,7 @@ fn glossy_textured_temporal_reconstruction_tracks_supersampled_reference() {
             ("fractional-seed.png", &fractional_seed),
             ("fractional-settled.png", &fractional_taa),
         ] {
-            image::save_buffer(directory.join(name), pixels, W, H, image::ColorType::Rgba8)
+            files::save_buffer(directory.join(name), pixels, W, H, image::ColorType::Rgba8)
                 .expect("write glossy temporal artifact");
         }
     }

@@ -17,6 +17,7 @@ pub mod app_services;
 #[cfg(target_vendor = "apple")]
 pub mod apple_pads;
 pub mod audio;
+pub mod capture_files;
 pub mod compressed_texture;
 #[cfg(all(feature = "models3d", not(target_arch = "wasm32")))]
 pub mod cooked_scene_store;

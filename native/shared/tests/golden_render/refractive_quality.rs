@@ -145,19 +145,19 @@ fn moving_physical_refraction_writes_velocity_reactive_coverage_and_no_trail() {
 
     eng.scene.set_transform(glass, glass_transform(1.45, 0.55));
     let directory =
-        std::env::temp_dir().join(format!("bloom-refraction-motion-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+        files::temp_dir().join(format!("bloom-refraction-motion-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     let mut frames = Vec::new();
     for _ in 0..24 {
         frames.push(capture(&mut eng));
     }
 
-    let motion = image::open(directory.join("taa-motion.png"))
+    let motion = files::open_image(directory.join("taa-motion.png"))
         .expect("refractive motion capture did not emit the TAA velocity map")
         .to_rgb8();
     let moving_pixels = motion.pixels().filter(|pixel| pixel[2] > 8).count();
-    let reasons = image::open(directory.join("taa-rejection-reason.png"))
+    let reasons = files::open_image(directory.join("taa-rejection-reason.png"))
         .expect("refractive motion capture did not emit TAA rejection reasons")
         .to_rgb8();
     let reactive_pixels = reasons
@@ -193,6 +193,6 @@ fn moving_physical_refraction_writes_velocity_reactive_coverage_and_no_trail() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept refractive motion diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }

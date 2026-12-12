@@ -193,7 +193,7 @@ fn draw_grid(
     });
     if let Some(directory) = std::env::var_os("BLOOM_KEEP_JOINT_PAGES") {
         let path = Path::new(&directory).join(format!("joint-pages-{label}.png"));
-        image::save_buffer(&path, &rgba, width, height, image::ColorType::Rgba8).unwrap();
+        files::save_buffer(&path, &rgba, width, height, image::ColorType::Rgba8).unwrap();
         eprintln!("kept {path:?}");
     }
     (0..grid.columns * grid.rows)

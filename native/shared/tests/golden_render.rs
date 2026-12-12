@@ -34,6 +34,8 @@ mod pollster {
     pub use bloom_shared::web_goldens::block_on;
 }
 
+#[path = "golden_render/files.rs"]
+mod files;
 #[path = "golden_render/metrics.rs"]
 mod metrics;
 #[path = "golden_render/skin_profile.rs"]
@@ -156,8 +158,8 @@ fn write_failure_artifacts(
     run: Option<&GoldenRunMetadata>,
 ) -> PathBuf {
     let dir = golden_artifact_dir(name);
-    std::fs::create_dir_all(&dir).expect("create golden failure artifact directory");
-    image::save_buffer(
+    files::create_dir_all(&dir).expect("create golden failure artifact directory");
+    files::save_buffer(
         dir.join("expected.png"),
         expected,
         width,
@@ -165,7 +167,7 @@ fn write_failure_artifacts(
         image::ColorType::Rgba8,
     )
     .expect("write expected golden artifact");
-    image::save_buffer(
+    files::save_buffer(
         dir.join("actual.png"),
         actual,
         width,
@@ -191,7 +193,7 @@ fn write_failure_artifacts(
         heatmap[base + 1] = (((m - 0.33) * 3.0).clamp(0.0, 1.0) * 255.0) as u8;
         heatmap[base + 2] = (((m - 0.66) * 3.0).clamp(0.0, 1.0) * 255.0) as u8;
     }
-    image::save_buffer(
+    files::save_buffer(
         dir.join("absolute-diff.png"),
         &abs_diff,
         width,
@@ -199,7 +201,7 @@ fn write_failure_artifacts(
         image::ColorType::Rgba8,
     )
     .expect("write absolute-diff golden artifact");
-    image::save_buffer(
+    files::save_buffer(
         dir.join("heatmap.png"),
         &heatmap,
         width,
@@ -286,7 +288,7 @@ fn write_failure_artifacts(
         render_time_ms,
         adapter_json,
     );
-    std::fs::write(dir.join("metrics.json"), json).expect("write golden metrics artifact");
+    files::write(dir.join("metrics.json"), json).expect("write golden metrics artifact");
     dir
 }
 
@@ -319,8 +321,8 @@ fn pt_golden_repeat_count() -> u32 {
 
 fn write_diagnostic_capture(name: &str, stage: &str, width: u32, height: u32, rgba: &[u8]) {
     let dir = golden_artifact_dir(name).join("intermediates");
-    std::fs::create_dir_all(&dir).expect("create golden diagnostics directory");
-    image::save_buffer(
+    files::create_dir_all(&dir).expect("create golden diagnostics directory");
+    files::save_buffer(
         dir.join(format!("{stage}.png")),
         rgba,
         width,
@@ -544,8 +546,8 @@ fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
     let index = NEXT.replace(NEXT.get() + 1);
     let thread = std::thread::current();
     let test = thread.name().unwrap_or("unnamed").replace("::", "-");
-    std::fs::create_dir_all(&dir).expect("create frame dump directory");
-    image::save_buffer(
+    files::create_dir_all(&dir).expect("create frame dump directory");
+    files::save_buffer(
         Path::new(&dir).join(format!("{test}-{index:03}.png")),
         rgba,
         width,
@@ -604,9 +606,10 @@ fn compare_or_update_tol_with_metadata(
         panic!("refusing to update {name} while a PT fault injection is active");
     }
 
-    if update || !path.exists() {
-        std::fs::create_dir_all(&golden_dir).unwrap();
-        image::save_buffer(&path, rgba, width, height, image::ColorType::Rgba8).unwrap();
+    let stored = files::read_file(&path);
+    if update || stored.is_none() {
+        files::create_dir_all(&golden_dir).unwrap();
+        files::save_buffer(&path, rgba, width, height, image::ColorType::Rgba8).unwrap();
         if !update {
             panic!(
                 "golden {name} did not exist — wrote it; verify the image looks right and commit it"
@@ -616,7 +619,9 @@ fn compare_or_update_tol_with_metadata(
         return;
     }
 
-    let golden = image::open(&path).unwrap().to_rgba8();
+    let golden = image::load_from_memory(&stored.unwrap())
+        .unwrap()
+        .to_rgba8();
     assert_eq!(
         (golden.width(), golden.height()),
         (width, height),
@@ -1671,8 +1676,8 @@ fn cooked_bc7_texture_matches_raw() {
         return;
     };
     let fixtures = root().join("tests/fixtures");
-    let png = std::fs::read(fixtures.join("quadrants.png")).unwrap();
-    let dds = std::fs::read(fixtures.join("quadrants_bc7.dds")).unwrap();
+    let png = files::read_file(&fixtures.join("quadrants.png")).unwrap();
+    let dds = files::read_file(&fixtures.join("quadrants_bc7.dds")).unwrap();
 
     // Load the same image through both paths: raw PNG (decode +
     // runtime mips) and cooked BC7 DDS (compressed upload where the
