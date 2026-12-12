@@ -45,14 +45,30 @@ const limitsOf = (adapter) => {
 };
 const turn = () => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = () => done(); c.port2.postMessage(0); });
 let memory, test = "", frames = 0;
+// The cost of each frame: calls from wasm into JavaScript (counted only when asked: counting slows them) and
+// milliseconds the test ran between two frames, without the time it was suspended or sending a frame.
+const costs = [];
+let crossings = 0, away = 0, since = 0;
+const counted = (imports) => {
+  for (const [module, items] of Object.entries(imports)) {
+    if (items === globalThis.__bloomGoldens) continue;
+    const wrapped = {};
+    for (const [name, item] of Object.entries(items)) wrapped[name] = typeof item === "function" ? (...a) => (crossings++, item(...a)) : item;
+    imports[module] = wrapped;
+  }
+  return imports;
+};
+const waited = (wait) => async () => { const from = performance.now(); await wait(); away += performance.now() - from; };
 const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len).slice());
 globalThis.__bloomGoldens = {
-  tick: new WebAssembly.Suspending(turn),
-  gpu_done: new WebAssembly.Suspending(async () => { await Promise.all(devices.map((d) => d.queue.onSubmittedWorkDone())); await turn(); }),
+  tick: new WebAssembly.Suspending(waited(turn)),
+  gpu_done: new WebAssembly.Suspending(waited(async () => { await Promise.all(devices.map((d) => d.queue.onSubmittedWorkDone())); await turn(); })),
   frame: (ptr, len, width, height) => {
+    costs.push([crossings, Math.round((performance.now() - since - away) * 1000) / 1000]);
     const x = new XMLHttpRequest();
     x.open("POST", `/frame?test=${encodeURIComponent(test)}&n=${frames++}&w=${width}&h=${height}`, false);
     x.send(new Uint8Array(memory.buffer, ptr, len).slice());
+    crossings = 0, away = 0, since = performance.now();
   },
   line: (ptr, len) => post("line", { text: text(ptr, len) }),
 };
@@ -68,12 +84,17 @@ onmessage = async (m) => {
       device.addEventListener("uncapturederror", (e) => post("line", { text: "gpu error: " + e.error.message.slice(0, 400) }));
       globalThis.__bloomGpu = createBloomGpu(device, null);
     }
+    if (m.data.count) {
+      const instantiate = WebAssembly.instantiate;
+      WebAssembly.instantiate = (module, imports) => instantiate(module, counted(imports));
+    }
     const wasm = await init({ module_or_path: m.data.module });
     if (own) globalThis.__bloomGpu.setExports(wasm);
     memory = wasm.memory;
     wasm.bloom_goldens_start();
+    since = performance.now();
     await WebAssembly.promising(wasm[m.data.name])();
-    post("done", { ok: true, ms: performance.now() - started, frames });
+    post("done", { ok: true, ms: performance.now() - started, frames, costs });
   } catch (e) {
     post("done", { ok: false, ms: performance.now() - started, frames, error: String(e).slice(0, 300) });
   }
@@ -86,14 +107,14 @@ const names = WebAssembly.Module.exports(module).map((e) => e.name).filter((n) =
 const adapter = await navigator.gpu?.requestAdapter();
 globalThis.__about = { names, jspi: typeof WebAssembly.Suspending === "function", agent: navigator.userAgent,
   adapter: adapter ? [adapter.info.vendor, adapter.info.architecture, adapter.info.device, adapter.info.description].join(" ").trim() : null };
-globalThis.__run = (name, test, seconds) => new Promise((done) => {
+globalThis.__run = (name, test, seconds, count) => new Promise((done) => {
   const worker = new Worker("./worker.js", { type: "module" });
   const lines = [];
   const end = (result) => { clearTimeout(timer); worker.terminate(); done(JSON.stringify({ ...result, lines })); };
   const timer = setTimeout(() => end({ ok: false, error: `no end after ${seconds} s` }), seconds * 1000);
   worker.onmessage = (m) => (m.data.kind === "line" ? lines.push(m.data.text) : end(m.data));
   worker.onerror = (e) => end({ ok: false, error: "worker: " + e.message });
-  worker.postMessage({ module, name, test });
+  worker.postMessage({ module, name, test, count });
 });
 document.title = "ready";
 </script>
@@ -203,6 +224,11 @@ class Browser:
         self.profile.cleanup()
 
 
+# Count the calls from wasm into JavaScript of each frame (result.json, "costs": [calls, milliseconds] a frame).
+# The milliseconds are always there; with the count on they are not to be trusted.
+COUNT = os.environ.get("BLOOM_WEB_GOLDEN_COUNT") == "1"
+
+
 def main():
     if len(sys.argv) < 3 or sys.argv[1] not in ("build", "list", "run"):
         sys.exit(__doc__)
@@ -229,7 +255,7 @@ def main():
         chosen = [t for t in tests if not wanted or any(w in t for w in wanted)]
         results, started = {}, time.monotonic()
         for test in chosen:
-            r = json.loads(browser.value(f"globalThis.__run({json.dumps('test:' + PREFIX + test)}, {json.dumps(test)}, {SECONDS_PER_TEST})"))
+            r = json.loads(browser.value(f"globalThis.__run({json.dumps('test:' + PREFIX + test)}, {json.dumps(test)}, {SECONDS_PER_TEST}, {json.dumps(COUNT)})"))
             results[test] = r
             written = len(list(frames.glob(test.replace("::", "-") + "-*.png")))
             print(f"test {test} ... {'ok' if r['ok'] else 'FAILED'} ({r.get('ms', 0) / 1000:.1f} s, {written} frames)", flush=True)
