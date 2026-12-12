@@ -6,8 +6,9 @@ use super::{errors, Device};
 use crate::gpu::descriptors::*;
 use crate::gpu::metal::{self, GroupLayout, Kept, Resource, ShaderSource};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
+use crate::gpu::{BindGroupLayoutDescriptor, MapMode};
 use ::wgpu::wgt::HalCounters;
-use ::wgpu::{BindGroupLayoutDescriptor, BindGroupLayoutEntry, MapMode, SamplerDescriptor};
+use ::wgpu::{BindGroupLayoutEntry, SamplerDescriptor};
 use objc2_metal::*;
 use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::Arc;
@@ -109,7 +110,7 @@ impl<'a> BufferSlice<'a> {
     pub fn map_async(
         &self,
         _mode: MapMode,
-        callback: impl FnOnce(Result<(), ::wgpu::BufferAsyncError>) + Send + 'static,
+        callback: impl FnOnce(Result<(), crate::gpu::BufferAsyncError>) + Send + 'static,
     ) {
         let shared = &self.buffer.1.shared;
         shared.when_done(Box::new(move || callback(Ok(()))));
@@ -180,7 +181,7 @@ impl ComputePipeline {
 fn stage(
     module: &ShaderModule,
     entry: Option<&str>,
-    options: &::wgpu::PipelineCompilationOptions<'_>,
+    options: &crate::gpu::PipelineCompilationOptions<'_>,
 ) -> metal::Stage {
     let constants = options.constants.iter();
     metal::Stage {
@@ -202,10 +203,12 @@ fn check(label: ::wgpu::Label<'_>, built: Result<(), metal::BuildError>) {
 }
 
 impl Device {
-    pub fn create_shader_module(&self, desc: ::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
+    pub fn create_shader_module(
+        &self,
+        desc: crate::gpu::ShaderModuleDescriptor<'_>,
+    ) -> ShaderModule {
         let source = match &desc.source {
-            ::wgpu::ShaderSource::Wgsl(text) => ShaderSource::new(text),
-            _ => panic!("gpu: shaders are WGSL"),
+            crate::gpu::ShaderSource::Wgsl(text) => ShaderSource::new(text),
         };
         if let Err(error) = source.parsed() {
             errors::invalid(format!("shader {:?}: {error}", desc.label));
@@ -481,3 +484,7 @@ fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::Bind
         },
     }
 }
+
+/// A pipeline cache. This backend keeps none yet: a descriptor's `cache` is `None`.
+#[derive(Clone, Debug)]
+pub struct PipelineCache(());

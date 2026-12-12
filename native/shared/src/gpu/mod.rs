@@ -54,6 +54,7 @@ mod targets;
 #[cfg(bloom_native)]
 mod totals;
 mod types;
+mod vocab;
 #[cfg(feature = "vulkan-native")]
 mod vulkan;
 #[cfg(feature = "vulkan-hybrid")]
@@ -72,6 +73,8 @@ mod wgpu_graph_check;
 mod wgpu_objects;
 #[cfg(not(bloom_native))]
 mod wgpu_rays;
+#[cfg(not(bloom_native))]
+mod wgpu_vocab;
 pub use descriptors::*;
 #[cfg(not(bloom_native))]
 pub use frame_buffer::frame_ended;
@@ -82,6 +85,11 @@ pub use targets::*;
 #[cfg(bloom_native)]
 pub use totals::totals;
 pub use types::*;
+pub use vocab::{
+    vertex_attr_array, BindGroupLayoutDescriptor, BufferAsyncError, ErrorFilter, MapMode,
+    PipelineCompilationOptions, ShaderModuleDescriptor, ShaderSource, SurfaceTarget,
+    SurfaceTargetUnsafe,
+};
 #[cfg(feature = "vulkan-backend")]
 pub use vulkan::native::*;
 #[cfg(feature = "webgpu-backend")]

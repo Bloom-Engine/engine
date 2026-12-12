@@ -257,8 +257,9 @@ def exported():
     src = re.sub(r"//[^\n]*", "", EXPORTS.read_text())
     groups = re.findall(r"^pub use (?:::wgpu|super::\w+)::\{([^}]*)\}", src, re.M)
     groups += re.findall(r"^pub use ::(\w+);", src, re.M) + re.findall(r"^pub mod (\w+) \{", src, re.M)
-    own = re.sub(r"//[^\n]*", "", "".join((EXPORTS.parent / f).read_text() for f in ("types.rs", "targets.rs", "frame_buffer.rs", "descriptors.rs")))
+    own = re.sub(r"//[^\n]*", "", "".join((EXPORTS.parent / f).read_text() for f in ("types.rs", "targets.rs", "frame_buffer.rs", "descriptors.rs", "vocab.rs")))
     groups += re.findall(r"^pub (?:struct|enum|type|trait|const|fn) (\w+)", own, re.M) + re.findall(r"^flags! \{\s*(\w+):", own, re.M)
+    groups += re.findall(r"^macro_rules! (\w+)", (EXPORTS.parent / "vocab.rs").read_text(), re.M)
     return {n for group in groups for n in re.findall(r"\w+", group)} - {"Label"}
 
 

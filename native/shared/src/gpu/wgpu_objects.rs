@@ -3,8 +3,9 @@
 //! are converted here, when the object is created.
 
 use super::{
-    descriptors::MAX_BIND_GROUPS, BindGroupDescriptor, BindingResource, BufferBinding,
-    ComputePipelineDescriptor, Device, PipelineLayoutDescriptor, RenderPipelineDescriptor,
+    descriptors::MAX_BIND_GROUPS, wgpu_vocab, BindGroupDescriptor, BindGroupLayoutDescriptor,
+    BindingResource, BufferAsyncError, BufferBinding, ComputePipelineDescriptor, Device, MapMode,
+    PipelineLayoutDescriptor, RenderPipelineDescriptor, ShaderModuleDescriptor,
 };
 #[cfg(bloom_hybrid)]
 use super::{
@@ -116,8 +117,29 @@ impl<'a> Deref for BufferSlice<'a> {
     }
 }
 
+impl BufferSlice<'_> {
+    /// Maps the slice for `mode`; `callback` runs when it is mapped or could not be.
+    pub fn map_async(
+        &self,
+        mode: MapMode,
+        callback: impl FnOnce(Result<(), BufferAsyncError>) + ::wgpu::WasmNotSend + 'static,
+    ) {
+        self.0.map_async(wgpu_vocab::map_mode(mode), move |result| {
+            callback(wgpu_vocab::map_result(result))
+        });
+    }
+}
+
+/// A pipeline cache: wgpu's, which only wgpu makes. Bloom makes none yet; a descriptor's
+/// `cache` is `None`.
+#[derive(Clone, Debug)]
+pub struct PipelineCache(pub(super) ::wgpu::PipelineCache);
+
 impl Device {
-    pub fn create_shader_module(&self, desc: ::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
+    pub fn create_shader_module(&self, desc: ShaderModuleDescriptor<'_>) -> ShaderModule {
+        #[cfg(bloom_hybrid)]
+        let metal = hybrid::shader(&desc);
+        let desc = wgpu_vocab::shader_module(desc);
         // In a browser the WGSL goes to the browser's own compiler as it is, and
         // that one refuses a derivative or an implicit-level texture sample after
         // a branch it cannot prove equal for every pixel ("derivative
@@ -138,8 +160,6 @@ impl Device {
             }
             _ => desc,
         };
-        #[cfg(bloom_hybrid)]
-        let metal = hybrid::shader(&desc);
         ShaderModule(
             self.wgpu().create_shader_module(desc),
             #[cfg(bloom_hybrid)]
@@ -157,10 +177,11 @@ impl Device {
 
     pub fn create_bind_group_layout(
         &self,
-        desc: &::wgpu::BindGroupLayoutDescriptor<'_>,
+        desc: &BindGroupLayoutDescriptor<'_>,
     ) -> BindGroupLayout {
         BindGroupLayout(
-            self.wgpu().create_bind_group_layout(desc),
+            self.wgpu()
+                .create_bind_group_layout(&wgpu_vocab::bind_group_layout(desc)),
             #[cfg(bloom_hybrid)]
             metal::GroupLayout::new(hybrid::device(self.wgpu()), desc.entries).into(),
         )
@@ -240,7 +261,9 @@ impl Device {
                     vertex: ::wgpu::VertexState {
                         module: &desc.vertex.module.0,
                         entry_point: desc.vertex.entry_point,
-                        compilation_options: desc.vertex.compilation_options.clone(),
+                        compilation_options: wgpu_vocab::compilation_options(
+                            &desc.vertex.compilation_options,
+                        ),
                         buffers: desc.vertex.buffers,
                     },
                     primitive: desc.primitive,
@@ -252,11 +275,13 @@ impl Device {
                         .map(|fragment| ::wgpu::FragmentState {
                             module: &fragment.module.0,
                             entry_point: fragment.entry_point,
-                            compilation_options: fragment.compilation_options.clone(),
+                            compilation_options: wgpu_vocab::compilation_options(
+                                &fragment.compilation_options,
+                            ),
                             targets: fragment.targets,
                         }),
                     multiview_mask: desc.multiview_mask,
-                    cache: desc.cache,
+                    cache: desc.cache.map(|cache| &cache.0),
                 }),
             #[cfg(bloom_hybrid)]
             hybrid::render_pipeline(self.wgpu(), desc),
@@ -271,8 +296,8 @@ impl Device {
                     layout: desc.layout.map(|layout| &layout.0),
                     module: &desc.module.0,
                     entry_point: desc.entry_point,
-                    compilation_options: desc.compilation_options.clone(),
-                    cache: desc.cache,
+                    compilation_options: wgpu_vocab::compilation_options(&desc.compilation_options),
+                    cache: desc.cache.map(|cache| &cache.0),
                 }),
             #[cfg(bloom_hybrid)]
             hybrid::compute_pipeline(self.wgpu(), desc),

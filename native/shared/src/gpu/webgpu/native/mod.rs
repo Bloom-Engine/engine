@@ -25,15 +25,21 @@ pub use commands::{
 };
 pub use device::{frame_ended, Device, ErrorScope, PollType, Queue, SubmissionIndex};
 pub use objects::{
-    BindGroup, BindGroupLayout, ComputePipeline, PipelineLayout, RenderPipeline, Sampler,
-    ShaderModule,
+    BindGroup, BindGroupLayout, ComputePipeline, PipelineCache, PipelineLayout, RenderPipeline,
+    Sampler, ShaderModule,
 };
 pub use rays::{Blas, BlasBuildEntry, BlasGeometries, BlasTriangleGeometry, Tlas, TlasInstance};
 pub use surface::{CurrentSurfaceTexture, Surface, SurfaceTexture};
 pub use texture::{Texture, TextureView};
 
+// Bloom's own vocabulary (gpu/vocab.rs).
+pub use super::super::vocab::{
+    BindGroupLayoutDescriptor, BufferAsyncError, ErrorFilter, MapMode, ShaderModuleDescriptor,
+    ShaderSource, SurfaceTarget, SurfaceTargetUnsafe,
+};
+
 pub mod util {
     pub use super::super::super::types::BufferInitDescriptor;
-    pub use super::borrowed::{DrawIndexedIndirectArgs, TextureDataOrder};
+    pub use super::super::super::vocab::util::{DrawIndexedIndirectArgs, TextureDataOrder};
     pub use super::uploads::DeviceExt;
 }

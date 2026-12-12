@@ -11,9 +11,10 @@ use super::core::{lock, Loaded};
 use super::device::Shared;
 use super::{Adapter, Device, Instance, Texture};
 use crate::gpu::vulkan::convert;
+use crate::gpu::SurfaceTargetUnsafe;
 use ::wgpu::{
     CompositeAlphaMode, Extent3d, PresentMode, SurfaceCapabilities, SurfaceConfiguration,
-    SurfaceTargetUnsafe, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
 };
 use ash::vk;
 use std::ffi::CStr;

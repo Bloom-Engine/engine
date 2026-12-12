@@ -61,10 +61,9 @@ pub fn buffer(buffer: &::wgpu::Buffer) -> Kept<halves::Buffer> {
     Kept::plain(halves::Buffer(raw))
 }
 
-pub fn shader(desc: &::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
+pub fn shader(desc: &crate::gpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
     match &desc.source {
-        ::wgpu::ShaderSource::Wgsl(text) => Arc::new(halves::ShaderSource(text.to_string())),
-        _ => panic!("vulkan-hybrid: only WGSL"),
+        crate::gpu::ShaderSource::Wgsl(text) => Arc::new(halves::ShaderSource(text.to_string())),
     }
 }
 
@@ -110,7 +109,7 @@ pub fn bind_group(
 fn stage(
     module: &super::super::ShaderModule,
     entry: Option<&str>,
-    options: &::wgpu::PipelineCompilationOptions<'_>,
+    options: &crate::gpu::PipelineCompilationOptions<'_>,
 ) -> halves::Stage {
     halves::Stage {
         shader: module.1.clone(),
