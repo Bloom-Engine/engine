@@ -85,7 +85,7 @@ def main():
         url = f"http://127.0.0.1:{server.server_port}/index.html" + ("?count" if count else "")
         port = web_smoke.free_local_port()
         chrome = os.environ.get("BLOOM_CHROME") or web_smoke.browser_path(None)
-        process = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+        process = subprocess.Popen([chrome, "--headless=new", "--disable-features=MacAppCodeSignClone", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
                                     "--window-size=640,360", "--remote-allow-origins=*", f"--remote-debugging-port={port}",
                                     f"--user-data-dir={work}/profile", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:

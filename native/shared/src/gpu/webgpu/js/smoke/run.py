@@ -63,7 +63,7 @@ def main():
     s.close()
     url = f"http://127.0.0.1:{server.server_address[1]}/index.html"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
-        chrome = subprocess.Popen([web_smoke.browser_path(None), "--headless=new", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+        chrome = subprocess.Popen([web_smoke.browser_path(None), "--headless=new", "--disable-features=MacAppCodeSignClone", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
                                    "--remote-allow-origins=*", f"--remote-debugging-port={port}", f"--user-data-dir={profile}", url],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:

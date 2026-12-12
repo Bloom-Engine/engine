@@ -217,16 +217,20 @@ class Browser:
         url = f"http://127.0.0.1:{self.server.server_address[1]}/index.html"
         self.profile = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         chrome = os.environ.get("BLOOM_CHROME") or web_smoke.browser_path(None)
-        self.process = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+        self.process = subprocess.Popen([chrome, "--headless=new", "--disable-features=MacAppCodeSignClone", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
                                          "--remote-allow-origins=*", f"--remote-debugging-port={port}", f"--user-data-dir={self.profile.name}", url],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.devtools = web_smoke.DevTools(web_smoke.devtools_target(port, url, time.monotonic() + 30), SECONDS_PER_TEST + 30)
-        end = time.monotonic() + 60
-        while self.value("document.title") != "ready":
-            if time.monotonic() > end:
-                sys.exit("the page did not come up")
-            time.sleep(0.2)
-        self.about = self.value("globalThis.__about")
+        try:
+            self.devtools = web_smoke.DevTools(web_smoke.devtools_target(port, url, time.monotonic() + 30), SECONDS_PER_TEST + 30)
+            end = time.monotonic() + 60
+            while self.value("document.title") != "ready":
+                if time.monotonic() > end:
+                    sys.exit("the page did not come up")
+                time.sleep(0.2)
+            self.about = self.value("globalThis.__about")
+        except BaseException:
+            self.close()  # or the Chrome started above outlives this script
+            raise
 
     def value(self, expression):
         return web_smoke.evaluated_value(self.devtools, expression)
