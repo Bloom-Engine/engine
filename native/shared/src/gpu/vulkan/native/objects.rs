@@ -404,10 +404,9 @@ impl Device {
                         .as_ref()
                         .map_or(&[], |fragment| fragment.targets),
                 };
-                let mut passes = super::core::lock(&core.passes);
                 Some(pipeline::RenderPipeline::new(
                     core.raw.clone(),
-                    &mut passes,
+                    |shape| super::core::lock(&core.passes).render_pass(shape),
                     &source,
                 ))
             }

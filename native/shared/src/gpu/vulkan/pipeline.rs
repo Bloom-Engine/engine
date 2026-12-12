@@ -72,9 +72,13 @@ fn module(device: &ash::Device, words: &[u32]) -> vk::ShaderModule {
 }
 
 impl RenderPipeline {
+    /// `pass_of` gives the pass object for a shape, from the cache. It is asked once and
+    /// returns before the driver compiles: the cache's lock is not held over a compile. Held
+    /// over it, pipelines compiled one after the other whatever the number of threads, and the
+    /// render thread waited for a compile at its next pass.
     pub fn new(
         device: ash::Device,
-        passes: &mut Passes,
+        pass_of: impl FnOnce(&PassShape) -> vk::RenderPass,
         source: &RenderPipelineSource<'_>,
     ) -> Self {
         // Any pass of these formats will do for making it: this one loads and stores all.
@@ -98,7 +102,7 @@ impl RenderPipeline {
                 .as_ref()
                 .and_then(|target| compatible(convert::format(target.format)));
         }
-        let pass = passes.render_pass(&shape);
+        let pass = pass_of(&shape);
 
         let vertex_module = module(&device, source.vertex.words);
         let fragment_module = source
@@ -389,7 +393,7 @@ mod tests {
         let mut passes = Passes::new(device.clone());
         let pipeline = RenderPipeline::new(
             device.clone(),
-            &mut passes,
+            |shape| passes.render_pass(shape),
             &RenderPipelineSource {
                 label: Some("probe"),
                 layout: &layout,
