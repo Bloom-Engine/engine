@@ -384,6 +384,7 @@ dependencies = [
  "bloom-scene-format",
  "bytemuck",
  "cmake",
+ "dispatch2",
  "earcutr",
  "fontdue",
  "gltf",
