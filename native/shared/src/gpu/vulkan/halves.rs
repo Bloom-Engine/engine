@@ -674,7 +674,13 @@ impl RenderPipeline {
                 .collect();
             let made = pipeline::RenderPipeline::new(
                 native(&self.shared).device.clone(),
-                &mut native(&self.shared).passes.lock().unwrap(),
+                |shape| {
+                    native(&self.shared)
+                        .passes
+                        .lock()
+                        .unwrap()
+                        .render_pass(shape)
+                },
                 &pipeline::RenderPipelineSource {
                     label: Some(label),
                     layout: &layout,
