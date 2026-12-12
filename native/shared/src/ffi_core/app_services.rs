@@ -152,7 +152,7 @@ macro_rules! __bloom_ffi_app_services {
             })
         }
 
-        // bloom_set_surface_scale — the drawable's linear share of the display's pixels (iOS, iPadOS; 1 the default).
+        // bloom_set_surface_scale — the drawable's linear share of the display's pixels (iOS, iPadOS, tvOS; 1 the default).
         #[no_mangle]
         pub extern "C" fn bloom_set_surface_scale(scale: f64) {
             $crate::ffi::guard("bloom_set_surface_scale", move || {

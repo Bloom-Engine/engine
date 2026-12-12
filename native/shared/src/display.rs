@@ -164,7 +164,7 @@ pub fn set_monitor(index: usize) -> bool {
 // the system scales it to the screen, and every pass that runs at the surface's
 // size (temporal upscale, composite, the 2D overlay) costs that much less.
 // Opt-in; 1 (the display's own pixels) until a game sets it. The platform crate
-// applies it (iOS and iPadOS); elsewhere it is ignored.
+// applies it (iOS, iPadOS and tvOS); elsewhere it is ignored.
 static SURFACE_SCALE: AtomicU64 = AtomicU64::new(0);
 
 /// Set the surface's linear share of the display's pixels (0.4..1).
