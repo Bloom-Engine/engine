@@ -23,11 +23,15 @@ web-goldens = ["web"]
 # Bloom's own WebGPU backend for the browser (src/gpu/webgpu, docs/webgpu-backend.md): the backend of
 # the build, with wgpu's not compiled. Being brought up.
 webgpu-backend = ["web"]
+# wgpu as the backend of the build, on every target: the reference. Which backend a build has without
+# it is build.rs's `backend`: a backend feature that is named, else the target's default. The test
+# features that work on wgpu imply it, so that they stay on wgpu where the default is Bloom's own.
+wgpu-backend = []
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
-frame-buffer-check = []
+frame-buffer-check = ["wgpu-backend"]
 # Tests only: compares what each graph step declares with what wgpu's usage tracking saw (renderer/graph/check.rs).
 # Needs the patched wgpu-core.
-graph-check = ["dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
+graph-check = ["wgpu-backend", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
 # Tests on a Mac only: wgpu's Vulkan backend over MoltenVK, the reference the
 # native Vulkan backend is compared with. Run with WGPU_BACKEND=vulkan.
 # Bloom's own Vulkan backend, src/gpu/vulkan. Not a backend yet.
@@ -41,8 +45,8 @@ vulkan-check = ["vulkan-backend"]
 shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
 # Tests only: wgpu on Vulkan, with the passes named in BLOOM_NATIVE_PASSES recorded by src/gpu/vulkan
 # (src/gpu/vulkan/hybrid.rs). On a Mac add vulkan-reference.
-vulkan-hybrid = ["shader-cook", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
-vulkan-reference = ["wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom-moltenvk"]
+vulkan-hybrid = ["wgpu-backend", "shader-cook", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
+vulkan-reference = ["wgpu-backend", "wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom-moltenvk"]
 # Tests only, with metal-native: names the textures bound before their first write (src/gpu/metal/native/unwritten.rs).
 unwritten-check = ["metal-native"]
 # On Apple's systems: Metal without wgpu (src/gpu/metal/native).

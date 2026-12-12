@@ -406,7 +406,6 @@ pub extern "C" fn bloom_init_window(
         renderer.set_device_negotiation_report(negotiation_report);
         let _ = ENGINE.set(EngineState::new(renderer));
         // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
-        #[cfg(feature = "vulkan-backend")]
         unsafe {
             engine().renderer.stop_prewarm_at_exit();
         }
@@ -472,7 +471,6 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
                 let _ = ENGINE.set(es);
             }
             // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
-            #[cfg(feature = "vulkan-backend")]
             unsafe {
                 engine().renderer.stop_prewarm_at_exit();
             }

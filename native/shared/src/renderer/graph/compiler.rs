@@ -457,12 +457,7 @@ fn compile(builder: GraphBuilder, options: CompileOptions) -> Result<CompiledGra
     // Only in builds where something may read the steps: the checks of test builds, the hybrid,
     // and the Vulkan backend (which does not take its barriers from them yet). A default build
     // plans none: a slip in a declaration must not stop a game for steps nothing follows.
-    #[cfg(any(
-        test,
-        feature = "graph-check",
-        feature = "vulkan-hybrid",
-        feature = "vulkan-backend"
-    ))]
+    #[cfg(any(test, feature = "graph-check", feature = "vulkan-hybrid", bloom_vulkan))]
     let steps = {
         // A build that checks stops at a wrong declaration. A game says so, once, and goes on
         // without steps: the layout tracker does the work.
@@ -479,12 +474,7 @@ fn compile(builder: GraphBuilder, options: CompileOptions) -> Result<CompiledGra
         })
         .map_err(CompileError::Step)?
     };
-    #[cfg(not(any(
-        test,
-        feature = "graph-check",
-        feature = "vulkan-hybrid",
-        feature = "vulkan-backend"
-    )))]
+    #[cfg(not(any(test, feature = "graph-check", feature = "vulkan-hybrid", bloom_vulkan)))]
     let steps = Vec::new();
 
     let mut compiled_passes = Vec::with_capacity(pass_count);

@@ -77,8 +77,8 @@ done
 
 lane_components() {
   case "$1" in
-    quick) printf '%s\n' "contracts lint shared-tests wasm-check quality-contract example-inventory" ;;
-    full) printf '%s\n' "contracts lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build" ;;
+    quick) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory" ;;
+    full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress" ;;
@@ -214,6 +214,11 @@ run_component() {
       python3 tools/gpu_facade.py --check
       hr "file-size ratchet"
       node tools/check-file-lines.js
+      ;;
+    gpu-facade)
+      # Its own job too, so a red contracts job cannot hide it.
+      hr "render backend layer: no direct wgpu use outside native/shared/src/gpu; no backend names wgpu"
+      python3 tools/gpu_facade.py --check
       ;;
     lint)
       hr "bloom-shared: cargo fmt --check"
