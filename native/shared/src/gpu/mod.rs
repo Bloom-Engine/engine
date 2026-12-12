@@ -2,8 +2,8 @@
 //!
 //! The backend is chosen at compile time and this module's types are that
 //! backend's types: no trait objects, no function tables, no id lookups, so
-//! the layer costs nothing. wgpu is the default, `metal-native` is Metal without
-//! it. `types.rs` and `descriptors.rs` hold what they share.
+//! the layer costs nothing. Which backend a build has: `build.rs` (`backend`). wgpu is the
+//! default on every target today. `types.rs` and `descriptors.rs` hold what they share.
 //!
 //! No code outside this folder names a graphics API crate. CI runs
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
@@ -42,13 +42,25 @@ compile_error!("webgpu-backend is for the browser");
     any(feature = "vulkan-backend", feature = "metal-native")
 ))]
 compile_error!("one backend: webgpu-backend, vulkan-backend or metal-native");
+#[cfg(all(
+    feature = "wgpu-backend",
+    any(
+        feature = "metal-native",
+        feature = "vulkan-backend",
+        feature = "webgpu-backend"
+    )
+))]
+compile_error!(
+    "one backend: wgpu-backend (named, or implied by graph-check, frame-buffer-check, \
+     vulkan-hybrid or vulkan-reference), or one of Bloom's own"
+);
 
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 #[cfg(any(bloom_native, feature = "shader-cook"))]
 mod cooked;
 mod descriptors;
 mod frame_buffer;
-#[cfg(feature = "metal-native")]
+#[cfg(bloom_metal)]
 mod metal;
 mod targets;
 #[cfg(bloom_native)]
@@ -59,7 +71,7 @@ mod vocab;
 mod vulkan;
 #[cfg(feature = "vulkan-hybrid")]
 use vulkan::{halves as metal, hybrid};
-#[cfg(feature = "webgpu-backend")]
+#[cfg(bloom_webgpu)]
 mod webgpu;
 #[cfg(not(bloom_native))]
 mod wgpu_backend;
@@ -81,7 +93,7 @@ pub use descriptors::*;
 #[cfg(not(bloom_native))]
 pub use frame_buffer::frame_ended;
 pub use frame_buffer::FrameBuffer;
-#[cfg(feature = "metal-native")]
+#[cfg(bloom_metal)]
 pub use metal::native::*;
 pub use targets::*;
 #[cfg(bloom_native)]
@@ -112,9 +124,9 @@ pub use vocab::{
     TextureViewDimension, Trace, UncapturedErrorHandler, VertexAttribute, VertexBufferLayout,
     VertexFormat, VertexStepMode, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT,
 };
-#[cfg(feature = "vulkan-backend")]
+#[cfg(bloom_vulkan)]
 pub use vulkan::native::*;
-#[cfg(feature = "webgpu-backend")]
+#[cfg(bloom_webgpu)]
 pub use webgpu::native::*;
 #[cfg(not(bloom_native))]
 pub use wgpu_backend::*;

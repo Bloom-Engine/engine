@@ -17,6 +17,43 @@ fn write_brdf_lut() {
     std::fs::write(&out, bytes).expect("write brdf_lut.bin");
 }
 
+/// Which backend of Bloom's own this build has, if any. In this order:
+///
+/// 1. A backend feature that is named wins (`metal-native`, `vulkan-backend`,
+///    `webgpu-backend`): that is how a test or a tool takes a backend on a target whose default
+///    is another.
+/// 2. `wgpu-backend` means wgpu, the reference, on every target. The test features that work on
+///    wgpu imply it (Cargo.toml).
+/// 3. Otherwise the target decides (`default_backend`).
+///
+/// Two named backends, or one with `wgpu-backend`, are refused in `src/gpu/mod.rs`, which can say
+/// so better than a panic here; this then answers none.
+fn backend() -> Option<&'static str> {
+    let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
+    let named: Vec<&str> = [
+        ("METAL_NATIVE", "bloom_metal"),
+        ("VULKAN_BACKEND", "bloom_vulkan"),
+        ("WEBGPU_BACKEND", "bloom_webgpu"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| feature(name))
+    .map(|(_, cfg)| cfg)
+    .collect();
+    let wgpu = feature("WGPU_BACKEND");
+    match named[..] {
+        [one] if !wgpu => Some(one),
+        [] if !wgpu => default_backend(),
+        _ => None,
+    }
+}
+
+/// The backend a target gets when no feature says. Every target answers wgpu today: a platform
+/// moves to Bloom's own backend by getting a row here (and, in Cargo.toml, the backend's
+/// dependencies for that target without a feature), in a change of its own with its gate.
+fn default_backend() -> Option<&'static str> {
+    None
+}
+
 fn main() {
     // Always re-run when these change.
     println!("cargo:rerun-if-changed=build.rs");
@@ -31,14 +68,19 @@ fn main() {
         println!("cargo:rustc-cfg=bloom_hybrid");
     }
 
-    // `bloom_native`: a backend of Bloom's own is the backend of the build, and wgpu's is not
-    // compiled (src/gpu/metal/native, src/gpu/vulkan/native).
-    println!("cargo:rustc-check-cfg=cfg(bloom_native)");
-    let native = ["METAL_NATIVE", "VULKAN_BACKEND", "WEBGPU_BACKEND"]
-        .iter()
-        .any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some());
-    if native {
+    // The backend of the build: `bloom_metal`, `bloom_vulkan` or `bloom_webgpu`, and with any of
+    // them `bloom_native` (a backend of Bloom's own, wgpu's not compiled). None of them: wgpu.
+    for cfg in [
+        "bloom_native",
+        "bloom_metal",
+        "bloom_vulkan",
+        "bloom_webgpu",
+    ] {
+        println!("cargo:rustc-check-cfg=cfg({cfg})");
+    }
+    if let Some(backend) = backend() {
         println!("cargo:rustc-cfg=bloom_native");
+        println!("cargo:rustc-cfg={backend}");
     }
 
     // SH-055 — `fold_scene_inputs` cfg. GPUs that cap `maxBindGroups` at 4 —

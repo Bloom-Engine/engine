@@ -15,7 +15,7 @@ pub mod halves;
 pub mod hybrid;
 #[cfg(all(test, feature = "graph-check"))]
 mod hybrid_probe;
-#[cfg(feature = "vulkan-backend")]
+#[cfg(bloom_vulkan)]
 pub mod native;
 pub mod pass;
 pub mod pipeline;

@@ -28,12 +28,7 @@
 
 // A default build plans no steps (`compiler.rs`), so most of this is unused there.
 #![cfg_attr(
-    not(any(
-        test,
-        feature = "graph-check",
-        feature = "vulkan-hybrid",
-        feature = "vulkan-backend"
-    )),
+    not(any(test, feature = "graph-check", feature = "vulkan-hybrid", bloom_vulkan)),
     allow(dead_code, unused_imports)
 )]
 
