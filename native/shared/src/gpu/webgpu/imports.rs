@@ -58,6 +58,7 @@ extern "C" {
         module: u32,
         entry: *const u8,
         entry_len: usize,
+        constants: *const u32,
     ) -> u32;
 
     pub fn canvas_configure(format: u32, usage: u32, alpha: u32);

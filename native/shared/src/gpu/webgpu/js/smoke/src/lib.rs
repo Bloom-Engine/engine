@@ -71,8 +71,13 @@ extern "C" {
     fn buffer_map(buffer: u32, write: u32, offset: f64, size: f64, token: u32);
     fn buffer_read(buffer: u32, offset: f64, ptr: *mut u8, len: usize);
     fn buffer_unmap(buffer: u32);
-    fn compute_pipeline_create(layout: u32, module: u32, entry: *const u8, entry_len: usize)
-        -> u32;
+    fn compute_pipeline_create(
+        layout: u32,
+        module: u32,
+        entry: *const u8,
+        entry_len: usize,
+        constants: *const u32,
+    ) -> u32;
     fn compute_pass_begin(encoder: u32) -> u32;
     fn dispatch(x: u32, y: u32, z: u32);
     fn copy_buffer_to_buffer(
@@ -113,7 +118,8 @@ pub unsafe extern "C" fn start_compute() {
     let layouts = [group_layout];
     let pipeline_layout = pipeline_layout_create(layouts.as_ptr(), 1);
     let (entry, entry_len) = text("main");
-    let pipeline = compute_pipeline_create(pipeline_layout, shader, entry, entry_len);
+    let pipeline =
+        compute_pipeline_create(pipeline_layout, shader, entry, entry_len, [0u32].as_ptr());
     let readback = buffer_create(16.0, 0x08 | 0x01, 0, label, label_len);
     let encoder = encoder_begin();
     let pass = compute_pass_begin(encoder);
@@ -218,7 +224,7 @@ pub unsafe extern "C" fn start() {
 
     let (vs, vs_len) = text("vs");
     let (fs, fs_len) = text("fs");
-    let pipeline_record: [u32; 49] = [
+    let pipeline_record: [u32; 51] = [
         pipeline_layout,
         shader,
         vs as u32,
@@ -250,6 +256,8 @@ pub unsafe extern "C" fn start() {
         1,
         5,
         0, // one target, blended: source alpha over
+        0,
+        0, // no constants for either stage
         DEPTH32 + 1,
         1,
         8,

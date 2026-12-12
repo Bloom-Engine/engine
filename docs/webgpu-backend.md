@@ -1,11 +1,28 @@
 # Bloom's WebGPU backend for the browser
 
-Issue 288. Status: **the JavaScript half exists and is checked by itself; the Rust half is not
-written.** `native/shared/src/gpu/webgpu/js/bloom_gpu.js` holds the table of the browser's objects and
-the imports; `js/smoke` draws an indexed, blended triangle with a depth target through it from wasm and
-reads the picture back (`python3 native/shared/src/gpu/webgpu/js/smoke/run.py`). This file holds the
-decisions taken and the measurements they rest on, and is updated as the backend lands. The backend will live in `native/shared/src/gpu/webgpu/`
-behind the feature `webgpu-backend`; until it passes its gate the browser build uses wgpu's WebGPU.
+Issue 288. Status: **both halves exist and draw the golden suite's pictures; the backend is not the
+web default and cannot be yet (see the debt below).** It lives in `native/shared/src/gpu/webgpu/` behind
+the feature `webgpu-backend`; without that feature the browser build uses wgpu's WebGPU as before.
+
+**Debt: `native/shared/src/gpu/webgpu/native/borrowed.rs`, 30 lines of code borrowing 105 names.** The shared names of
+`crate::gpu` that are still wgpu's types (formats, descriptors, features, limits) reach the backend
+through this one file, as Vulkan's backend takes them. No other file of the backend names wgpu;
+`tools/gpu_facade.py` prints the count and fails if another does. While the file has a line, wgpu is
+still compiled into the build, nothing is saved in size, and the backend cannot pass its gate or become
+the default. It empties as the shared names become Bloom's own.
+
+- `js/bloom_gpu.js`: the table of the browser's objects and the imports, one call per command,
+  descriptors assembled there from words. `js/smoke` checks it by itself from a wasm module without the
+  engine (`python3 native/shared/src/gpu/webgpu/js/smoke/run.py`).
+- `native/`: the backend's types. Objects are handles into that table. The page makes the browser's
+  device before the engine starts and gives it to `createBloomGpu`.
+- As run (Chrome 158 headless, Apple GPU): `tools/web_goldens.py build own --features webgpu-backend`,
+  then `run`. 100 tests: 75 pass and 25 fail, the same list as on wgpu in the browser (22 need a file,
+  3 are not for a browser); 1,402 frames, 1,401 identical to wgpu's, the other one differs between two
+  runs of either backend alone; no validation error from the browser.
+- Not done: nothing measured for cost per frame; not run in Safari, on a phone or with a canvas from
+  the engine (only the smoke check draws to one); `native/web` does not build with the feature yet;
+  object counters answer zero; an error scope's answer goes to the console, not to the caller.
 
 ## Scope
 

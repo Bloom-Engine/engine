@@ -94,6 +94,10 @@ impl DeviceExt for Device {
         order: TextureDataOrder,
         data: &[u8],
     ) -> Texture {
+        // As wgpu does: the data is written through the queue, whatever the caller asked for.
+        let mut desc = desc.clone();
+        desc.usage |= super::TextureUsages::COPY_DST;
+        let desc = &desc;
         let texture = Texture::new(desc);
         let layers = desc.array_layer_count();
         let (block_width, block_height) = desc.format.block_dimensions();

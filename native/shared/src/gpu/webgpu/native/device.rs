@@ -82,6 +82,11 @@ impl Device {
         Ok(super::borrowed::PollStatus::QueueEmpty)
     }
 
+    /// Objects are not counted here yet: the numbers are zero, as wgpu's are in a browser.
+    pub fn get_internal_counters(&self) -> super::borrowed::InternalCounters {
+        super::borrowed::InternalCounters::default()
+    }
+
     pub fn push_error_scope(&self, filter: ErrorFilter) -> ErrorScope {
         let filter = match filter {
             ErrorFilter::Validation => 0,

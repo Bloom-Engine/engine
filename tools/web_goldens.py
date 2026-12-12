@@ -30,10 +30,19 @@ from tools.ci import web_smoke  # noqa: E402  (its server-less parts: Chrome, th
 
 WORKER = r"""
 import init from "./goldens.js";
+import { createBloomGpu } from "./bloom_gpu.js";
 const post = (kind, data) => postMessage({ kind, ...data });
 const devices = [];
 const request = GPUAdapter.prototype.requestDevice;
 GPUAdapter.prototype.requestDevice = async function (...a) { const d = await request.apply(this, a); devices.push(d); return d; };
+// What the engine's web build asks of a device: what the adapter has, of what the backend knows.
+const FEATURES = ["texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable",
+  "depth32float-stencil8", "indirect-first-instance", "rg11b10ufloat-renderable", "bgra8unorm-storage", "float32-blendable"];
+const limitsOf = (adapter) => {
+  const limits = {};
+  for (const name in adapter.limits) if (typeof adapter.limits[name] === "number" && !/^(min|maxSubgroup|minSubgroup)/.test(name)) limits[name] = adapter.limits[name];
+  return limits;
+};
 const turn = () => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = () => done(); c.port2.postMessage(0); });
 let memory, test = "", frames = 0;
 const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len).slice());
@@ -51,7 +60,16 @@ onmessage = async (m) => {
   test = m.data.test;
   const started = performance.now();
   try {
+    // Bloom's own backend takes the device from the page, made before the engine starts.
+    const own = WebAssembly.Module.imports(m.data.module).some((i) => i.module === "bloom_gpu");
+    if (own) {
+      const adapter = await navigator.gpu.requestAdapter();
+      const device = await adapter.requestDevice({ requiredFeatures: [...adapter.features].filter((f) => FEATURES.includes(f)), requiredLimits: limitsOf(adapter) });
+      device.addEventListener("uncapturederror", (e) => post("line", { text: "gpu error: " + e.error.message.slice(0, 400) }));
+      globalThis.__bloomGpu = createBloomGpu(device, null);
+    }
     const wasm = await init({ module_or_path: m.data.module });
+    if (own) globalThis.__bloomGpu.setExports(wasm);
     memory = wasm.memory;
     wasm.bloom_goldens_start();
     await WebAssembly.promising(wasm[m.data.name])();
@@ -114,14 +132,17 @@ def build(name, arguments):
     # The four calls of web_goldens.rs come as imports of a module "bloom_goldens". The worker gives them as an object,
     # because two of them must be suspending functions, which a module cannot export.
     glue = to / "goldens.js"
-    text = re.sub(r'^import \* as (import\d+) from "bloom_goldens";?\n', "", glue.read_text(), flags=re.M)
+    text = re.sub(r'^import \* as (import\d+) from "bloom_(goldens|gpu)";?\n', "", glue.read_text(), flags=re.M)
     text, count = re.subn(r'"bloom_goldens": import\d+', '"bloom_goldens": globalThis.__bloomGoldens', text)
+    # Bloom's own WebGPU backend (the build has `--features webgpu-backend`): its imports come from bloom_gpu.js.
+    text, own = re.subn(r'"bloom_gpu": import\d+', '"bloom_gpu": globalThis.__bloomGpu.imports', text)
+    shutil.copy(SHARED / "src/gpu/webgpu/js/bloom_gpu.js", to)
     if count == 0 or "import * as" in text:
         sys.exit("the bindings' shape is not the expected one: bloom_goldens is not imported as a module")
     glue.write_text(text)
     (to / "worker.js").write_text(WORKER)
     (to / "index.html").write_text(PAGE)
-    print(f"{to}: {(to / 'goldens_bg.wasm').stat().st_size / 1e6:.1f} MB")
+    print(f"{to}: {(to / 'goldens_bg.wasm').stat().st_size / 1e6:.1f} MB, {'Bloom\'s own WebGPU backend' if own else 'wgpu'}")
 
 
 def png(width, height, rgba):

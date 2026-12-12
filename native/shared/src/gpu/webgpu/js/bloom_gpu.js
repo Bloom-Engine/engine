@@ -90,6 +90,18 @@ export function createBloomGpu(device, canvas) {
     "depth32float-stencil8", "depth-clip-control", "indirect-first-instance", "rg11b10ufloat-renderable", "bgra8unorm-storage",
     "shader-f16", "dual-source-blending", "float32-blendable", "clip-distances"];
 
+  // Pipeline constants in a record: a count, then for each its name (where, how long) and its
+  // value as the two halves of an f64.
+  const f64 = new Float64Array(1), halves = new Uint32Array(f64.buffer);
+  const constantsAt = (m, i) => {
+    const out = {};
+    for (let n = m[i], at = i + 1; n > 0; n--, at += 4) {
+      halves[0] = m[at + 2];
+      halves[1] = m[at + 3];
+      out[text(m[at], m[at + 1])] = f64[0];
+    }
+    return out;
+  };
   const stencilFace = (m, i) => ({
     compare: N.compare[m[i]], failOp: N.stencilOperation[m[i + 1]], depthFailOp: N.stencilOperation[m[i + 2]], passOp: N.stencilOperation[m[i + 3]],
   });
@@ -205,6 +217,10 @@ export function createBloomGpu(device, canvas) {
       }
       const descriptor = { layout, vertex: { module: vsModule, entryPoint: vsEntry, buffers }, primitive, multisample };
       if (fsModule) descriptor.fragment = { module: objects[fsModule], entryPoint: fsEntry, targets };
+      descriptor.vertex.constants = constantsAt(m, i);
+      i += 1 + m[i] * 4;
+      if (fsModule) descriptor.fragment.constants = constantsAt(m, i);
+      i += 1 + m[i] * 4;
       const depthFormat = m[i++];
       if (depthFormat) {
         descriptor.depthStencil = {
@@ -215,8 +231,11 @@ export function createBloomGpu(device, canvas) {
       }
       return put(device.createRenderPipeline(descriptor));
     },
-    compute_pipeline_create(layout, module, entry, entryLen) {
-      return put(device.createComputePipeline({ layout: objects[layout] ?? "auto", compute: { module: objects[module], entryPoint: text(entry, entryLen) } }));
+    compute_pipeline_create(layout, module, entry, entryLen, constants) {
+      return put(device.createComputePipeline({
+        layout: objects[layout] ?? "auto",
+        compute: { module: objects[module], entryPoint: text(entry, entryLen), constants: constantsAt(words(), constants >> 2) },
+      }));
     },
 
     // ---- the canvas -----------------------------------------------------------------------

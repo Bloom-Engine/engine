@@ -48,6 +48,20 @@ fn push_text(record: &mut Vec<u32>, text: Option<&str>) {
     record.extend([text.as_ptr() as u32, text.len() as u32]);
 }
 
+/// Pipeline constants for a record: how many, then each one's name and its value's two halves.
+fn push_constants(record: &mut Vec<u32>, constants: &[(&str, f64)]) {
+    record.push(constants.len() as u32);
+    for (name, value) in constants {
+        let bits = value.to_bits();
+        record.extend([
+            name.as_ptr() as u32,
+            name.len() as u32,
+            bits as u32,
+            (bits >> 32) as u32,
+        ]);
+    }
+}
+
 impl ComputePipeline {
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
         made(
@@ -214,16 +228,6 @@ impl Device {
 
     /// The record `render_pipeline_create` of bloom_gpu.js reads, in its order.
     pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
-        let constants = desc.vertex.compilation_options.constants.len()
-            + desc
-                .fragment
-                .as_ref()
-                .map_or(0, |fragment| fragment.compilation_options.constants.len());
-        assert!(
-            constants == 0,
-            "gpu: pipeline constants do not cross to the browser yet ({:?})",
-            desc.label
-        );
         let mut r: Vec<u32> = Vec::with_capacity(96);
         r.push(desc.layout.map_or(0, PipelineLayout::handle));
         r.push(desc.vertex.module.handle());
@@ -293,6 +297,13 @@ impl Device {
                 None => r.extend([0; 6]),
             }
         }
+        push_constants(&mut r, desc.vertex.compilation_options.constants);
+        push_constants(
+            &mut r,
+            desc.fragment
+                .as_ref()
+                .map_or(&[], |fragment| fragment.compilation_options.constants),
+        );
         match &desc.depth_stencil {
             None => r.push(0),
             Some(depth) => {
@@ -325,11 +336,8 @@ impl Device {
     }
 
     pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {
-        assert!(
-            desc.compilation_options.constants.is_empty(),
-            "gpu: pipeline constants do not cross to the browser yet ({:?})",
-            desc.label
-        );
+        let mut constants = Vec::new();
+        push_constants(&mut constants, desc.compilation_options.constants);
         let entry = desc.entry_point.unwrap_or("");
         let handle = unsafe {
             imports::compute_pipeline_create(
@@ -337,6 +345,7 @@ impl Device {
                 desc.module.handle(),
                 entry.as_ptr(),
                 entry.len(),
+                constants.as_ptr(),
             )
         };
         made(handle, ComputePipeline)

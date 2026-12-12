@@ -6,7 +6,7 @@
 
 pub use ::wgpu::util::{DrawIndexedIndirectArgs, TextureDataOrder};
 pub use ::wgpu::wgt::{
-    PollError, PollStatus, PollType as PollTypeOf,
+    InternalCounters, PollError, PollStatus, PollType as PollTypeOf,
     RequestAdapterOptions as RequestAdapterOptionsOf, TexelCopyBufferInfo as TexelCopyBufferInfoOf,
     TexelCopyTextureInfo as TexelCopyTextureInfoOf,
 };
