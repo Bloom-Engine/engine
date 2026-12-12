@@ -1,10 +1,9 @@
 //! Bloom in the browser with nothing of wgpu's running: the renderer's `gpu` names, each an
-//! index into the table of `js/bloom_gpu.js`. `borrowed.rs` is the plain data wgpu still lends.
+//! index into the table of `js/bloom_gpu.js`. No file here names wgpu (`tools/gpu_facade.py`).
 //!
 //! This file is the list of names a backend has, the same as `wgpu_backend.rs`.
 
 mod adapter;
-mod borrowed;
 mod buffer;
 mod commands;
 mod core;
