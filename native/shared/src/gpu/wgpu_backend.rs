@@ -6,24 +6,16 @@
 
 // Objects, descriptors, formats and usages.
 pub use ::wgpu::{
-    AccelerationStructureFlags, AccelerationStructureGeometryFlags,
-    AccelerationStructureUpdateMode, AddressMode, AstcBlock, AstcChannel, Backend, BackendOptions,
-    Backends, BindGroupLayoutEntry, BindingType, BlasGeometries, BlasGeometrySizeDescriptors,
-    BlasTriangleGeometry, BlasTriangleGeometrySizeDescriptor, BlendComponent, BlendFactor,
-    BlendOperation, BlendState, BufferAddress, BufferBindingType, BufferSize, Color,
-    ColorTargetState, ColorWrites, CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode,
-    ComputePassDescriptor, ComputePassTimestampWrites, CreateBlasDescriptor, CreateTlasDescriptor,
-    CurrentSurfaceTexture, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType,
-    Dx12Compiler, Error, ExperimentalFeatures, Extent3d, Face, Features, FilterMode, FrontFace,
-    IndexFormat, InstanceDescriptor, InstanceFlags, Limits, MipmapFilterMode, MultisampleState,
-    Origin3d, PollType, PolygonMode, PowerPreference, PresentMode, PrimitiveState,
-    PrimitiveTopology, QuerySet, QuerySetDescriptor, QueryType, RenderPassTimestampWrites,
-    RequestAdapterOptions, SamplerBindingType, SamplerDescriptor, ShaderStages, StencilState,
-    StorageTextureAccess, SubmissionIndex, Surface, SurfaceConfiguration, SurfaceTexture,
-    TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
-    TextureView, TextureViewDescriptor, TextureViewDimension, Trace, VertexAttribute,
-    VertexBufferLayout, VertexFormat, VertexStepMode,
+    AddressMode, AstcBlock, AstcChannel, BindGroupLayoutEntry, BindingType, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, BufferBindingType, BufferSize, ColorTargetState,
+    ColorWrites, CompareFunction, CompositeAlphaMode, ComputePassDescriptor,
+    ComputePassTimestampWrites, CurrentSurfaceTexture, DepthBiasState, DepthStencilState,
+    DeviceDescriptor, Error, ExperimentalFeatures, Extent3d, Features, FilterMode, Limits,
+    MipmapFilterMode, Origin3d, PollType, PresentMode, QuerySet, RenderPassTimestampWrites,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, StencilState, StorageTextureAccess,
+    SubmissionIndex, Surface, SurfaceConfiguration, SurfaceTexture, TexelCopyTextureInfo, Texture,
+    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, Trace,
 };
 
 // Constants, the vertex attribute macro and window handles.

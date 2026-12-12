@@ -21,36 +21,29 @@ mod uploads;
 
 pub use ::naga;
 pub use ::wgpu::{
-    rwh, AccelerationStructureFlags, AccelerationStructureGeometryFlags,
-    AccelerationStructureUpdateMode, AddressMode, AstcBlock, AstcChannel, Backend, BackendOptions,
-    Backends, BindGroupLayoutEntry, BindingType, BlasGeometrySizeDescriptors,
-    BlasTriangleGeometrySizeDescriptor, BlendComponent, BlendFactor, BlendOperation, BlendState,
-    BufferAddress, BufferBindingType, BufferSize, Color, ColorTargetState, ColorWrites,
-    CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode, CreateBlasDescriptor,
-    CreateTlasDescriptor, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType,
-    Dx12Compiler, Error, ExperimentalFeatures, Extent3d, Face, Features, FilterMode, FrontFace,
-    IndexFormat, InstanceDescriptor, InstanceFlags, Limits, MipmapFilterMode, MultisampleState,
-    Origin3d, PolygonMode, PowerPreference, PresentMode, PrimitiveState, PrimitiveTopology,
-    QuerySetDescriptor, QueryType, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    StencilState, StorageTextureAccess, SurfaceConfiguration, TexelCopyBufferLayout, TextureAspect,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
-    TextureViewDescriptor, TextureViewDimension, Trace, VertexAttribute, VertexBufferLayout,
-    VertexFormat, VertexStepMode, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT,
+    rwh, AddressMode, AstcBlock, AstcChannel, BindGroupLayoutEntry, BindingType, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, BufferBindingType, BufferSize, ColorTargetState,
+    ColorWrites, CompareFunction, CompositeAlphaMode, DepthBiasState, DepthStencilState,
+    DeviceDescriptor, Error, ExperimentalFeatures, Extent3d, Features, FilterMode, Limits,
+    MipmapFilterMode, Origin3d, PresentMode, SamplerBindingType, SamplerDescriptor, ShaderStages,
+    StencilState, StorageTextureAccess, SurfaceConfiguration, TextureAspect, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewDescriptor,
+    TextureViewDimension, Trace, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT,
 };
 
-pub use adapter::{Adapter, Instance, RequestAdapterOptions};
+pub use adapter::{Adapter, Instance};
 pub use buffer::{Buffer, BufferSlice};
 pub use commands::{
     CommandBuffer, CommandEncoder, ComputePass, ComputePassDescriptor, ComputePassTimestampWrites,
     QuerySet, RenderPass, RenderPassTimestampWrites,
 };
-pub use copies::{TexelCopyBufferInfo, TexelCopyTextureInfo};
+pub use copies::TexelCopyTextureInfo;
 pub use device::{frame_ended, Device, PollType, Queue, SubmissionIndex};
 pub use objects::{
     BindGroup, BindGroupLayout, ComputePipeline, PipelineCache, PipelineLayout, RenderPipeline,
     Sampler, ShaderModule,
 };
-pub use rays::{Blas, BlasBuildEntry, BlasGeometries, BlasTriangleGeometry, Tlas, TlasInstance};
+pub use rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
 pub use surface::{CurrentSurfaceTexture, Surface, SurfaceTexture};
 pub use texture::{Texture, TextureView};
 

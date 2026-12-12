@@ -13,8 +13,12 @@ pub struct RenderPipelineSource {
     pub label: String,
     pub layouts: Vec<Option<Arc<GroupLayout>>>,
     pub vertex: Stage,
-    pub buffers: Vec<(u64, wgpu::VertexStepMode, Vec<wgpu::VertexAttribute>)>,
-    pub primitive: wgpu::PrimitiveState,
+    pub buffers: Vec<(
+        u64,
+        crate::gpu::VertexStepMode,
+        Vec<crate::gpu::VertexAttribute>,
+    )>,
+    pub primitive: crate::gpu::PrimitiveState,
     pub depth: Option<wgpu::DepthStencilState>,
     pub samples: u32,
     pub fragment: Option<(Stage, Vec<Option<wgpu::ColorTargetState>>)>,
@@ -75,7 +79,7 @@ impl RenderPipeline {
     }
 
     fn build(device: &Device, source: &RenderPipelineSource) -> Result<Built, BuildError> {
-        let points = source.primitive.topology == wgpu::PrimitiveTopology::PointList;
+        let points = source.primitive.topology == crate::gpu::PrimitiveTopology::PointList;
         let out = MTLRenderPipelineDescriptor::new();
         out.setLabel(Some(&NSString::from_str(&source.label)));
 
@@ -99,8 +103,10 @@ impl RenderPipeline {
                     } else {
                         layout.setStride(*stride as usize);
                         layout.setStepFunction(match step {
-                            wgpu::VertexStepMode::Vertex => MTLVertexStepFunction::PerVertex,
-                            wgpu::VertexStepMode::Instance => MTLVertexStepFunction::PerInstance,
+                            crate::gpu::VertexStepMode::Vertex => MTLVertexStepFunction::PerVertex,
+                            crate::gpu::VertexStepMode::Instance => {
+                                MTLVertexStepFunction::PerInstance
+                            }
                         });
                     }
                     for attribute in attributes {
@@ -168,7 +174,7 @@ impl RenderPipeline {
             cull: convert::cull(source.primitive.cull_mode),
             winding: convert::winding(source.primitive.front_face),
             fill: match source.primitive.polygon_mode {
-                wgpu::PolygonMode::Line => MTLTriangleFillMode::Lines,
+                crate::gpu::PolygonMode::Line => MTLTriangleFillMode::Lines,
                 _ => MTLTriangleFillMode::Fill,
             },
             clip: if source.primitive.unclipped_depth {

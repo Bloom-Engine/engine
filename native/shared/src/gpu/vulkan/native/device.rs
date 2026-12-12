@@ -7,7 +7,7 @@
 use super::core::{lock, Core, Dropped};
 use super::recorder::{Pool, Recorded, Recorder};
 use super::uploads::{Staging, Zero};
-use ::wgpu::wgt::AdapterInfo;
+use crate::gpu::AdapterInfo;
 use ::wgpu::{Features, Limits};
 use ash::vk;
 use std::collections::VecDeque;

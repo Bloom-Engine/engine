@@ -53,10 +53,10 @@ pub struct RenderPipelineSource<'a> {
     pub layout: &'a Arc<PipelineLayout>,
     pub vertex: Stage<'a>,
     pub fragment: Option<Stage<'a>>,
-    pub buffers: &'a [wgpu::VertexBufferLayout<'a>],
-    pub primitive: wgpu::PrimitiveState,
+    pub buffers: &'a [crate::gpu::VertexBufferLayout<'a>],
+    pub primitive: crate::gpu::PrimitiveState,
     pub depth_stencil: Option<wgpu::DepthStencilState>,
-    pub multisample: wgpu::MultisampleState,
+    pub multisample: crate::gpu::MultisampleState,
     pub targets: &'a [Option<wgpu::ColorTargetState>],
 }
 
@@ -135,8 +135,8 @@ impl RenderPipeline {
                     .binding(index as u32)
                     .stride(buffer.array_stride as u32)
                     .input_rate(match buffer.step_mode {
-                        wgpu::VertexStepMode::Vertex => vk::VertexInputRate::VERTEX,
-                        wgpu::VertexStepMode::Instance => vk::VertexInputRate::INSTANCE,
+                        crate::gpu::VertexStepMode::Vertex => vk::VertexInputRate::VERTEX,
+                        crate::gpu::VertexStepMode::Instance => vk::VertexInputRate::INSTANCE,
                     }),
             );
             for attribute in buffer.attributes {
@@ -158,18 +158,18 @@ impl RenderPipeline {
             .primitive_restart_enable(primitive.strip_index_format.is_some());
         let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(match primitive.polygon_mode {
-                wgpu::PolygonMode::Fill => vk::PolygonMode::FILL,
-                wgpu::PolygonMode::Line => vk::PolygonMode::LINE,
-                wgpu::PolygonMode::Point => vk::PolygonMode::POINT,
+                crate::gpu::PolygonMode::Fill => vk::PolygonMode::FILL,
+                crate::gpu::PolygonMode::Line => vk::PolygonMode::LINE,
+                crate::gpu::PolygonMode::Point => vk::PolygonMode::POINT,
             })
             .front_face(match primitive.front_face {
-                wgpu::FrontFace::Ccw => vk::FrontFace::COUNTER_CLOCKWISE,
-                wgpu::FrontFace::Cw => vk::FrontFace::CLOCKWISE,
+                crate::gpu::FrontFace::Ccw => vk::FrontFace::COUNTER_CLOCKWISE,
+                crate::gpu::FrontFace::Cw => vk::FrontFace::CLOCKWISE,
             })
             .cull_mode(match primitive.cull_mode {
                 None => vk::CullModeFlags::NONE,
-                Some(wgpu::Face::Front) => vk::CullModeFlags::FRONT,
-                Some(wgpu::Face::Back) => vk::CullModeFlags::BACK,
+                Some(crate::gpu::Face::Front) => vk::CullModeFlags::FRONT,
+                Some(crate::gpu::Face::Back) => vk::CullModeFlags::BACK,
             })
             .line_width(1.0)
             .depth_clamp_enable(primitive.unclipped_depth);
@@ -406,9 +406,9 @@ mod tests {
                     entry_point: "fs_main",
                 }),
                 buffers: &[],
-                primitive: wgpu::PrimitiveState::default(),
+                primitive: crate::gpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: crate::gpu::MultisampleState::default(),
                 targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
             },
         );

@@ -8,18 +8,41 @@ pub type Label<'a> = Option<&'a str>;
 macro_rules! flags {
     ($(#[$doc:meta])* $name:ident: $($(#[$flag_doc:meta])* $flag:ident = $bit:expr;)*) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
         pub struct $name(u32);
 
         impl $name {
             $($(#[$flag_doc])* pub const $flag: Self = Self(1 << $bit);)*
 
             /// Every flag with its name.
-            pub(super) const FLAGS: &'static [(&'static str, Self)] =
+            #[allow(dead_code)]
+            pub(crate) const FLAGS: &'static [(&'static str, Self)] =
                 &[$((stringify!($flag), Self::$flag)),*];
 
             pub const fn empty() -> Self {
                 Self(0)
+            }
+
+            /// Every flag.
+            pub const fn all() -> Self {
+                Self(0 $(| 1 << $bit)*)
+            }
+
+            pub const fn bits(self) -> u32 {
+                self.0
+            }
+
+            pub const fn intersects(self, other: Self) -> bool {
+                self.0 & other.0 != 0
+            }
+
+            /// Sets or clears `other`.
+            pub fn set(&mut self, other: Self, on: bool) {
+                if on {
+                    self.0 |= other.0;
+                } else {
+                    self.0 &= !other.0;
+                }
             }
 
             pub const fn union(self, other: Self) -> Self {
@@ -42,6 +65,13 @@ macro_rules! flags {
             }
         }
 
+        impl std::ops::BitAnd for $name {
+            type Output = Self;
+            fn bitand(self, other: Self) -> Self {
+                Self(self.0 & other.0)
+            }
+        }
+
         impl std::ops::BitOrAssign for $name {
             fn bitor_assign(&mut self, other: Self) {
                 *self = self.union(other);
@@ -58,6 +88,8 @@ macro_rules! flags {
     };
 }
 
+pub(super) use flags;
+
 flags! {
     /// What a buffer may be used for.
     BufferUsages:
@@ -73,6 +105,12 @@ flags! {
     QUERY_RESOLVE = 9;
     /// Geometry an acceleration structure is built from.
     BLAS_INPUT = 10;
+}
+
+impl Default for BufferUsages {
+    fn default() -> Self {
+        Self::empty()
+    }
 }
 
 #[derive(Clone, Debug)]

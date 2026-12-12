@@ -4,14 +4,15 @@ use super::copies::{copy_extent, Image};
 use super::fresh::{First, FirstUses};
 use super::queue::{Open, Shared};
 use super::{
-    BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, TexelCopyBufferInfo,
-    TexelCopyTextureInfo,
+    BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, TexelCopyTextureInfo,
 };
 use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
 use crate::gpu::targets::MAX_COLOR_TARGETS;
 use crate::gpu::totals::Drawn;
+use crate::gpu::TexelCopyBufferInfo;
+use crate::gpu::{CommandEncoderDescriptor, IndexFormat, QuerySetDescriptor};
 use crate::gpu::{Label, RenderTargets};
-use ::wgpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
+use ::wgpu::Extent3d;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{ns_string, NSRange, NSString};
@@ -100,7 +101,7 @@ impl Device {
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
         assert!(
-            matches!(desc.ty, ::wgpu::QueryType::Timestamp),
+            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
             "gpu: only timestamps"
         );
         let out = MTLCounterSampleBufferDescriptor::new();

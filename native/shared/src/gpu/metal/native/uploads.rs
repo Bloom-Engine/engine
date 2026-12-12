@@ -9,7 +9,8 @@ use crate::gpu::metal::{self, Blit};
 use crate::gpu::types::{BufferDescriptor, BufferInitDescriptor};
 use crate::gpu::util::TextureDataOrder;
 use crate::gpu::BufferUsages;
-use ::wgpu::{Extent3d, TexelCopyBufferLayout, TextureDescriptor};
+use crate::gpu::TexelCopyBufferLayout;
+use ::wgpu::{Extent3d, TextureDescriptor};
 use objc2_metal::*;
 
 #[derive(Debug)]

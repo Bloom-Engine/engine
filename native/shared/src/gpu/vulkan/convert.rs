@@ -133,8 +133,8 @@ pub fn blend_operation(operation: wgpu::BlendOperation) -> vk::BlendOp {
     }
 }
 
-pub fn topology(topology: wgpu::PrimitiveTopology) -> vk::PrimitiveTopology {
-    use wgpu::PrimitiveTopology as T;
+pub fn topology(topology: crate::gpu::PrimitiveTopology) -> vk::PrimitiveTopology {
+    use crate::gpu::PrimitiveTopology as T;
     match topology {
         T::PointList => vk::PrimitiveTopology::POINT_LIST,
         T::LineList => vk::PrimitiveTopology::LINE_LIST,
@@ -181,9 +181,9 @@ pub fn descriptor_type(ty: &wgpu::BindingType) -> vk::DescriptorType {
 }
 
 /// Vertex formats the engine's pipelines use.
-pub fn vertex_format(format: wgpu::VertexFormat) -> vk::Format {
+pub fn vertex_format(format: crate::gpu::VertexFormat) -> vk::Format {
+    use crate::gpu::VertexFormat as V;
     use vk::Format as F;
-    use wgpu::VertexFormat as V;
     match format {
         V::Float32 => F::R32_SFLOAT,
         V::Float32x2 => F::R32G32_SFLOAT,

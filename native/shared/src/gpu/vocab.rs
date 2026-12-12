@@ -13,6 +13,13 @@ use std::borrow::Cow;
 
 use super::{BindGroupLayoutEntry, Label};
 
+mod instance;
+mod pipeline;
+mod rays;
+pub use instance::*;
+pub use pipeline::*;
+pub use rays::*;
+
 /// The source of a shader module: WGSL text, the one form the renderer hands over.
 #[derive(Clone, Debug)]
 pub enum ShaderSource<'a> {
