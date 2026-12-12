@@ -171,10 +171,10 @@ mod tests {
         for p in list.split(':').filter(|p| !p.is_empty()) {
             let p = std::path::Path::new(p);
             same_as_full_read(p);
-            let t = std::time::Instant::now();
+            let t = crate::Instant::now();
             let _ = load_gltf_animation(&std::fs::read(p).unwrap());
             let full = t.elapsed();
-            let t = std::time::Instant::now();
+            let t = crate::Instant::now();
             let _ = super::load(p);
             eprintln!("{}: full {:?}, ranges {:?}", p.display(), full, t.elapsed());
         }

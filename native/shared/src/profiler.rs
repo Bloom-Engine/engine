@@ -21,7 +21,7 @@
 
 use crate::gpu;
 #[cfg(not(feature = "web"))]
-use std::time::Instant;
+use crate::Instant;
 #[cfg(feature = "web")]
 use web_time::Instant;
 
@@ -489,7 +489,7 @@ impl Profiler {
         // end prints its CPU phases and what the scene prepare was made of
         // (what a hitch was made of; the rest of the time was spent waiting).
         static HITCH_MS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-        static LAST_END: std::sync::Mutex<Option<std::time::Instant>> =
+        static LAST_END: std::sync::Mutex<Option<crate::Instant>> =
             std::sync::Mutex::new(None);
         let hitch_ms = *HITCH_MS.get_or_init(|| {
             std::env::var("BLOOM_HITCH_MS")
@@ -505,7 +505,7 @@ impl Profiler {
             let uploads = crate::renderer::texture_streaming::UPLOAD_DETAIL
                 .each_ref()
                 .map(|v| v.swap(0, Relaxed));
-            let now = std::time::Instant::now();
+            let now = crate::Instant::now();
             let wall_ms = LAST_END
                 .lock()
                 .ok()
