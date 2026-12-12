@@ -129,7 +129,22 @@ export function createBloomGpu(device, canvas, adapter) {
     compare: N.compare[m[i]], failOp: N.stencilOperation[m[i + 1]], depthFailOp: N.stencilOperation[m[i + 2]], passOp: N.stencilOperation[m[i + 3]],
   });
 
+  // What a leak test counts, in the order of `live`'s argument. Asked for by a test, never in a frame.
+  const kinds = ["GPUBuffer", "GPUTexture", "GPUTextureView", "GPUBindGroup", "GPUBindGroupLayout", "GPURenderPipeline",
+    "GPUComputePipeline", "GPUPipelineLayout", "GPUSampler", ["GPUCommandEncoder", "GPUCommandBuffer"], "GPUShaderModule", "GPUQuerySet"]
+    .map((names) => [names].flat().map((name) => globalThis[name]).filter(Boolean));
+
   const imports = {
+    // How many objects of a kind the engine holds; past the kinds, the bytes of the buffers it holds.
+    live(kind) {
+      let n = 0;
+      if (kind < kinds.length) {
+        for (const o of objects) if (o && kinds[kind].some((k) => o instanceof k)) n++;
+      } else {
+        for (const o of objects) if (o instanceof GPUBuffer) n += o.size;
+      }
+      return n;
+    },
     drop(handle) {
       objects[handle] = undefined;
       free.push(handle);

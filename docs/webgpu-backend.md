@@ -43,13 +43,15 @@ the default. It empties as the shared names become Bloom's own.
   path, on the list).
 - The runner's wait for the GPU also waits for the buffer mappings asked for: under a loaded machine
   the browser answered a mapping after "work done", and a test then read too early and never ended.
+- Live objects are counted in the handle table when a test asks (`live`), never in a frame; texture
+  memory is not known and stays zero. With it the 1,000-frame leak test runs on the own backend and
+  passes (98 of 100); on wgpu in a browser it cannot, wgpu counts nothing there.
 - A phone (Pixel 4a, Chrome 158, Adreno 6xx; `tools/web_cost.py --adb --canvas=WxH`, 300 frames, the
   same scene): CPU milliseconds a frame, median, own against wgpu: 2.0 against 2.5 at 641x217; 2.9
   against 3.8 at 1279x721, and 2.8 against 3.7 with the order of the two runs reversed. No validation
   error. At the phone's whole screen (1080x2340) Android ends Chrome for memory during warm-up on either
   backend. Calls a frame were not counted there; the golden suite has not run on a phone.
-- Not done: Safari; a game that runs; object
-  counters answer zero; an error scope's answer goes to the console, not to the caller.
+- Not done: Safari; a game that runs; an error scope's answer goes to the console, not to the caller.
 
 ## Scope
 

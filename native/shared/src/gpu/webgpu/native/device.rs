@@ -82,9 +82,31 @@ impl Device {
         Ok(super::borrowed::PollStatus::QueueEmpty)
     }
 
-    /// Objects are not counted here yet: the numbers are zero, as wgpu's are in a browser.
+    /// The objects the engine holds, counted in the handle table when asked: nothing is counted
+    /// while a frame is drawn. Texture memory and fences are not known here and stay zero.
+    /// Without wgpu's feature `counters` (any build but the tests') the answer is nothing.
     pub fn get_internal_counters(&self) -> super::borrowed::InternalCounters {
-        super::borrowed::InternalCounters::default()
+        let counters = super::borrowed::InternalCounters::default();
+        let hal = &counters.hal;
+        let live = [
+            &hal.buffers,
+            &hal.textures,
+            &hal.texture_views,
+            &hal.bind_groups,
+            &hal.bind_group_layouts,
+            &hal.render_pipelines,
+            &hal.compute_pipelines,
+            &hal.pipeline_layouts,
+            &hal.samplers,
+            &hal.command_encoders,
+            &hal.shader_modules,
+            &hal.query_sets,
+            &hal.buffer_memory,
+        ];
+        for (kind, counter) in live.into_iter().enumerate() {
+            counter.add(unsafe { imports::live(kind as u32) } as isize);
+        }
+        counters
     }
 
     pub fn push_error_scope(&self, filter: ErrorFilter) -> ErrorScope {
