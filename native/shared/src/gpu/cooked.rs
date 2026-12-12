@@ -20,7 +20,7 @@
 //! taken for a current one.
 
 // Until every backend of Bloom's own uses it.
-#![cfg_attr(not(feature = "vulkan-backend"), allow(dead_code))]
+#![cfg_attr(not(bloom_vulkan), allow(dead_code))]
 
 use std::collections::HashMap;
 use std::fs::File;
