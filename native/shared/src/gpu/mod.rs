@@ -35,6 +35,14 @@ compile_error!("one backend: vulkan-backend or metal-native");
 ))]
 compile_error!("vulkan-backend has no wgpu for the checks and the hybrid to work on");
 
+#[cfg(all(feature = "webgpu-backend", not(target_arch = "wasm32")))]
+compile_error!("webgpu-backend is for the browser");
+#[cfg(all(
+    feature = "webgpu-backend",
+    any(feature = "vulkan-backend", feature = "metal-native")
+))]
+compile_error!("one backend: webgpu-backend, vulkan-backend or metal-native");
+
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 #[cfg(any(bloom_native, feature = "shader-cook"))]
 mod cooked;
@@ -50,6 +58,8 @@ mod types;
 mod vulkan;
 #[cfg(feature = "vulkan-hybrid")]
 use vulkan::{halves as metal, hybrid};
+#[cfg(feature = "webgpu-backend")]
+mod webgpu;
 #[cfg(not(bloom_native))]
 mod wgpu_backend;
 #[cfg(not(bloom_native))]
@@ -74,5 +84,7 @@ pub use totals::totals;
 pub use types::*;
 #[cfg(feature = "vulkan-backend")]
 pub use vulkan::native::*;
+#[cfg(feature = "webgpu-backend")]
+pub use webgpu::native::*;
 #[cfg(not(bloom_native))]
 pub use wgpu_backend::*;

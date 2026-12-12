@@ -83,8 +83,12 @@ export function createBloomGpu(device, canvas) {
   const bytes = (ptr, len) => (words(), state.u8.subarray(ptr, ptr + len));
   const text = (ptr, len) => (len ? decoder.decode(bytes(ptr, len).slice()) : undefined);
 
-  let encoder = null; // one encoder is open at a time: the frame's, or a one-off's
-  let pass = null; // and one pass in it
+  // The pass the pass commands go to. Rust says so (`pass_select`) only when it changes, so a draw
+  // carries no handle.
+  let pass = null;
+  const FEATURES = ["texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable",
+    "depth32float-stencil8", "depth-clip-control", "indirect-first-instance", "rg11b10ufloat-renderable", "bgra8unorm-storage",
+    "shader-f16", "dual-source-blending", "float32-blendable", "clip-distances"];
 
   const stencilFace = (m, i) => ({
     compare: N.compare[m[i]], failOp: N.stencilOperation[m[i + 1]], depthFailOp: N.stencilOperation[m[i + 2]], passOp: N.stencilOperation[m[i + 3]],
@@ -238,17 +242,23 @@ export function createBloomGpu(device, canvas) {
 
     // ---- recording ------------------------------------------------------------------------
     encoder_begin() {
-      encoder = device.createCommandEncoder();
+      return put(device.createCommandEncoder());
     },
-    encoder_submit() {
-      queue.submit([encoder.finish()]);
-      encoder = null;
+    /** The encoder's place in the table becomes the command buffer's. */
+    encoder_finish(encoder) {
+      objects[encoder] = objects[encoder].finish();
+    },
+    submit(ptr, count) {
+      const m = words();
+      const buffers = [];
+      for (let i = ptr >> 2, end = i + count; i < end; i++) buffers.push(objects[m[i]]);
+      queue.submit(buffers);
     },
     /** Words: the number of colour targets, then the depth target as 9 words (view or 0, depth load, depth store,
      *  depth clear as f32, depth read-only, stencil load, stencil store, stencil clear, stencil read-only; a load of 2
      *  means the format has no such aspect), then 8 words for each colour target: view (0: none), resolve target,
      *  load, store, and the clear colour as four f32. */
-    render_pass_begin(ptr) {
+    render_pass_begin(encoder, ptr) {
       const m = words(), f = state.f32;
       let i = ptr >> 2;
       const colorAttachments = [];
@@ -286,13 +296,19 @@ export function createBloomGpu(device, canvas) {
         }
         descriptor.depthStencilAttachment = a;
       }
-      pass = encoder.beginRenderPass(descriptor);
+      return put((pass = objects[encoder].beginRenderPass(descriptor)));
     },
-    compute_pass_begin() {
-      pass = encoder.beginComputePass();
+    compute_pass_begin(encoder) {
+      return put((pass = objects[encoder].beginComputePass()));
     },
-    pass_end() {
-      pass.end();
+    pass_select(handle) {
+      pass = objects[handle];
+    },
+    /** Ends the pass and gives its place in the table back. */
+    pass_end(handle) {
+      objects[handle].end();
+      objects[handle] = undefined;
+      free.push(handle);
       pass = null;
     },
     set_pipeline(pipeline) {
@@ -340,11 +356,25 @@ export function createBloomGpu(device, canvas) {
     dispatch_indirect(buffer, offset) {
       pass.dispatchWorkgroupsIndirect(objects[buffer], offset);
     },
-    copy_buffer_to_buffer(from, fromOffset, to, toOffset, size) {
-      encoder.copyBufferToBuffer(objects[from], fromOffset, objects[to], toOffset, size);
+    copy_buffer_to_buffer(encoder, from, fromOffset, to, toOffset, size) {
+      objects[encoder].copyBufferToBuffer(objects[from], fromOffset, objects[to], toOffset, size);
     },
-    copy_texture_to_buffer(texture, mip, x, y, z, aspect, buffer, offset, bytesPerRow, rowsPerImage, width, height, depth) {
-      encoder.copyTextureToBuffer({ texture: objects[texture], mipLevel: mip, origin: [x, y, z], aspect: N.aspect[aspect] },
+    copy_buffer_to_texture(encoder, buffer, offset, bytesPerRow, rowsPerImage, texture, mip, x, y, z, aspect, width, height, depth) {
+      objects[encoder].copyBufferToTexture({ buffer: objects[buffer], offset, bytesPerRow: bytesPerRow || undefined, rowsPerImage: rowsPerImage || undefined },
+        { texture: objects[texture], mipLevel: mip, origin: [x, y, z], aspect: N.aspect[aspect] }, [width, height, depth]);
+    },
+    /** Words: source texture, mip, x, y, z, aspect, then the same for the destination, then width, height, depth. */
+    copy_texture_to_texture(encoder, ptr) {
+      const m = words(), i = ptr >> 2;
+      objects[encoder].copyTextureToTexture({ texture: objects[m[i]], mipLevel: m[i + 1], origin: [m[i + 2], m[i + 3], m[i + 4]], aspect: N.aspect[m[i + 5]] },
+        { texture: objects[m[i + 6]], mipLevel: m[i + 7], origin: [m[i + 8], m[i + 9], m[i + 10]], aspect: N.aspect[m[i + 11]] }, [m[i + 12], m[i + 13], m[i + 14]]);
+    },
+    /** A size of 0 clears to the buffer's end. */
+    clear_buffer(encoder, buffer, offset, size) {
+      objects[encoder].clearBuffer(objects[buffer], offset, size || undefined);
+    },
+    copy_texture_to_buffer(encoder, texture, mip, x, y, z, aspect, buffer, offset, bytesPerRow, rowsPerImage, width, height, depth) {
+      objects[encoder].copyTextureToBuffer({ texture: objects[texture], mipLevel: mip, origin: [x, y, z], aspect: N.aspect[aspect] },
         { buffer: objects[buffer], offset, bytesPerRow: bytesPerRow || undefined, rowsPerImage: rowsPerImage || undefined }, [width, height, depth]);
     },
 
@@ -365,6 +395,24 @@ export function createBloomGpu(device, canvas) {
     buffer_unmap(buffer) {
       objects[buffer].unmap();
     },
+    // ---- what the device is, and what it refuses -------------------------------------------
+    /** A limit by its name in the WebGPU specification. */
+    limit(ptr, len) {
+      return device.limits[text(ptr, len)] ?? 0;
+    },
+    /** A bit for each name of FEATURES that the device has. */
+    features() {
+      return FEATURES.reduce((bits, name, i) => (device.features.has(name) ? bits | (1 << i) : bits), 0);
+    },
+    /** `filter`: 0 validation, 1 out of memory, 2 internal. */
+    error_scope_push(filter) {
+      device.pushErrorScope(["validation", "out-of-memory", "internal"][filter]);
+    },
+    /** An error the scope caught goes to the console: nothing in the engine waits for it. */
+    error_scope_pop() {
+      device.popErrorScope().then((error) => error && console.error("bloom gpu: " + error.message));
+    },
+
     /** The answer is a call of the export `bloom_gpu_work_done(token)`. */
     work_done(token) {
       queue.onSubmittedWorkDone().then(() => state.exports.bloom_gpu_work_done(token));

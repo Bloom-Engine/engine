@@ -34,7 +34,7 @@ fn main() {
     // `bloom_native`: a backend of Bloom's own is the backend of the build, and wgpu's is not
     // compiled (src/gpu/metal/native, src/gpu/vulkan/native).
     println!("cargo:rustc-check-cfg=cfg(bloom_native)");
-    let native = ["METAL_NATIVE", "VULKAN_BACKEND"]
+    let native = ["METAL_NATIVE", "VULKAN_BACKEND", "WEBGPU_BACKEND"]
         .iter()
         .any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some());
     if native {

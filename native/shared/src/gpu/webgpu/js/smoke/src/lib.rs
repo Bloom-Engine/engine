@@ -36,10 +36,11 @@ extern "C" {
     fn pipeline_layout_create(ptr: *const u32, count: u32) -> u32;
     fn render_pipeline_create(ptr: *const u32) -> u32;
     fn write_buffer(buffer: u32, offset: f64, ptr: *const u8, len: usize);
-    fn encoder_begin();
-    fn encoder_submit();
-    fn render_pass_begin(ptr: *const u32);
-    fn pass_end();
+    fn encoder_begin() -> u32;
+    fn encoder_finish(encoder: u32);
+    fn submit(ptr: *const u32, count: u32);
+    fn render_pass_begin(encoder: u32, ptr: *const u32) -> u32;
+    fn pass_end(pass: u32);
     fn set_pipeline(pipeline: u32);
     fn set_bind_group(index: u32, group: u32);
     fn set_vertex_buffer(slot: u32, buffer: u32, offset: f64, size: f64);
@@ -52,6 +53,7 @@ extern "C" {
         first_instance: u32,
     );
     fn copy_texture_to_buffer(
+        encoder: u32,
         texture: u32,
         mip: u32,
         x: u32,
@@ -71,9 +73,16 @@ extern "C" {
     fn buffer_unmap(buffer: u32);
     fn compute_pipeline_create(layout: u32, module: u32, entry: *const u8, entry_len: usize)
         -> u32;
-    fn compute_pass_begin();
+    fn compute_pass_begin(encoder: u32) -> u32;
     fn dispatch(x: u32, y: u32, z: u32);
-    fn copy_buffer_to_buffer(from: u32, from_offset: f64, to: u32, to_offset: f64, size: f64);
+    fn copy_buffer_to_buffer(
+        encoder: u32,
+        from: u32,
+        from_offset: f64,
+        to: u32,
+        to_offset: f64,
+        size: f64,
+    );
     fn canvas_configure(format: u32, usage: u32, alpha: u32);
     fn canvas_texture() -> u32;
     fn canvas_width() -> u32;
@@ -106,14 +115,16 @@ pub unsafe extern "C" fn start_compute() {
     let (entry, entry_len) = text("main");
     let pipeline = compute_pipeline_create(pipeline_layout, shader, entry, entry_len);
     let readback = buffer_create(16.0, 0x08 | 0x01, 0, label, label_len);
-    encoder_begin();
-    compute_pass_begin();
+    let encoder = encoder_begin();
+    let pass = compute_pass_begin(encoder);
     set_pipeline(pipeline);
     set_bind_group(0, group);
     dispatch(1, 1, 1);
-    pass_end();
-    copy_buffer_to_buffer(data, 0.0, readback, 0.0, 16.0);
-    encoder_submit();
+    pass_end(pass);
+    copy_buffer_to_buffer(encoder, data, 0.0, readback, 0.0, 16.0);
+    encoder_finish(encoder);
+    submit(&encoder, 1);
+    drop(encoder);
     buffer_map(readback, 0, 0.0, 16.0, 8);
     *core::ptr::addr_of_mut!(COMPUTE_HANDLES) =
         [shader, group_layout, data, group, pipeline_layout, readback];
@@ -146,10 +157,12 @@ pub unsafe extern "C" fn show() -> u32 {
         0.875f32.to_bits(),
         1.0f32.to_bits(),
     ];
-    encoder_begin();
-    render_pass_begin(pass.as_ptr());
-    pass_end();
-    encoder_submit();
+    let encoder = encoder_begin();
+    let pass = render_pass_begin(encoder, pass.as_ptr());
+    pass_end(pass);
+    encoder_finish(encoder);
+    submit(&encoder, 1);
+    drop(encoder);
     drop(view);
     drop(texture);
     canvas_width()
@@ -287,18 +300,20 @@ pub unsafe extern "C" fn start() {
         1.0f32.to_bits(),
         1.0f32.to_bits(),
     ];
-    encoder_begin();
-    render_pass_begin(pass.as_ptr());
+    let encoder = encoder_begin();
+    let pass = render_pass_begin(encoder, pass.as_ptr());
     set_pipeline(pipeline);
     set_bind_group(0, group);
     set_vertex_buffer(0, vertex_buffer, 0.0, 0.0);
     set_index_buffer(index_buffer, 0, 0.0, 0.0);
     draw_indexed(3, 1, 0, 0, 0);
-    pass_end();
+    pass_end(pass);
     copy_texture_to_buffer(
-        target, 0, 0, 0, 0, 0, readback, 0.0, ROW, SIZE, SIZE, SIZE, 1,
+        encoder, target, 0, 0, 0, 0, 0, readback, 0.0, ROW, SIZE, SIZE, SIZE, 1,
     );
-    encoder_submit();
+    encoder_finish(encoder);
+    submit(&encoder, 1);
+    drop(encoder);
     buffer_map(readback, 0, 0.0, (ROW * SIZE) as f64, 7);
     *core::ptr::addr_of_mut!(HANDLES) = [
         target,
