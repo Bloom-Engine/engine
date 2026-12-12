@@ -1,7 +1,10 @@
 # Bloom's WebGPU backend for the browser
 
-Issue 288. Status: **not built yet.** This file holds the decisions taken and the measurements they
-rest on, and is updated as the backend lands. The backend will live in `native/shared/src/gpu/webgpu/`
+Issue 288. Status: **the JavaScript half exists and is checked by itself; the Rust half is not
+written.** `native/shared/src/gpu/webgpu/js/bloom_gpu.js` holds the table of the browser's objects and
+the imports; `js/smoke` draws an indexed, blended triangle with a depth target through it from wasm and
+reads the picture back (`python3 native/shared/src/gpu/webgpu/js/smoke/run.py`). This file holds the
+decisions taken and the measurements they rest on, and is updated as the backend lands. The backend will live in `native/shared/src/gpu/webgpu/`
 behind the feature `webgpu-backend`; until it passes its gate the browser build uses wgpu's WebGPU.
 
 ## Scope

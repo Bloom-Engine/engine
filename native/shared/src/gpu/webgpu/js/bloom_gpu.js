@@ -1,0 +1,368 @@
+// The JavaScript half of Bloom's WebGPU backend (docs/webgpu-backend.md).
+//
+// The Rust half calls the functions of `imports` below, one call per command, with numbers only.
+// Objects of the browser stay here, in a table; Rust holds their index. Descriptors are built
+// here: from the arguments, or for the larger ones from a record of 32-bit words in wasm memory
+// that is read in the same call. Names of formats and the like cross as small numbers, the index
+// into the lists below; the Rust half has the same lists (`names.rs`), and a test compares them.
+//
+// Nothing here waits. What the browser gives as a promise (a mapped buffer, a compiled pipeline)
+// is answered by calling an export of the wasm module with the token Rust gave.
+
+export const NAMES = {
+  format: [
+    "r8unorm", "r8snorm", "r8uint", "r8sint", "r16uint", "r16sint", "r16float", "rg8unorm", "rg8snorm", "rg8uint", "rg8sint",
+    "r32uint", "r32sint", "r32float", "rg16uint", "rg16sint", "rg16float", "rgba8unorm", "rgba8unorm-srgb", "rgba8snorm",
+    "rgba8uint", "rgba8sint", "bgra8unorm", "bgra8unorm-srgb", "rgb9e5ufloat", "rgb10a2uint", "rgb10a2unorm", "rg11b10ufloat",
+    "rg32uint", "rg32sint", "rg32float", "rgba16uint", "rgba16sint", "rgba16float", "rgba32uint", "rgba32sint", "rgba32float",
+    "stencil8", "depth16unorm", "depth24plus", "depth24plus-stencil8", "depth32float", "depth32float-stencil8",
+    "bc1-rgba-unorm", "bc1-rgba-unorm-srgb", "bc2-rgba-unorm", "bc2-rgba-unorm-srgb", "bc3-rgba-unorm", "bc3-rgba-unorm-srgb",
+    "bc4-r-unorm", "bc4-r-snorm", "bc5-rg-unorm", "bc5-rg-snorm", "bc6h-rgb-ufloat", "bc6h-rgb-float", "bc7-rgba-unorm",
+    "bc7-rgba-unorm-srgb", "etc2-rgb8unorm", "etc2-rgb8unorm-srgb", "etc2-rgb8a1unorm", "etc2-rgb8a1unorm-srgb",
+    "etc2-rgba8unorm", "etc2-rgba8unorm-srgb", "eac-r11unorm", "eac-r11snorm", "eac-rg11unorm", "eac-rg11snorm",
+    "astc-4x4-unorm", "astc-4x4-unorm-srgb", "astc-5x4-unorm", "astc-5x4-unorm-srgb", "astc-5x5-unorm", "astc-5x5-unorm-srgb",
+    "astc-6x5-unorm", "astc-6x5-unorm-srgb", "astc-6x6-unorm", "astc-6x6-unorm-srgb", "astc-8x5-unorm", "astc-8x5-unorm-srgb",
+    "astc-8x6-unorm", "astc-8x6-unorm-srgb", "astc-8x8-unorm", "astc-8x8-unorm-srgb", "astc-10x5-unorm", "astc-10x5-unorm-srgb",
+    "astc-10x6-unorm", "astc-10x6-unorm-srgb", "astc-10x8-unorm", "astc-10x8-unorm-srgb", "astc-10x10-unorm",
+    "astc-10x10-unorm-srgb", "astc-12x10-unorm", "astc-12x10-unorm-srgb", "astc-12x12-unorm", "astc-12x12-unorm-srgb",
+  ],
+  textureDimension: ["1d", "2d", "3d"],
+  viewDimension: ["1d", "2d", "2d-array", "cube", "cube-array", "3d"],
+  aspect: ["all", "stencil-only", "depth-only"],
+  address: ["clamp-to-edge", "repeat", "mirror-repeat"],
+  filter: ["nearest", "linear"],
+  compare: [undefined, "never", "less", "equal", "less-equal", "greater", "not-equal", "greater-equal", "always"],
+  load: ["load", "clear"],
+  store: ["store", "discard"],
+  topology: ["point-list", "line-list", "line-strip", "triangle-list", "triangle-strip"],
+  frontFace: ["ccw", "cw"],
+  cull: ["none", "front", "back"],
+  indexFormat: ["uint16", "uint32"],
+  stepMode: ["vertex", "instance"],
+  vertexFormat: [
+    "uint8", "uint8x2", "uint8x4", "sint8", "sint8x2", "sint8x4", "unorm8", "unorm8x2", "unorm8x4", "snorm8", "snorm8x2", "snorm8x4",
+    "uint16", "uint16x2", "uint16x4", "sint16", "sint16x2", "sint16x4", "unorm16", "unorm16x2", "unorm16x4", "snorm16", "snorm16x2",
+    "snorm16x4", "float16", "float16x2", "float16x4", "float32", "float32x2", "float32x3", "float32x4", "uint32", "uint32x2",
+    "uint32x3", "uint32x4", "sint32", "sint32x2", "sint32x3", "sint32x4", "unorm10-10-10-2", "unorm8x4-bgra",
+  ],
+  blendFactor: [
+    "zero", "one", "src", "one-minus-src", "src-alpha", "one-minus-src-alpha", "dst", "one-minus-dst", "dst-alpha",
+    "one-minus-dst-alpha", "src-alpha-saturated", "constant", "one-minus-constant", "src1", "one-minus-src1", "src1-alpha",
+    "one-minus-src1-alpha",
+  ],
+  blendOperation: ["add", "subtract", "reverse-subtract", "min", "max"],
+  stencilOperation: ["keep", "zero", "replace", "invert", "increment-clamp", "decrement-clamp", "increment-wrap", "decrement-wrap"],
+  bufferBinding: ["uniform", "storage", "read-only-storage"],
+  samplerBinding: ["filtering", "non-filtering", "comparison"],
+  sampleType: ["float", "unfilterable-float", "depth", "sint", "uint"],
+  storageAccess: ["write-only", "read-only", "read-write"],
+};
+
+/** The device, the queue, and the table of objects. `exports` are set once the module is instantiated. */
+export function createBloomGpu(device) {
+  const objects = [undefined]; // index 0 is "none"
+  const free = [];
+  const put = (o) => {
+    const i = free.length ? free.pop() : objects.length;
+    objects[i] = o;
+    return i;
+  };
+  const N = NAMES;
+  const queue = device.queue;
+  const decoder = new TextDecoder();
+  const state = { exports: null, u32: null, f32: null, u8: null };
+  // Views of wasm memory. A grown memory has a new buffer, so they are made again when it changed.
+  const words = () => (state.u32 && state.u32.buffer === state.exports.memory.buffer ? state.u32 : refresh());
+  const refresh = () => {
+    const b = state.exports.memory.buffer;
+    state.f32 = new Float32Array(b);
+    state.u8 = new Uint8Array(b);
+    return (state.u32 = new Uint32Array(b));
+  };
+  const bytes = (ptr, len) => (words(), state.u8.subarray(ptr, ptr + len));
+  const text = (ptr, len) => (len ? decoder.decode(bytes(ptr, len).slice()) : undefined);
+
+  let encoder = null; // one encoder is open at a time: the frame's, or a one-off's
+  let pass = null; // and one pass in it
+
+  const stencilFace = (m, i) => ({
+    compare: N.compare[m[i]], failOp: N.stencilOperation[m[i + 1]], depthFailOp: N.stencilOperation[m[i + 2]], passOp: N.stencilOperation[m[i + 3]],
+  });
+
+  const imports = {
+    drop(handle) {
+      objects[handle] = undefined;
+      free.push(handle);
+    },
+    destroy(handle) {
+      objects[handle].destroy();
+    },
+
+    // ---- objects --------------------------------------------------------------------------
+    buffer_create(size, usage, mapped, label, labelLen) {
+      return put(device.createBuffer({ size, usage, mappedAtCreation: !!mapped, label: text(label, labelLen) }));
+    },
+    texture_create(width, height, depth, mips, samples, dimension, format, usage, label, labelLen) {
+      return put(device.createTexture({
+        size: [width, height, depth], mipLevelCount: mips, sampleCount: samples, dimension: N.textureDimension[dimension],
+        format: N.format[format], usage, label: text(label, labelLen),
+      }));
+    },
+    /** `format` and `dimension` are one more than their index; 0 leaves them to the texture. */
+    texture_view_create(texture, format, dimension, aspect, baseMip, mips, baseLayer, layers) {
+      return put(objects[texture].createView({
+        format: format ? N.format[format - 1] : undefined, dimension: dimension ? N.viewDimension[dimension - 1] : undefined,
+        aspect: N.aspect[aspect], baseMipLevel: baseMip, mipLevelCount: mips || undefined, baseArrayLayer: baseLayer,
+        arrayLayerCount: layers || undefined,
+      }));
+    },
+    sampler_create(u, v, w, mag, min, mipmap, lodMin, lodMax, compare, anisotropy) {
+      return put(device.createSampler({
+        addressModeU: N.address[u], addressModeV: N.address[v], addressModeW: N.address[w], magFilter: N.filter[mag],
+        minFilter: N.filter[min], mipmapFilter: N.filter[mipmap], lodMinClamp: lodMin, lodMaxClamp: lodMax,
+        compare: N.compare[compare], maxAnisotropy: anisotropy,
+      }));
+    },
+    shader_create(ptr, len, label, labelLen) {
+      return put(device.createShaderModule({ code: text(ptr, len), label: text(label, labelLen) }));
+    },
+    /** Entries of 8 words: binding, visibility, kind, a, b, c, count (0: not an array), unused.
+     *  kind 0 buffer (a type, b dynamic offset, c minimum size), 1 sampler (a type),
+     *  2 texture (a sample type, b view dimension, c multisampled), 3 storage texture (a access, b format, c view dimension). */
+    bind_group_layout_create(ptr, count) {
+      const m = words();
+      const entries = [];
+      for (let i = ptr >> 2, end = i + count * 8; i < end; i += 8) {
+        const e = { binding: m[i], visibility: m[i + 1] };
+        const [a, b, c] = [m[i + 3], m[i + 4], m[i + 5]];
+        if (m[i + 2] === 0) e.buffer = { type: N.bufferBinding[a], hasDynamicOffset: !!b, minBindingSize: c };
+        else if (m[i + 2] === 1) e.sampler = { type: N.samplerBinding[a] };
+        else if (m[i + 2] === 2) e.texture = { sampleType: N.sampleType[a], viewDimension: N.viewDimension[b], multisampled: !!c };
+        else e.storageTexture = { access: N.storageAccess[a], format: N.format[b], viewDimension: N.viewDimension[c] };
+        entries.push(e);
+      }
+      return put(device.createBindGroupLayout({ entries }));
+    },
+    /** Entries of 4 words: binding, object, and for a buffer its offset and size (0: to its end).
+     *  Whether the object is a buffer is known here, so no kind crosses. */
+    bind_group_create(layout, ptr, count) {
+      const m = words();
+      const entries = [];
+      for (let i = ptr >> 2, end = i + count * 4; i < end; i += 4) {
+        const o = objects[m[i + 1]];
+        entries.push({ binding: m[i], resource: o instanceof GPUBuffer ? { buffer: o, offset: m[i + 2], size: m[i + 3] || undefined } : o });
+      }
+      return put(device.createBindGroup({ layout: objects[layout], entries }));
+    },
+    pipeline_layout_create(ptr, count) {
+      const m = words();
+      const bindGroupLayouts = [];
+      for (let i = ptr >> 2, end = i + count; i < end; i++) bindGroupLayouts.push(objects[m[i]]);
+      return put(device.createPipelineLayout({ bindGroupLayouts }));
+    },
+    /** One record of words; `pipeline.rs` writes it and says what each word is. */
+    render_pipeline_create(ptr) {
+      const m = words();
+      let i = ptr >> 2;
+      const str = () => {
+        const s = text(m[i], m[i + 1]);
+        i += 2;
+        return s;
+      };
+      const layout = objects[m[i++]], vsModule = objects[m[i++]], vsEntry = str(), fsModule = m[i++], fsEntry = str();
+      const primitive = { topology: N.topology[m[i++]], frontFace: N.frontFace[m[i++]], cullMode: N.cull[m[i++]] };
+      const strip = m[i++];
+      if (strip) primitive.stripIndexFormat = N.indexFormat[strip - 1];
+      const multisample = { count: m[i++], mask: m[i++], alphaToCoverageEnabled: !!m[i++] };
+      const buffers = [];
+      for (let n = m[i++]; n > 0; n--) {
+        const b = { arrayStride: m[i++], stepMode: N.stepMode[m[i++]], attributes: [] };
+        for (let a = m[i++]; a > 0; a--) b.attributes.push({ format: N.vertexFormat[m[i++]], offset: m[i++], shaderLocation: m[i++] });
+        buffers.push(b);
+      }
+      const targets = [];
+      for (let n = m[i++]; n > 0; n--) {
+        const format = m[i++];
+        if (!format) {
+          targets.push(null);
+          i += 8;
+          continue;
+        }
+        const t = { format: N.format[format - 1], writeMask: m[i++] };
+        if (m[i++]) {
+          t.blend = {
+            color: { srcFactor: N.blendFactor[m[i]], dstFactor: N.blendFactor[m[i + 1]], operation: N.blendOperation[m[i + 2]] },
+            alpha: { srcFactor: N.blendFactor[m[i + 3]], dstFactor: N.blendFactor[m[i + 4]], operation: N.blendOperation[m[i + 5]] },
+          };
+        }
+        i += 6;
+        targets.push(t);
+      }
+      const descriptor = { layout, vertex: { module: vsModule, entryPoint: vsEntry, buffers }, primitive, multisample };
+      if (fsModule) descriptor.fragment = { module: objects[fsModule], entryPoint: fsEntry, targets };
+      const depthFormat = m[i++];
+      if (depthFormat) {
+        descriptor.depthStencil = {
+          format: N.format[depthFormat - 1], depthWriteEnabled: !!m[i], depthCompare: N.compare[m[i + 1]],
+          stencilFront: stencilFace(m, i + 2), stencilBack: stencilFace(m, i + 6), stencilReadMask: m[i + 10], stencilWriteMask: m[i + 11],
+          depthBias: m[i + 12] | 0, depthBiasSlopeScale: state.f32[i + 13], depthBiasClamp: state.f32[i + 14],
+        };
+      }
+      return put(device.createRenderPipeline(descriptor));
+    },
+
+    // ---- the queue ------------------------------------------------------------------------
+    write_buffer(buffer, offset, ptr, len) {
+      queue.writeBuffer(objects[buffer], offset, bytes(ptr, len));
+    },
+    write_texture(texture, mip, x, y, z, aspect, ptr, len, bytesPerRow, rowsPerImage, width, height, depth) {
+      queue.writeTexture({ texture: objects[texture], mipLevel: mip, origin: [x, y, z], aspect: N.aspect[aspect] }, bytes(ptr, len),
+        { bytesPerRow: bytesPerRow || undefined, rowsPerImage: rowsPerImage || undefined }, [width, height, depth]);
+    },
+
+    // ---- recording ------------------------------------------------------------------------
+    encoder_begin() {
+      encoder = device.createCommandEncoder();
+    },
+    encoder_submit() {
+      queue.submit([encoder.finish()]);
+      encoder = null;
+    },
+    /** Words: the number of colour targets, then the depth target as 9 words (view or 0, depth load, depth store,
+     *  depth clear as f32, depth read-only, stencil load, stencil store, stencil clear, stencil read-only; a load of 2
+     *  means the format has no such aspect), then 8 words for each colour target: view (0: none), resolve target,
+     *  load, store, and the clear colour as four f32. */
+    render_pass_begin(ptr) {
+      const m = words(), f = state.f32;
+      let i = ptr >> 2;
+      const colorAttachments = [];
+      const count = m[i];
+      const d = i + 1;
+      i += 10;
+      for (let n = 0; n < count; n++, i += 8) {
+        if (!m[i]) {
+          colorAttachments.push(null);
+          continue;
+        }
+        const a = { view: objects[m[i]], loadOp: N.load[m[i + 2]], storeOp: N.store[m[i + 3]] };
+        if (m[i + 1]) a.resolveTarget = objects[m[i + 1]];
+        if (m[i + 2]) a.clearValue = { r: f[i + 4], g: f[i + 5], b: f[i + 6], a: f[i + 7] };
+        colorAttachments.push(a);
+      }
+      const descriptor = { colorAttachments };
+      if (m[d]) {
+        const a = { view: objects[m[d]] };
+        if (m[d + 1] !== 2) {
+          if (m[d + 4]) a.depthReadOnly = true;
+          else {
+            a.depthLoadOp = N.load[m[d + 1]];
+            a.depthStoreOp = N.store[m[d + 2]];
+            a.depthClearValue = f[d + 3];
+          }
+        }
+        if (m[d + 5] !== 2) {
+          if (m[d + 8]) a.stencilReadOnly = true;
+          else {
+            a.stencilLoadOp = N.load[m[d + 5]];
+            a.stencilStoreOp = N.store[m[d + 6]];
+            a.stencilClearValue = m[d + 7];
+          }
+        }
+        descriptor.depthStencilAttachment = a;
+      }
+      pass = encoder.beginRenderPass(descriptor);
+    },
+    compute_pass_begin() {
+      pass = encoder.beginComputePass();
+    },
+    pass_end() {
+      pass.end();
+      pass = null;
+    },
+    set_pipeline(pipeline) {
+      pass.setPipeline(objects[pipeline]);
+    },
+    set_bind_group(index, group) {
+      pass.setBindGroup(index, objects[group]);
+    },
+    set_bind_group_offsets(index, group, ptr, count) {
+      pass.setBindGroup(index, objects[group], words(), ptr >> 2, count);
+    },
+    set_vertex_buffer(slot, buffer, offset, size) {
+      pass.setVertexBuffer(slot, objects[buffer], offset, size || undefined);
+    },
+    set_index_buffer(buffer, format, offset, size) {
+      pass.setIndexBuffer(objects[buffer], N.indexFormat[format], offset, size || undefined);
+    },
+    set_viewport(x, y, width, height, near, far) {
+      pass.setViewport(x, y, width, height, near, far);
+    },
+    set_scissor(x, y, width, height) {
+      pass.setScissorRect(x, y, width, height);
+    },
+    set_stencil_reference(reference) {
+      pass.setStencilReference(reference);
+    },
+    set_blend_constant(r, g, b, a) {
+      pass.setBlendConstant([r, g, b, a]);
+    },
+    draw(vertices, instances, firstVertex, firstInstance) {
+      pass.draw(vertices, instances, firstVertex, firstInstance);
+    },
+    draw_indexed(indices, instances, firstIndex, baseVertex, firstInstance) {
+      pass.drawIndexed(indices, instances, firstIndex, baseVertex, firstInstance);
+    },
+    draw_indirect(buffer, offset) {
+      pass.drawIndirect(objects[buffer], offset);
+    },
+    draw_indexed_indirect(buffer, offset) {
+      pass.drawIndexedIndirect(objects[buffer], offset);
+    },
+    dispatch(x, y, z) {
+      pass.dispatchWorkgroups(x, y, z);
+    },
+    dispatch_indirect(buffer, offset) {
+      pass.dispatchWorkgroupsIndirect(objects[buffer], offset);
+    },
+    copy_buffer_to_buffer(from, fromOffset, to, toOffset, size) {
+      encoder.copyBufferToBuffer(objects[from], fromOffset, objects[to], toOffset, size);
+    },
+    copy_texture_to_buffer(texture, mip, x, y, z, aspect, buffer, offset, bytesPerRow, rowsPerImage, width, height, depth) {
+      encoder.copyTextureToBuffer({ texture: objects[texture], mipLevel: mip, origin: [x, y, z], aspect: N.aspect[aspect] },
+        { buffer: objects[buffer], offset, bytesPerRow: bytesPerRow || undefined, rowsPerImage: rowsPerImage || undefined }, [width, height, depth]);
+    },
+
+    // ---- what the browser answers later ----------------------------------------------------
+    /** The answer is a call of the export `bloom_gpu_mapped(token, ok)`. */
+    buffer_map(buffer, write, offset, size, token) {
+      objects[buffer].mapAsync(write ? GPUMapMode.WRITE : GPUMapMode.READ, offset, size).then(
+        () => state.exports.bloom_gpu_mapped(token, 1),
+        () => state.exports.bloom_gpu_mapped(token, 0),
+      );
+    },
+    buffer_read(buffer, offset, ptr, len) {
+      bytes(ptr, len).set(new Uint8Array(objects[buffer].getMappedRange(offset, len)));
+    },
+    buffer_fill(buffer, offset, ptr, len) {
+      new Uint8Array(objects[buffer].getMappedRange(offset, len)).set(bytes(ptr, len));
+    },
+    buffer_unmap(buffer) {
+      objects[buffer].unmap();
+    },
+    /** The answer is a call of the export `bloom_gpu_work_done(token)`. */
+    work_done(token) {
+      queue.onSubmittedWorkDone().then(() => state.exports.bloom_gpu_work_done(token));
+    },
+  };
+
+  return {
+    imports,
+    /** The table, for the page: a canvas's current texture is put into it each frame. */
+    put,
+    objects,
+    setExports(exports) {
+      state.exports = exports;
+    },
+    live: () => objects.length - 1 - free.length,
+  };
+}
