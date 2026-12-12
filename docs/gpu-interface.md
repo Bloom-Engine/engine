@@ -484,7 +484,7 @@ Open: how tile or compression metadata is tied to load and store ops.
 The objects (devices, buffers, pipelines, passes) are each backend's own. The plain data they are made from and
 answer with (formats, limits, descriptors, enums) was still wgpu's, lent to every backend by `pub use ::wgpu::{…}`:
 in `wgpu_backend.rs`, in each native backend's `mod.rs`, and in the browser backend's `borrowed.rs`, which may not
-pass its gate while it names wgpu. The vocabulary replaces those names with Bloom's own, slice by slice, in
+pass its gate while it names wgpu. The vocabulary replaced those names with Bloom's own, slice by slice, in
 `src/gpu/vocab.rs` and `src/gpu/vocab/`, one set of files for every backend, with no `::wgpu` name in them.
 
 - **Same names, same shapes.** A call site does not change when a name becomes Bloom's: the renderer and the
@@ -544,7 +544,11 @@ Slices:
    `on_uncaptured_error` and an `ErrorScope` whose `pop` answers in Bloom's `Error`. No backend's list names
    wgpu, and `borrowed.rs` is empty. The device plan's report writes the requested features as
    `Features(A | B)`, not in wgpu's debug form; `tools/quality` checks only that it is a string.
-5. The rule: no backend list names wgpu; `tools/gpu_facade.py --check` fails if one does.
+5. **The rule** (done, branch `vocab-slice5`): `tools/gpu_facade.py --check` fails when a backend's list
+   (`wgpu_backend.rs`, each native backend's `mod.rs`) hands out a name of wgpu's, and when a backend of Bloom's own
+   (`metal/native`, `vulkan/native`, `webgpu/native`) names wgpu anywhere in its code. The browser backend's
+   exemption for `borrowed.rs` is gone; the file, emptied by slice 4, is its owner's to delete. Every run first tries
+   the rule on text that breaks it, so a change that makes it stop seeing fails the check.
 
 What each slice kept callable when it made a name Bloom's (from the backends that use them):
 `Features`' set operations; `Limits`: a plain struct with readable fields, `Clone`, struct update from

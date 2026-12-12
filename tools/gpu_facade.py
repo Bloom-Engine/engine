@@ -16,6 +16,10 @@ What it does, per Rust file:
   - a file that was rustfmt-clean before is formatted again (the shorter name joins some lines); a file that was
     not is left as it is, so the diff holds nothing but the rename.
 It also reports names the code uses that the backend module does not export, and exports nothing uses.
+
+And it holds the backends to their rule: no backend's list (`wgpu_backend.rs`, each native backend's `mod.rs`) hands
+out a name of wgpu's, and no backend of Bloom's own (`metal/native`, `vulkan/native`, `webgpu/native`) names wgpu at
+all. Every run tries the rule on text that breaks it first, so the rule cannot quietly stop seeing.
 """
 import re
 import subprocess
@@ -264,29 +268,72 @@ def exported():
     return {n for group in groups for n in re.findall(r"\w+", group)} - {"Label"}
 
 
-WEBGPU = "native/shared/src/gpu/webgpu"
-BORROWED = WEBGPU + "/native/borrowed.rs"
+GPU = "native/shared/src/gpu/"
+# Each backend's list of what it is: the names `gpu::` means with that backend.
+BACKEND_LISTS = ("wgpu_backend.rs", "metal/native/mod.rs", "vulkan/native/mod.rs", "webgpu/native/mod.rs")
+# The backends of Bloom's own, which are built without wgpu.
+NATIVE_BACKENDS = ("metal/native", "vulkan/native", "webgpu/native")
+WGPU_CRATE = r"(?:::)?wgpu(?:_types|_core|_hal)?\b"
 
 
-def webgpu_debt():
-    """Bloom's WebGPU backend may name wgpu in one file only, its scaffolding (docs/webgpu-backend.md).
-    Returns the problems elsewhere; prints how many lines of code that file still has."""
+def code_of(text):
+    """The text without comments, with each line where it was (line numbers stay right)."""
+    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def backend_problems(files):
+    """The rule (docs/gpu-interface.md section 8, slice 5): no backend's list hands out a name of wgpu's, and no
+    backend of Bloom's own names wgpu at all. `files` holds (path under the gpu folder, text) pairs."""
     problems = []
-    for path in sorted((ROOT / WEBGPU).rglob("*.rs")):
-        rel = path.relative_to(ROOT).as_posix()
-        code = [(n, l) for n, l in enumerate(path.read_text().splitlines(), 1) if l.strip() and not l.strip().startswith("//")]
-        if rel == BORROWED:
-            names = len(re.findall(r"\b[A-Z]\w+", " ".join(l for _, l in code)))
-            print(f"note: {BORROWED} borrows from wgpu: {len(code)} lines of code, {names} names. The backend cannot pass its gate while it has one.")
-            continue
-        problems += [f"{rel}:{n}: names wgpu; only {BORROWED} may" for n, l in code if re.search(r"\bwgpu(_types)?::", l)]
+    for rel, text in files:
+        code = code_of(text)
+        line = lambda at: code.count("\n", 0, at) + 1
+        if rel in BACKEND_LISTS:
+            for m in re.finditer(r"\bpub(?:\([^)]*\))?\s+use\s+" + WGPU_CRATE + r"[^;]*;", code):
+                problems.append(f"{GPU}{rel}:{line(m.start())}: a backend's list hands out wgpu's names; give the backend its own (gpu/vocab)")
+        if rel.startswith(tuple(n + "/" for n in NATIVE_BACKENDS)):
+            for m in re.finditer(r"(?<![\w:])" + WGPU_CRATE + r"(?=::|\s*;|\s*\{)", code):
+                problems.append(f"{GPU}{rel}:{line(m.start())}: a backend of Bloom's own names wgpu")
     return problems
+
+
+def backend_rule_fires():
+    """The rule, tried on text that breaks it, so a change to it that stops it seeing wgpu fails the check."""
+    must = [
+        ("wgpu_backend.rs", "pub use ::wgpu::{Features, Limits};"),
+        ("metal/native/mod.rs", "pub use wgpu::Limits;"),
+        ("vulkan/native/mod.rs", "pub use ::wgpu::{\n    Features,\n    Limits,\n};"),
+        ("webgpu/native/mod.rs", "pub use ::wgpu::wgt::PollStatus;"),
+        ("wgpu_backend.rs", "pub(crate) use ::wgpu::Trace;"),
+        ("webgpu/native/borrowed.rs", "pub use ::wgpu::wgt::{InternalCounters, PollError};"),
+        ("metal/native/queue.rs", "fn f(s: ::wgpu::SubmissionIndex) {}"),
+        ("vulkan/native/device.rs", "use wgpu_types::Limits;"),
+    ]
+    must_not = [
+        ("wgpu_backend.rs", "pub use super::wgpu_device::{Adapter, Device};\npub use ::naga;"),
+        ("metal/native/mod.rs", "// wgpu::Features was here\n/* pub use ::wgpu::Limits; */\npub use super::super::vocab::Limits;"),
+        ("vulkan/native/device.rs", "let wgpu_like = 1; // as wgpu::Device does"),
+        ("wgpu_device.rs", "pub(super) fn f(x: ::wgpu::Buffer) {}"),
+    ]
+    missed = [f"{rel}: {text!r}" for rel, text in must if not backend_problems([(rel, text)])]
+    wrong = [f"{rel}: {text!r}" for rel, text in must_not if backend_problems([(rel, text)])]
+    return [f"backend rule misses {m}" for m in missed] + [f"backend rule wrongly flags {w}" for w in wrong]
+
+
+def backend_rule():
+    """The rule on the tree. A backend's leftover file that only has comments (a list emptied out) is noted."""
+    files = [(p.relative_to(ROOT / GPU).as_posix(), p.read_text()) for p in sorted((ROOT / GPU).rglob("*.rs"))]
+    for rel, text in files:
+        if rel.startswith(tuple(n + "/" for n in NATIVE_BACKENDS)) and not code_of(text).strip():
+            print(f"note: {GPU}{rel} has no code left; delete it")
+    return backend_rule_fires() + backend_problems(files)
 
 
 def main():
     check = "--check" in sys.argv[1:]
     failures, changed, used = 0, 0, {}
-    for problem in webgpu_debt():
+    for problem in backend_rule():
         print(problem)
         failures += 1
     for rel in rust_files():
