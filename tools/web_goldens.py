@@ -36,7 +36,7 @@ const devices = [];
 const request = GPUAdapter.prototype.requestDevice;
 GPUAdapter.prototype.requestDevice = async function (...a) { const d = await request.apply(this, a); devices.push(d); return d; };
 const turn = () => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = () => done(); c.port2.postMessage(0); });
-let memory, test = "", frames = 0;
+let memory, test = "", frames = 0, fetched = null;
 // The cost of each frame: calls from wasm into JavaScript (counted only when asked: counting slows them) and
 // milliseconds the test ran between two frames, without the time it was suspended or sending a frame.
 const costs = [];
@@ -63,6 +63,16 @@ globalThis.__bloomGoldens = {
     crossings = 0, away = 0, since = performance.now();
   },
   line: (ptr, len) => post("line", { text: text(ptr, len) }),
+  // A file of native/shared, for a test that reads a golden or a fixture: its length or -1, then its bytes.
+  file: (ptr, len) => {
+    const x = new XMLHttpRequest();
+    x.open("GET", "/file?path=" + encodeURIComponent(text(ptr, len)), false);
+    x.responseType = "arraybuffer";
+    x.send();
+    fetched = x.status === 200 ? new Uint8Array(x.response) : null;
+    return fetched ? fetched.length : -1;
+  },
+  file_take: (to) => new Uint8Array(memory.buffer, to, fetched.length).set(fetched),
 };
 onmessage = async (m) => {
   test = m.data.test;
@@ -169,6 +179,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path != "/file":
+            return super().do_GET()
+        # Only files of the crate's folder, whatever the path says.
+        wanted = (SHARED / parse_qs(url.query)["path"][0]).resolve()
+        if SHARED.resolve() not in wanted.parents or not wanted.is_file():
+            return self.send_error(404)
+        body = wanted.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         q = parse_qs(urlparse(self.path).query)
