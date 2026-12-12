@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What a frame costs the CPU in a browser: the smoke check's 3D scene on a requestAnimationFrame loop.
 
-    python3 tools/web_cost.py <package folder> [frames] [--count] [--adb]
+    python3 tools/web_cost.py <package folder> [frames] [--count] [--adb] [--canvas=WxH]
 
 The package is wasm-pack's output for native/web (after native/web/use_bloom_gpu.py when it was built
 with `--features webgpu-backend`). Prints one line of JSON: milliseconds of CPU from bloom_begin_drawing
@@ -12,6 +12,8 @@ Headless Chrome; the page is cross-origin isolated so that the clock has 5 micro
 --adb: Chrome on the Android phone attached over adb instead, unlocked and with its screen on. Nothing
 is installed or written there: the phone reaches this computer's server through `adb reverse`, a tab is
 opened in its Chrome, read through Chrome's own debugging socket, and closed again.
+--canvas=WxH: the canvas in CSS pixels instead of the whole window (a phone's full screen at this
+scene's quality does not fit in its memory).
 """
 import functools
 import http.server
@@ -50,8 +52,14 @@ if (new URLSearchParams(location.search).has("count")) {
 <script type="module">"""
 
 
-def page():
+def page(canvas=None):
     html = web_smoke.SMOKE_HTML
+    if canvas:
+        whole = "#bloom-canvas { position:fixed; inset:0; width:100%; height:100%; display:block }"
+        if html.count(whole) != 1:
+            sys.exit("tools/ci/web_smoke.py's page changed: web_cost.py no longer fits it")
+        width, height = canvas.split("x")
+        html = html.replace(whole, f"#bloom-canvas {{ position:fixed; left:0; top:0; width:{int(width)}px; height:{int(height)}px; display:block }}")
     begin = "    bloom.bloom_begin_drawing();\n    bloom.bloom_clear_background(23, 34, 55, 255);"
     end = "    bloom.bloom_end_drawing();\n    await new Promise((resolve) => requestAnimationFrame(resolve));\n    await device.queue.onSubmittedWorkDone();"
     for piece in (begin, end, '<script type="module">'):
@@ -75,7 +83,8 @@ class Isolated(http.server.SimpleHTTPRequestHandler):
 
 
 def main():
-    arguments = [a for a in sys.argv[1:] if a not in ("--count", "--adb")]
+    canvas = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--canvas=")), None)
+    arguments = [a for a in sys.argv[1:] if a not in ("--count", "--adb") and not a.startswith("--canvas=")]
     count, phone = "--count" in sys.argv[1:], "--adb" in sys.argv[1:]
     package, frames = Path(arguments[0]), int(arguments[1]) if len(arguments) > 1 else 300
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
@@ -84,7 +93,7 @@ def main():
         shutil.copytree(package, site / "pkg")
         for name in ("native/web/bloom_glue.js", "native/web/jolt_bridge.js", "examples/renderer-test/assets/DamagedHelmet.glb"):
             shutil.copy2(ROOT / name, site)
-        (site / "index.html").write_text(page())
+        (site / "index.html").write_text(page(canvas))
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Isolated, directory=str(site)))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/index.html" + ("?count" if count else "")
@@ -105,7 +114,7 @@ def main():
             target = web_smoke.devtools_target(port, url, time.monotonic() + 30)
             if target is None:
                 sys.exit("no tab with the page: is the phone unlocked and Chrome past its first-run screens?" if phone else "Chrome did not open the page")
-            devtools = web_smoke.DevTools(target, 300.0)
+            devtools = web_smoke.DevTools(target, 300.0, origin=not phone)
             value = lambda expression: web_smoke.evaluated_value(devtools, expression)
             end = time.monotonic() + 90
             def up():
@@ -136,11 +145,20 @@ def main():
             }))
         finally:
             if phone:
-                if target:  # the tab this run opened, and no other
-                    try:
-                        urllib.request.urlopen(f"http://127.0.0.1:{port}/json/close/{target.rsplit('/', 1)[1]}", timeout=5).read()
-                    except OSError:
-                        pass
+                # Every tab on this run's page, and no other: the port is this run's own. Checked,
+                # because a tab left open on someone's phone keeps its memory.
+                try:
+                    for _ in range(5):
+                        mine = [t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5)) if t.get("url", "").startswith(url.split("?")[0])]
+                        if not mine:
+                            break
+                        for t in mine:
+                            urllib.request.urlopen(f"http://127.0.0.1:{port}/json/close/{t['id']}", timeout=5).read()
+                        time.sleep(1)
+                    else:
+                        print("a tab of this run is still open on the phone", file=sys.stderr)
+                except OSError as error:
+                    print(f"could not close this run's tab on the phone: {error}", file=sys.stderr)
                 adb("forward", "--remove", f"tcp:{port}")
                 adb("reverse", "--remove", f"tcp:{server.server_port}")
             else:
