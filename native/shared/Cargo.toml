@@ -157,6 +157,9 @@ required-features = ["vulkan-backend"]
 # there. Native builds do not compile it.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 bloom-web-test-macro = { path = "web-test-macro" }
+# wgpu's own `counters` reaches wgpu-types only through wgpu-core, which a browser build has not:
+# named here so that the leak tests can count objects on Bloom's own WebGPU backend.
+wgpu-types = { version = "29", features = ["counters"] }
 
 [dev-dependencies]
 log = "0.4"

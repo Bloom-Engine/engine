@@ -43,8 +43,10 @@ the default. It empties as the shared names become Bloom's own.
   path, on the list).
 - The runner's wait for the GPU also waits for the buffer mappings asked for: under a loaded machine
   the browser answered a mapping after "work done", and a test then read too early and never ended.
-- Not done: Safari, a phone; a game that runs; object
-  counters answer zero; an error scope's answer goes to the console, not to the caller.
+- Live objects are counted in the handle table when a test asks (`live`), never in a frame; texture
+  memory is not known and stays zero. With it the 1,000-frame leak test runs on the own backend and
+  passes (98 of 100); on wgpu in a browser it cannot, wgpu counts nothing there.
+- Not done: Safari, a phone; a game that runs; an error scope's answer goes to the console, not to the caller.
 
 ## Scope
 

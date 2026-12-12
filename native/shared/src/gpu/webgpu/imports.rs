@@ -169,6 +169,7 @@ extern "C" {
     pub fn buffer_fill(buffer: u32, offset: f64, ptr: *const u8, len: usize);
     pub fn buffer_unmap(buffer: u32);
 
+    pub fn live(kind: u32) -> f64;
     pub fn limit(ptr: *const u8, len: usize) -> f64;
     pub fn adapter_limit(ptr: *const u8, len: usize) -> f64;
     pub fn features() -> u32;
