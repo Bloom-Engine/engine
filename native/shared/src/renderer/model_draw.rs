@@ -81,7 +81,7 @@ impl Renderer {
         self.morph.reset_history();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) fn cached_model_motion_stats(&self) -> (usize, usize) {
         let history = &self.cached_model_motion;
         let bytes = (history.previous.capacity() + history.current.capacity())
@@ -89,7 +89,7 @@ impl Renderer {
         (history.current.len(), bytes)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) fn unkeyed_skin_motion_stats(&self) -> (usize, usize) {
         let palettes = [&self.skin_unkeyed_previous, &self.skin_unkeyed_current];
         let outer = palettes

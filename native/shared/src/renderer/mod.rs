@@ -105,9 +105,9 @@ mod postfx_chain;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod pt_temporal_diagnostics;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod quality_capture;
 mod recent_bind_groups;
 mod quality_preset;
@@ -122,12 +122,12 @@ pub(crate) mod shared_textures;
 mod sorted_transparency;
 pub mod split_views;
 mod ssgi_pass;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod ssgi_temporal_diagnostics;
 mod ssr_pass;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod ssr_temporal_diagnostics;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod temporal_diagnostics;
 mod temporal_history;
 mod temporal_reactive;
@@ -201,7 +201,7 @@ use atmosphere_lut::{
 
 mod formats;
 pub(crate) use formats::DEPTH_FORMAT;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 use formats::PROBE_OCT_SIZE;
 use formats::{
     create_albedo_rt, create_bloom_chain, create_composed_rt, create_depth_texture, create_dof_rt,
@@ -849,7 +849,7 @@ pub struct Renderer {
     pub taa_layout: gpu::BindGroupLayout,
     taa_uniform_buffer: gpu::FrameBuffer<TaaParams>,
     taa_bind_group_cache: [Option<gpu::BindGroup>; 2],
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     temporal_diagnostics: Option<temporal_diagnostics::TaaDiagnosticResources>,
     /// Lazy TAA variant that consumes imported-transparency coverage.
     /// Opaque and TAA-disabled frames never compile or bind it.
@@ -990,7 +990,7 @@ pub struct Renderer {
     pub ssr_temporal_layout: gpu::BindGroupLayout,
     ssr_temporal_uniform_buffer: gpu::FrameBuffer<SsrTemporalParams>,
     ssr_temporal_bind_group_cache: [Option<gpu::BindGroup>; 2],
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     ssr_temporal_diagnostics: Option<ssr_temporal_diagnostics::SsrTemporalDiagnosticResources>,
 
     /// Half-res HDR SSGI indirect diffuse output. Ticket 007a: written by probe
@@ -1049,7 +1049,7 @@ pub struct Renderer {
     /// Static scene/light signature owned by the persistent hardware SSGI
     /// world cache. A change clears only the cache tail of the probe buffer.
     probe_world_cache_signature: u32,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     ssgi_temporal_diagnostics: Option<ssgi_temporal_diagnostics::SsgiTemporalDiagnosticResources>,
 
     /// Ticket 007b — true when the adapter granted
@@ -1132,7 +1132,7 @@ pub struct Renderer {
     pt_frame_index: u32,
     /// Global sample scramble; zero preserves checked-in golden sequences.
     pt_rng_seed: u32,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pt_temporal_diagnostics: Option<pt_temporal_diagnostics::PtTemporalDiagnosticResources>,
     /// BLOOM_PT_RESTIR=1 — PT-4 experimental ReSTIR DI (kernel ext.w).
     pt_restir: bool,
@@ -8246,7 +8246,7 @@ impl Renderer {
             taa_layout,
             taa_uniform_buffer,
             taa_bind_group_cache: [None, None],
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             temporal_diagnostics: None,
             taa_reactive_pipeline: None,
             taa_reactive_layout: None,
@@ -8298,7 +8298,7 @@ impl Renderer {
             ssr_temporal_layout,
             ssr_temporal_uniform_buffer,
             ssr_temporal_bind_group_cache: [None, None],
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             ssr_temporal_diagnostics: None,
             ssgi_rt_textures,
             ssgi_rt_views,
@@ -8336,7 +8336,7 @@ impl Renderer {
             probe_frame_index: 0,
             probe_history_valid: false,
             probe_world_cache_signature: 0,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             ssgi_temporal_diagnostics: None,
             hw_rt_enabled,
             tlas: None,
@@ -8372,7 +8372,7 @@ impl Renderer {
             pt_debug,
             pt_frame_index: 0,
             pt_rng_seed: 0,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             pt_temporal_diagnostics: None,
             pt_restir,
             pt_resv_buffers: [None, None],
@@ -13163,7 +13163,7 @@ impl Renderer {
         let (surf_w, surf_h) = self.render_extent();
         let exposure_src_idx = self.exposure_current_idx;
         let exposure_dst_idx = 1 - self.exposure_current_idx;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
         let mut frame_readback: Option<quality_capture::FrameReadback> = None;
 
         // The immutable topology owns resource contracts, optional-pass
@@ -13181,7 +13181,7 @@ impl Renderer {
                     panic!("render graph compilation failed: {error}");
                 }
             };
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             let capture_pass_present = compiled_plan.pass("capture_readback").is_some();
 
             struct FrameCtx2<'a> {
@@ -13192,9 +13192,9 @@ impl Renderer {
                 surf: (u32, u32),
                 exposure_idx: (usize, usize),
                 output_view: &'a gpu::TextureView,
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 output_target: Option<&'a draw2d::FrameTarget>,
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 frame_readback: &'a mut Option<quality_capture::FrameReadback>,
             }
             impl graph::GraphDebugMarkerContext for FrameCtx2<'_> {
@@ -13394,7 +13394,7 @@ impl Renderer {
                 }
                 c.r.record_overlay_2d_pass(c.encoder, c.profiler, c.output_view);
             });
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             if capture_pass_present {
                 bind_pass!("capture_readback", |c: &mut FrameCtx2| {
                     let Some(target) = c.output_target else {
@@ -13417,9 +13417,9 @@ impl Renderer {
                 surf: (surf_w, surf_h),
                 exposure_idx: (exposure_src_idx, exposure_dst_idx),
                 output_view: &view,
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 output_target: output.as_ref(),
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 frame_readback: &mut frame_readback,
             };
             #[cfg(feature = "graph-check")]
@@ -13474,9 +13474,17 @@ impl Renderer {
             }
             formats::finish_gpu_frame_clock(gpu_clock, &self.device);
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "web-goldens")))]
         {
             self.queue.submit(std::iter::once(encoder.finish()));
+        }
+        // The golden tests in a browser: the capture as above, without the native frame clocks.
+        #[cfg(all(target_arch = "wasm32", feature = "web-goldens"))]
+        {
+            self.queue.submit(std::iter::once(encoder.finish()));
+            if let Some(readback) = frame_readback.take() {
+                self.finish_frame_readback(readback);
+            }
         }
 
         gpu::frame_ended(&self.device, &self.queue);

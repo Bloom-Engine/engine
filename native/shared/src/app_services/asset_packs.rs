@@ -658,14 +658,16 @@ mod tests {
     #[test]
     fn downloads_go_one_at_a_time_in_the_order_asked() {
         let _g = turn();
-        simulate("rate=1");
+        // 1 s each: the check below holds while this thread is late by less than about 0.95 s
+        // (a CI runner's thread was late by 100 ms when a lasted 100 ms, and b came out done).
+        simulate("rate=0.1");
         declare("a", "assets/a/", 100_000);
         declare("b", "assets/b/", 100_000);
         request("a");
         request("b");
         std::thread::sleep(Duration::from_millis(50));
-        assert!(progress("a") > 0.2);
+        assert!(progress("a") > 0.02);
         assert_eq!(progress("b"), 0.0, "b waits for a");
-        assert!(wait_until("b", ST_READY, 2.0));
+        assert!(wait_until("b", ST_READY, 4.0));
     }
 }

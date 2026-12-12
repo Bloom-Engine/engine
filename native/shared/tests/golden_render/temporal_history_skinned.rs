@@ -4,6 +4,9 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
+
 #[test]
 fn instanced_particle_reactive_opt_in_bounds_trails_without_taxing_opt_out() {
     const HANDLE: u64 = 0x7AA5_C011;

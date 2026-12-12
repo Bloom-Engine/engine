@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 #[path = "ssr_quality.rs"]
 mod ssr_quality;

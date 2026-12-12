@@ -2,6 +2,8 @@
 //! anew: a kept one must not outlive what it was made from.
 
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 const IDENTITY: [[f32; 4]; 4] = bloom_shared::renderer::IDENTITY_MAT4;
 

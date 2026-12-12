@@ -1,5 +1,7 @@
 use super::super::*;
 use bloom_shared::gpu;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 #[test]
 fn two_sided_mesh_cards_do_not_light_the_hidden_face_with_the_front_normal() {
