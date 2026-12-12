@@ -152,6 +152,7 @@ macro_rules! same_bits {
 
 same_bits! {
     backends: super::Backends => ::wgpu::Backends as u32;
+    backends_of: ::wgpu::Backends => super::Backends as u32;
     instance_flags: super::InstanceFlags => ::wgpu::InstanceFlags as u32;
     structure_flags: super::AccelerationStructureFlags => ::wgpu::AccelerationStructureFlags as u8;
     geometry_flags: super::AccelerationStructureGeometryFlags
@@ -805,6 +806,108 @@ mod tests {
         }
     }
 
+    /// Each of Bloom's features is wgpu's of the same name, alone, and comes back as itself.
+    #[test]
+    fn features_keep_their_names() {
+        for (name, flag) in super::super::Features::FLAGS {
+            let theirs = features(*flag);
+            assert_eq!(Some(theirs), ::wgpu::Features::from_name(name), "{name}");
+            assert_eq!(features_of(theirs), *flag, "{name}");
+        }
+        assert_eq!(
+            features_of(::wgpu::Features::all()),
+            super::super::Features::all()
+        );
+        assert!(features(super::super::Features::empty()).is_empty());
+    }
+
+    /// Bloom's limits are wgpu's, field for field, from every constructor and method they share.
+    #[test]
+    fn limits_match_wgpus() {
+        use super::super::Limits as L;
+        use ::wgpu::Limits as W;
+        let pairs = [
+            (L::default(), W::default()),
+            (L::defaults(), W::defaults()),
+            (L::downlevel_defaults(), W::downlevel_defaults()),
+            (
+                L::downlevel_webgl2_defaults(),
+                W::downlevel_webgl2_defaults(),
+            ),
+            (
+                L::downlevel_defaults().using_resolution(L::default()),
+                W::downlevel_defaults().using_resolution(W::default()),
+            ),
+            (
+                L::downlevel_defaults().using_alignment(L::default()),
+                W::downlevel_defaults().using_alignment(W::default()),
+            ),
+            (
+                L::default().using_minimum_supported_acceleration_structure_values(),
+                W::default().using_minimum_supported_acceleration_structure_values(),
+            ),
+        ];
+        for (ours, theirs) in pairs {
+            assert_eq!(limits(&ours), theirs);
+            assert_eq!(limits_of(&theirs), ours);
+            assert_eq!(
+                format!("{ours:?}"),
+                format!("{theirs:?}").replace("Limits", "Limits")
+            );
+        }
+        let low = L::downlevel_webgl2_defaults();
+        assert_eq!(
+            low.check_limits(&L::default()),
+            limits(&low).check_limits(&W::default())
+        );
+        assert_eq!(
+            L::default().check_limits(&low),
+            W::default().check_limits(&limits(&low))
+        );
+    }
+
+    /// An error keeps its kind and words; a poll's answer its meaning; counters their counts.
+    #[test]
+    fn answers_keep_their_meaning() {
+        let error = error_of(::wgpu::Error::Validation {
+            source: "why".into(),
+            description: "what".to_owned(),
+        });
+        assert!(matches!(error, super::super::Error::Validation { .. }));
+        assert_eq!(error.to_string(), "what");
+        assert_eq!(
+            error_of(::wgpu::Error::OutOfMemory { source: "x".into() }).to_string(),
+            "Out of Memory"
+        );
+        assert_eq!(
+            poll_of(Ok(::wgpu::PollStatus::QueueEmpty)).unwrap(),
+            super::super::PollStatus::QueueEmpty
+        );
+        assert!(matches!(
+            poll_of(Err(::wgpu::PollError::WrongSubmissionIndex(3, 2))),
+            Err(super::super::PollError::WrongSubmissionIndex(3, 2))
+        ));
+        let theirs = ::wgpu::wgt::InternalCounters::default();
+        theirs.hal.textures.set(7);
+        theirs.hal.memory_allocations.set(-2);
+        let ours = counters_of(theirs);
+        assert_eq!(ours.hal.textures.read(), 7);
+        assert_eq!(ours.hal.memory_allocations.read(), -2);
+        assert_eq!(ours.hal.buffers.read(), 0);
+        let not_found = ::wgpu::RequestAdapterError::NotFound {
+            active_backends: ::wgpu::Backends::METAL,
+            requested_backends: ::wgpu::Backends::all(),
+            supported_backends: ::wgpu::Backends::METAL | ::wgpu::Backends::VULKAN,
+            no_fallback_backends: ::wgpu::Backends::empty(),
+            no_adapter_backends: ::wgpu::Backends::METAL,
+            incompatible_surface_backends: ::wgpu::Backends::empty(),
+        };
+        assert_eq!(
+            adapter_error_of(not_found.clone()).to_string(),
+            not_found.to_string()
+        );
+    }
+
     /// The renderer's TAA history format needs no features to be rendered to and sampled.
     #[test]
     fn rg16float_renders_and_samples_without_features() {
@@ -813,5 +916,163 @@ mod tests {
         let required =
             ::wgpu::TextureUsages::RENDER_ATTACHMENT | ::wgpu::TextureUsages::TEXTURE_BINDING;
         assert!(features.allowed_usages.contains(required));
+    }
+}
+
+// Slice 4: the device group and the answers.
+
+/// Bloom's features and wgpu's of the same name.
+macro_rules! features {
+    ($($name:ident),* $(,)?) => {
+        /// Each of Bloom's features as wgpu's of the same name. Made when a device is asked for.
+        pub(super) fn features(features: super::Features) -> ::wgpu::Features {
+            let mut out = ::wgpu::Features::empty();
+            $(if features.contains(super::Features::$name) {
+                out |= ::wgpu::Features::$name;
+            })*
+            out
+        }
+
+        /// What an adapter or device reports, in the features Bloom names; others are dropped.
+        pub(super) fn features_of(features: ::wgpu::Features) -> super::Features {
+            let mut out = super::Features::empty();
+            $(if features.contains(::wgpu::Features::$name) {
+                out |= super::Features::$name;
+            })*
+            out
+        }
+    };
+}
+
+features! {
+    TEXTURE_COMPRESSION_BC, TEXTURE_COMPRESSION_ETC2, TEXTURE_COMPRESSION_ASTC, TIMESTAMP_QUERY,
+    INDIRECT_FIRST_INSTANCE, SHADER_F16, RG11B10UFLOAT_RENDERABLE, BGRA8UNORM_STORAGE,
+    FLOAT32_FILTERABLE, DUAL_SOURCE_BLENDING, DEPTH32FLOAT_STENCIL8, DEPTH_CLIP_CONTROL,
+    TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES, MULTI_DRAW_INDIRECT_COUNT, PRIMITIVE_INDEX,
+    TEXTURE_BINDING_ARRAY, SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+    EXPERIMENTAL_RAY_QUERY,
+}
+
+/// Bloom's limits as wgpu's, field by field.
+pub(super) fn limits(limits: &super::Limits) -> ::wgpu::Limits {
+    let mut out = ::wgpu::Limits::default();
+    macro_rules! copy {
+        ($($name:ident),* $(,)?) => {
+            $(out.$name = limits.$name;)*
+        };
+    }
+    super::vocab::limit_fields!(copy);
+    out
+}
+
+/// wgpu's limits as Bloom's, field by field.
+pub(super) fn limits_of(limits: &::wgpu::Limits) -> super::Limits {
+    let mut out = super::Limits::default();
+    macro_rules! copy {
+        ($($name:ident),* $(,)?) => {
+            $(out.$name = limits.$name;)*
+        };
+    }
+    super::vocab::limit_fields!(copy);
+    out
+}
+
+pub(super) fn device<'a>(desc: &super::DeviceDescriptor<'a>) -> ::wgpu::DeviceDescriptor<'a> {
+    ::wgpu::DeviceDescriptor {
+        label: desc.label,
+        required_features: features(desc.required_features),
+        required_limits: limits(&desc.required_limits),
+        experimental_features: if desc.experimental_features.is_enabled() {
+            // SAFETY: the caller made `enabled()`, which is unsafe for the same reason.
+            unsafe { ::wgpu::ExperimentalFeatures::enabled() }
+        } else {
+            ::wgpu::ExperimentalFeatures::disabled()
+        },
+        memory_hints: match &desc.memory_hints {
+            super::MemoryHints::Performance => ::wgpu::MemoryHints::Performance,
+            super::MemoryHints::MemoryUsage => ::wgpu::MemoryHints::MemoryUsage,
+            super::MemoryHints::Manual {
+                suballocated_device_memory_block_size,
+            } => ::wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size: suballocated_device_memory_block_size
+                    .clone(),
+            },
+        },
+        trace: match &desc.trace {
+            super::Trace::Off => ::wgpu::Trace::Off,
+            #[cfg(feature = "trace")]
+            super::Trace::Directory(path) => ::wgpu::Trace::Directory(path.clone()),
+            #[cfg(feature = "trace")]
+            super::Trace::Memory => ::wgpu::Trace::Memory,
+        },
+    }
+}
+
+pub(super) fn error_of(error: ::wgpu::Error) -> super::Error {
+    match error {
+        ::wgpu::Error::OutOfMemory { source } => super::Error::OutOfMemory { source },
+        ::wgpu::Error::Validation {
+            source,
+            description,
+        } => super::Error::Validation {
+            source,
+            description,
+        },
+        ::wgpu::Error::Internal {
+            source,
+            description,
+        } => super::Error::Internal {
+            source,
+            description,
+        },
+    }
+}
+
+#[inline(always)]
+pub(super) fn poll_of(
+    result: Result<::wgpu::PollStatus, ::wgpu::PollError>,
+) -> Result<super::PollStatus, super::PollError> {
+    match result {
+        Ok(::wgpu::PollStatus::QueueEmpty) => Ok(super::PollStatus::QueueEmpty),
+        Ok(::wgpu::PollStatus::WaitSucceeded) => Ok(super::PollStatus::WaitSucceeded),
+        Ok(::wgpu::PollStatus::Poll) => Ok(super::PollStatus::Poll),
+        Err(::wgpu::PollError::Timeout) => Err(super::PollError::Timeout),
+        Err(::wgpu::PollError::WrongSubmissionIndex(asked, done)) => {
+            Err(super::PollError::WrongSubmissionIndex(asked, done))
+        }
+    }
+}
+
+pub(super) fn counters_of(counters: ::wgpu::wgt::InternalCounters) -> super::InternalCounters {
+    let out = super::InternalCounters::default();
+    macro_rules! copy {
+        ($($name:ident),*) => {
+            $(out.hal.$name.set(counters.hal.$name.read());)*
+        };
+    }
+    super::vocab::with_hal_counters!(copy);
+    out
+}
+
+pub(super) fn adapter_error_of(error: ::wgpu::RequestAdapterError) -> super::RequestAdapterError {
+    match error {
+        ::wgpu::RequestAdapterError::NotFound {
+            active_backends,
+            requested_backends,
+            supported_backends,
+            no_fallback_backends,
+            no_adapter_backends,
+            incompatible_surface_backends,
+        } => super::RequestAdapterError::NotFound {
+            active_backends: backends_of(active_backends),
+            requested_backends: backends_of(requested_backends),
+            supported_backends: backends_of(supported_backends),
+            no_fallback_backends: backends_of(no_fallback_backends),
+            no_adapter_backends: backends_of(no_adapter_backends),
+            incompatible_surface_backends: backends_of(incompatible_surface_backends),
+        },
+        ::wgpu::RequestAdapterError::EnvNotSet => super::RequestAdapterError::EnvNotSet,
+        // wgpu 29 has no other: the enum is only non-exhaustive.
+        _ => super::RequestAdapterError::EnvNotSet,
     }
 }

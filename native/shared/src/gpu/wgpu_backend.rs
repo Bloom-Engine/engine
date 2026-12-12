@@ -5,17 +5,17 @@
 //! compares it with what the code uses.
 
 // Objects, descriptors, formats and usages.
-pub use ::wgpu::{DeviceDescriptor, Error, ExperimentalFeatures, Features, Limits, Trace};
 
 // Constants, the vertex attribute macro and window handles.
-pub use ::wgpu::{rwh, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT};
 
 // The shader translator. The crate itself, not `wgpu::naga` (the same crate),
 // which wgpu leaves out when it runs on the browser's WebGPU.
 pub use ::naga;
 
 // Created from Bloom's descriptors (`types.rs`).
-pub use super::wgpu_device::{Adapter, Device, Instance, QuerySet, Queue, SubmissionIndex};
+pub use super::wgpu_device::{
+    Adapter, Device, ErrorScope, Instance, QuerySet, Queue, SubmissionIndex,
+};
 
 // Textures and the surface.
 pub use super::wgpu_textures::{

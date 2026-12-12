@@ -3,13 +3,13 @@
 use super::queue::Shared;
 use super::{Adapter, Device, Instance, Texture};
 use crate::gpu::metal::{self, convert};
+use crate::gpu::rwh::RawWindowHandle;
 use crate::gpu::SurfaceCapabilities;
 use crate::gpu::SurfaceTargetUnsafe;
 use crate::gpu::{
     CompositeAlphaMode, Extent3d, PresentMode, SurfaceConfiguration, TextureDescriptor,
     TextureDimension, TextureFormat, TextureUsages,
 };
-use ::wgpu::rwh::RawWindowHandle;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::Message;

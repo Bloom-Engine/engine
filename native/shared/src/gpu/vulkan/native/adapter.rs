@@ -6,7 +6,7 @@ use super::{Device, Queue};
 use crate::gpu::vulkan::cook::{Checks, Zeroing};
 use crate::gpu::AdapterInfo;
 use crate::gpu::{Backends, InstanceDescriptor, InstanceFlags, RequestAdapterOptions};
-use ::wgpu::{DeviceDescriptor, Features, Limits, RequestAdapterError};
+use crate::gpu::{DeviceDescriptor, Features, Limits, RequestAdapterError};
 use ash::vk;
 use std::ffi::{c_void, CStr};
 use std::future::{ready, Ready};
@@ -132,12 +132,12 @@ fn load(flags: InstanceFlags) -> Option<Loaded> {
 
 fn not_found() -> RequestAdapterError {
     RequestAdapterError::NotFound {
-        active_backends: ::wgpu::Backends::VULKAN,
-        requested_backends: ::wgpu::Backends::VULKAN,
-        supported_backends: ::wgpu::Backends::VULKAN,
-        no_fallback_backends: ::wgpu::Backends::empty(),
-        no_adapter_backends: ::wgpu::Backends::VULKAN,
-        incompatible_surface_backends: ::wgpu::Backends::empty(),
+        active_backends: crate::gpu::Backends::VULKAN,
+        requested_backends: crate::gpu::Backends::VULKAN,
+        supported_backends: crate::gpu::Backends::VULKAN,
+        no_fallback_backends: crate::gpu::Backends::empty(),
+        no_adapter_backends: crate::gpu::Backends::VULKAN,
+        incompatible_surface_backends: crate::gpu::Backends::empty(),
     }
 }
 

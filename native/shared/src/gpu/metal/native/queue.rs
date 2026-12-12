@@ -8,7 +8,7 @@ use super::fresh::{FirstUses, Zero};
 use super::uploads::{Staging, Uploads};
 use crate::gpu::metal::{self, Dropped, List};
 use crate::gpu::PollType;
-use ::wgpu::{Features, Limits};
+use crate::gpu::{Features, Limits};
 use objc2_metal::*;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -29,7 +29,7 @@ pub struct Shared {
     pub limits: Limits,
     /// Dropped, and not yet given to a submission.
     pub list: Arc<List>,
-    pub counters: Arc<::wgpu::wgt::InternalCounters>,
+    pub counters: Arc<crate::gpu::InternalCounters>,
     pub zeros: metal::Buffer,
     pub samplers: Mutex<Vec<(super::objects::SamplerKey, metal::Sampler)>>,
     /// Encoders and command buffers not submitted. They may name what is on the list.
@@ -306,8 +306,8 @@ impl Device {
         self.0.limits.clone()
     }
 
-    pub fn poll(&self, until: PollType) -> Result<::wgpu::wgt::PollStatus, ::wgpu::wgt::PollError> {
-        use ::wgpu::wgt::{PollError, PollStatus};
+    pub fn poll(&self, until: PollType) -> Result<crate::gpu::PollStatus, crate::gpu::PollError> {
+        use crate::gpu::{PollError, PollStatus};
         let waited = match until {
             PollType::Poll => false,
             PollType::Wait {

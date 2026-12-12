@@ -50,6 +50,18 @@ type Submitted = super::CommandBuffer;
 #[cfg(bloom_hybrid)]
 type Submitted = super::hybrid::CommandBuffer;
 
+/// An error scope: wgpu's, answering in Bloom's `Error`.
+#[must_use = "an error scope is popped to read what it caught"]
+pub struct ErrorScope(::wgpu::ErrorScopeGuard);
+
+impl ErrorScope {
+    /// What the scope caught. Ready at once on native wgpu.
+    pub fn pop(self) -> impl Future<Output = Option<super::Error>> {
+        let popped = self.0.pop();
+        async move { popped.await.map(super::wgpu_vocab::error_of) }
+    }
+}
+
 /// A set of queries: wgpu's, as the backend's own type, because Bloom's timestamp writes name it.
 #[repr(transparent)]
 #[derive(Debug, Clone)]
@@ -141,11 +153,16 @@ impl Instance {
     pub fn request_adapter(
         &self,
         options: &super::RequestAdapterOptions<'_, '_>,
-    ) -> impl Future<Output = Result<Adapter, ::wgpu::RequestAdapterError>> {
+    ) -> impl Future<Output = Result<Adapter, super::RequestAdapterError>> {
         let adapter = self
             .0
             .request_adapter(&super::wgpu_vocab::request_adapter(options));
-        async move { adapter.await.map(Adapter) }
+        async move {
+            adapter
+                .await
+                .map(Adapter)
+                .map_err(super::wgpu_vocab::adapter_error_of)
+        }
     }
 
     pub fn enumerate_adapters(
@@ -164,11 +181,20 @@ impl Adapter {
         super::wgpu_vocab::adapter_info(self.0.get_info())
     }
 
+    /// The features Bloom names that the adapter has.
+    pub fn features(&self) -> super::Features {
+        super::wgpu_vocab::features_of(self.0.features())
+    }
+
+    pub fn limits(&self) -> super::Limits {
+        super::wgpu_vocab::limits_of(&self.0.limits())
+    }
+
     pub fn request_device(
         &self,
-        desc: &::wgpu::DeviceDescriptor<'_>,
+        desc: &super::DeviceDescriptor<'_>,
     ) -> impl Future<Output = Result<(Device, Queue), ::wgpu::RequestDeviceError>> {
-        let device = self.0.request_device(desc);
+        let device = self.0.request_device(&super::wgpu_vocab::device(desc));
         async move {
             device.await.map(|(device, queue)| {
                 let device = Device(
@@ -199,14 +225,38 @@ impl Device {
     /// Looks at the device's work, or waits for it.
     #[cfg(not(all(target_arch = "wasm32", feature = "web-goldens")))]
     #[inline(always)]
-    pub fn poll(&self, poll: super::PollType) -> Result<::wgpu::PollStatus, ::wgpu::PollError> {
-        self.0.poll(poll_type(poll))
+    pub fn poll(&self, poll: super::PollType) -> Result<super::PollStatus, super::PollError> {
+        super::wgpu_vocab::poll_of(self.0.poll(poll_type(poll)))
     }
 
-    /// Catches the errors `filter` names until the guard is popped or dropped.
-    pub fn push_error_scope(&self, filter: super::vocab::ErrorFilter) -> ::wgpu::ErrorScopeGuard {
+    /// Catches the errors `filter` names until the scope is popped or dropped.
+    pub fn push_error_scope(&self, filter: super::vocab::ErrorFilter) -> ErrorScope {
+        ErrorScope(
+            self.0
+                .push_error_scope(super::wgpu_vocab::error_filter(filter)),
+        )
+    }
+
+    /// The features Bloom names that the device has.
+    pub fn features(&self) -> super::Features {
+        super::wgpu_vocab::features_of(self.0.features())
+    }
+
+    pub fn limits(&self) -> super::Limits {
+        super::wgpu_vocab::limits_of(&self.0.limits())
+    }
+
+    /// Live objects and bytes, as wgpu-hal counts them.
+    pub fn get_internal_counters(&self) -> super::InternalCounters {
+        super::wgpu_vocab::counters_of(self.0.get_internal_counters())
+    }
+
+    /// Calls `handler` with each error no scope caught.
+    pub fn on_uncaptured_error(&self, handler: std::sync::Arc<dyn super::UncapturedErrorHandler>) {
         self.0
-            .push_error_scope(super::wgpu_vocab::error_filter(filter))
+            .on_uncaptured_error(std::sync::Arc::new(move |error| {
+                handler(super::wgpu_vocab::error_of(error))
+            }));
     }
 
     /// The golden tests in a browser only (`web_goldens`). In a page wgpu's `poll` returns at
@@ -217,9 +267,9 @@ impl Device {
     /// (`flush_sdf_cache_writes`, the morph timing, the GPU profiler's `frame_end`) are a
     /// fault there if a game reaches them.
     #[cfg(all(target_arch = "wasm32", feature = "web-goldens"))]
-    pub fn poll(&self, poll: super::PollType) -> Result<::wgpu::PollStatus, ::wgpu::PollError> {
+    pub fn poll(&self, poll: super::PollType) -> Result<super::PollStatus, super::PollError> {
         let wait = poll.is_wait();
-        let status = self.0.poll(poll_type(poll));
+        let status = super::wgpu_vocab::poll_of(self.0.poll(poll_type(poll)));
         if wait {
             crate::web_goldens::wait_for_gpu();
         }

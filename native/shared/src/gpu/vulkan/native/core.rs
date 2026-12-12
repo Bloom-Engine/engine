@@ -62,7 +62,7 @@ pub struct Core {
     pub queue: Mutex<vk::Queue>,
     pub memory: Mutex<Allocator>,
     pub passes: Mutex<Passes>,
-    pub counters: ::wgpu::wgt::InternalCounters,
+    pub counters: crate::gpu::InternalCounters,
     list: Mutex<Dropped>,
     /// The device's owner is gone: what is dropped from now on is destroyed at once.
     closed: AtomicBool,

@@ -36,7 +36,7 @@ impl Instance {
     pub fn request_adapter(
         &self,
         _: &RequestAdapterOptions<'_, '_>,
-    ) -> Ready<Result<Adapter, super::borrowed::RequestAdapterError>> {
+    ) -> Ready<Result<Adapter, super::RequestAdapterError>> {
         ready(Ok(Adapter(())))
     }
 

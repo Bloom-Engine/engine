@@ -5,7 +5,7 @@ use super::{Device, Queue};
 use crate::gpu::metal;
 use crate::gpu::AdapterInfo;
 use crate::gpu::{Backends, InstanceDescriptor, RequestAdapterOptions};
-use ::wgpu::{DeviceDescriptor, Features, Limits, RequestAdapterError};
+use crate::gpu::{DeviceDescriptor, Features, Limits, RequestAdapterError};
 use objc2::available;
 use objc2_foundation::ns_string;
 use objc2_metal::*;
@@ -41,12 +41,12 @@ impl Instance {
         ready(match device {
             Some(device) => Ok(Adapter(device.into())),
             None => Err(RequestAdapterError::NotFound {
-                active_backends: ::wgpu::Backends::METAL,
-                requested_backends: ::wgpu::Backends::METAL,
-                supported_backends: ::wgpu::Backends::METAL,
-                no_fallback_backends: ::wgpu::Backends::empty(),
-                no_adapter_backends: ::wgpu::Backends::METAL,
-                incompatible_surface_backends: ::wgpu::Backends::empty(),
+                active_backends: crate::gpu::Backends::METAL,
+                requested_backends: crate::gpu::Backends::METAL,
+                supported_backends: crate::gpu::Backends::METAL,
+                no_fallback_backends: crate::gpu::Backends::empty(),
+                no_adapter_backends: crate::gpu::Backends::METAL,
+                incompatible_surface_backends: crate::gpu::Backends::empty(),
             }),
         })
     }

@@ -19,10 +19,6 @@ mod unwritten;
 mod uploads;
 
 pub use ::naga;
-pub use ::wgpu::{
-    rwh, DeviceDescriptor, Error, ExperimentalFeatures, Features, Limits, Trace,
-    COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT,
-};
 
 pub use adapter::{Adapter, Instance};
 pub use commands::{CommandBuffer, CommandEncoder, ComputePass, QuerySet, RenderPass};

@@ -17,7 +17,6 @@ mod texture;
 mod uploads;
 
 pub use adapter::{Adapter, Instance, RequestDeviceError};
-pub use borrowed::*;
 pub use buffer::{Buffer, BufferSlice};
 pub use commands::{CommandBuffer, CommandEncoder, ComputePass, QuerySet, RenderPass};
 pub use device::{frame_ended, Device, ErrorScope, Queue, SubmissionIndex};
@@ -35,14 +34,16 @@ pub use super::super::vocab::{
     BindGroupLayoutEntry, BindingType, BlasGeometries, BlasGeometrySizeDescriptors, BlendFactor,
     BlendOperation, BufferAsyncError, BufferBindingType, CommandEncoderDescriptor, CompareFunction,
     CompositeAlphaMode, ComputePassDescriptor, CreateBlasDescriptor, CreateTlasDescriptor,
-    DeviceType, ErrorFilter, Extent3d, Face, FilterMode, FrontFace, IndexFormat,
-    InstanceDescriptor, MapMode, MipmapFilterMode, Origin3d, PollType, PresentMode,
-    PrimitiveTopology, QuerySetDescriptor, RequestAdapterOptions, SamplerBindingType,
+    DeviceDescriptor, DeviceType, Error, ErrorFilter, Extent3d, Face, Features, FilterMode,
+    FrontFace, IndexFormat, InstanceDescriptor, InternalCounters, Limits, MapMode,
+    MipmapFilterMode, Origin3d, PollError, PollStatus, PollType, PresentMode, PrimitiveTopology,
+    QuerySetDescriptor, RequestAdapterError, RequestAdapterOptions, SamplerBindingType,
     SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, StencilFaceState, StencilOperation,
     StorageTextureAccess, SurfaceCapabilities, SurfaceConfiguration, SurfaceTarget,
     SurfaceTargetUnsafe, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo,
     TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
-    TextureUsages, TextureViewDescriptor, TextureViewDimension, VertexFormat, VertexStepMode,
+    TextureUsages, TextureViewDescriptor, TextureViewDimension, UncapturedErrorHandler,
+    VertexFormat, VertexStepMode,
 };
 
 pub mod util {
