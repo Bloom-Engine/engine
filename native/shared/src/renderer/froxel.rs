@@ -515,7 +515,11 @@ impl super::Renderer {
                 p22,
                 p32,
             ],
-            inv_proj: self.current_inv_proj_matrix,
+            // `mat4_invert` leaves the inverse transposed relative to WGSL's `matrix * vector` (util.rs
+            // `mat4_transpose`). Uploaded as it was (until 2026-12-12), the tile corner rays came out about
+            // a fiftieth of their width: every tile's bounds hugged the view axis and a light off to the side
+            // reached only the tiles near the middle of the screen (far lights lost, square tile edges).
+            inv_proj: super::util::mat4_transpose(self.current_inv_proj_matrix),
         };
         self.queue
             .write_buffer(&froxel.params_buffer, 0, bytemuck::bytes_of(&params));

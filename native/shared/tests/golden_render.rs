@@ -33,6 +33,8 @@ use metrics::{calculate_diff_metrics, select_outlier_gate};
 mod bloom;
 #[path = "golden_render/cloth_wind.rs"]
 mod cloth_wind;
+#[path = "golden_render/froxel_clustered.rs"]
+mod froxel_clustered;
 #[path = "golden_render/fractional_dynamic.rs"]
 mod fractional_dynamic;
 #[path = "golden_render/frame_objects.rs"]
@@ -1539,63 +1541,15 @@ fn golden_many_point_lights_clustered_scene() {
         );
     }
 
-    // Floor (squashed cube) + a ring of cubes, lit by 40 colored point
-    // lights — enough that most froxels see only a few lights, so a
-    // broken cluster lookup cannot hide.
-    let scale_translate = |sx: f32, sy: f32, sz: f32, x: f32, y: f32, z: f32| -> [[f32; 4]; 4] {
-        let mut m = [[0.0f32; 4]; 4];
-        m[0][0] = sx;
-        m[1][1] = sy;
-        m[2][2] = sz;
-        m[3][3] = 1.0;
-        m[3][0] = x;
-        m[3][1] = y;
-        m[3][2] = z;
-        m
-    };
-    let (floor_v, floor_i) = cube_verts(0.5, [0.45, 0.45, 0.45, 1.0]);
-    let floor = eng.scene.create_node();
-    eng.scene.update_geometry(floor, floor_v, floor_i);
-    eng.scene
-        .set_transform(floor, scale_translate(14.0, 0.2, 14.0, 0.0, -0.1, 0.0));
-
-    let (cube_v, cube_i) = cube_verts(0.5, [0.8, 0.8, 0.8, 1.0]);
-    for i in 0..6u32 {
-        let t = i as f32 / 6.0 * std::f32::consts::TAU;
-        let node = eng.scene.create_node();
-        eng.scene
-            .update_geometry(node, cube_v.clone(), cube_i.clone());
-        eng.scene.set_transform(
-            node,
-            scale_translate(1.0, 1.0, 1.0, t.cos() * 2.2, 0.5, t.sin() * 2.2),
-        );
-    }
-
-    let (w, h, rgba) = render(&mut eng, 6, |eng| {
-        let r = &mut eng.renderer;
-        r.set_clear_color(2.0, 2.0, 4.0, 255.0);
-        r.begin_mode_3d(6.0, 7.0, 6.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 60.0, 0.0);
-        for i in 0..40u32 {
-            let t = i as f32 / 40.0 * std::f32::consts::TAU;
-            let (sx, sz) = (t.cos() * 4.0, t.sin() * 4.0);
-            let (lr, lg, lb) = (
-                0.5 + 0.5 * (t).cos(),
-                0.5 + 0.5 * (t + 2.094).cos(),
-                0.5 + 0.5 * (t + 4.189).cos(),
-            );
-            r.add_point_light(sx, 1.2, sz, 3.5, lr, lg, lb, 1.6);
-        }
-    });
-    // Metal diverges from the Vulkan/DX reference by ~4.5/255 mean on
-    // this 40-light froxel-clustered scene (0 outliers, max ~19) — a
-    // uniform accumulation-order / fp-precision difference in the
-    // clustered light loop, not a broken region (the strict outlier gate
-    // still holds). Linux/Windows land under 2.0; give Metal headroom.
-    // 2026-07: wiring the material path's live env/BRDF resources
-    // (refresh_material_per_view_bg) uniformly brightened material
-    // surfaces and pushed Metal from ~6.0 to 6.24 (still 0 outliers,
-    // max 22) — headroom raised 6.0 → 8.0. Regenerate a Metal golden
-    // (BLOOM_UPDATE_GOLDEN=1 on macOS) to retire this override.
+    // The scene (froxel_clustered.rs) is shared with the parity test, which holds this path to the
+    // reference loop on the same device; this golden holds the picture itself.
+    let (w, h, rgba) = froxel_clustered::render_scene(&mut eng);
+    // The golden is Metal's (macOS, 2026-12-12), made after the froxel tile bounds were fixed
+    // (froxel.rs uploads the transposed inverse projection): the one of 2026-07 had been made while
+    // lights off to the side of the view were lost from most tiles. Vulkan and DX landed about
+    // 4.5/255 mean from Metal on this scene before (an accumulation-order and precision difference,
+    // no outliers), so the mean tolerance keeps that headroom; the outlier gate stays strict, and
+    // froxel_clustered.rs holds the clustered loop to the reference loop on whatever device runs it.
     compare_or_update_tol("many_point_lights_clustered_scene", w, h, &rgba, 8.0);
 }
 
