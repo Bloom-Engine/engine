@@ -158,8 +158,8 @@ fn write_failure_artifacts(
     run: Option<&GoldenRunMetadata>,
 ) -> PathBuf {
     let dir = golden_artifact_dir(name);
-    std::fs::create_dir_all(&dir).expect("create golden failure artifact directory");
-    image::save_buffer(
+    files::create_dir_all(&dir).expect("create golden failure artifact directory");
+    files::save_buffer(
         dir.join("expected.png"),
         expected,
         width,
@@ -167,7 +167,7 @@ fn write_failure_artifacts(
         image::ColorType::Rgba8,
     )
     .expect("write expected golden artifact");
-    image::save_buffer(
+    files::save_buffer(
         dir.join("actual.png"),
         actual,
         width,
@@ -193,7 +193,7 @@ fn write_failure_artifacts(
         heatmap[base + 1] = (((m - 0.33) * 3.0).clamp(0.0, 1.0) * 255.0) as u8;
         heatmap[base + 2] = (((m - 0.66) * 3.0).clamp(0.0, 1.0) * 255.0) as u8;
     }
-    image::save_buffer(
+    files::save_buffer(
         dir.join("absolute-diff.png"),
         &abs_diff,
         width,
@@ -201,7 +201,7 @@ fn write_failure_artifacts(
         image::ColorType::Rgba8,
     )
     .expect("write absolute-diff golden artifact");
-    image::save_buffer(
+    files::save_buffer(
         dir.join("heatmap.png"),
         &heatmap,
         width,
@@ -288,7 +288,7 @@ fn write_failure_artifacts(
         render_time_ms,
         adapter_json,
     );
-    std::fs::write(dir.join("metrics.json"), json).expect("write golden metrics artifact");
+    files::write(dir.join("metrics.json"), json).expect("write golden metrics artifact");
     dir
 }
 
@@ -321,8 +321,8 @@ fn pt_golden_repeat_count() -> u32 {
 
 fn write_diagnostic_capture(name: &str, stage: &str, width: u32, height: u32, rgba: &[u8]) {
     let dir = golden_artifact_dir(name).join("intermediates");
-    std::fs::create_dir_all(&dir).expect("create golden diagnostics directory");
-    image::save_buffer(
+    files::create_dir_all(&dir).expect("create golden diagnostics directory");
+    files::save_buffer(
         dir.join(format!("{stage}.png")),
         rgba,
         width,
@@ -546,8 +546,8 @@ fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
     let index = NEXT.replace(NEXT.get() + 1);
     let thread = std::thread::current();
     let test = thread.name().unwrap_or("unnamed").replace("::", "-");
-    std::fs::create_dir_all(&dir).expect("create frame dump directory");
-    image::save_buffer(
+    files::create_dir_all(&dir).expect("create frame dump directory");
+    files::save_buffer(
         Path::new(&dir).join(format!("{test}-{index:03}.png")),
         rgba,
         width,
@@ -608,8 +608,8 @@ fn compare_or_update_tol_with_metadata(
 
     let stored = files::read_file(&path);
     if update || stored.is_none() {
-        std::fs::create_dir_all(&golden_dir).unwrap();
-        image::save_buffer(&path, rgba, width, height, image::ColorType::Rgba8).unwrap();
+        files::create_dir_all(&golden_dir).unwrap();
+        files::save_buffer(&path, rgba, width, height, image::ColorType::Rgba8).unwrap();
         if !update {
             panic!(
                 "golden {name} did not exist — wrote it; verify the image looks right and commit it"

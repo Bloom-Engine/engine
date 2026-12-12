@@ -148,8 +148,8 @@ fn fs_reactive(in: VsOut) -> ReactiveTranslucentOut {
             capture_particle(&mut eng, material, old_buffer);
         }
         let old_pose = capture_particle(&mut eng, material, old_buffer);
-        let directory = std::env::temp_dir().join(format!("bloom-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
+        let directory = files::temp_dir().join(format!("bloom-{label}-{}", files::process_id()));
+        let _ = files::remove_dir_all(&directory);
         if capture_reactive {
             eng.renderer.pending_quality_capture_dir =
                 Some(directory.to_string_lossy().into_owned());
@@ -167,7 +167,7 @@ fn fs_reactive(in: VsOut) -> ReactiveTranslucentOut {
             "{label} selected the wrong temporal-reactive topology"
         );
         if capture_reactive {
-            let reasons = image::open(directory.join("taa-rejection-reason.png"))
+            let reasons = files::open_image(directory.join("taa-rejection-reason.png"))
                 .expect("reactive particle capture did not emit rejection reasons")
                 .to_rgb8();
             let reactive_pixels = reasons
@@ -188,7 +188,7 @@ fn fs_reactive(in: VsOut) -> ReactiveTranslucentOut {
         if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
             eprintln!("kept {label} diagnostics at {directory:?}");
         } else {
-            let _ = std::fs::remove_dir_all(directory);
+            let _ = files::remove_dir_all(directory);
         }
     };
 
@@ -270,15 +270,15 @@ fn legacy_skinned_motion_uses_staged_previous_palette_and_bounds_trails() {
     }
     let old_pose = capture_pose(&mut eng, -1.5, -0.55, -0.45);
     let directory =
-        std::env::temp_dir().join(format!("bloom-legacy-skin-motion-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+        files::temp_dir().join(format!("bloom-legacy-skin-motion-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     let mut frames = Vec::new();
     for _ in 0..24 {
         frames.push(capture_pose(&mut eng, 1.5, 0.75, 0.6));
     }
 
-    let motion = image::open(directory.join("taa-motion.png"))
+    let motion = files::open_image(directory.join("taa-motion.png"))
         .expect("legacy skinned capture did not emit the TAA velocity map")
         .to_rgb8();
     let moving_pixels = motion.pixels().filter(|pixel| pixel[2] > 8).count();
@@ -292,7 +292,7 @@ fn legacy_skinned_motion_uses_staged_previous_palette_and_bounds_trails() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept legacy-skinned diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }
 
@@ -501,16 +501,15 @@ fn cached_alpha_tested_card_motion_writes_velocity_and_bounds_trails() {
         capture_pose(&mut eng, -1.35, -0.35);
     }
     let old_pose = capture_pose(&mut eng, -1.35, -0.35);
-    let directory =
-        std::env::temp_dir().join(format!("bloom-foliage-motion-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    let directory = files::temp_dir().join(format!("bloom-foliage-motion-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     let mut frames = Vec::new();
     for _ in 0..24 {
         frames.push(capture_pose(&mut eng, 1.35, 0.5));
     }
 
-    let motion = image::open(directory.join("taa-motion.png"))
+    let motion = files::open_image(directory.join("taa-motion.png"))
         .expect("alpha-tested motion capture did not emit the TAA velocity map")
         .to_rgb8();
     let moving_pixels = motion.pixels().filter(|pixel| pixel[2] > 8).count();
@@ -537,7 +536,7 @@ fn cached_alpha_tested_card_motion_writes_velocity_and_bounds_trails() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept alpha-tested motion diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }
 

@@ -92,12 +92,12 @@ fn procedural_foliage_wind_reconstructs_previous_deformation_velocity() {
     for _ in 0..4 {
         capture(&mut eng);
     }
-    let directory = std::env::temp_dir().join(format!("bloom-foliage-wind-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    let directory = files::temp_dir().join(format!("bloom-foliage-wind-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     capture(&mut eng);
 
-    let motion = image::open(directory.join("taa-motion.png"))
+    let motion = files::open_image(directory.join("taa-motion.png"))
         .expect("foliage capture did not emit the TAA velocity map")
         .to_rgb8();
     let moving_pixels = motion.pixels().filter(|pixel| pixel[2] > 8).count();
@@ -110,7 +110,7 @@ fn procedural_foliage_wind_reconstructs_previous_deformation_velocity() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept foliage-wind diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }
 
@@ -312,14 +312,14 @@ fn unkeyed_editor_skin_pose_writes_velocity_and_bounds_trails() {
     }
     let old_pose = capture(&mut eng, -1.5, -0.55, -0.45);
     let directory =
-        std::env::temp_dir().join(format!("bloom-unkeyed-skin-motion-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+        files::temp_dir().join(format!("bloom-unkeyed-skin-motion-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     let mut frames = Vec::new();
     for _ in 0..24 {
         frames.push(capture(&mut eng, 1.5, 0.75, 0.6));
     }
-    let motion = image::open(directory.join("taa-motion.png"))
+    let motion = files::open_image(directory.join("taa-motion.png"))
         .expect("unkeyed skin capture did not emit the TAA velocity map")
         .to_rgb8();
     let moving_pixels = motion.pixels().filter(|pixel| pixel[2] > 8).count();
@@ -335,7 +335,7 @@ fn unkeyed_editor_skin_pose_writes_velocity_and_bounds_trails() {
     render(&mut eng, 1, |eng| draw_scene(eng));
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     capture(&mut eng, -0.5, -0.2, 0.1);
-    let gap_motion = image::open(directory.join("taa-motion.png"))
+    let gap_motion = files::open_image(directory.join("taa-motion.png"))
         .expect("unkeyed skin gap capture did not emit the TAA velocity map")
         .to_rgb8();
     let gap_moving_pixels = gap_motion.pixels().filter(|pixel| pixel[2] > 8).count();
@@ -371,6 +371,6 @@ fn unkeyed_editor_skin_pose_writes_velocity_and_bounds_trails() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept unkeyed skin diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }
