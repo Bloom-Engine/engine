@@ -65,7 +65,7 @@ impl RenderPass {
     pub fn begin(
         commands: &CommandBuffer,
         label: Option<&str>,
-        color: &[Option<Target<'_, wgpu::Color>>],
+        color: &[Option<Target<'_, crate::gpu::Color>>],
         depth: Option<Target<'_, f32>>,
         timestamps: Option<Timestamps<'_>>,
     ) -> Self {
@@ -302,11 +302,11 @@ impl RenderPass {
         &mut self,
         buffer: &Kept<Buffer>,
         offset: u64,
-        format: wgpu::IndexFormat,
+        format: crate::gpu::IndexFormat,
     ) {
         let (ty, stride) = match format {
-            wgpu::IndexFormat::Uint16 => (MTLIndexType::UInt16, 2),
-            wgpu::IndexFormat::Uint32 => (MTLIndexType::UInt32, 4),
+            crate::gpu::IndexFormat::Uint16 => (MTLIndexType::UInt16, 2),
+            crate::gpu::IndexFormat::Uint32 => (MTLIndexType::UInt32, 4),
         };
         self.index = Some(Index {
             buffer: NonNull::from(&**buffer),

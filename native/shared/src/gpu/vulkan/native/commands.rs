@@ -1,6 +1,6 @@
 //! Recording: the encoder and its passes.
 
-use super::copies::{TexelCopyBufferInfo, TexelCopyTextureInfo};
+use super::copies::TexelCopyTextureInfo;
 use super::device::{Open, Shared};
 use super::objects::Group;
 use super::recorder::{Recorded, Recorder};
@@ -8,7 +8,9 @@ use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipel
 use crate::gpu::targets::{LoadOp, RenderTargets, StoreOp};
 use crate::gpu::vulkan::{convert, record};
 use crate::gpu::Label;
-use ::wgpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
+use crate::gpu::TexelCopyBufferInfo;
+use crate::gpu::{CommandEncoderDescriptor, IndexFormat, QuerySetDescriptor};
+use ::wgpu::Extent3d;
 use ash::vk;
 use std::mem::ManuallyDrop;
 use std::ops::Range;
@@ -165,7 +167,7 @@ impl Device {
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
         assert!(
-            matches!(desc.ty, ::wgpu::QueryType::Timestamp),
+            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
             "gpu: only timestamp queries on Vulkan, not {:?}",
             desc.ty
         );

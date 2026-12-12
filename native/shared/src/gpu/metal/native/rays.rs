@@ -1,11 +1,11 @@
 //! Acceleration structures for ray queries.
 
-use super::{Buffer, CommandEncoder, Device};
+use super::{CommandEncoder, Device};
 use crate::gpu::metal::{self, convert, AccelerationStructure, Kept, Scene};
 use crate::gpu::Label;
-use ::wgpu::{
+use crate::gpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
-    AccelerationStructureUpdateMode, BlasGeometrySizeDescriptors,
+    AccelerationStructureUpdateMode, BlasGeometries, BlasGeometrySizeDescriptors,
     BlasTriangleGeometrySizeDescriptor, IndexFormat,
 };
 use objc2::rc::Retained;
@@ -107,22 +107,6 @@ impl All {
 pub struct BlasBuildEntry<'a> {
     pub blas: &'a Blas,
     pub geometry: BlasGeometries<'a>,
-}
-
-pub enum BlasGeometries<'a> {
-    TriangleGeometries(Vec<BlasTriangleGeometry<'a>>),
-}
-
-pub struct BlasTriangleGeometry<'a> {
-    pub size: &'a BlasTriangleGeometrySizeDescriptor,
-    pub vertex_buffer: &'a Buffer,
-    pub first_vertex: u32,
-    pub vertex_stride: u64,
-    pub index_buffer: Option<&'a Buffer>,
-    pub first_index: Option<u32>,
-    /// Nothing has one.
-    pub transform_buffer: Option<&'a Buffer>,
-    pub transform_buffer_offset: Option<u64>,
 }
 
 /// The buffers of one geometry, as Metal has them.
@@ -233,7 +217,7 @@ impl Device {
 
     pub fn create_blas(
         &self,
-        desc: &::wgpu::CreateBlasDescriptor<'_>,
+        desc: &crate::gpu::CreateBlasDescriptor<'_>,
         sizes: BlasGeometrySizeDescriptors,
     ) -> Blas {
         let BlasGeometrySizeDescriptors::Triangles { descriptors } = &sizes else {
@@ -263,7 +247,7 @@ impl Device {
         })
     }
 
-    pub fn create_tlas(&self, desc: &::wgpu::CreateTlasDescriptor<'_>) -> Tlas {
+    pub fn create_tlas(&self, desc: &crate::gpu::CreateTlasDescriptor<'_>) -> Tlas {
         let count = desc.max_instances as usize;
         objc2::rc::autoreleasepool(|_| {
             let sizes = scene_descriptor(&self.0.zeros, count, desc.flags);

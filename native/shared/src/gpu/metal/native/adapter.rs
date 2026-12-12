@@ -1,12 +1,11 @@
 //! The system's GPU and what it can do.
 
 use super::queue::Shared;
-use super::{Device, Queue, Surface};
+use super::{Device, Queue};
 use crate::gpu::metal;
-use ::wgpu::wgt::AdapterInfo;
-use ::wgpu::{
-    Backends, DeviceDescriptor, Features, InstanceDescriptor, Limits, RequestAdapterError,
-};
+use crate::gpu::AdapterInfo;
+use crate::gpu::{Backends, InstanceDescriptor, RequestAdapterOptions};
+use ::wgpu::{DeviceDescriptor, Features, Limits, RequestAdapterError};
 use objc2::available;
 use objc2_foundation::ns_string;
 use objc2_metal::*;
@@ -18,8 +17,6 @@ pub struct Instance;
 
 #[derive(Clone, Debug)]
 pub struct Adapter(metal::Device);
-
-pub type RequestAdapterOptions<'a, 'b> = ::wgpu::wgt::RequestAdapterOptions<&'a Surface<'b>>;
 
 #[derive(Clone, Debug)]
 pub struct RequestDeviceError(String);
@@ -44,12 +41,12 @@ impl Instance {
         ready(match device {
             Some(device) => Ok(Adapter(device.into())),
             None => Err(RequestAdapterError::NotFound {
-                active_backends: Backends::METAL,
-                requested_backends: Backends::METAL,
-                supported_backends: Backends::METAL,
-                no_fallback_backends: Backends::empty(),
-                no_adapter_backends: Backends::METAL,
-                incompatible_surface_backends: Backends::empty(),
+                active_backends: ::wgpu::Backends::METAL,
+                requested_backends: ::wgpu::Backends::METAL,
+                supported_backends: ::wgpu::Backends::METAL,
+                no_fallback_backends: ::wgpu::Backends::empty(),
+                no_adapter_backends: ::wgpu::Backends::METAL,
+                incompatible_surface_backends: ::wgpu::Backends::empty(),
             }),
         })
     }
@@ -238,14 +235,14 @@ fn info(device: &metal::Device) -> AdapterInfo {
         vendor: 0,
         device: 0,
         device_type: if device.hasUnifiedMemory() {
-            ::wgpu::DeviceType::IntegratedGpu
+            crate::gpu::DeviceType::IntegratedGpu
         } else {
-            ::wgpu::DeviceType::DiscreteGpu
+            crate::gpu::DeviceType::DiscreteGpu
         },
         device_pci_bus_id: String::new(),
         driver: String::new(),
         driver_info: String::new(),
-        backend: ::wgpu::Backend::Metal,
+        backend: crate::gpu::Backend::Metal,
         subgroup_min_size: 4,
         subgroup_max_size: 64,
         transient_saves_memory: family(device, MTLGPUFamily::Apple1),

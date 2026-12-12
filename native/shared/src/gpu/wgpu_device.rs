@@ -62,9 +62,27 @@ impl Queue {
     }
 }
 
+impl Queue {
+    #[inline(always)]
+    pub fn write_texture(
+        &self,
+        texture: ::wgpu::TexelCopyTextureInfo<'_>,
+        data: &[u8],
+        layout: super::TexelCopyBufferLayout,
+        size: ::wgpu::Extent3d,
+    ) {
+        self.0.write_texture(
+            texture,
+            data,
+            super::wgpu_vocab::buffer_layout(layout),
+            size,
+        );
+    }
+}
+
 impl Instance {
-    pub fn new(desc: ::wgpu::InstanceDescriptor) -> Self {
-        Self(::wgpu::Instance::new(desc))
+    pub fn new(desc: super::InstanceDescriptor) -> Self {
+        Self(::wgpu::Instance::new(super::wgpu_vocab::instance(desc)))
     }
 
     /// A surface for raw window handles.
@@ -94,22 +112,30 @@ impl Instance {
 
     pub fn request_adapter(
         &self,
-        options: &::wgpu::RequestAdapterOptions<'_, '_>,
+        options: &super::RequestAdapterOptions<'_, '_>,
     ) -> impl Future<Output = Result<Adapter, ::wgpu::RequestAdapterError>> {
-        let adapter = self.0.request_adapter(options);
+        let adapter = self
+            .0
+            .request_adapter(&super::wgpu_vocab::request_adapter(options));
         async move { adapter.await.map(Adapter) }
     }
 
     pub fn enumerate_adapters(
         &self,
-        backends: ::wgpu::Backends,
+        backends: super::Backends,
     ) -> impl Future<Output = Vec<Adapter>> {
-        let adapters = self.0.enumerate_adapters(backends);
+        let adapters = self
+            .0
+            .enumerate_adapters(super::wgpu_vocab::backends(backends));
         async move { adapters.await.into_iter().map(Adapter).collect() }
     }
 }
 
 impl Adapter {
+    pub fn get_info(&self) -> super::AdapterInfo {
+        super::wgpu_vocab::adapter_info(self.0.get_info())
+    }
+
     pub fn request_device(
         &self,
         desc: &::wgpu::DeviceDescriptor<'_>,
@@ -132,6 +158,14 @@ impl Device {
     #[inline(always)]
     pub(super) fn wgpu(&self) -> &::wgpu::Device {
         &self.0
+    }
+
+    pub fn adapter_info(&self) -> super::AdapterInfo {
+        super::wgpu_vocab::adapter_info(self.0.adapter_info())
+    }
+
+    pub fn create_query_set(&self, desc: &super::QuerySetDescriptor<'_>) -> ::wgpu::QuerySet {
+        self.0.create_query_set(&super::wgpu_vocab::query_set(desc))
     }
 
     /// Catches the errors `filter` names until the guard is popped or dropped.

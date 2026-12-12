@@ -16,26 +16,30 @@ mod surface;
 mod texture;
 mod uploads;
 
-pub use adapter::{Adapter, Instance, RequestAdapterOptions, RequestDeviceError};
+pub use adapter::{Adapter, Instance, RequestDeviceError};
 pub use borrowed::*;
 pub use buffer::{Buffer, BufferSlice};
 pub use commands::{
     CommandBuffer, CommandEncoder, ComputePass, ComputePassDescriptor, ComputePassTimestampWrites,
-    QuerySet, RenderPass, RenderPassTimestampWrites, TexelCopyBufferInfo, TexelCopyTextureInfo,
+    QuerySet, RenderPass, RenderPassTimestampWrites, TexelCopyTextureInfo,
 };
 pub use device::{frame_ended, Device, ErrorScope, PollType, Queue, SubmissionIndex};
 pub use objects::{
     BindGroup, BindGroupLayout, ComputePipeline, PipelineCache, PipelineLayout, RenderPipeline,
     Sampler, ShaderModule,
 };
-pub use rays::{Blas, BlasBuildEntry, BlasGeometries, BlasTriangleGeometry, Tlas, TlasInstance};
+pub use rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
 pub use surface::{CurrentSurfaceTexture, Surface, SurfaceTexture};
 pub use texture::{Texture, TextureView};
 
 // Bloom's own vocabulary (gpu/vocab.rs).
 pub use super::super::vocab::{
-    BindGroupLayoutDescriptor, BufferAsyncError, ErrorFilter, MapMode, ShaderModuleDescriptor,
-    ShaderSource, SurfaceTarget, SurfaceTargetUnsafe,
+    AdapterInfo, Backend, Backends, BindGroupLayoutDescriptor, BlasGeometries,
+    BlasGeometrySizeDescriptors, BufferAsyncError, CommandEncoderDescriptor, CreateBlasDescriptor,
+    CreateTlasDescriptor, DeviceType, ErrorFilter, Face, FrontFace, IndexFormat,
+    InstanceDescriptor, MapMode, PrimitiveTopology, QuerySetDescriptor, RequestAdapterOptions,
+    ShaderModuleDescriptor, ShaderSource, SurfaceTarget, SurfaceTargetUnsafe, TexelCopyBufferInfo,
+    TexelCopyBufferLayout, VertexFormat, VertexStepMode,
 };
 
 pub mod util {

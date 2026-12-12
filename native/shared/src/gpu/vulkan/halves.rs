@@ -621,10 +621,14 @@ pub struct RenderPipelineSource {
     /// None if wgpu made the layout from the shader.
     pub layouts: Option<Vec<Option<Kept<GroupLayout>>>>,
     pub vertex: Stage,
-    pub buffers: Vec<(u64, ::wgpu::VertexStepMode, Vec<::wgpu::VertexAttribute>)>,
-    pub primitive: ::wgpu::PrimitiveState,
+    pub buffers: Vec<(
+        u64,
+        crate::gpu::VertexStepMode,
+        Vec<crate::gpu::VertexAttribute>,
+    )>,
+    pub primitive: crate::gpu::PrimitiveState,
     pub depth: Option<::wgpu::DepthStencilState>,
-    pub multisample: ::wgpu::MultisampleState,
+    pub multisample: crate::gpu::MultisampleState,
     pub fragment: Option<(Stage, Vec<Option<::wgpu::ColorTargetState>>)>,
 }
 
@@ -665,7 +669,7 @@ impl RenderPipeline {
                 .buffers
                 .iter()
                 .map(
-                    |(array_stride, step_mode, attributes)| ::wgpu::VertexBufferLayout {
+                    |(array_stride, step_mode, attributes)| crate::gpu::VertexBufferLayout {
                         array_stride: *array_stride,
                         step_mode: *step_mode,
                         attributes,

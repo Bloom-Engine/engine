@@ -1,12 +1,12 @@
 //! Copies between buffers and textures.
 
-use super::{Buffer, Texture};
+use super::Texture;
 use crate::gpu::metal::{self, Blit};
-use ::wgpu::{Extent3d, TexelCopyBufferLayout, TextureDimension};
+use crate::gpu::TexelCopyBufferLayout;
+use ::wgpu::{Extent3d, TextureDimension};
 use objc2_metal::*;
 
 pub type TexelCopyTextureInfo<'a> = ::wgpu::wgt::TexelCopyTextureInfo<&'a Texture>;
-pub type TexelCopyBufferInfo<'a> = ::wgpu::wgt::TexelCopyBufferInfo<&'a Buffer>;
 
 /// How texels lie in a buffer.
 pub struct Image {

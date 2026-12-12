@@ -1,8 +1,8 @@
 //! Ray queries: WebGPU has none. The names exist because the renderer's code for them is
 //! compiled everywhere; the adapter offers no ray feature, so nothing here is reached.
 
-use super::{BlasGeometrySizeDescriptors, BlasTriangleGeometrySizeDescriptor};
-use super::{Buffer, CommandEncoder, CreateBlasDescriptor, CreateTlasDescriptor, Device};
+use super::{BlasGeometries, BlasGeometrySizeDescriptors};
+use super::{CommandEncoder, CreateBlasDescriptor, CreateTlasDescriptor, Device};
 
 #[derive(Clone, Debug)]
 pub struct Blas(());
@@ -28,21 +28,6 @@ impl Tlas {
 pub struct BlasBuildEntry<'a> {
     pub blas: &'a Blas,
     pub geometry: BlasGeometries<'a>,
-}
-
-pub enum BlasGeometries<'a> {
-    TriangleGeometries(Vec<BlasTriangleGeometry<'a>>),
-}
-
-pub struct BlasTriangleGeometry<'a> {
-    pub size: &'a BlasTriangleGeometrySizeDescriptor,
-    pub vertex_buffer: &'a Buffer,
-    pub first_vertex: u32,
-    pub vertex_stride: u64,
-    pub index_buffer: Option<&'a Buffer>,
-    pub first_index: Option<u32>,
-    pub transform_buffer: Option<&'a Buffer>,
-    pub transform_buffer_offset: Option<u64>,
 }
 
 impl Device {

@@ -5,15 +5,13 @@
 #![cfg_attr(bloom_hybrid, allow(dead_code))]
 
 use super::targets::MAX_COLOR_TARGETS;
+use super::{wgpu_vocab, BlasBuildEntry, Tlas};
 use super::{
     BindGroup, Buffer, BufferSlice, ColorTarget, ComputePipeline, Device, LoadOp, RenderPipeline,
     RenderTargets, StoreOp,
 };
-use super::{BlasBuildEntry, Tlas};
-use ::wgpu::{
-    CommandEncoderDescriptor, ComputePassDescriptor, Extent3d, IndexFormat, QuerySet,
-    TexelCopyBufferInfo, TexelCopyTextureInfo,
-};
+use super::{CommandEncoderDescriptor, IndexFormat, TexelCopyBufferInfo};
+use ::wgpu::{ComputePassDescriptor, Extent3d, QuerySet, TexelCopyTextureInfo};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -64,10 +62,14 @@ macro_rules! forward {
 }
 
 #[inline(always)]
-fn operations<V>(load: LoadOp<V>, store: StoreOp) -> ::wgpu::Operations<V> {
+fn operations<V, W>(
+    load: LoadOp<V>,
+    store: StoreOp,
+    clear: impl FnOnce(V) -> W,
+) -> ::wgpu::Operations<W> {
     ::wgpu::Operations {
         load: match load {
-            LoadOp::Clear(value) => ::wgpu::LoadOp::Clear(value),
+            LoadOp::Clear(value) => ::wgpu::LoadOp::Clear(clear(value)),
             LoadOp::Load => ::wgpu::LoadOp::Load,
         },
         store: match store {
@@ -83,14 +85,18 @@ fn color_attachment<'a>(target: &ColorTarget<'a>) -> ::wgpu::RenderPassColorAtta
         view: target.view,
         depth_slice: None,
         resolve_target: None,
-        ops: operations(target.load, target.store),
+        ops: operations(target.load, target.store, wgpu_vocab::color),
     }
 }
 
 impl CommandEncoder {
     #[inline(always)]
     pub(super) fn new(device: &Device, desc: &CommandEncoderDescriptor<'_>) -> Self {
-        Self(device.wgpu().create_command_encoder(desc))
+        Self(
+            device
+                .wgpu()
+                .create_command_encoder(&wgpu_vocab::encoder(desc)),
+        )
     }
 
     /// Tells `graph_check` where a step begins.
@@ -116,7 +122,7 @@ impl CommandEncoder {
             depth_stencil_attachment: targets.depth.as_ref().map(|depth| {
                 ::wgpu::RenderPassDepthStencilAttachment {
                     view: depth.view,
-                    depth_ops: Some(operations(depth.load, depth.store)),
+                    depth_ops: Some(operations(depth.load, depth.store, |depth| depth)),
                     stencil_ops: None,
                 }
             }),
@@ -138,22 +144,36 @@ impl CommandEncoder {
         meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
         scene: &Tlas,
     ) {
-        let meshes: Vec<_> = meshes.into_iter().map(BlasBuildEntry::wgpu).collect();
+        let meshes: Vec<_> = meshes.into_iter().collect();
+        let sizes: Vec<_> = meshes.iter().map(BlasBuildEntry::wgpu_sizes).collect();
+        let meshes: Vec<_> = meshes.iter().zip(&sizes).map(|(m, s)| m.wgpu(s)).collect();
         self.0.build_acceleration_structures(&meshes, [&scene.0]);
+    }
+
+    #[inline(always)]
+    pub fn copy_buffer_to_texture(
+        &mut self,
+        from: TexelCopyBufferInfo<'_>,
+        to: TexelCopyTextureInfo<'_>,
+        size: Extent3d,
+    ) {
+        self.0
+            .copy_buffer_to_texture(wgpu_vocab::buffer_copy(from), to, size);
+    }
+
+    #[inline(always)]
+    pub fn copy_texture_to_buffer(
+        &mut self,
+        from: TexelCopyTextureInfo<'_>,
+        to: TexelCopyBufferInfo<'_>,
+        size: Extent3d,
+    ) {
+        self.0
+            .copy_texture_to_buffer(from, wgpu_vocab::buffer_copy(to), size);
     }
 
     forward! {
         fn copy_buffer_to_buffer(from: &Buffer, from_at: u64, to: &Buffer, to_at: u64, size: u64);
-        fn copy_buffer_to_texture(
-            from: TexelCopyBufferInfo<'_>,
-            to: TexelCopyTextureInfo<'_>,
-            size: Extent3d,
-        );
-        fn copy_texture_to_buffer(
-            from: TexelCopyTextureInfo<'_>,
-            to: TexelCopyBufferInfo<'_>,
-            size: Extent3d,
-        );
         fn copy_texture_to_texture(
             from: TexelCopyTextureInfo<'_>,
             to: TexelCopyTextureInfo<'_>,
@@ -191,7 +211,8 @@ impl<'encoder> RenderPass<'encoder> {
 
     #[inline(always)]
     pub fn set_index_buffer(&mut self, buffer: BufferSlice<'_>, format: IndexFormat) {
-        self.0.set_index_buffer(buffer.0, format);
+        self.0
+            .set_index_buffer(buffer.0, wgpu_vocab::index_format(format));
     }
 
     forward! {

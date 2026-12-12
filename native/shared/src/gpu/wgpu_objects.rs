@@ -253,6 +253,8 @@ impl Device {
     }
 
     pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
+        let attributes = wgpu_vocab::vertex_attributes(desc.vertex.buffers);
+        let buffers = wgpu_vocab::vertex_buffers(desc.vertex.buffers, &attributes);
         RenderPipeline(
             self.wgpu()
                 .create_render_pipeline(&::wgpu::RenderPipelineDescriptor {
@@ -264,11 +266,11 @@ impl Device {
                         compilation_options: wgpu_vocab::compilation_options(
                             &desc.vertex.compilation_options,
                         ),
-                        buffers: desc.vertex.buffers,
+                        buffers: &buffers,
                     },
-                    primitive: desc.primitive,
+                    primitive: wgpu_vocab::primitive(desc.primitive),
                     depth_stencil: desc.depth_stencil.clone(),
-                    multisample: desc.multisample,
+                    multisample: wgpu_vocab::multisample(desc.multisample),
                     fragment: desc
                         .fragment
                         .as_ref()

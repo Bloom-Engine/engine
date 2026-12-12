@@ -86,9 +86,17 @@ pub use targets::*;
 pub use totals::totals;
 pub use types::*;
 pub use vocab::{
-    vertex_attr_array, BindGroupLayoutDescriptor, BufferAsyncError, ErrorFilter, MapMode,
-    PipelineCompilationOptions, ShaderModuleDescriptor, ShaderSource, SurfaceTarget,
-    SurfaceTargetUnsafe,
+    vertex_attr_array, AccelerationStructureFlags, AccelerationStructureGeometryFlags,
+    AccelerationStructureUpdateMode, AdapterInfo, Backend, BackendOptions, Backends,
+    BindGroupLayoutDescriptor, BlasGeometries, BlasGeometrySizeDescriptors, BlasTriangleGeometry,
+    BlasTriangleGeometrySizeDescriptor, BufferAddress, BufferAsyncError, Color,
+    CommandEncoderDescriptor, CreateBlasDescriptor, CreateTlasDescriptor, DeviceType,
+    DisplayHandle, Dx12BackendOptions, Dx12Compiler, ErrorFilter, Face, FrontFace, IndexFormat,
+    InstanceDescriptor, InstanceFlags, MapMode, MultisampleState, PipelineCompilationOptions,
+    PipelineStatisticsTypes, PolygonMode, PowerPreference, PrimitiveState, PrimitiveTopology,
+    QuerySetDescriptor, QueryType, RequestAdapterOptions, ShaderModuleDescriptor, ShaderSource,
+    SurfaceTarget, SurfaceTargetUnsafe, TexelCopyBufferInfo, TexelCopyBufferLayout,
+    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 #[cfg(feature = "vulkan-backend")]
 pub use vulkan::native::*;

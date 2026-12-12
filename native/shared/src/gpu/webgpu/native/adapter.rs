@@ -5,10 +5,9 @@
 
 use super::super::imports;
 use super::device::{Device, Queue};
-use super::surface::Surface;
 use super::{
     AdapterInfo, Backend, Backends, DeviceDescriptor, DeviceType, Features, InstanceDescriptor,
-    Limits,
+    Limits, RequestAdapterOptions,
 };
 use std::future::{ready, Ready};
 
@@ -17,8 +16,6 @@ pub struct Instance(());
 
 #[derive(Debug, Clone)]
 pub struct Adapter(());
-
-pub type RequestAdapterOptions<'a, 'b> = super::borrowed::RequestAdapterOptionsOf<&'a Surface<'b>>;
 
 #[derive(Debug)]
 pub struct RequestDeviceError(String);

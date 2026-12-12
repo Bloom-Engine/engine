@@ -1,9 +1,10 @@
 //! wgpu's values in Metal's words.
 
+use crate::gpu::{Face, FrontFace, PrimitiveTopology, VertexFormat};
 use objc2_metal::*;
 use wgpu::{
-    AstcBlock, AstcChannel, BlendFactor, BlendOperation, ColorWrites, CompareFunction, Face,
-    FrontFace, PrimitiveTopology, TextureFormat, TextureViewDimension, VertexFormat,
+    AstcBlock, AstcChannel, BlendFactor, BlendOperation, ColorWrites, CompareFunction,
+    TextureFormat, TextureViewDimension,
 };
 
 pub fn format(format: TextureFormat) -> MTLPixelFormat {
