@@ -202,11 +202,13 @@ def receive_exact(stream: socket.socket, length: int) -> bytes:
 
 
 class DevTools:
-    def __init__(self, url: str):
+    def __init__(self, url: str, timeout: float = 10.0):
         from urllib.parse import urlparse
 
         parsed = urlparse(url)
-        self.stream = socket.create_connection((parsed.hostname, parsed.port), timeout=10)
+        # One call may take as long as the whole check is given (--timeout). A fixed 10 s
+        # here ended the check on a slow runner in the first 3D step, whatever --timeout said.
+        self.stream = socket.create_connection((parsed.hostname, parsed.port), timeout=timeout)
         key = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
         target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
         request = (
@@ -377,15 +379,25 @@ def devtools_target(port: int, url: str, deadline: float) -> str | None:
     return None
 
 
+# What each call into the page took, in order: [expression, seconds]. A call that did not
+# return is in it too, with the seconds until it was given up. It goes into result.json, so a
+# run on a slow machine says which step was slow and by how much.
+STEP_SECONDS: list[list[Any]] = []
+
+
 def evaluated_value(devtools: DevTools, expression: str) -> Any:
-    result = devtools.call(
-        "Runtime.evaluate",
-        {
-            "expression": expression,
-            "returnByValue": True,
-            "awaitPromise": True,
-        },
-    )
+    started = time.monotonic()
+    try:
+        result = devtools.call(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "returnByValue": True,
+                "awaitPromise": True,
+            },
+        )
+    finally:
+        STEP_SECONDS.append([expression[:64], round(time.monotonic() - started, 3)])
     return result.get("result", {}).get("value")
 
 
@@ -575,7 +587,7 @@ def main() -> int:
         if target is None:
             failures.append("DevTools did not expose the Bloom smoke page")
         else:
-            devtools = DevTools(target)
+            devtools = DevTools(target, args.timeout)
             devtools.call("Page.enable")
             devtools.call("Runtime.enable")
             while time.monotonic() < deadline:
@@ -764,6 +776,7 @@ def main() -> int:
         "schema": REPORT_SCHEMA,
         "status": "fail" if failures else "pass",
         "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+        "step_seconds": STEP_SECONDS,
         "browser": browser,
         "command": command,
         "url": url,
