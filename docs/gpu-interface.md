@@ -325,8 +325,8 @@ Where a build gets which backend with no feature set:
 
 **What a game meets on Bloom's Metal that it did not on wgpu** (12 December 2026; the details are in this section and in `known-issues-macos-window.md`):
 
-- Memory: about the same in the static scene (509 MB against 508), less in the GPU-driven one (575 against 723), more with 600 draws (521 against 481).
-  The game's `journey`: 175 MB more in one pair of runs, 114 MB less in another, not explained. Textures that are only ever zeroed are about 190 MB; zeroing at first use would save most of it.
+- Memory: less. render-perf's static scene, peak footprint over 120+300 frames, five runs each: 324 MB on Metal, 514 on wgpu (textures are zeroed at first use,
+  so one that is never used gets no memory). The game's `journey`, before that: 175 MB more in one pair of runs, 114 MB less in another, not explained, and not measured again yet.
 - Textures bound before their first write read zero; the engine relies on it (the table below).
 - With hardware ray queries the ray scene is built beside the depth and main passes, not before them: the same pictures, other overlap.
 - The game's own profiler reports a higher GPU time on Metal (9.2 ms against 8.6), where the measurement with the GPU's clock held reports 2 to 7% less. Not explained.
