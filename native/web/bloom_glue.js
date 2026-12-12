@@ -36,6 +36,9 @@ let bloomModule = null;
 let booted = false;
 
 // --- Game loop state ---
+// True while the game's frame callback runs. A close asked for then is the game quitting; one
+// asked for outside a frame, once the loop is on, is the tail of the game's start-up (below).
+let inFrame = false;
 let gameCallback = null;   // Perry closure handle captured from bloom_run_game
 let gameRunning = false;
 let rafId = null;
@@ -301,7 +304,7 @@ function buildFfiImports() {
 
   // --- Web Audio ---
   imports.bloom_init_audio = () => initAudioBridge();
-  imports.bloom_close_audio = () => closeAudioBridge();
+  imports.bloom_close_audio = () => { if (!startupTail()) closeAudioBridge(); };
 
   // --- Fullscreen / cursor ---
   imports.bloom_toggle_fullscreen = () => {
@@ -394,7 +397,12 @@ function buildFfiImports() {
   // report "should close" once the rAF loop owns frame pacing, so the stray
   // loop exits after one iteration instead of hanging the tab.
   imports.bloom_window_should_close = () => (gameRunning ? 1 : 0);
-  imports.bloom_close_window = () => stopGame();
+  // A game written for the native loop ends with `runGame(update); closeAudioDevice();
+  // closeWindow();`: there runGame returns when the window closes. Here it returns at once, so
+  // those lines run before the first frame, and taken at their word they stopped the loop that
+  // had just been started (and closed the audio): the game stood on its loading picture for ever.
+  // A close outside a frame while the loop is on is that tail, and is not followed.
+  imports.bloom_close_window = () => { if (!startupTail()) stopGame(); };
 
   // Last: wrap every entry so (a) a throw names the FFI call that produced
   // it — Perry's boot catch reports only the message, which for an ABI
@@ -439,17 +447,24 @@ function startRafLoop() {
     bloom.bloom_begin_drawing();
     if (gameCallback !== null && typeof globalThis.callWasmClosure === 'function') {
       const dt = bloom.bloom_get_delta_time();
+      inFrame = true;
       try {
         globalThis.callWasmClosure(gameCallback, dt);
       } catch (e) {
         console.error('[bloom] game frame threw; stopping loop:', e);
         gameRunning = false;
       }
+      inFrame = false;
     }
     bloom.bloom_end_drawing();
     rafId = requestAnimationFrame(frame);
   }
   rafId = requestAnimationFrame(frame);
+}
+
+/** Whether a close comes from the lines after `runGame` in the game's start-up, not from a frame. */
+function startupTail() {
+  return gameRunning && !inFrame;
 }
 
 /** Stop the rAF loop. */

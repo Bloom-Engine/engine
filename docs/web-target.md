@@ -66,6 +66,10 @@ runGame((dt) => {
 
 On native, `runGame()` enters a blocking loop. On web, it passes the callback to the JS runtime which drives it via `requestAnimationFrame`.
 
+On web `runGame()` therefore returns at once, and the lines after it run before the first frame. A game
+may still end with `closeAudioDevice(); closeWindow();` as on native: outside a frame those two are not
+followed there. Called from inside the frame callback, `closeWindow()` stops the loop.
+
 The traditional `while (!windowShouldClose())` pattern still works on native but is not supported on web.
 
 ## Asset Loading
