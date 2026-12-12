@@ -9,10 +9,11 @@
 //! read any other slot of any page is missing from its cell or has the wrong
 //! colour.
 
-#[cfg(target_arch = "wasm32")]
-use bloom_web_test_macro::test;
 #[allow(unused_imports)]
 use super::*;
+
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 const IDENTITY: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],

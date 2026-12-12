@@ -7,10 +7,11 @@
 //! picture, and it must brighten the dark background, where only its own
 //! in-scattered light can.
 
-#[cfg(target_arch = "wasm32")]
-use bloom_web_test_macro::test;
 #[allow(unused_imports)]
 use super::*;
+
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 fn placed(sx: f32, sy: f32, sz: f32, x: f32, y: f32, z: f32) -> [[f32; 4]; 4] {
     let mut m = [[0.0f32; 4]; 4];

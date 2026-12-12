@@ -1,10 +1,11 @@
 //! Temporal history: particles, skinning, alpha-tested cards, emissive switches
 //! and render-scale steps. Split from temporal_history.rs.
 
-#[cfg(target_arch = "wasm32")]
-use bloom_web_test_macro::test;
 #[allow(unused_imports)]
 use super::*;
+
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 #[test]
 fn instanced_particle_reactive_opt_in_bounds_trails_without_taxing_opt_out() {
