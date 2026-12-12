@@ -35,6 +35,16 @@ const post = (kind, data) => postMessage({ kind, ...data });
 const devices = [];
 const request = GPUAdapter.prototype.requestDevice;
 GPUAdapter.prototype.requestDevice = async function (...a) { const d = await request.apply(this, a); devices.push(d); return d; };
+// The mappings asked for and not yet answered. "The GPU's work is done" does not say they are: the
+// browser may answer a mapping a little later, and a test reads the buffer as soon as its wait returns.
+const mappings = new Set();
+const mapAsync = GPUBuffer.prototype.mapAsync;
+GPUBuffer.prototype.mapAsync = function (...a) {
+  const asked = mapAsync.apply(this, a);
+  const settled = asked.then(() => {}, () => {}).finally(() => mappings.delete(settled));
+  mappings.add(settled);
+  return asked;
+};
 const turn = () => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = () => done(); c.port2.postMessage(0); });
 let memory, test = "", frames = 0, fetched = null;
 // The cost of each frame: calls from wasm into JavaScript (counted only when asked: counting slows them) and
@@ -50,17 +60,21 @@ const counted = (imports) => {
   }
   return imports;
 };
-const waited = (wait) => async () => { const from = performance.now(); await wait(); away += performance.now() - from; };
+// Said before anything that can fail to return, so that a test that never ends tells where it stopped.
+const at = (stage) => post("stage", { stage: `${stage}, frame ${frames}` });
+const waited = (wait, stage) => async () => { at(stage); const from = performance.now(); await wait(); away += performance.now() - from; at("running after " + stage); };
 const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len).slice());
 globalThis.__bloomGoldens = {
-  tick: new WebAssembly.Suspending(waited(turn)),
-  gpu_done: new WebAssembly.Suspending(waited(async () => { await Promise.all(devices.map((d) => d.queue.onSubmittedWorkDone())); await turn(); })),
+  tick: new WebAssembly.Suspending(waited(turn, "a turn of the browser")),
+  gpu_done: new WebAssembly.Suspending(waited(async () => { await Promise.all(devices.map((d) => d.queue.onSubmittedWorkDone())); await Promise.all([...mappings]); await turn(); }, "the GPU's work")),
   frame: (ptr, len, width, height) => {
     costs.push([crossings, Math.round((performance.now() - since - away) * 1000) / 1000]);
+    at("sending a frame");
     const x = new XMLHttpRequest();
     x.open("POST", `/frame?test=${encodeURIComponent(test)}&n=${frames++}&w=${width}&h=${height}`, false);
     x.send(new Uint8Array(memory.buffer, ptr, len).slice());
     crossings = 0, away = 0, since = performance.now();
+    at("running after a frame");
   },
   line: (ptr, len) => post("line", { text: text(ptr, len) }),
   // A file of native/shared, for a test that reads a golden or a fixture: its length or -1, then its bytes.
@@ -110,9 +124,10 @@ globalThis.__about = { names, jspi: typeof WebAssembly.Suspending === "function"
 globalThis.__run = (name, test, seconds, count) => new Promise((done) => {
   const worker = new Worker("./worker.js", { type: "module" });
   const lines = [];
+  let stage = "starting";
   const end = (result) => { clearTimeout(timer); worker.terminate(); done(JSON.stringify({ ...result, lines })); };
-  const timer = setTimeout(() => end({ ok: false, error: `no end after ${seconds} s` }), seconds * 1000);
-  worker.onmessage = (m) => (m.data.kind === "line" ? lines.push(m.data.text) : end(m.data));
+  const timer = setTimeout(() => end({ ok: false, error: `no end after ${seconds} s; last: ${stage}` }), seconds * 1000);
+  worker.onmessage = (m) => (m.data.kind === "stage" ? (stage = m.data.stage) : m.data.kind === "line" ? lines.push(m.data.text) : end(m.data));
   worker.onerror = (e) => end({ ok: false, error: "worker: " + e.message });
   worker.postMessage({ module, name, test, count });
 });
@@ -258,6 +273,9 @@ def main():
     frames = Path(sys.argv[3] if command == "run" else tempfile.mkdtemp()) / name
     shutil.rmtree(frames, ignore_errors=True)
     frames.mkdir(parents=True)
+    # The page and the worker are this script's: a change to them needs no new build.
+    (site(name) / "worker.js").write_text(WORKER)
+    (site(name) / "index.html").write_text(PAGE)
     browser = Browser(site(name), frames)
     try:
         about = browser.about
