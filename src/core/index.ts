@@ -69,6 +69,12 @@ declare function bloom_set_irradiance_intensity(value: number): number;
 export function setIrradianceIntensity(value: number): void {
   bloom_set_irradiance_intensity(value);
 }
+declare function bloom_set_bounce_light(r: number, g: number, b: number, intensity: number): number;
+/** Opt-in, for this frame (it resets each frame): diffuse light bounced up off sunlit ground and across from sunlit walls into
+ *  shade. r, g, b 0..1 (the bounce's colour), intensity >= 0 (0 = off, the default). Faces turned down and sideways get most. */
+export function setBounceLight(r: number, g: number, b: number, intensity: number): void {
+  bloom_set_bounce_light(r, g, b, intensity);
+}
 declare function bloom_set_fiber_material_profile(suffix: string, value: number): number;
 /** Skinned glTF suffix. Use (0, 1] for hair cards, 2 for individual fibre ribbons, [-1, 0) for fleece, -2 for woven costume or 0 to clear.
  * Woven costume reads coverage and yarn type from the otherwise unused red channel of its metallic-roughness map. */

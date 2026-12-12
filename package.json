@@ -2339,6 +2339,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_bounce_light",
+          "params": ["f64","f64","f64","f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_fiber_material_profile",
           "params": ["string","f64"],
           "returns": "f64"

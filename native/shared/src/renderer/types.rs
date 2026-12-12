@@ -302,6 +302,11 @@ pub(super) struct LightingUniforms {
     pub(super) probe_origin: [f32; 4], // xyz, enabled
     pub(super) probe_step: [f32; 4], // inverse grid spacing, high-quality AO
     pub(super) probe_sh: [[[f32; 4]; 4]; 48], // RGB and sky transfer, L0/L1 in each row
+    /// Light bounced off sunlit ground and walls (`set_bounce_light`): rgb
+    /// irradiance colour, w = strength; 0 = off. Per frame (begin_frame
+    /// resets it), so a scene that never sets it renders as before.
+    /// Appended last so existing field offsets stay stable.
+    pub(super) bounce: [f32; 4],
 }
 
 impl LightingUniforms {
@@ -341,6 +346,7 @@ impl LightingUniforms {
             probe_origin: [0.; 4],
             probe_step: [0.; 4],
             probe_sh: [[[0.; 4]; 4]; 48],
+            bounce: [0.0; 4],
         }
     }
 }

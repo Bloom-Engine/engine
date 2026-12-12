@@ -38,6 +38,14 @@ impl Renderer {
         }
     }
 
+    /// Opt-in diffuse light bounced up off sunlit ground and across from
+    /// sunlit walls, for this frame (begin_frame resets it to off): rgb in
+    /// 0..1, intensity >= 0. Surfaces facing down and sideways get the most.
+    pub fn set_bounce_light(&mut self, r: f64, g: f64, b: f64, intensity: f64) {
+        let ok = |v: f64| if v.is_finite() { v.max(0.0) as f32 } else { 0.0 };
+        self.lighting_uniforms.bounce = [ok(r), ok(g), ok(b), ok(intensity)];
+    }
+
     pub fn set_ambient_light(&mut self, r: f64, g: f64, b: f64, intensity: f64) {
         self.lighting_uniforms.ambient = [
             (r / 255.0) as f32,

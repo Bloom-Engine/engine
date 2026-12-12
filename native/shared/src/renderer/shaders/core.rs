@@ -65,6 +65,7 @@ struct Lighting {
     probe_origin: vec4<f32>,
     probe_step: vec4<f32>,
     probe_sh: array<mat4x4<f32>, 48>,
+    bounce: vec4<f32>, // rgb + strength (set_bounce_light; 0 = off)
 };
 
 override BLOOM_DETAILED_SURFACE: bool = true;
@@ -102,6 +103,15 @@ fn indirect_irradiance(p: vec3<f32>, n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> 
       }
     }
     return mix(open_sky, max(field.rgb, vec3<f32>(0.0)) * (lighting.probe_origin.w - 1.0) + sky * max(field.a, 0.06), edge);
+}
+
+// Opt-in light bounced off sunlit ground (from below) and sunlit walls (from the sides): what a street in shade receives
+// that the sky alone does not give it. Zero unless the game sets it for the frame.
+fn bounce_irradiance(n: vec3<f32>) -> vec3<f32> {
+    if (lighting.bounce.a <= 0.0) { return vec3<f32>(0.0); }
+    let down = 0.5 - 0.5 * n.y;
+    let side = 1.0 - abs(n.y);
+    return lighting.bounce.rgb * (lighting.bounce.a * (0.55 * down + 0.45 * side));
 }
 
 struct MaterialFactors {
@@ -1523,6 +1533,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (lighting.probe_origin.w > 0.0) {
         lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
     }
+    lit += bounce_irradiance(n) * light_diffuse * occlusion;
 
     // Legacy primary directional (kept for back-compat). Shadow-
     // mapped: only this primary light casts because we currently

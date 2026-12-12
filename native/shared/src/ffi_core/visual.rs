@@ -361,6 +361,13 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_bounce_light(r: f64, g: f64, b: f64, intensity: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_bounce_light", move || {
+                engine().renderer.set_bounce_light(r, g, b, intensity);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_irradiance_intensity(value: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_irradiance_intensity", move || {
                 engine().renderer.set_irradiance_intensity(value as f32);
