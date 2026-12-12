@@ -263,6 +263,7 @@ pub(super) fn buffer_usages(usage: types::BufferUsages) -> ::wgpu::BufferUsages 
         (BufferUsages::INDIRECT, W::INDIRECT),
         (BufferUsages::QUERY_RESOLVE, W::QUERY_RESOLVE),
         (BufferUsages::BLAS_INPUT, W::BLAS_INPUT),
+        (BufferUsages::TLAS_INPUT, W::TLAS_INPUT),
     ] {
         if usage.contains(flag) {
             out |= theirs;
