@@ -66,13 +66,13 @@ impl Queue {
     #[inline(always)]
     pub fn write_texture(
         &self,
-        texture: ::wgpu::TexelCopyTextureInfo<'_>,
+        texture: super::TexelCopyTextureInfo<'_>,
         data: &[u8],
         layout: super::TexelCopyBufferLayout,
         size: ::wgpu::Extent3d,
     ) {
         self.0.write_texture(
-            texture,
+            super::wgpu_textures::copy(texture),
             data,
             super::wgpu_vocab::buffer_layout(layout),
             size,
@@ -92,11 +92,12 @@ impl Instance {
     pub unsafe fn create_surface_unsafe<'window>(
         &self,
         target: super::vocab::SurfaceTargetUnsafe,
-    ) -> Result<::wgpu::Surface<'window>, ::wgpu::CreateSurfaceError> {
+    ) -> Result<super::Surface<'window>, ::wgpu::CreateSurfaceError> {
         // SAFETY: the caller's, as above.
         unsafe {
             self.0
                 .create_surface_unsafe(super::wgpu_vocab::surface_target_unsafe(target))
+                .map(super::Surface)
         }
     }
 
@@ -105,9 +106,10 @@ impl Instance {
     pub fn create_surface<'window>(
         &self,
         target: super::vocab::SurfaceTarget<'window>,
-    ) -> Result<::wgpu::Surface<'window>, ::wgpu::CreateSurfaceError> {
+    ) -> Result<super::Surface<'window>, ::wgpu::CreateSurfaceError> {
         self.0
             .create_surface(super::wgpu_vocab::surface_target(target))
+            .map(super::Surface)
     }
 
     pub fn request_adapter(
@@ -215,7 +217,7 @@ pub trait DeviceExt {
         desc: &::wgpu::TextureDescriptor<'_>,
         order: super::vocab::util::TextureDataOrder,
         data: &[u8],
-    ) -> ::wgpu::Texture;
+    ) -> super::Texture;
 }
 
 impl DeviceExt for Device {
@@ -236,9 +238,11 @@ impl DeviceExt for Device {
         desc: &::wgpu::TextureDescriptor<'_>,
         order: super::vocab::util::TextureDataOrder,
         data: &[u8],
-    ) -> ::wgpu::Texture {
+    ) -> super::Texture {
         let order = super::wgpu_vocab::texture_data_order(order);
-        ::wgpu::util::DeviceExt::create_texture_with_data(&self.0, &queue.0, desc, order, data)
+        super::Texture(::wgpu::util::DeviceExt::create_texture_with_data(
+            &self.0, &queue.0, desc, order, data,
+        ))
     }
 }
 

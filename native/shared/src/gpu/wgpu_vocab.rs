@@ -192,7 +192,7 @@ pub(super) fn request_adapter<'a, 'w>(
     ::wgpu::RequestAdapterOptions {
         power_preference: power_preference(options.power_preference),
         force_fallback_adapter: options.force_fallback_adapter,
-        compatible_surface: options.compatible_surface,
+        compatible_surface: options.compatible_surface.map(|surface| &surface.0),
     }
 }
 

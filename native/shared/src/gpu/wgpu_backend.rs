@@ -9,13 +9,12 @@ pub use ::wgpu::{
     AddressMode, AstcBlock, AstcChannel, BindGroupLayoutEntry, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, BufferBindingType, BufferSize, ColorTargetState,
     ColorWrites, CompareFunction, CompositeAlphaMode, ComputePassDescriptor,
-    ComputePassTimestampWrites, CurrentSurfaceTexture, DepthBiasState, DepthStencilState,
-    DeviceDescriptor, Error, ExperimentalFeatures, Extent3d, Features, FilterMode, Limits,
-    MipmapFilterMode, Origin3d, PollType, PresentMode, QuerySet, RenderPassTimestampWrites,
-    SamplerBindingType, SamplerDescriptor, ShaderStages, StencilState, StorageTextureAccess,
-    SubmissionIndex, Surface, SurfaceConfiguration, SurfaceTexture, TexelCopyTextureInfo, Texture,
-    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
-    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, Trace,
+    ComputePassTimestampWrites, DepthBiasState, DepthStencilState, DeviceDescriptor, Error,
+    ExperimentalFeatures, Extent3d, Features, FilterMode, Limits, MipmapFilterMode, Origin3d,
+    PollType, PresentMode, QuerySet, RenderPassTimestampWrites, SamplerBindingType,
+    SamplerDescriptor, ShaderStages, StencilState, StorageTextureAccess, SubmissionIndex,
+    SurfaceConfiguration, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension, Trace,
 };
 
 // Constants, the vertex attribute macro and window handles.
@@ -27,6 +26,11 @@ pub use ::naga;
 
 // Created from Bloom's descriptors (`types.rs`).
 pub use super::wgpu_device::{Adapter, Device, Instance, Queue};
+
+// Textures and the surface.
+pub use super::wgpu_textures::{
+    CurrentSurfaceTexture, Surface, SurfaceTexture, TexelCopyTextureInfo, Texture, TextureView,
+};
 
 // What draws are made with.
 pub use super::wgpu_objects::{

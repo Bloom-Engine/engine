@@ -213,8 +213,10 @@ impl Device {
                     BindingResource::SamplerArray(_) => {
                         W::SamplerArray(next_array.next().expect("collected above"))
                     }
-                    BindingResource::TextureView(view) => W::TextureView(view),
-                    BindingResource::TextureViewArray(views) => W::TextureViewArray(views),
+                    BindingResource::TextureView(view) => W::TextureView(&view.0),
+                    BindingResource::TextureViewArray(views) => {
+                        W::TextureViewArray(super::wgpu_textures::views(views))
+                    }
                     BindingResource::AccelerationStructure(tlas) => {
                         W::AccelerationStructure(&tlas.0)
                     }

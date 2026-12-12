@@ -34,8 +34,8 @@ use super::super::{BlasBuildEntry, Tlas};
 use super::super::{ColorTarget, DepthTarget, LoadOp, RenderTargets, StoreOp, MAX_COLOR_TARGETS};
 use super::halves::{self, ImageUse, Kept, Shared, Viewed};
 use super::record;
-use crate::gpu::{CommandEncoderDescriptor, IndexFormat, TexelCopyBufferInfo};
-use ::wgpu::{ComputePassDescriptor, Extent3d, QuerySet, TexelCopyTextureInfo};
+use crate::gpu::{CommandEncoderDescriptor, IndexFormat, TexelCopyBufferInfo, TexelCopyTextureInfo};
+use ::wgpu::{ComputePassDescriptor, Extent3d, QuerySet};
 use ash::vk;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
@@ -94,7 +94,7 @@ pub fn bind_group(
                 size: binding.size.map_or(vk::WHOLE_SIZE, |size| size.get()),
             },
             R::Sampler(sampler) => halves::Entry::Sampler(sampler.1.clone()),
-            R::TextureView(view) => halves::Entry::Texture(Viewed::of(view)),
+            R::TextureView(view) => halves::Entry::Texture(Viewed::of(&view.0)),
             R::TextureViewArray(_) => halves::Entry::Missing("array of textures"),
             R::SamplerArray(_) => halves::Entry::Missing("array of samplers"),
             R::AccelerationStructure(_) => halves::Entry::Missing("acceleration structure"),
@@ -593,7 +593,7 @@ pub mod declared {
 
     /// What `Used::image` is for this texture; 0 on a device that is not Vulkan's.
     pub fn texture_id(texture: &crate::gpu::Texture) -> usize {
-        let hal = unsafe { texture.as_hal::<::wgpu::hal::api::Vulkan>() };
+        let hal = unsafe { texture.0.as_hal::<::wgpu::hal::api::Vulkan>() };
         hal.map_or(0, |texture| {
             unsafe { texture.raw_handle() }.as_raw() as usize
         })
@@ -839,9 +839,9 @@ impl CommandEncoder {
         let colors: Vec<Option<Viewed>> = targets
             .color
             .iter()
-            .map(|t| t.as_ref().map(|t| Viewed::of(t.view)))
+            .map(|t| t.as_ref().map(|t| Viewed::of(&t.view.0)))
             .collect();
-        let depth = targets.depth.as_ref().map(|t| Viewed::of(t.view));
+        let depth = targets.depth.as_ref().map(|t| Viewed::of(&t.view.0));
         let all: Vec<Viewed> = colors.iter().flatten().chain(&depth).cloned().collect();
         self.touch(targets, &all);
         if way == Way::Split {

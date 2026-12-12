@@ -74,6 +74,8 @@ mod wgpu_objects;
 #[cfg(not(bloom_native))]
 mod wgpu_rays;
 #[cfg(not(bloom_native))]
+mod wgpu_textures;
+#[cfg(not(bloom_native))]
 mod wgpu_vocab;
 pub use descriptors::*;
 #[cfg(not(bloom_native))]
