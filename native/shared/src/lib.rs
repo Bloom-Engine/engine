@@ -33,6 +33,7 @@ pub mod gpu;
 pub mod handles;
 pub mod input;
 pub mod locale;
+pub mod minimum;
 #[cfg(feature = "models3d")]
 pub mod models_cooked_scene;
 pub mod renderer;

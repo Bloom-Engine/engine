@@ -168,6 +168,24 @@ impl Instance {
             return Vec::new();
         };
         let mut devices = unsafe { loaded.raw.enumerate_physical_devices() }.unwrap_or_default();
+        // Below Vulkan 1.1 a device is not offered: the backend calls 1.1 functions on it. Without
+        // a device the app says it is below Bloom's minimum (crate::minimum) instead of failing.
+        devices.retain(|physical| {
+            let properties = unsafe { loaded.raw.get_physical_device_properties(*physical) };
+            let offered = offered(properties.api_version);
+            if !offered {
+                eprintln!(
+                    "bloom vulkan: {} offers Vulkan {}.{}, below 1.1: not used",
+                    properties
+                        .device_name_as_c_str()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                    vk::api_version_major(properties.api_version),
+                    vk::api_version_minor(properties.api_version),
+                );
+            }
+            offered
+        });
         let wanted = std::env::var("BLOOM_VULKAN_ADAPTER")
             .ok()
             .filter(|name| !name.is_empty());
@@ -694,6 +712,27 @@ impl Adapter {
             self.get_info(),
         ));
         ready(Ok((Device(shared.clone()), Queue(shared))))
+    }
+}
+
+/// Whether a device of this Vulkan version is offered: 1.1 or later.
+fn offered(api_version: u32) -> bool {
+    api_version >= vk::API_VERSION_1_1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{offered, vk};
+
+    #[test]
+    fn a_device_below_vulkan_1_1_is_not_offered() {
+        assert!(!offered(vk::make_api_version(0, 1, 0, 0)));
+        assert!(
+            !offered(vk::make_api_version(0, 1, 0, 61)),
+            "1.0 with a high patch"
+        );
+        assert!(offered(vk::make_api_version(0, 1, 1, 0)));
+        assert!(offered(vk::make_api_version(0, 1, 3, 280)));
     }
 }
 
