@@ -14,7 +14,8 @@
 #
 #   -Validation  asks the backend for its validation layer (WGPU_VALIDATION=1, which Bloom's backends
 #            read too). For D3D12 with GPU-based validation, install "Graphics Tools" first
-#            (Settings, System, Optional features; needs an administrator once).
+#            (Settings, System, Optional features; needs an administrator once). For Vulkan, the
+#            Vulkan SDK, or the Khronos layer's nightly build in a folder named by VK_ADD_LAYER_PATH.
 #
 # Needs: Windows 10 or 11, Visual Studio 2022 Build Tools with "Desktop development with C++", CMake,
 # Rust stable (rustup), Git, the repository cloned with --recurse-submodules, about 15 GB free. Run it
@@ -164,7 +165,14 @@ if ($Validation) {
     # the API the golden suite's adapter is on.
     if ($adapterLine -match "\(Vulkan,") {
         $layer = $false
-        if (Get-Command vulkaninfo -ErrorAction SilentlyContinue) {
+        # A layer loaded from a folder (VK_ADD_LAYER_PATH, VK_LAYER_PATH), as the Khronos nightly
+        # build is without the SDK: the loader reads its JSON there.
+        foreach ($folder in (@($env:VK_ADD_LAYER_PATH, $env:VK_LAYER_PATH) -join ";").Split(";")) {
+            if ($folder -and (Test-Path (Join-Path $folder "VkLayer_khronos_validation.json"))) { $layer = $true }
+        }
+        if ($layer) {
+            # found in a folder
+        } elseif (Get-Command vulkaninfo -ErrorAction SilentlyContinue) {
             $layer = [bool](vulkaninfo --summary 2>&1 | Select-String -SimpleMatch "VK_LAYER_KHRONOS_validation" -Quiet)
         } else {
             foreach ($key in @("HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers", "HKCU:\SOFTWARE\Khronos\Vulkan\ExplicitLayers")) {
@@ -178,15 +186,18 @@ if ($Validation) {
             Nothing "validation was asked for and there is no Direct3D 12 debug layer (Graphics Tools)"
         }
     }
-    $said = @($text | Where-Object { $_ -like "gpu validation: *" }).Count
-    Log "--- validation messages: $said"
+    # Bloom's backends hold back one known message (naga's SPIR-V, wgpu issue 7696) and say how
+    # many they held back: those lines are not messages of this run's own.
+    $known = @($text | Where-Object { $_ -like "gpu validation: * were not shown (naga*" }).Count
+    $said = @($text | Where-Object { $_ -like "gpu validation: *" }).Count - $known
+    Log "--- validation messages: $said ($known lines on the held-back naga message)"
 }
 
 $adapter = $adapterLine.Substring("golden adapter: ".Length)
 $suitesOk = @($text | Where-Object { $_ -like "test result: ok*" }).Count
 $suites = @($text | Where-Object { $_ -like "test result:*" }).Count
 $result = "backend $Backend ($(if ($selectedText) { $selectedText } else { 'wgpu' })) on $adapter; golden: $golden; $frames frames; $suitesOk of $suites suites ok"
-if ($Validation) { $result += "; $said validation messages" }
+if ($Validation) { $result += "; $said validation messages" + $(if ($known) { " ($known lines on the held-back naga message)" } else { "" }) }
 Write-Host $result
 Log $result
 Set-Content -Path $resultFile -Value $result -Encoding utf8
