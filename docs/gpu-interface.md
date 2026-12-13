@@ -306,8 +306,41 @@ What it taught:
 
 ## 5d. The native Metal backend
 
-Feature `metal-native`, `src/gpu/metal/native/`. No wgpu device is made. The `wgpu` crate is still linked: it lends plain data (formats, limits, descriptors without
-objects) and naga. It cannot be combined with `vulkan-hybrid`, `graph-check` or `frame-buffer-check`.
+`src/gpu/metal/native/`. No wgpu device is made. **The default on Macs with Apple's chips and on iPhones and iPads** (since 12 December 2026, `build.rs`, `default_backend`):
+a game gets it with no feature set, and wgpu stays the reference with the feature `wgpu-backend`. Feature `metal-native` still names it, on any Apple target.
+The `wgpu` crate is still linked for naga. `vulkan-hybrid`, `graph-check` and `frame-buffer-check` imply `wgpu-backend`, so they run on wgpu.
+
+Where a build gets which backend with no feature set:
+
+| Target | Backend | Why |
+|---|---|---|
+| macOS, Apple's chips | Bloom's Metal | The pictures, cost and the game, below. |
+| macOS, Intel | wgpu | Never run on an Intel Mac's GPU (AMD or Intel, other argument buffer tiers). |
+| iOS, iPadOS devices | Bloom's Metal | The golden suite on an iPad Pro (A12Z), below. An iPhone run is wanted before it ships. |
+| iOS, tvOS, visionOS simulators | wgpu | Their Metal has 31 texture slots; the direct groups use up to 78. On an iPhone 17 Pro simulator (iOS 26.5), golden_render: 20 passed, 80 failed, "texture binding has argument index 42 that is greater than 30". |
+| tvOS devices | wgpu | Run with the game on an Apple TV 4K (A12): the title, a five-minute soak, a correct picture, less processor time, the first frame twice as fast, and two faults on wgpu that Metal did not show. Not run: the golden suite on the device, and the surface fixes of #300 there. It moves with its own change after that run. |
+| visionOS devices | wgpu | Never compiled or run there. |
+| Mac Catalyst | wgpu | Never run. |
+| watchOS | none | The watchOS crate does not use bloom-shared's renderer. |
+
+**What a game meets on Bloom's Metal that it did not on wgpu** (12 December 2026; the details are in this section and in `known-issues-macos-window.md`):
+
+- Memory: less. render-perf's static scene, peak footprint over 120+300 frames, five runs each: 324 MB on Metal, 514 on wgpu (textures are zeroed at first use,
+  so one that is never used gets no memory). The game's `journey`, before that: 175 MB more in one pair of runs, 114 MB less in another, not explained, and not measured again yet.
+- Textures bound before their first write read zero; the engine relies on it (the table below).
+- With hardware ray queries the ray scene is built beside the depth and main passes, not before them: the same pictures, other overlap.
+- The game's own profiler reports a higher GPU time on Metal (9.2 ms against 8.6), where the measurement with the GPU's clock held reports 2 to 7% less. Not explained.
+- The window state in which macOS reports "not visible" at start-up is handled (`Surface::hidden`); a wgpu build can still meet it.
+- In the simulators the game runs on wgpu, on the device on Metal.
+- Shaders are compiled at the first start as with wgpu, until the cooked pack ships with the apps (5e). It is not slower than wgpu's today: render-perf from one build (682af979),
+  both backends' MSL salted so that Metal's library cache misses alike (a local patch, the vendored wgpu-hal included), five launches each in turns:
+
+  | First frame, cold | wgpu, median [range] | Bloom's Metal |
+  |---|---|---|
+  | static-ultra | 2,758 ms [1,753-3,225] | 1,961 ms [1,532-2,982] |
+  | material-draws | 1,907 ms [1,729-2,060] | 1,740 ms [1,671-1,830] |
+
+  The whole process, static-ultra: 3.25 s against 2.29 s. Warm, the first frame takes 39-51 M instructions on wgpu and 19-30 M on Metal. Metal's compile of AIR to the GPU's code was not salted; both share its cache.
 
 - **Lifetimes.** A dropped object goes on its device's list. A submission takes the list and frees it when its command buffers are done. Command buffers do not count references.
   While an encoder is open the list waits. When the GPU is idle and no encoder is open, what was dropped is freed at once.
@@ -393,7 +426,7 @@ builds and a second run of wgpu in turns, other work on the Mac at the same time
 | `morph_prev_displacement` | every pass with the joints, without morphs |
 | `wsrc_atlas`, `mesh_card_radiance_atlas` | `probe_trace_hw_pass` |
 
-**Not verified:** iPhone, Apple TV, tier 2 phones, `sdf_bake`, which no test runs.
+**Not verified:** iPhones; on an Apple TV the golden suite (the game ran there, see the table above); tier 2 phones (A13 and later); `sdf_bake`, which no test runs.
 
 ## 5c. The Metal prototype
 

@@ -78,7 +78,7 @@ done
 lane_components() {
   case "$1" in
     quick) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory" ;;
-    full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build" ;;
+    full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress" ;;
@@ -240,6 +240,11 @@ run_component() {
     shared-tests)
       hr "bloom-shared: cargo test --release"
       ( cd native/shared && cargo test --release )
+      ;;
+    shared-tests-reference)
+      # wgpu, the reference, where the default is Bloom's own backend (macOS), so it does not rot.
+      hr "bloom-shared: cargo test --release --features wgpu-backend"
+      ( cd native/shared && cargo test --release --features wgpu-backend )
       ;;
     wasm-check)
       hr "bloom-shared: cargo check (wasm32, web feature)"
