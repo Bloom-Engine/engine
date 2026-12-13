@@ -294,7 +294,7 @@ impl Device {
                     continue;
                 }
                 R::AccelerationStructure(tlas) => {
-                    named.push(Box::new(tlas.clone()));
+                    named.push(Box::new(super::Tlas::clone(tlas)));
                     Resource::AccelerationStructure(tlas.raw())
                 }
             };

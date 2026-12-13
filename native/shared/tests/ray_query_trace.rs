@@ -193,7 +193,9 @@ fn a_ray_hits_a_known_triangle_and_another_misses() {
         timeout: None,
     });
     rx.recv().expect("map callback").expect("map ok");
-    let hits: Vec<f32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+    let data = slice.get_mapped_range();
+    let hits: Vec<f32> = bytemuck::pod_collect_to_vec::<u8, f32>(&data[..]);
+    drop(data);
     eprintln!("ray query trace: {hits:?}");
 
     // RAY_QUERY_INTERSECTION_TRIANGLE is 1, NONE is 0.
