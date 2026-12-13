@@ -39,8 +39,12 @@ python3 - "$out" <<'EOF' | tee "$out/tests.txt"
 import json, sys
 from pathlib import Path
 out = Path(sys.argv[1])
-ok = lambda name: {t for t, r in json.loads((out / name / "result.json").read_text())["tests"].items() if r["ok"]}
+tests = lambda name: json.loads((out / name / "result.json").read_text())["tests"]
+ok = lambda name: {t for t, r in tests(name).items() if r["ok"]}
 wgpu, again, native = ok("wgpu"), ok("wgpu-again"), ok("native")
+# Tests only Bloom's backend has (its own error text): they must pass there.
+for t in sorted(set(tests("native")) - set(tests("wgpu")) - native):
+    print(f"  FAILS ON BLOOM'S BACKEND (a test of its own)  {t}")
 for t in sorted(wgpu & again - native):
     print(f"  FAILS ON BLOOM'S BACKEND  {t}")
 for t in sorted((wgpu ^ again) - native):
