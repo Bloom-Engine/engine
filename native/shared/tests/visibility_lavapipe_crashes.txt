@@ -1,0 +1,5 @@
+# Visibility buffer test binaries that die whole on Mesa's lavapipe (the CI job vulkan-lavapipe), so no test of
+# theirs can be listed in visibility_lavapipe_expected.txt. scripts/ci-check.sh checks each: it must die with the
+# words in the last column and print no result, on Bloom's Vulkan and on wgpu's alike, or the job fails.
+# <binary> | <reason> | <words the log must hold>
+visibility_buffer_shading_runtime | SIGSEGV at 0x410c8 in the visibility shading pass on lavapipe (Mesa 25.2.8), the same fault as the shade child of visibility_shading_matches_forward_reference; the job runs it on wgpu each time and fails unless wgpu crashes the same way; cause not known (lavapipe or the renderer's shader/bindings), 13 December 2026 | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8

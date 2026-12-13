@@ -226,6 +226,11 @@ fn build_device_request_plans_with_override(
             &mut preferred_limits,
         );
         super::gpu_driven::request_features_if_supported(supported, &mut preferred_features);
+        super::visibility_buffer::request_shading_storage_if_supported(
+            supported,
+            adapter_limits,
+            &mut preferred_limits,
+        );
     }
     // Layered scene materials are optional because the complete pipeline
     // layout exceeds Bloom's 19-texture core contract. Request only the
@@ -245,7 +250,9 @@ fn build_device_request_plans_with_override(
     let ray_query = gpu::Features::EXPERIMENTAL_RAY_QUERY;
     if options.allow_ray_query && high_paths_allowed && supported.contains(ray_query) {
         preferred_features |= ray_query;
-        preferred_limits.max_storage_buffers_per_shader_stage = PATH_TRACING_STORAGE_BUFFERS;
+        preferred_limits.max_storage_buffers_per_shader_stage = preferred_limits
+            .max_storage_buffers_per_shader_stage
+            .max(PATH_TRACING_STORAGE_BUFFERS);
         preferred_limits = preferred_limits.using_minimum_supported_acceleration_structure_values();
     }
     let preferred_experimental = if preferred_features.contains(ray_query) {
