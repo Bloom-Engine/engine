@@ -52,6 +52,8 @@ compile_error!(
 mod cooked;
 mod descriptors;
 mod frame_buffer;
+/// Live GPU memory by kind (Bloom's Metal counts it).
+pub mod memory;
 #[cfg(bloom_metal)]
 mod metal;
 mod targets;

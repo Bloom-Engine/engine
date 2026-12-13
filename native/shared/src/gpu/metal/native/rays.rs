@@ -193,10 +193,12 @@ fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
 impl Device {
     fn counted(&self, raw: AccelerationStructure) -> Kept<AccelerationStructure> {
         let bytes = MTLAllocation::allocatedSize(&*raw);
-        let with = self.0.count(
+        let mut with = self.0.count(
             |c| &c.memory_allocations,
             Some((|c| &c.acceleration_structure_memory, bytes)),
         );
+        let kind = crate::gpu::memory::Kind::Blas;
+        with.push(Box::new(crate::gpu::memory::Held::new(kind, bytes)));
         Kept::with(&self.0.list, raw, with)
     }
 
