@@ -145,7 +145,8 @@ $on = $false
 # The suite's own result is the last line of its section: tests that run a child process of
 # the same binary print the child's result line first ("1 passed; 105 filtered out").
 foreach ($line in $text) {
-    if ($line -cmatch "^\s*Running ") { $on = $line -match "Running tests[\\/]golden_render\.rs" }
+    # A "Doc-tests" header also starts a new section: its result line is not the suite's.
+    if ($line -cmatch "^\s*(Running|Doc-tests) ") { $on = $line -match "Running tests[\\/]golden_render\.rs" }
     if ($on -and $line -like "test result:*") { $golden = $line }
 }
 if (-not $golden) { Nothing "the golden suite did not run (no result line: a build error? see kit.log)" }
