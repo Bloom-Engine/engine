@@ -116,6 +116,22 @@ case "$host_os" in
   *) host_crate="" ;;
 esac
 
+# On Windows, Git's bash has /usr/bin/link (coreutils) before MSVC's link.exe, and rustc then
+# links with the wrong program. Where a Visual Studio environment is set up (VCToolsInstallDir,
+# as ilammy/msvc-dev-cmd sets it), MSVC's bin folder goes first, and the run stops if `link` is
+# still not MSVC's. Without that environment rustc finds MSVC by itself.
+if [ "$host_crate" = "windows" ] && [ -n "${VCToolsInstallDir:-}" ]; then
+  msvc_bin="$(cygpath -u "${VCToolsInstallDir}bin/HostX64/x64")"
+  export PATH="$msvc_bin:$PATH"
+  case "$(command -v link)" in
+    "$msvc_bin/link" | "$msvc_bin/link.exe") echo "link: $msvc_bin/link" ;;
+    *)
+      echo "MSVC link.exe is not first on PATH (found $(command -v link))" >&2
+      exit 2
+      ;;
+  esac
+fi
+
 ALLOWED_COMPONENTS="$(lane_components "$LANE")"
 if [ -n "$COMPONENT" ]; then
   case " $ALLOWED_COMPONENTS " in
@@ -135,6 +151,9 @@ if [ -z "$SUMMARY_PATH" ]; then
 elif [ "${SUMMARY_PATH#/}" = "$SUMMARY_PATH" ]; then
   SUMMARY_PATH="$ROOT/$SUMMARY_PATH"
 fi
+
+# A summary left by an earlier run must not stand for this one (tools/ci-ran.js reads it).
+rm -f "$SUMMARY_PATH"
 
 STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 START_SECONDS="$(date '+%s')"
@@ -170,6 +189,9 @@ write_summary() {
   BLOOM_CI_FINISHED_AT="$finished_at" \
   BLOOM_CI_DURATION_SECONDS="$duration_seconds" \
   BLOOM_CI_SUMMARY_PATH="$SUMMARY_PATH" \
+  BLOOM_CI_RUN_ID="${GITHUB_RUN_ID:-}" \
+  BLOOM_CI_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
+  BLOOM_CI_JOB="${GITHUB_JOB:-}" \
   node -e '
     const fs = require("fs");
     const env = process.env;
@@ -185,7 +207,11 @@ write_summary() {
       host_os: env.BLOOM_CI_HOST_OS,
       started_at: env.BLOOM_CI_STARTED_AT,
       finished_at: env.BLOOM_CI_FINISHED_AT,
-      duration_seconds: Number(env.BLOOM_CI_DURATION_SECONDS)
+      duration_seconds: Number(env.BLOOM_CI_DURATION_SECONDS),
+      // Which GitHub run wrote it, for tools/ci-ran.js (null outside GitHub Actions).
+      github_run_id: env.BLOOM_CI_RUN_ID || null,
+      github_run_attempt: env.BLOOM_CI_RUN_ATTEMPT || null,
+      github_job: env.BLOOM_CI_JOB || null
     };
     fs.writeFileSync(env.BLOOM_CI_SUMMARY_PATH, JSON.stringify(summary, null, 2) + "\n");
   '
@@ -403,17 +429,23 @@ run_component() {
         ( cd native/shared && mkdir -p "../../vulkan-results/shading-child-$1" &&
           env BLOOM_VISIBILITY_PARITY_CHILD_OUTPUT="$PWD/../../vulkan-results/shading-child-$1/frame.bin" \
             BLOOM_VISIBILITY_PARITY_CHILD_MRT_DIR="$PWD/../../vulkan-results/shading-child-$1" \
-            BLOOM_VISIBILITY_BUFFER=shade BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan "${@:2}" )
+            BLOOM_VISIBILITY_BUFFER=shade BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan "${@:2}" )
       }
       if [ -n "$child" ]; then
         hr "the shading child with the validation layer (evidence only)"
         shade_child validation WGPU_VALIDATION=1 WGPU_DEBUG=1 "$child" --exact visibility_shading_child_capture --nocapture \
           > vulkan-results/shading-child-validation.log 2>&1 || true
         grep -E "validation layer|gpu validation:|FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-validation.log | head -40 || true
+        if ! grep -q "bloom vulkan: validation layer on" vulkan-results/shading-child-validation.log; then
+          echo "PROVED NOTHING (evidence): the validation run of the shading child had no validation layer"
+        fi
         hr "the shading child with the shaders' own bounds clamps (evidence only)"
         shade_child checked BLOOM_COOK_CHECKS=checked "$child" --exact visibility_shading_child_capture --nocapture \
           > vulkan-results/shading-child-checked.log 2>&1 || true
-        grep -E "FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-checked.log | head -10 || true
+        grep -E "FATAL|^test .* (ok|FAILED)$|bloom vulkan: zeroing" vulkan-results/shading-child-checked.log | head -10 || true
+        if ! grep -q "checks InShader" vulkan-results/shading-child-checked.log; then
+          echo "PROVED NOTHING (evidence): the clamped run of the shading child did not say its shaders check (checks InShader)"
+        fi
         hr "the shading child with binding-array indices clamped too (evidence only)"
         shade_child arrays BLOOM_VULKAN_INFO=1 BLOOM_COOK_CHECKS=checked BLOOM_COOK_ARRAY_CHECKS=checked "$child" \
           --exact visibility_shading_child_capture --nocapture \
@@ -467,6 +499,17 @@ run_component() {
         echo "KIT PROVED NOTHING: a visibility buffer test skipped on Bloom's Vulkan" >&2
         return 2
       fi
+      # The renderer's preferred device, not the fallback: a failed preferred request drops ray
+      # queries and the primitive index without failing anything (attach.rs prints the report).
+      if ! grep -q "bloom: renderer device negotiation = " "$vis"; then
+        echo "KIT PROVED NOTHING: the visibility tests printed no device negotiation report" >&2
+        return 2
+      fi
+      if grep "bloom: renderer device negotiation = " "$vis" | grep -q '"selected_request":"bloom_device_fallback"'; then
+        grep -m1 "bloom: WARNING: the bloom_device_preferred" "$vis" || true
+        echo "the renderer fell back to its lesser device on Bloom's Vulkan (report above in the log)" >&2
+        return 1
+      fi
       if ! python3 tools/ci/golden_expected.py "$vis" native/shared/tests/visibility_lavapipe_expected.txt; then
         tail -60 "$vis" || true
         # Evidence for whoever reads the failure: where the shading child stops (a crash in it
@@ -487,9 +530,9 @@ run_component() {
         grep -E "^test .* (ok|FAILED)$|^test result|^skip:|FATAL|panicked" vulkan-results/visibility-wgpu.log | head -30 || true
         return 1
       fi
-      # Ray queries on Bloom's Vulkan, offered by BLOOM_VULKAN_RAYS=1 (the test sets it) until the
-      # renderer's ray-query paths run here: one ray against a known triangle and one past it,
-      # validation layer on. BLOOM_REQUIRE_RAY_QUERY=1 makes a device without them a failure.
+      # Ray queries on Bloom's Vulkan (on by default off Android; the golden suite above runs its
+      # ray-query paths): one ray against a known triangle and one past it, validation layer on.
+      # BLOOM_REQUIRE_RAY_QUERY=1 makes a device without them a failure.
       hr "a ray against a known triangle on Bloom's Vulkan, validation layer on"
       (
         cd native/shared
