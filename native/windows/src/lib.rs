@@ -635,6 +635,30 @@ mod win32 {
     }
 }
 
+/// The pack of cooked shaders a game ships for Bloom's Direct3D 12: `shaders/d3d12.pack`
+/// beside the executable (docs/d3d12-backend-known-issues.md, "Cooked shaders"). Says in one
+/// line whether one is used. A run with `BLOOM_COOKED_SHADERS`, which names its own, and
+/// a build without the backend: nothing.
+fn use_shipped_cooked_shaders() {
+    if !cfg!(feature = "d3d12-backend") || std::env::var_os("BLOOM_COOKED_SHADERS").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(folder) = exe.parent() else {
+        return;
+    };
+    let pack = folder.join("shaders").join("d3d12.pack");
+    gpu::use_cooked_shaders(&pack);
+    // A pack that is there but not used has said why already.
+    if !pack.is_file() {
+        eprintln!(
+            "gpu shaders: no shaders/d3d12.pack beside the game; they are cooked in the process"
+        );
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn bloom_init_window(
     width: f64,
@@ -934,6 +958,8 @@ unsafe fn init_engine_for_hwnd(
     // itself, so the construction-time targets already honour
     // render_scale — no explicit resize needed here (it used to live
     // here, which left every non-Windows host with the bug).
+    // Before the first pipeline: the game's cooked shaders, if it ships them.
+    use_shipped_cooked_shaders();
     let mut renderer = Renderer::new(device, queue, surface, surface_config, logical_w, logical_h);
     renderer.set_device_negotiation_report(negotiation_report);
     let _ = ENGINE.set(EngineState::new(renderer));
@@ -972,6 +998,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
                 raw_window_handle: raw_window_handle::RawWindowHandle::Win32(h),
             }
         };
+        use_shipped_cooked_shaders();
         match unsafe {
             bloom_shared::attach::attach_engine(
                 target,

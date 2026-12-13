@@ -91,18 +91,67 @@ administrator rights.
 
 ## Tests
 
-- **Two golden tests fail on this computer with either backend:**
-  `golden_many_point_lights_clustered_scene` and
+- **One golden test fails on this computer with either backend:**
   `temporal_history::ssr_quality::ssgi_quality::ssgi_hiz_immediate_scene_produces_finite_indirect_radiance`.
-  Not chased: they fail on wgpu's Direct3D 12 too.
-- **The library's unit tests do not link on Windows** (Perry's `js_string_from_bytes`), with
-  or without the feature. So `cooked::tests::pack_requests`, the cooker of packs, was not run
-  here; packs were not part of the measurements.
+  Not chased: it fails on wgpu's Direct3D 12 too. (`golden_many_point_lights_clustered_scene`
+  failed the same way until main's far-light fix; since the merge it passes on both.)
+- **The library's unit tests do not link on Windows** (Perry's `js_string_from_bytes`,
+  called by `ffi::guard`), with or without the feature. They were run here with
+  `RUSTFLAGS="-C link-arg=/FORCE:UNRESOLVED"`, for the check only: the tests under `gpu::`
+  pass, and `pack_requests` made the pack below.
+- **`motion_producer_audit::procedural_foliage_wind…` is not the same twice.** Its 5 frames
+  differ between two runs of the same backend, wgpu's as well as this one (up to 141 levels
+  on 17 % of the pixels). Every comparison below counts them as differing.
 - **`visibility_buffer_parity` fails on wgpu's Direct3D 12 here** (max difference 2) and
   passes on this backend, on both shader models.
 
 - **147 golden frames of wgpu's have no counterpart here**: all from tests that need ray
   queries (path tracing, hardware GI) and skip without them.
+
+## Cooked shaders
+
+A game that ships a pack compiles no shader: DXC is not needed, and nothing is compiled
+while the game starts.
+
+- **Where a game puts it:** `shaders/d3d12.pack` beside its executable. `native/windows`
+  uses it before the first pipeline is made, and says in one line if there is none
+  (`use_shipped_cooked_shaders`). `BLOOM_COOKED_SHADERS=<file>` names another, for tests.
+  That lookup is built but was not run in a game: the checks below name the pack with
+  `BLOOM_COOKED_SHADERS`.
+- **How one is made** (`gpu/cooked.rs` has the steps every backend shares):
+  1. Run the game, or the tests, with `BLOOM_COOK_RECORD=<folder>`, once with
+     `BLOOM_D3D12_SHADER_MODEL=6.0` and once without. The two models ask for different
+     shaders: below 6.8 the first-instance fix-up is a compute shader of its own, and a 6.8
+     run never asks for it.
+  2. `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run>"`
+     and the `cooked::tests::pack_requests` test of `bloom-shared` with `d3d12-backend`
+     (its comment has the command). It cooks each request in 6.0 and 6.8, and DXC
+     validates and signs each module.
+- **Checked:** the requests of the golden suite and of the indirect and visibility-buffer
+  tests, recorded on both models: 329 requests, 330 modules, 5.7 MB, none refused. Then the
+  same tests with that pack and `BLOOM_COOK_STRICT=1`, on each model: every shader came
+  from the pack (7,340 on 6.0, 7,206 on 6.8), none were compiled in the process, and the
+  results matched those without the pack (99 passed, the one above failed). The frames were
+  bit-identical to the run without a pack on the same model, except the 5 that never repeat.
+  The golden suite took 28 s with the pack and 32–34 s without.
+- **The cooker is a test, not a tool yet.** A tool would need:
+  - a `[[bin]]` (or `tools/` crate) that takes the two folders and the about text as
+    arguments, instead of the environment, and calls what `pack_requests` calls;
+  - DXC beside it (`BLOOM_DXC_DIR`).
+
+  Being a test is also why it is caught by the link failure above.
+- **Only Windows can cook a pack.** `d3d12-cook` builds only on Windows: it loads
+  `dxcompiler.dll` and `dxil.dll` through the `windows` crate (`LoadLibraryW`,
+  `DxcCreateInstance` over COM). The rest is not tied to Windows:
+  - naga's HLSL;
+  - the request keys;
+  - the pack format;
+  - the cooker's version, a hash of `cook.rs` and of the HLSL naga writes for a canary.
+
+  DXC is also released for Linux, as `libdxcompiler.so`. Loading it there would need a
+  small loader without the `windows` crate. Whether DXC on Linux writes the same, signed
+  DXIL was not checked. Until it is, a pack cooked elsewhere is unproven, even though its
+  keys would match.
 
 ## The gate, against wgpu's Direct3D 12 (DXC) on the same computer and commit
 
@@ -135,9 +184,22 @@ so the CPU counter is the thread's cycles (`QueryThreadCycleTime`).
 The CPU frame waits for the oldest of three frames in flight, so it is GPU-bound; the
 profiled GPU frame inserts a wait per frame and is the GPU's time alone.
 
-Golden frames: 1662 of 1667 bit-identical; the 5 others
-(`motion_producer_audit-procedural_foliage_wind…` 000–004) differ between two runs of wgpu
-too.
+Golden frames, shader model 6.8: 1662 of 1667 bit-identical. The 5 others are the foliage
+frames that differ between two runs of wgpu too. After merging main (the far-light fix):
+1664 of 1669, the same 5 apart.
+
+Golden frames, shader model 6.0 (`BLOOM_D3D12_SHADER_MODEL=6.0`), measured after the merge:
+1249 of 1669 bit-identical. Every test passes. Of the 420 that differ:
+
+- 5 are the foliage frames;
+- 414 are off by at most 1 level, on at most 0.6 % of their pixels (most 0.002 %);
+- 1 is off by 2 levels (`retained_rigid_and_reactive_motion_sequences_bound_trails-018`,
+  0.5 % of the pixels).
+
+All are in tests with motion or temporal history. The cause was not chased. 6.0 is DXC's
+other target: its DXIL rounds differently in some places, and the history carries a
+difference on. So the "bit-identical" of the gate holds on 6.8, which this device has, and
+not on 6.0.
 
 Where the gate is not met:
 
@@ -167,9 +229,25 @@ cache of compiled stages (above) it was 2.9, 2.7 and 5.7 s.
   from outside, a maximise, and minimise and restore twice. It drew at 60 frames a second
   throughout, reported the sizes set, and exited with 0. A screenshot shows the scene; its
   background pixel is the same as the wgpu build's.
-- **Not checked:** device lost (it cannot be forced here without administrator tools: a
-  removed or reset device is reported as `Lost` by `present`, from reading the code), more
-  than one monitor, HDR (not offered).
+- **Not checked:** more than one monitor, HDR (not offered).
+- **Device lost: written from the documentation, unproven.** It cannot be forced here: a
+  driver reset (TDR) or `dxcap -forcetdr` needs administrator rights. What the code does:
+  - A `Present` that returns `DXGI_ERROR_DEVICE_REMOVED` or `_RESET` prints
+    `GetDeviceRemovedReason` and marks the swap chain lost. Every frame after that is
+    `Lost`, and the renderer skips it (`draw2d.rs`, `acquire_frame`).
+  - A fence of a removed device reads `UINT64_MAX`, as the documentation of
+    `GetCompletedValue` says. The queue takes that as everything finished: nothing waits
+    forever, and the command pools of a lost device are not used again.
+  - The renderer configures the surface again after 1 and every 60 failed frames. On a
+    removed device `ResizeBuffers` fails; that is printed, and the frames stay without a
+    swap chain.
+  - Nothing makes a new device. Direct3D 12 asks for a new device and every object made
+    again; Bloom has no such path on any backend (wgpu's ends the same way). A call that
+    must succeed (`core::must`), such as making a buffer, panics with the reason, and with
+    `panic = "abort"` the game ends there.
+
+  So a lost device leaves a frozen window, or ends the game with a line saying why. It does
+  not hang a wait, and it does not recover.
 - **Choosing the backend from a game's `perry.toml` did not work here.**
   `[native-library."bloom"]` or `[native-library."@bloomengine/engine"]` with
   `features = ["d3d12-backend"]`: Perry 0.5.1663 built `native/windows` without the feature
