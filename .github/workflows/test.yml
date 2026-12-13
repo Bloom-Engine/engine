@@ -123,11 +123,59 @@ jobs:
           name: shared-tests-reference
 
   # ---------------------------------------------------------------------------
+  # Bloom's own backends on Windows, by name: the build and the library suite.
+  # The runner has only Microsoft's software adapters, so the golden tests and
+  # the Vulkan test rig skip and say so; tools/gpu_kit_windows.ps1 runs them on a
+  # machine with a GPU. d3d12-backend joins the matrix once it is on main (#284).
+  # ---------------------------------------------------------------------------
+  shared-tests-windows-backends:
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [vulkan-backend]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-shared-${{ matrix.feature }}-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-shared-${{ matrix.feature }}-
+
+      # Bash, the workflow's default; ci-check.sh puts MSVC's link.exe before Git's coreutils link
+      # and stops if it cannot.
+      - name: full / shared-tests-backend
+        env:
+          BLOOM_BACKEND_FEATURE: ${{ matrix.feature }}
+        run: |
+          ./scripts/ci-check.sh --full --component shared-tests-backend
+          node tools/ci-ran.js --full shared-tests-backend
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: shared-tests-windows-${{ matrix.feature }}
+
+  # ---------------------------------------------------------------------------
   # The Windows GPU kit (tools/gpu_kit_windows.ps1) on a runner. The runner has
   # only Microsoft's software adapters, so the kit must stop at once with
   # "KIT PROVED NOTHING" and exit 2 for every backend: that checks the script on
-  # Windows, not a GPU. The library suite on Bloom's backends by name follows in
-  # its own job once it passes on Windows.
+  # Windows, not a GPU. The library suite on Bloom's backends by name is
+  # shared-tests-windows-backends, above.
   # ---------------------------------------------------------------------------
   gpu-kit-windows:
     runs-on: windows-latest

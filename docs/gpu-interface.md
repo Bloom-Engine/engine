@@ -534,7 +534,8 @@ python tools\compare_frames.py kit\wgpu\frames kit\vulkan\frames
 
 CI (`gpu-kit-windows`) runs the kit for all three backends on a runner, where it must stop with `KIT PROVED NOTHING`
 (the runner has only Microsoft's software adapters): that checks the script on Windows, not a GPU. The library suite
-on Bloom's backends by name does not run on Windows in CI yet.
+on Bloom's backends by name runs in `shared-tests-windows-backends`: the build and the library suite with Bloom's Vulkan
+(D3D12 joins once it is on main); the golden tests and the Vulkan test rig skip there for want of a GPU and say so.
 
 **iPhones and iPads** (`tools/device_goldens.py`): the golden suite as an app on an attached device, built for each
 backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with `run <name> <UDID>
