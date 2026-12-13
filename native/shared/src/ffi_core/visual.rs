@@ -356,7 +356,10 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_irradiance_volume(data: *const u8, contact: f64) -> f64 {
             $crate::ffi::guard("bloom_set_irradiance_volume", move || {
-                engine().renderer.set_irradiance_volume($crate::string_header::str_from_header(data), contact != 0.) as u8 as f64
+                engine().renderer.set_irradiance_volume(
+                    $crate::string_header::str_from_header(data),
+                    contact != 0.,
+                ) as u8 as f64
             })
         }
 
@@ -384,7 +387,10 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_bounce_grid(data: *const u8) -> f64 {
             $crate::ffi::guard("bloom_set_bounce_grid", move || {
-                engine().renderer.set_bounce_grid($crate::string_header::str_from_header(data)) as u8 as f64
+                engine()
+                    .renderer
+                    .set_bounce_grid($crate::string_header::str_from_header(data)) as u8
+                    as f64
             })
         }
 
@@ -398,7 +404,10 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_fiber_material_profile(name: *const u8, value: f64) -> f64 {
             $crate::ffi::guard("bloom_set_fiber_material_profile", move || {
-                engine().renderer.set_fiber_material_profile($crate::string_header::str_from_header(name), value as f32) as u8 as f64
+                engine().renderer.set_fiber_material_profile(
+                    $crate::string_header::str_from_header(name),
+                    value as f32,
+                ) as u8 as f64
             })
         }
 
@@ -412,7 +421,10 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_eye_material_profile(name: *const u8, value: f64) -> f64 {
             $crate::ffi::guard("bloom_set_eye_material_profile", move || {
-                engine().renderer.set_eye_material_profile($crate::string_header::str_from_header(name), value as f32) as u8 as f64
+                engine().renderer.set_eye_material_profile(
+                    $crate::string_header::str_from_header(name),
+                    value as f32,
+                ) as u8 as f64
             })
         }
 
@@ -424,10 +436,18 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
-        pub extern "C" fn bloom_set_skin_material_profile(name: *const u8, r: f64, g: f64, b: f64) -> f64 {
+        pub extern "C" fn bloom_set_skin_material_profile(
+            name: *const u8,
+            r: f64,
+            g: f64,
+            b: f64,
+        ) -> f64 {
             $crate::ffi::guard("bloom_set_skin_material_profile", move || {
                 let suffix = $crate::string_header::str_from_header(name);
-                engine().renderer.set_skin_material_profile(suffix, [r as f32, g as f32, b as f32]) as u8 as f64
+                engine()
+                    .renderer
+                    .set_skin_material_profile(suffix, [r as f32, g as f32, b as f32]) as u8
+                    as f64
             })
         }
 
@@ -474,7 +494,9 @@ macro_rules! __bloom_ffi_visual {
         pub extern "C" fn bloom_set_shadow_cascade_stagger(on: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_shadow_cascade_stagger", move || {
                 // (a value of 2 or more is also the period: each far cascade redrawn once in that many frames)
-                engine().renderer.set_shadow_cascade_stagger_period(if on >= 2.0 { on as u32 } else { 2 });
+                engine()
+                    .renderer
+                    .set_shadow_cascade_stagger_period(if on >= 2.0 { on as u32 } else { 2 });
                 engine().renderer.set_shadow_cascade_stagger(on != 0.0);
             })
         }

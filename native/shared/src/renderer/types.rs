@@ -226,7 +226,7 @@ pub(super) struct SpotLight {
     pub(super) position: [f32; 4],  // xyz + range
     pub(super) color: [f32; 4],     // rgb + intensity
     pub(super) direction: [f32; 4], // xyz (unit) + cos(outer half angle)
-    pub(super) cone: [f32; 4],      // x = cos(inner half angle), y = near fade (m, 0 = off), z = sin(upper cut-off), w = 1 cut-off on
+    pub(super) cone: [f32; 4], // x = cos(inner half angle), y = near fade (m, 0 = off), z = sin(upper cut-off), w = 1 cut-off on
 }
 
 #[repr(C)]
@@ -299,8 +299,8 @@ pub(super) struct LightingUniforms {
     /// existing field offsets stay stable.
     pub(super) spot_light_count: [f32; 4],
     pub(super) spot_lights: [SpotLight; MAX_SPOT_LIGHTS],
-    pub(super) probe_origin: [f32; 4], // xyz, enabled
-    pub(super) probe_step: [f32; 4], // inverse grid spacing, high-quality AO
+    pub(super) probe_origin: [f32; 4],        // xyz, enabled
+    pub(super) probe_step: [f32; 4],          // inverse grid spacing, high-quality AO
     pub(super) probe_sh: [[[f32; 4]; 4]; 48], // RGB and sky transfer, L0/L1 in each row
     /// Light bounced off sunlit ground and walls (`set_bounce_light`): rgb
     /// irradiance colour, w = strength; 0 = off. Per frame (begin_frame

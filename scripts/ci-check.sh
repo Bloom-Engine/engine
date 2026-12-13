@@ -277,6 +277,12 @@ run_component() {
       hr "bloom-shared: strict clippy correctness/performance policy"
       (
         cd native/shared
+        # drop-non-drop: the mapped views are dropped before unmap() for wgpu's BufferView, which has
+        # Drop and must be gone by then; Bloom's own Mapped is a plain borrow, so on its backends the
+        # lint calls those drops (ten of them, `drop(data)` / `drop(mapped)` / `drop(view)` before an
+        # unmap) pointless. When wgpu is deleted, delete the allow and the ten drops with it.
+        # They are in renderer/{mod,occlusion,pt_pass,quality_capture (4),queries (2)}.rs and
+        # virtual_geometry/streaming.rs (13 December 2026).
         cargo clippy --release --no-deps -- \
           -A warnings \
           -D clippy::correctness \
@@ -285,7 +291,8 @@ run_component() {
           -A clippy::empty-line-after-doc-comments \
           -A clippy::manual-memcpy \
           -A clippy::not-unsafe-ptr-arg-deref \
-          -A clippy::cloned-ref-to-slice-refs
+          -A clippy::cloned-ref-to-slice-refs \
+          -A clippy::drop-non-drop
       )
       ;;
     shared-tests)
