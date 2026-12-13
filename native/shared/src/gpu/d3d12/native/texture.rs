@@ -105,8 +105,10 @@ impl PartialEq for TextureView {
 }
 impl Eq for TextureView {}
 
+/// Planes of the resource: every format with stencil is made with a depth plane too
+/// (`Stencil8` is D24S8, `convert.rs`), and its stencil is plane 1.
 pub fn planes(format: TextureFormat) -> u32 {
-    match format.has_stencil_aspect() && format.has_depth_aspect() {
+    match format.has_stencil_aspect() {
         true => 2,
         false => 1,
     }

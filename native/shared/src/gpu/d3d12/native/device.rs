@@ -363,6 +363,13 @@ impl Device {
                 submission_index,
                 timeout,
             } => {
+                // An index this queue did not give (another device's) would never be reached.
+                if let Some(index) = &submission_index {
+                    let last = self.0.state().last;
+                    if index.0 > last {
+                        return Err(PollError::WrongSubmissionIndex(index.0, last));
+                    }
+                }
                 if submission_index.is_none() && self.0.state().writes.is_some() {
                     self.0.submit(Vec::new(), Vec::new());
                 }

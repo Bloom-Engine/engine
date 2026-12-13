@@ -23,10 +23,7 @@ fn stencil(texture: &Texture, aspect: TextureAspect) -> bool {
 /// The subresource of `at`'s mip in `layer`.
 pub fn subresource(texture: &Texture, mip: u32, layer: u32, stencil: bool) -> u32 {
     let (mips, layers) = (texture.mip_level_count(), texture.layers());
-    let plane = match stencil && texture.format().has_depth_aspect() {
-        true => 1,
-        false => 0,
-    };
+    let plane = stencil as u32 * (super::texture::planes(texture.format()) - 1);
     mip + layer * mips + plane * mips * layers
 }
 
@@ -89,7 +86,8 @@ fn pieces(
     let volume = texture.dimension() == TextureDimension::D3;
     (0..size.depth_or_array_layers)
         .map(|n| {
-            let offset = layout.offset + (n * rows_per_image * pitch) as u64;
+            let offset =
+                layout.offset + u64::from(n) * u64::from(rows_per_image) * u64::from(pitch);
             let start = offset & !(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as u64 - 1);
             let over = (offset - start) as u32;
             let (down, right) = (over / pitch, over % pitch);
@@ -224,16 +222,27 @@ impl Recorder {
         let width = size.width.next_multiple_of(block_width);
         let height = size.height.next_multiple_of(block_height);
         let volume = |t: &TexelCopyTextureInfo<'_>| t.texture.dimension() == TextureDimension::D3;
-        let (from_stencil, to_stencil) = (
-            stencil(from.texture, from.aspect),
-            stencil(to.texture, to.aspect),
-        );
+        // `All` of a format with depth and stencil is both planes, a copy each.
+        let both = |t: &TexelCopyTextureInfo<'_>| {
+            t.aspect == TextureAspect::All
+                && t.texture.format().has_depth_aspect()
+                && t.texture.format().has_stencil_aspect()
+        };
+        let planes: &[(bool, bool)] = match both(from) && both(to) {
+            true => &[(false, false), (true, true)],
+            false => &[(
+                stencil(from.texture, from.aspect),
+                stencil(to.texture, to.aspect),
+            )],
+        };
         // A 3D copy is one; layers are a copy each.
         let (count, depth) = match volume(from) && volume(to) {
             true => (1, size.depth_or_array_layers),
             false => (size.depth_or_array_layers, 1),
         };
-        for n in 0..count {
+        for (n, &(from_stencil, to_stencil)) in
+            (0..count).flat_map(|n| planes.iter().map(move |plane| (n, plane)))
+        {
             let (from_layer, from_z) = match volume(from) {
                 true => (0, from.origin.z + n),
                 false => (from.origin.z + n, 0),

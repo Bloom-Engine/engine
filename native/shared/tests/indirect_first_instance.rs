@@ -43,11 +43,20 @@ fn device() -> Option<(gpu::Device, gpu::Queue)> {
     if adapter.get_info().device_type == gpu::DeviceType::Cpu {
         return None;
     }
-    if !adapter.features().contains(gpu::Features::INDIRECT_FIRST_INSTANCE) {
+    if !adapter
+        .features()
+        .contains(gpu::Features::INDIRECT_FIRST_INSTANCE)
+    {
         eprintln!("skip: no INDIRECT_FIRST_INSTANCE");
         return None;
     }
-    let counted = adapter.features() & gpu::Features::MULTI_DRAW_INDIRECT_COUNT;
+    let mut counted = adapter.features() & gpu::Features::MULTI_DRAW_INDIRECT_COUNT;
+    // wgpu's DX12 offers counted draws but drops their first instance (#269): every draw reads
+    // instance 0. Not asked for there, so that case is skipped; Bloom's Direct3D 12 keeps it.
+    if !cfg!(feature = "d3d12-backend") && adapter.get_info().backend == gpu::Backend::Dx12 {
+        eprintln!("skip of the counted draws: wgpu's DX12 drops their first instance (#269)");
+        counted = gpu::Features::empty();
+    }
     pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features: gpu::Features::INDIRECT_FIRST_INSTANCE | counted,
         required_limits: adapter.limits(),
@@ -233,6 +242,10 @@ fn first_instance_reaches_the_shader_in_indirect_draws() {
             true => pass.multi_draw_indexed_indirect_count(arguments, 0, &count, 4, DRAWS),
             false => pass.multi_draw_indirect_count(arguments, 0, &count, 4, DRAWS),
         });
-        assert_eq!(counted, [1, 2, 3, 4, 5, 0, 0, 0], "counted, indexed {indexed}");
+        assert_eq!(
+            counted,
+            [1, 2, 3, 4, 5, 0, 0, 0],
+            "counted, indexed {indexed}"
+        );
     }
 }

@@ -27,8 +27,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT};
 
 const MAX_GROUPS: usize = 8;
-/// Root descriptors one group may have.
-const MAX_ROOTS: usize = 8;
+/// Root descriptors one group may have: every dynamic buffer a layout may have, 8 uniform and
+/// 4 storage (`max_dynamic_*_buffers_per_pipeline_layout`, `adapter.rs`), in one group.
+const MAX_ROOTS: usize = 12;
 
 /// Commands to submit.
 #[derive(Debug)]

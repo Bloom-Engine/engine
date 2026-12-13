@@ -21,8 +21,8 @@ use crate::gpu::types::{BufferDescriptor, BufferInitDescriptor, BufferUsages};
 use crate::gpu::util::TextureDataOrder;
 use crate::gpu::TexelCopyTextureInfo;
 use crate::gpu::{
-    Extent3d, TexelCopyBufferLayout, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureUsages,
+    Extent3d, TexelCopyBufferLayout, TextureAspect, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureUsages,
 };
 use std::sync::{Arc, Weak};
 use windows::Win32::Graphics::Direct3D12::*;
@@ -217,6 +217,8 @@ impl State {
             let list = writes.flush();
             // The pattern of a target is a clear to a colour that is not black.
             let value = if garbage { 0.65 } else { 0.0 };
+            // A multisampled target is cleared through a multisampled view.
+            let multisampled = unsafe { image.raw.0.GetDesc() }.SampleDesc.Count > 1;
             for mip in 0..image.mips {
                 let size = plain.size.mip_level_size(mip, plain.dimension);
                 let layers = match plain.dimension {
@@ -225,7 +227,7 @@ impl State {
                 };
                 if depth {
                     let slot = core.dsv.take();
-                    let desc = D3D12_DEPTH_STENCIL_VIEW_DESC {
+                    let mut desc = D3D12_DEPTH_STENCIL_VIEW_DESC {
                         Format: super::convert::format(plain.format),
                         ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2DARRAY,
                         Flags: D3D12_DSV_FLAG_NONE,
@@ -237,6 +239,13 @@ impl State {
                             },
                         },
                     };
+                    if multisampled {
+                        desc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY;
+                        desc.Anonymous.Texture2DMSArray = D3D12_TEX2DMS_ARRAY_DSV {
+                            FirstArraySlice: 0,
+                            ArraySize: layers,
+                        };
+                    }
                     let flags = match plain.format.has_stencil_aspect() {
                         true => D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
                         false => D3D12_CLEAR_FLAG_DEPTH,
@@ -259,6 +268,12 @@ impl State {
                             MipSlice: mip,
                             FirstWSlice: 0,
                             WSize: layers,
+                        };
+                    } else if multisampled {
+                        desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY;
+                        desc.Anonymous.Texture2DMSArray = D3D12_TEX2DMS_ARRAY_RTV {
+                            FirstArraySlice: 0,
+                            ArraySize: layers,
                         };
                     } else {
                         desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
@@ -376,7 +391,11 @@ impl Queue {
         let mut state = shared.state();
         let texture = to.texture;
         state.hold(Written::Texture(texture.raw().clone()));
-        let all = texture.mip_level_count() == 1 && size == texture.size();
+        // All of it: every mip, every texel and every plane (one aspect of depth and stencil
+        // leaves the other unwritten).
+        let all = texture.mip_level_count() == 1
+            && size == texture.size()
+            && (to.aspect == TextureAspect::All || super::texture::planes(texture.format()) == 1);
         if texture.take_unzeroed() && !all {
             let plain = plain(
                 texture.format(),
@@ -480,14 +499,11 @@ impl Device {
         self.0.sweep();
         let texture = Texture::new(&self.0.core, desc);
         garbage_texture(&self.0, &texture);
-        // A compressed format cannot be cleared, and is made to be written all over.
-        if desc.format.is_compressed() {
-            texture.take_unzeroed();
-        } else {
-            let plain = plain(desc.format, desc.size, desc.dimension, desc.usage);
-            let zero = Zero::Texture(texture.info(), texture.raw().state.clone(), plain);
-            self.0.state().zeros.push(zero);
-        }
+        // A compressed format is zeroed by copies too (`fill_texture`), unless the first write
+        // covers it all.
+        let plain = plain(desc.format, desc.size, desc.dimension, desc.usage);
+        let zero = Zero::Texture(texture.info(), texture.raw().state.clone(), plain);
+        self.0.state().zeros.push(zero);
         texture
     }
 }

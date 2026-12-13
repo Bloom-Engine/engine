@@ -525,9 +525,17 @@ impl Adapter {
             self.get_info(),
         ));
         let device = Device(shared.clone());
+        // Below 6.8 every indirect draw needs the fix-up: a device without it is no device.
         if !shared.core.shader_model.has_start_locations() {
-            if let Some(fixup) = super::indirect::Fixup::new(&device) {
-                let _ = shared.core.indirect.set(fixup);
+            match super::indirect::Fixup::new(&device) {
+                Some(fixup) => {
+                    let _ = shared.core.indirect.set(fixup);
+                }
+                None => {
+                    return ready(Err(RequestDeviceError(
+                        "the first-instance fix-up of indirect draws was not made".into(),
+                    )))
+                }
             }
         }
         ready(Ok((device, Queue(shared))))

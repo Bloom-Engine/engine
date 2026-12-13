@@ -776,7 +776,10 @@ unsafe fn init_engine_for_hwnd(
         dxc_path: String::from("dxcompiler.dll"),
     };
 
-    let backends = configured_backends();
+    // Before the device: the game's cooked shaders, if it ships them. Making the device makes
+    // a pipeline already (the first-instance fix-up below shader model 6.8).
+    use_shipped_cooked_shaders();
+        let backends = configured_backends();
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends,
         backend_options,
@@ -958,8 +961,6 @@ unsafe fn init_engine_for_hwnd(
     // itself, so the construction-time targets already honour
     // render_scale — no explicit resize needed here (it used to live
     // here, which left every non-Windows host with the bug).
-    // Before the first pipeline: the game's cooked shaders, if it ships them.
-    use_shipped_cooked_shaders();
     let mut renderer = Renderer::new(device, queue, surface, surface_config, logical_w, logical_h);
     renderer.set_device_negotiation_report(negotiation_report);
     let _ = ENGINE.set(EngineState::new(renderer));
