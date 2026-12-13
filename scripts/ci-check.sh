@@ -429,17 +429,23 @@ run_component() {
         ( cd native/shared && mkdir -p "../../vulkan-results/shading-child-$1" &&
           env BLOOM_VISIBILITY_PARITY_CHILD_OUTPUT="$PWD/../../vulkan-results/shading-child-$1/frame.bin" \
             BLOOM_VISIBILITY_PARITY_CHILD_MRT_DIR="$PWD/../../vulkan-results/shading-child-$1" \
-            BLOOM_VISIBILITY_BUFFER=shade BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan "${@:2}" )
+            BLOOM_VISIBILITY_BUFFER=shade BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan "${@:2}" )
       }
       if [ -n "$child" ]; then
         hr "the shading child with the validation layer (evidence only)"
         shade_child validation WGPU_VALIDATION=1 WGPU_DEBUG=1 "$child" --exact visibility_shading_child_capture --nocapture \
           > vulkan-results/shading-child-validation.log 2>&1 || true
         grep -E "validation layer|gpu validation:|FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-validation.log | head -40 || true
+        if ! grep -q "bloom vulkan: validation layer on" vulkan-results/shading-child-validation.log; then
+          echo "PROVED NOTHING (evidence): the validation run of the shading child had no validation layer"
+        fi
         hr "the shading child with the shaders' own bounds clamps (evidence only)"
         shade_child checked BLOOM_COOK_CHECKS=checked "$child" --exact visibility_shading_child_capture --nocapture \
           > vulkan-results/shading-child-checked.log 2>&1 || true
-        grep -E "FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-checked.log | head -10 || true
+        grep -E "FATAL|^test .* (ok|FAILED)$|bloom vulkan: zeroing" vulkan-results/shading-child-checked.log | head -10 || true
+        if ! grep -q "checks InShader" vulkan-results/shading-child-checked.log; then
+          echo "PROVED NOTHING (evidence): the clamped run of the shading child did not say its shaders check (checks InShader)"
+        fi
       fi
       # Each of the three binaries ran and said how it went: a build failure or a crash of a whole
       # binary leaves fewer, and the list's check alone would not see a binary that never ran.
@@ -482,6 +488,17 @@ run_component() {
         echo "KIT PROVED NOTHING: a visibility buffer test skipped on Bloom's Vulkan" >&2
         return 2
       fi
+      # The renderer's preferred device, not the fallback: a failed preferred request drops ray
+      # queries and the primitive index without failing anything (attach.rs prints the report).
+      if ! grep -q "bloom: renderer device negotiation = " "$vis"; then
+        echo "KIT PROVED NOTHING: the visibility tests printed no device negotiation report" >&2
+        return 2
+      fi
+      if grep "bloom: renderer device negotiation = " "$vis" | grep -q '"selected_request":"bloom_device_fallback"'; then
+        grep -m1 "bloom: WARNING: the bloom_device_preferred" "$vis" || true
+        echo "the renderer fell back to its lesser device on Bloom's Vulkan (report above in the log)" >&2
+        return 1
+      fi
       if ! python3 tools/ci/golden_expected.py "$vis" native/shared/tests/visibility_lavapipe_expected.txt; then
         tail -60 "$vis" || true
         # Evidence for whoever reads the failure: where the shading child stops (a crash in it
@@ -502,9 +519,9 @@ run_component() {
         grep -E "^test .* (ok|FAILED)$|^test result|^skip:|FATAL|panicked" vulkan-results/visibility-wgpu.log | head -30 || true
         return 1
       fi
-      # Ray queries on Bloom's Vulkan, offered by BLOOM_VULKAN_RAYS=1 (the test sets it) until the
-      # renderer's ray-query paths run here: one ray against a known triangle and one past it,
-      # validation layer on. BLOOM_REQUIRE_RAY_QUERY=1 makes a device without them a failure.
+      # Ray queries on Bloom's Vulkan (on by default off Android; the golden suite above runs its
+      # ray-query paths): one ray against a known triangle and one past it, validation layer on.
+      # BLOOM_REQUIRE_RAY_QUERY=1 makes a device without them a failure.
       hr "a ray against a known triangle on Bloom's Vulkan, validation layer on"
       (
         cd native/shared
