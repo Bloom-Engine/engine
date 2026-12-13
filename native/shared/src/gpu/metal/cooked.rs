@@ -91,11 +91,18 @@ fn cooker() -> cooked::Key {
     *COOKER.get_or_init(|| cooked::hash(include_bytes!("cooked.rs")))
 }
 
-fn variant(system: System, language: (u8, u8)) -> Vec<u8> {
-    let mut bytes = vec![system as u8, language.0, language.1, EXTRA];
+/// The cooker's version as a pack holds it: `EXTRA` and `cooker`.
+fn cooker_bytes() -> Vec<u8> {
+    let mut bytes = vec![EXTRA];
     for half in cooker() {
         bytes.extend(half.to_le_bytes());
     }
+    bytes
+}
+
+fn variant(system: System, language: (u8, u8)) -> Vec<u8> {
+    let mut bytes = vec![system as u8, language.0, language.1];
+    bytes.extend(cooker_bytes());
     bytes
 }
 
@@ -135,7 +142,13 @@ pub fn library(
     let asked = request(source, function, stage, language);
     let text = cooked::hash(source.as_bytes());
     let name = variant_name(system, language);
-    match cooked::find(&asked, text, &variant(system, language), &name) {
+    match cooked::find(
+        &asked,
+        text,
+        &variant(system, language),
+        &name,
+        &cooker_bytes(),
+    ) {
         Ok(Some((_, bytes))) => {
             let data = dispatch2::DispatchData::from_bytes(&bytes);
             match device.newLibraryWithData_error(&data) {
@@ -278,6 +291,7 @@ mod tests {
         let scratch = std::env::temp_dir().join(format!("bloom-metal-pack-{}", std::process::id()));
         std::fs::create_dir_all(&scratch).unwrap();
         let (mut modules, mut refused, mut bytes, mut asked) = (Vec::new(), Vec::new(), 0usize, 0);
+        let mut names = std::collections::BTreeSet::new();
         for file in &files {
             let written = std::fs::read(file).unwrap();
             let read = cooked::read(&written)
@@ -299,6 +313,7 @@ mod tests {
                         bytes += lib.len();
                         let key = read.key(text, &variant(*system, language));
                         modules.push((key, function.to_owned(), lib));
+                        names.insert(variant_name(*system, language));
                     }
                     Err(error) => refused.push(format!(
                         "{function} {}: {error}",
@@ -321,7 +336,9 @@ mod tests {
             .unwrap_or_else(|_| "?".into());
         let run = std::env::var("BLOOM_COOK_ABOUT").expect("BLOOM_COOK_ABOUT: which run asked");
         let about = format!("{run}; {asked} requests, systems {wanted}; {compiler}");
-        cooked::write_pack(&to, &about, TAG, &modules).unwrap();
+        let names: Vec<String> = names.into_iter().collect();
+        let about = format!("{about}; variants {}", names.join(", "));
+        cooked::write_pack(&to, &about, TAG, &cooker_bytes(), &names, &modules).unwrap();
         println!(
             "{asked} requests, systems {wanted}: {} libraries, {:.1} MB, {} refused; pack {}",
             modules.len(),

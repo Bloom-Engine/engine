@@ -15,6 +15,12 @@
 //!    process as before, or with `BLOOM_COOK_STRICT=1` is an error. `counts` says how many
 //!    came from where.
 //!
+//! A pack never stops a start. One that cannot be read (missing, cut short, changed: it
+//! ends with a hash of the rest) is not used; one made by another cooker, or with none of
+//! the variants this device wants, is not used for that backend. Each is said in one line
+//! on stderr, and the shaders are cooked in the process as without a pack; with
+//! `BLOOM_COOK_STRICT=1` they are errors.
+//!
 //! A module's key is a hash of the request and of the backend's variant bytes, which must
 //! hold a version of its cooker: a pack made by another cooker then misses and cannot be
 //! taken for a current one.
@@ -22,7 +28,7 @@
 // Until every backend of Bloom's own uses it.
 #![cfg_attr(not(bloom_vulkan), allow(dead_code))]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -173,55 +179,133 @@ pub fn read(bytes: &[u8]) -> Option<Request<'_>> {
 
 // ------------------------------------------------------------------ the pack
 
-const PACK: &[u8; 8] = b"BLPACK01";
+const PACK: &[u8; 8] = b"BLPACK02";
 /// Where each module is in the pack's file.
 struct Pack {
     file: Mutex<File>,
     /// Which run asked for what is in it, in its maker's words.
     about: String,
+    /// Each backend's section: its cooker and the names of its variants.
+    sections: HashMap<[u8; 4], (Vec<u8>, Vec<String>)>,
     /// Backend and key to (place of the name, bytes of the name, bytes of the module).
     places: HashMap<([u8; 4], Key), (u64, u32, u32)>,
+    /// The backends whose section this process does not use, once said.
+    refused: Mutex<HashSet<[u8; 4]>>,
+    /// The backends whose section was found to fit.
+    fits: Mutex<HashSet<[u8; 4]>>,
 }
 
 /// The file, all little-endian: `PACK`; a text about it; the number of sections; for each
-/// section four bytes naming a backend and the number of its modules, then for each module
-/// its key, the length of its name, the bytes of its payload, the name, the payload. The
-/// text about it goes out with the game: no names of people, computers or folders in it.
+/// section four bytes naming a backend, its cooker's version (a length and the bytes), the
+/// number of its variants and their names (texts), and the number of its modules, then for
+/// each module its key, the length of its name, the bytes of its payload, the name, the
+/// payload; last, `hash` of all before it. A text is a length and UTF-8. The text about it
+/// goes out with the game: no names of people, computers or folders in it.
 fn open(path: &Path) -> std::io::Result<Pack> {
     let mut file = File::open(path)?;
     let mut all = Vec::new();
     file.read_to_end(&mut all)?;
-    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a pack of shaders");
-    let mut cursor = Cursor(&all);
-    if cursor.take(8).ok_or_else(bad)? != PACK {
-        return Err(bad());
+    let bad = |what: &str| {
+        let what = format!("not a whole pack of shaders: {what}");
+        std::io::Error::new(std::io::ErrorKind::InvalidData, what)
+    };
+    if all.len() < PACK.len() + 16 || &all[..PACK.len()] != PACK {
+        return Err(bad("no pack's header (another version of the format?)"));
     }
+    let (body, end) = all.split_at(all.len() - 16);
+    let [a, b] = hash(body);
+    if end != [a.to_le_bytes(), b.to_le_bytes()].concat() {
+        return Err(bad(
+            "its bytes are not those it was written with (cut short or changed)",
+        ));
+    }
+    let bad = || bad("its index does not fit its bytes");
+    let mut cursor = Cursor(&body[PACK.len()..]);
     let about = cursor.text().ok_or_else(bad)?.to_owned();
-    let mut places = HashMap::new();
+    let (mut sections, mut places) = (HashMap::new(), HashMap::new());
     for _ in 0..cursor.u32().ok_or_else(bad)? {
         let tag: [u8; 4] = cursor
             .take(4)
             .and_then(|tag| tag.try_into().ok())
             .ok_or_else(bad)?;
+        let count = cursor.u32().ok_or_else(bad)? as usize;
+        let cooker = cursor.take(count).ok_or_else(bad)?.to_vec();
+        let mut variants = Vec::new();
+        for _ in 0..cursor.u32().ok_or_else(bad)? {
+            variants.push(cursor.text().ok_or_else(bad)?.to_owned());
+        }
+        sections.insert(tag, (cooker, variants));
         for _ in 0..cursor.u32().ok_or_else(bad)? {
             let key = [cursor.u64().ok_or_else(bad)?, cursor.u64().ok_or_else(bad)?];
             let name = cursor.u32().ok_or_else(bad)?;
             let payload = cursor.u32().ok_or_else(bad)?;
-            let place = (all.len() - cursor.0.len()) as u64;
+            let place = (body.len() - cursor.0.len()) as u64;
             cursor
                 .take(name as usize + payload as usize)
                 .ok_or_else(bad)?;
             places.insert((tag, key), (place, name, payload));
         }
     }
+    if !cursor.0.is_empty() {
+        return Err(bad());
+    }
     Ok(Pack {
         file: Mutex::new(file),
         about,
+        sections,
         places,
+        refused: Mutex::default(),
+        fits: Mutex::default(),
     })
 }
 
 impl Pack {
+    /// Whether this backend's section is for this build and this device: made by `cooker`,
+    /// with the variant `variant_name`. Said once when it is not.
+    fn fits(&self, tag: [u8; 4], cooker: &[u8], variant_name: &str) -> Result<(), String> {
+        if self
+            .fits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&tag)
+        {
+            return Ok(());
+        }
+        let backend = String::from_utf8_lossy(&tag).into_owned();
+        let why = match self.sections.get(&tag) {
+            None => Some(format!("it has no {backend} section")),
+            Some((made, _)) if made.as_slice() != cooker => Some(format!(
+                "its {backend} modules were made by another version of the cooker than this build's"
+            )),
+            Some((_, variants)) if !variants.iter().any(|v| v == variant_name) => Some(format!(
+                "it has no {backend} modules for {variant_name} (it has {})",
+                variants.join(", ")
+            )),
+            Some(_) => None,
+        };
+        match why {
+            None => {
+                self.fits
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(tag);
+                Ok(())
+            }
+            Some(why) => {
+                let what = format!("the pack of cooked shaders is not used: {why}");
+                if self
+                    .refused
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(tag)
+                {
+                    eprintln!("gpu shaders: {what}; they are cooked in the process");
+                }
+                Err(what)
+            }
+        }
+    }
+
     /// The entry point's name in the module, and the module.
     fn get(&self, tag: [u8; 4], key: Key) -> Option<(String, Vec<u8>)> {
         let (place, name, payload) = *self.places.get(&(tag, key))?;
@@ -236,29 +320,39 @@ impl Pack {
     }
 }
 
-/// A pack of one backend's modules: (key, the entry point's name, the module).
+/// A pack of one backend's modules: (key, the entry point's name, the module). `cooker` is
+/// the version of the cooker that made them, as the backend gives it to `find`; `variants`
+/// names the variants they are for, as `find` is given them.
 pub fn write_pack(
     path: &Path,
     about: &str,
     tag: [u8; 4],
+    cooker: &[u8],
+    variants: &[String],
     modules: &[(Key, String, Vec<u8>)],
 ) -> std::io::Result<()> {
-    let mut out = std::io::BufWriter::new(File::create(path)?);
-    out.write_all(PACK)?;
-    out.write_all(&(about.len() as u32).to_le_bytes())?;
-    out.write_all(about.as_bytes())?;
-    out.write_all(&1u32.to_le_bytes())?;
-    out.write_all(&tag)?;
-    out.write_all(&(modules.len() as u32).to_le_bytes())?;
-    for (key, name, payload) in modules {
-        out.write_all(&key[0].to_le_bytes())?;
-        out.write_all(&key[1].to_le_bytes())?;
-        out.write_all(&(name.len() as u32).to_le_bytes())?;
-        out.write_all(&(payload.len() as u32).to_le_bytes())?;
-        out.write_all(name.as_bytes())?;
-        out.write_all(payload)?;
+    let mut out = PACK.to_vec();
+    put(&mut out, about.as_bytes());
+    out.extend(1u32.to_le_bytes());
+    out.extend(tag);
+    put(&mut out, cooker);
+    out.extend((variants.len() as u32).to_le_bytes());
+    for variant in variants {
+        put(&mut out, variant.as_bytes());
     }
-    out.flush()
+    out.extend((modules.len() as u32).to_le_bytes());
+    for (key, name, payload) in modules {
+        out.extend(key[0].to_le_bytes());
+        out.extend(key[1].to_le_bytes());
+        out.extend((name.len() as u32).to_le_bytes());
+        out.extend((payload.len() as u32).to_le_bytes());
+        out.extend(name.as_bytes());
+        out.extend(payload);
+    }
+    let [a, b] = hash(&out);
+    out.extend(a.to_le_bytes());
+    out.extend(b.to_le_bytes());
+    File::create(path)?.write_all(&out)
 }
 
 // ------------------------------------------------------------------ at run time
@@ -276,9 +370,16 @@ struct Settings {
 fn settings() -> &'static Settings {
     static SETTINGS: OnceLock<Settings> = OnceLock::new();
     SETTINGS.get_or_init(|| {
+        let strict = std::env::var_os("BLOOM_COOK_STRICT").is_some();
         let pack = std::env::var_os("BLOOM_COOKED_SHADERS").map(PathBuf::from);
-        let pack = pack.map(|path| {
-            opened(&path).unwrap_or_else(|error| panic!("gpu: {}: {error}", path.display()))
+        // A pack that cannot be read is said and not used; a strict run stops on it.
+        let pack = pack.and_then(|path| match opened(&path) {
+            Ok(pack) => Some(pack),
+            Err(error) if strict => panic!("gpu: {}: {error}", path.display()),
+            Err(error) => {
+                not_used(&path, &error);
+                None
+            }
         });
         let record = std::env::var_os("BLOOM_COOK_RECORD").map(PathBuf::from);
         if let Some(folder) = &record {
@@ -287,7 +388,7 @@ fn settings() -> &'static Settings {
         Settings {
             pack: RwLock::new(pack),
             record,
-            strict: std::env::var_os("BLOOM_COOK_STRICT").is_some(),
+            strict,
         }
     })
 }
@@ -299,12 +400,40 @@ fn opened(path: &Path) -> std::io::Result<Pack> {
     Ok(pack)
 }
 
+/// The one line for a pack that cannot be read.
+fn not_used(path: &Path, error: &std::io::Error) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    eprintln!(
+        "gpu shaders: the pack {name} is not used ({error}); shaders are cooked in the process"
+    );
+}
+
 /// The pack the app ships, by its path: where there is no environment to name it. Before
-/// the first pipeline is made; in place of any pack named before.
+/// the first pipeline is made; in place of any pack named before. A pack that cannot be
+/// read is said on stderr and not used, and the error is returned: the app goes on.
 pub fn use_pack(path: &Path) -> std::io::Result<()> {
-    let pack = opened(path)?;
+    let pack = opened(path).inspect_err(|error| not_used(path, error))?;
     *settings().pack.write().unwrap_or_else(|e| e.into_inner()) = Some(pack);
     Ok(())
+}
+
+/// The app's pack if it has one: `use_pack` on `path` if a file is there, and nothing,
+/// not even a line, if none is. The number of modules if one is used.
+pub fn use_pack_if_there(path: &Path) -> Option<usize> {
+    if !path.is_file() {
+        return None;
+    }
+    use_pack(path).ok()?;
+    let pack = settings().pack.read().unwrap_or_else(|e| e.into_inner());
+    pack.as_ref().map(|pack| pack.places.len())
+}
+
+/// `counts` in a line on stderr, if a pack is in use: for a proof run to read without
+/// being strict. Said when a renderer's prewarm ends.
+pub fn say_counts() {
+    if let Some((found, missed)) = counts() {
+        eprintln!("gpu shaders: {found} from the pack, {missed} cooked in the process");
+    }
 }
 
 /// (from the pack, cooked in the process), if a pack is in use.
@@ -316,12 +445,15 @@ pub fn counts() -> Option<(u64, u64)> {
 
 /// The module for a request and a variant, from the pack: the entry point's name in it, and
 /// its bytes. `None`: the backend cooks it now. `Err`: it is not in the pack and the run is
-/// strict. `variant_name` is for people.
+/// strict. `variant_name` is what the pack names the variant by, and `cooker` the version of
+/// the backend's cooker (both as given to `write_pack`): a pack whose section has another
+/// cooker or not this variant is not used.
 pub fn find(
     request: &Request<'_>,
     text: Key,
     variant: &[u8],
     variant_name: &str,
+    cooker: &[u8],
 ) -> Result<Option<(String, Vec<u8>)>, String> {
     let settings = settings();
     if let Some(folder) = &settings.record {
@@ -341,6 +473,10 @@ pub fn find(
     let Some(pack) = pack.as_ref() else {
         return Ok(None);
     };
+    if let Err(what) = pack.fits(request.tag, cooker, variant_name) {
+        MISSED.fetch_add(1, Relaxed);
+        return if settings.strict { Err(what) } else { Ok(None) };
+    }
     if let Some(found) = pack.get(request.tag, request.key(text, variant)) {
         FOUND.fetch_add(1, Relaxed);
         return Ok(Some(found));
@@ -406,7 +542,8 @@ mod tests {
             (keys[0], "main".to_owned(), vec![1, 2, 3, 4]),
             (keys[3], "other".to_owned(), vec![7]),
         ];
-        write_pack(&path, "a test", *b"TEST", &modules).unwrap();
+        let names = ["one".to_owned(), "two".to_owned()];
+        write_pack(&path, "a test", *b"TEST", &[9, 8], &names, &modules).unwrap();
         let pack = open(&path).unwrap();
         assert_eq!(pack.about, "a test");
         assert_eq!(
@@ -419,6 +556,82 @@ mod tests {
         );
         assert_eq!(pack.get(*b"TEST", keys[1]), None);
         assert_eq!(pack.get(*b"ELSE", keys[0]), None);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn a_pack(name: &str) -> (PathBuf, Vec<u8>) {
+        let path = std::env::temp_dir().join(format!("bloom-pack-{}-{name}", std::process::id()));
+        let modules = [([1, 2], "main".to_owned(), vec![7; 100])];
+        write_pack(
+            &path,
+            "a test",
+            *b"TEST",
+            &[9, 8],
+            &["one".to_owned()],
+            &modules,
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    }
+
+    /// No pack where the app looks for one: nothing used, nothing said, no error.
+    #[test]
+    fn a_missing_pack_is_no_pack() {
+        let path = std::env::temp_dir().join(format!("bloom-pack-{}-none", std::process::id()));
+        assert_eq!(use_pack_if_there(&path), None);
+    }
+
+    /// A pack cut short, or with a byte changed anywhere, is not opened: `use_pack` says so
+    /// and returns the error, and no pack is put in place.
+    #[test]
+    fn a_pack_cut_short_or_changed_is_not_used() {
+        let (path, whole) = a_pack("bad");
+        assert!(open(&path).is_ok());
+        let mut bad_ones = vec![
+            whole[..whole.len() - 1].to_vec(),
+            whole[..whole.len() / 2].to_vec(),
+            whole[..4].to_vec(),
+            Vec::new(),
+        ];
+        for at in [0, 9, 20, whole.len() / 2, whole.len() - 20, whole.len() - 1] {
+            let mut changed = whole.clone();
+            changed[at] ^= 0x10;
+            bad_ones.push(changed);
+        }
+        for bad in bad_ones {
+            std::fs::write(&path, &bad).unwrap();
+            let error = open(&path).err().expect("a bad pack is not opened");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+            assert!(use_pack(&path).is_err());
+            assert_eq!(use_pack_if_there(&path), None);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A pack made by another cooker, without this device's variant, or without this
+    /// backend's section is not used for that backend, and says so once.
+    #[test]
+    fn a_pack_for_another_cooker_or_variant_is_not_used() {
+        let (path, _) = a_pack("other");
+        let pack = open(&path).unwrap();
+        assert!(pack
+            .fits(*b"TEST", &[9, 7], "one")
+            .unwrap_err()
+            .contains("another version"));
+        assert!(pack
+            .fits(*b"TEST", &[9, 8], "two")
+            .unwrap_err()
+            .contains("no TEST modules for two"));
+        assert!(pack
+            .fits(*b"ELSE", &[9, 8], "one")
+            .unwrap_err()
+            .contains("no ELSE section"));
+        assert!(pack.refused.lock().unwrap().contains(b"TEST"));
+
+        let pack = open(&path).unwrap();
+        assert_eq!(pack.fits(*b"TEST", &[9, 8], "one"), Ok(()));
+        assert_eq!(pack.fits(*b"TEST", &[9, 8], "one"), Ok(()));
         let _ = std::fs::remove_file(path);
     }
 }

@@ -90,6 +90,60 @@ mod wgpu_textures;
 #[cfg(not(bloom_native))]
 mod wgpu_vocab;
 pub use descriptors::*;
+
+/// The pack of cooked shaders the app ships (`cooked.rs`), by its path: called before the
+/// first pipeline is made. The number of modules if it is used. No file there: nothing, not
+/// even a line. A pack that cannot be read, or that is for another build or device, is said
+/// in one line on stderr and not used: the shaders are cooked in the process as without one.
+/// The wgpu backend has no packs and uses none.
+pub fn use_cooked_shaders(path: &std::path::Path) -> Option<usize> {
+    #[cfg(bloom_native)]
+    return cooked::use_pack_if_there(path);
+    #[cfg(not(bloom_native))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// How many shaders came from the pack and how many were cooked in the process, in one line
+/// on stderr, if a pack is in use: said when a prewarm ends, for a proof run to read.
+pub fn say_cooked_counts() {
+    #[cfg(bloom_native)]
+    cooked::say_counts();
+}
+
+/// The pack in the app's own resources, for Bloom's Metal: `shaders/metal.pack` in
+/// `Contents/Resources` of a Mac app, or beside the executable of an iPhone, iPad, Apple TV
+/// or Vision Pro app. Says in one line whether one is used. A program outside an app, or a
+/// run with `BLOOM_COOKED_SHADERS`, which names its own: nothing. The other backends: nothing.
+pub fn use_bundled_cooked_shaders() -> Option<usize> {
+    if !cfg!(bloom_metal) || std::env::var_os("BLOOM_COOKED_SHADERS").is_some() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let folder = exe.parent()?;
+    let resources = if cfg!(target_os = "macos") {
+        // .app/Contents/MacOS/<exe>
+        if folder.file_name()? != "MacOS" {
+            return None;
+        }
+        folder.parent()?.join("Resources")
+    } else {
+        // .app/<exe>
+        if folder.extension()? != "app" {
+            return None;
+        }
+        folder.to_owned()
+    };
+    let used = use_cooked_shaders(&resources.join("shaders").join("metal.pack"));
+    if used.is_none() {
+        eprintln!(
+            "gpu shaders: no pack of cooked shaders in the app; they are cooked in the process"
+        );
+    }
+    used
+}
 #[cfg(not(bloom_native))]
 pub use frame_buffer::frame_ended;
 pub use frame_buffer::FrameBuffer;
