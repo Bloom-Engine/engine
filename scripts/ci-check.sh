@@ -79,7 +79,7 @@ done
 lane_components() {
   case "$1" in
     quick) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory" ;;
-    full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference" ;;
+    full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     software) printf '%s\n' "vulkan-lavapipe" ;;
@@ -275,6 +275,17 @@ run_component() {
       hr "bloom-shared: cargo test --release --features wgpu-backend"
       ( cd native/shared && cargo test --release --features wgpu-backend )
       ;;
+    shared-tests-backend)
+      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan, and
+      # D3D12 once it is on main). Without a GPU the golden tests and the Vulkan test rig skip and say
+      # so; the build and the rest of the library suite still run on that backend.
+      if [ -z "${BLOOM_BACKEND_FEATURE:-}" ]; then
+        hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
+      else
+        hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
+        ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+      fi
+      ;;
     wasm-check)
       hr "bloom-shared: cargo check (wasm32, web feature)"
       (
@@ -455,6 +466,17 @@ run_component() {
         grep -E "FATAL|^test .* (ok|FAILED)$|bloom vulkan: zeroing" vulkan-results/shading-child-checked.log | head -10 || true
         if ! grep -q "checks InShader" vulkan-results/shading-child-checked.log; then
           echo "PROVED NOTHING (evidence): the clamped run of the shading child did not say its shaders check (checks InShader)"
+        fi
+        hr "the shading child with binding-array indices clamped too (evidence only)"
+        shade_child arrays BLOOM_VULKAN_INFO=1 BLOOM_COOK_CHECKS=checked BLOOM_COOK_ARRAY_CHECKS=checked "$child" \
+          --exact visibility_shading_child_capture --nocapture \
+          > vulkan-results/shading-child-arrays.log 2>&1 || true
+        grep -E "FATAL|^test .* (ok|FAILED)$|binding-array indices clamped|checks InShader" vulkan-results/shading-child-arrays.log | head -10 || true
+        grep -m3 -E "module is not validated|array checks:" vulkan-results/shading-child-arrays.log || true
+        if ! grep -q "bloom vulkan: binding-array indices clamped in shaders" vulkan-results/shading-child-arrays.log; then
+          echo "PROVED NOTHING (evidence): the array-clamped run of the shading child did not say its indices were clamped"
+        elif grep -qE "module is not validated|array checks:" vulkan-results/shading-child-arrays.log; then
+          echo "PROVED NOTHING (evidence): a shader of the array-clamped run did not cook, so it never shaded"
         fi
       fi
       # Each of the three binaries ran and said how it went: a build failure or a crash of a whole

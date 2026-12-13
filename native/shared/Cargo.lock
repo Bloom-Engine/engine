@@ -182,6 +182,7 @@ dependencies = [
  "wgpu",
  "wgpu-core",
  "wgpu-types",
+ "windows",
 ]
 
 [[package]]

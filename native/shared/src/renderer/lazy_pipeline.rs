@@ -410,10 +410,10 @@ impl Drop for Prewarming {
 }
 
 /// How long a process that ends waits for its prewarm threads.
-#[cfg(bloom_vulkan)]
+#[cfg(any(bloom_vulkan, bloom_d3d12))]
 const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-#[cfg(bloom_vulkan)]
+#[cfg(any(bloom_vulkan, bloom_d3d12))]
 impl Prewarming {
     /// Tells the threads to start nothing more and waits for what they are compiling, but not
     /// longer than `limit`: a compile stuck in a driver must not keep a game from ending. The
@@ -441,10 +441,10 @@ impl Prewarming {
     }
 }
 
-#[cfg(not(bloom_vulkan))]
+#[cfg(not(any(bloom_vulkan, bloom_d3d12)))]
 impl super::Renderer {
-    /// Exists so that the platform crates need no backend cfg; does nothing off Bloom's Vulkan,
-    /// the one backend whose prewarm threads must be stopped when the process ends.
+    /// Exists so that the platform crates need no backend cfg; does nothing off Bloom's Vulkan and
+    /// Direct3D 12, the backends whose prewarm threads must be stopped when the process ends.
     ///
     /// # Safety
     /// As the Vulkan backend's: the renderer stays where it is until the process ends.
@@ -452,12 +452,12 @@ impl super::Renderer {
     pub unsafe fn stop_prewarm_at_exit(&mut self) {}
 }
 
-#[cfg(bloom_vulkan)]
+#[cfg(any(bloom_vulkan, bloom_d3d12))]
 impl super::Renderer {
     /// Has the process, when it ends, stop this renderer's prewarm threads and wait for them
     /// (`Prewarming::stop_within`, three seconds). A game ends without dropping its engine, and
-    /// a thread could then still be inside the driver's shader compiler when the driver's own
-    /// state goes (`docs/vulkan-backend-known-issues.md`). Nothing else is done at the end:
+    /// a thread could then still be inside the driver's shader compiler, or DXC, when their
+    /// own state goes (`docs/vulkan-backend-known-issues.md`). Nothing else is done at the end:
     /// no GPU object is dropped.
     ///
     /// # Safety
@@ -818,7 +818,7 @@ mod tests {
     }
 
     /// At exit: threads that end are waited for, one that does not is let go after the limit.
-    #[cfg(bloom_vulkan)]
+    #[cfg(any(bloom_vulkan, bloom_d3d12))]
     #[test]
     fn stopping_within_a_limit_lets_a_stuck_thread_go() {
         use std::time::{Duration, Instant};
