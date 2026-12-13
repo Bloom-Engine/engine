@@ -34,6 +34,21 @@ const DYN_BLAS_REFIT: bool = cfg!(target_vendor = "apple");
 /// Frames between full rebuilds of a refitted dynamic BLAS.
 const DYN_BLAS_REBUILD_INTERVAL: u32 = 240;
 
+/// Slot `i`'s BLAS: its pool window's (`pt_dyn_pool.rs`) or the slot's own.
+pub(super) fn dyn_blas<'a>(
+    windows: &'a [super::PtDynWindow],
+    pool: &'a super::pt_dyn_pool::PtDynPool,
+    slots: &'a [PtDynBlas],
+    i: usize,
+) -> &'a gpu::Blas {
+    let p = windows[i].pool;
+    if p != super::pt_dyn_pool::NO_POOL {
+        &pool.wins[p].blas.as_ref().expect("pool window BLAS made in encode_dynamic_skin").blas
+    } else {
+        &slots[i].blas
+    }
+}
+
 impl Renderer {
     /// PT-6 — encode the compute pre-skin dispatches for this frame's
     /// dynamic windows (posed world-space position/normal written over
@@ -166,16 +181,27 @@ impl Renderer {
             // pose it was first built in; a staggered full rebuild every
             // `DYN_BLAS_REBUILD_INTERVAL` frames stops that tree from
             // drifting too far from the current pose.
+            // (with the skin pool a BLAS belongs to its window, which keeps
+            // its occupant: staggered by window, and built afresh when
+            // someone else is in it)
+            let pooled = w.pool != super::pt_dyn_pool::NO_POOL;
+            let stagger = if pooled { w.pool } else { i };
             let stale = DYN_BLAS_REFIT
-                && (self.pt_dyn_blas_frame.wrapping_add(i as u32 * 37)) % DYN_BLAS_REBUILD_INTERVAL
+                && (self.pt_dyn_blas_frame.wrapping_add(stagger as u32 * 37)) % DYN_BLAS_REBUILD_INTERVAL
                     == 0;
-            let need_new = match self.pt_dyn_blas.get(i) {
+            let current = if pooled {
+                self.pt_dyn_pool.wins[w.pool].blas.as_ref()
+            } else {
+                self.pt_dyn_blas.get(i)
+            };
+            let need_new = match current {
                 Some(slot) => {
                     slot.v_count != w.v_count
                         || slot.i_count != w.i_count
                         || slot.cache_handle != w.cache_handle
                         || slot.mesh_idx != w.mesh_idx
                         || stale
+                        || w.fresh
                 }
                 None => true,
             };
@@ -219,7 +245,9 @@ impl Renderer {
                     cache_handle: w.cache_handle,
                     mesh_idx: w.mesh_idx,
                 };
-                if i < self.pt_dyn_blas.len() {
+                if pooled {
+                    self.pt_dyn_pool.wins[w.pool].blas = Some(slot);
+                } else if i < self.pt_dyn_blas.len() {
                     self.pt_dyn_blas[i] = slot;
                 } else {
                     self.pt_dyn_blas.push(slot);

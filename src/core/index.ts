@@ -69,6 +69,33 @@ declare function bloom_set_irradiance_intensity(value: number): number;
 export function setIrradianceIntensity(value: number): void {
   bloom_set_irradiance_intensity(value);
 }
+declare function bloom_set_bounce_light(r: number, g: number, b: number, intensity: number): number;
+/** Opt-in, for this frame (it resets each frame): diffuse light bounced up off sunlit ground and across from sunlit walls into
+ *  shade. r, g, b 0..1 (the bounce's colour), intensity >= 0 (0 = off, the default). Faces turned down and sideways get most. */
+export function setBounceLight(r: number, g: number, b: number, intensity: number): void {
+  bloom_set_bounce_light(r, g, b, intensity);
+}
+declare function bloom_set_ray_scene_skin_pool(on: number): number;
+/** Opt-in, kept until set again: the skinned meshes' windows of the ray scene are kept from frame to frame, so a crowd
+ *  coming into and going out of view writes only the meshes that are new (and gives only them a new BLAS) instead of
+ *  laying every skinned mesh out again each time the set of skinned draws changes. Off by default. */
+export function setRaySceneSkinPool(on: boolean): void {
+  bloom_set_ray_scene_skin_pool(on ? 1 : 0);
+}
+declare function bloom_set_bounce_terms(ground: number, wall: number): number;
+/** Opt-in, for this frame, with a bounce grid only: the weights of the light given back by the sunlit ground (from below) and
+ *  the sunlit walls (from the sides). The grid gives each surface the colours round it; setBounceLight's colour is then the
+ *  sun's and its intensity the overall scale. */
+export function setBounceTerms(ground: number, wall: number): void {
+  bloom_set_bounce_terms(ground, wall);
+}
+declare function bloom_set_bounce_grid(data: string): number;
+/** The bounce grid (kept until set again): "x0 z0 cell 16" then 16x16 cells, z rows of x, eight numbers each: the ground's
+ *  albedo r g b and the share of it the sun reaches, the walls' albedo r g b and the share of the view they fill. Empty
+ *  string removes it. False if malformed. */
+export function setBounceGrid(data: string): boolean {
+  return bloom_set_bounce_grid(data) !== 0;
+}
 declare function bloom_set_fiber_material_profile(suffix: string, value: number): number;
 /** Skinned glTF suffix. Use (0, 1] for hair cards, 2 for individual fibre ribbons, [-1, 0) for fleece, -2 for woven costume or 0 to clear.
  * Woven costume reads coverage and yarn type from the otherwise unused red channel of its metallic-roughness map. */
