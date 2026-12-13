@@ -432,6 +432,17 @@ run_component() {
         echo "the validation layer spoke during the window test (lines above)" >&2
         return 1
       fi
+      # The library's other GPU tests (transient pool, virtual geometry, occlusion, ...): they return
+      # early without a device. BLOOM_GPU_TESTS_REQUIRED=1 (src/test_device.rs) makes that a failure.
+      hr "the library's GPU tests on Bloom's Vulkan on lavapipe, a device required"
+      (
+        cd native/shared
+        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+          --features vulkan-backend --lib -- --skip gpu::vulkan:: \
+          > ../../vulkan-results/library-gpu.log 2>&1 \
+          || { grep -E "FAILED|panicked|BLOOM_GPU_TESTS_REQUIRED" ../../vulkan-results/library-gpu.log | head -40; exit 1; }
+      ) || return 1
+      grep -E "^test result" vulkan-results/library-gpu.log
       hr "the whole golden suite on Bloom's Vulkan against tests/golden_lavapipe_expected.txt"
       (
         cd native/shared

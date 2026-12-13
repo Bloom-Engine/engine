@@ -432,6 +432,13 @@ fn temporary_store(label: &str) -> PathBuf {
 }
 
 fn try_device(require_bc: bool) -> Option<(gpu::Device, gpu::Queue)> {
+    crate::test_device::found(
+        "cooked_texture_store_tests.rs: no device from try_device",
+        try_device_or_none(require_bc),
+    )
+}
+
+fn try_device_or_none(require_bc: bool) -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
         ..gpu::InstanceDescriptor::new_without_display_handle()

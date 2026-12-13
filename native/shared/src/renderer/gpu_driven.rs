@@ -1661,7 +1661,7 @@ mod tests {
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
         else {
-            eprintln!("no GPU adapter — skipping routed-cull oracle");
+            crate::test_device::proved_nothing("no GPU adapter for the routed-cull oracle");
             return;
         };
         let mut required_limits = gpu::Limits::downlevel_defaults();
@@ -1673,7 +1673,9 @@ mod tests {
                 ..Default::default()
             }))
         else {
-            eprintln!("adapter rejected routed-cull oracle device");
+            crate::test_device::proved_nothing(
+                "the adapter refused the routed-cull oracle's device",
+            );
             return;
         };
 
