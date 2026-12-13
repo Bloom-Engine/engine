@@ -134,7 +134,56 @@ export function createBloomGpu(device, canvas, adapter) {
     "GPUComputePipeline", "GPUPipelineLayout", "GPUSampler", ["GPUCommandEncoder", "GPUCommandBuffer"], "GPUShaderModule", "GPUQuerySet"]
     .map((names) => [names].flat().map((name) => globalThis[name]).filter(Boolean));
 
+  // ---- errors ----------------------------------------------------------------------------
+  // What the device reports goes into a short queue that the engine empties once a frame
+  // (`error_next`, `error_take`) and hands to its handler. Two sources: an error nobody caught
+  // ("uncapturederror"), and a scope of this file's own around each pipeline's creation, which
+  // gives the failure the pipeline's label on every browser. That scope is the innermost one, so
+  // a scope the engine pushed around the same call no longer sees a pipeline's error; nothing is
+  // lost, because the engine's scopes report into the same queue (`error_scope_pop`).
+  // A broken pipeline can raise an error every frame: the queue keeps ERRORS_KEPT, counts the
+  // rest, and says the count with the next entry it keeps; the console gets a line for each
+  // error kept, none for one dropped.
+  const ERRORS_KEPT = 64;
+  const errors = [];
+  const utf8 = new TextEncoder();
+  let dropped = 0;
+  const report = (error, about) => {
+    if (errors.length >= ERRORS_KEPT) {
+      dropped++;
+      return;
+    }
+    const kind = error instanceof GPUOutOfMemoryError ? 1 : globalThis.GPUInternalError && error instanceof GPUInternalError ? 2 : 0;
+    const more = dropped ? ` (${dropped} errors before this one were not kept)` : "";
+    dropped = 0;
+    const text = (about ? about + ": " : "") + (error.message || "no message") + more;
+    // The console hears it at once and whether or not the engine has a handler: never silent.
+    console.error("bloom gpu: " + text);
+    errors.push({ kind, text, bytes: null });
+  };
+  device.addEventListener?.("uncapturederror", (event) => report(event.error, ""));
+  /** A pipeline, made inside a validation scope: its failure is reported as "pipeline <label>: <message>". */
+  const scoped = (label, make) => {
+    device.pushErrorScope("validation");
+    const made = make();
+    device.popErrorScope().then((error) => error && report(error, "pipeline " + (label ?? "")));
+    return made;
+  };
+
   const imports = {
+    /** The bytes of the oldest error's text, 0 when there is none: the one call of a frame without errors. */
+    error_next() {
+      if (!errors.length) return 0;
+      const first = errors[0];
+      first.bytes ??= utf8.encode(first.text);
+      return first.bytes.length;
+    },
+    /** Writes that text at `ptr` and forgets the error. Returns its kind: 0 validation, 1 out of memory, 2 internal. */
+    error_take(ptr) {
+      const first = errors.shift();
+      bytes(ptr, first.bytes.length).set(first.bytes);
+      return first.kind;
+    },
     // How many objects of a kind the engine holds; past the kinds, the bytes of the buffers it holds.
     live(kind) {
       let n = 0;
@@ -224,6 +273,7 @@ export function createBloomGpu(device, canvas, adapter) {
         i += 2;
         return s;
       };
+      const label = str();
       const layout = objects[m[i++]] ?? "auto", vsModule = objects[m[i++]], vsEntry = str(), fsModule = m[i++], fsEntry = str();
       const primitive = { topology: N.topology[m[i++]], frontFace: N.frontFace[m[i++]], cullMode: N.cull[m[i++]] };
       const strip = m[i++];
@@ -253,7 +303,7 @@ export function createBloomGpu(device, canvas, adapter) {
         i += 6;
         targets.push(t);
       }
-      const descriptor = { layout, vertex: { module: vsModule, entryPoint: vsEntry, buffers }, primitive, multisample };
+      const descriptor = { label, layout, vertex: { module: vsModule, entryPoint: vsEntry, buffers }, primitive, multisample };
       if (fsModule) descriptor.fragment = { module: objects[fsModule], entryPoint: fsEntry, targets };
       descriptor.vertex.constants = constantsAt(m, i);
       i += 1 + m[i] * 4;
@@ -267,13 +317,15 @@ export function createBloomGpu(device, canvas, adapter) {
           depthBias: m[i + 12] | 0, depthBiasSlopeScale: state.f32[i + 13], depthBiasClamp: state.f32[i + 14],
         };
       }
-      return put(device.createRenderPipeline(descriptor));
+      return put(scoped(label, () => device.createRenderPipeline(descriptor)));
     },
-    compute_pipeline_create(layout, module, entry, entryLen, constants) {
-      return put(device.createComputePipeline({
+    compute_pipeline_create(layout, module, entry, entryLen, constants, label, labelLen) {
+      const name = text(label, labelLen);
+      return put(scoped(name, () => device.createComputePipeline({
+        label: name,
         layout: objects[layout] ?? "auto",
         compute: { module: objects[module], entryPoint: text(entry, entryLen), constants: constantsAt(words(), constants >> 2) },
-      }));
+      })));
     },
 
     // ---- the canvas -----------------------------------------------------------------------
@@ -479,9 +531,9 @@ export function createBloomGpu(device, canvas, adapter) {
     error_scope_push(filter) {
       device.pushErrorScope(["validation", "out-of-memory", "internal"][filter]);
     },
-    /** An error the scope caught goes to the console: nothing in the engine waits for it. */
+    /** An error the scope caught goes to the queue of errors: nothing in the engine waits for the answer itself. */
     error_scope_pop() {
-      device.popErrorScope().then((error) => error && console.error("bloom gpu: " + error.message));
+      device.popErrorScope().then((error) => error && report(error, "error scope"));
     },
 
     /** The answer is a call of the export `bloom_gpu_work_done(token)`. */
