@@ -1,15 +1,17 @@
 # Bloom's WebGPU backend for the browser
 
-Issue 288. Status: **both halves exist and draw the golden suite's pictures; the backend is not the
-web default yet.** It lives in `native/shared/src/gpu/webgpu/` behind the feature `webgpu-backend`;
-without that feature the browser build uses wgpu's WebGPU as before.
+Issue 288. Status: **the web's default backend** (`native/shared/build.rs`, `default_backend`, for
+wasm32 with the `web` feature). It lives in `native/shared/src/gpu/webgpu/`; the feature
+`webgpu-backend` names it, and `wgpu-backend` gives wgpu's WebGPU instead, the reference CI keeps
+compiling. A browser without WebGPU gets a page that says so (`bloom_glue.js`, `notSupported`): there is
+no WebGL fallback.
 
 **No debt to wgpu.** The shared names of `crate::gpu` (formats, descriptors, features, limits) are
 Bloom's own since the vocabulary slices (pull requests 303 to 306), and `borrowed.rs`, the one file that
 took them from wgpu, is gone. No file of the backend names wgpu; `tools/gpu_facade.py --check` fails
 if one does. wgpu is still a dependency of the crate, for the reference backend.
 
-Before it is the default: Safari and Firefox run.
+The default followed the browser goldens and smoke runs (Chrome, Firefox) and a Safari check.
 
 **Errors.** The page keeps what the device reports in a queue of at most 64 (`bloom_gpu.js`): an error nobody
 caught, what an error scope caught ("error scope: ..."), and a pipeline that failed to compile, as
