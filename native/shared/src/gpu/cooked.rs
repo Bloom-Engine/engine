@@ -9,7 +9,8 @@
 //!    one file each. A game's run does the same as a test's: a pack holds what its runs
 //!    asked for and nothing else.
 //! 2. The backend's offline step cooks each request in every variant its devices may want
-//!    and writes a pack (`write_pack`). Vulkan's is `vulkan/cooked.rs`.
+//!    and writes a pack (`write_pack`). Vulkan's is `vulkan/cooked.rs`, Direct3D 12's
+//!    `d3d12/cooked.rs`.
 //! 3. A run with a pack (`use_pack`, or `BLOOM_COOKED_SHADERS=<file>` for tests) takes its
 //!    modules from it. A request that is not in it is said on stderr and cooked in the
 //!    process as before, or with `BLOOM_COOK_STRICT=1` is an error. `counts` says how many
@@ -26,7 +27,7 @@
 //! taken for a current one.
 
 // Until every backend of Bloom's own uses it.
-#![cfg_attr(not(bloom_vulkan), allow(dead_code))]
+#![cfg_attr(not(any(bloom_vulkan, bloom_d3d12)), allow(dead_code))]
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
