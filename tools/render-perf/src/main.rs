@@ -98,9 +98,23 @@ struct FrameTiming {
     end_frame_thread_ns: u64,
 }
 
-/// Instructions this thread has retired, where the system tells (macOS).
-/// Machine load does not change them, unlike times.
+/// What `thread_instructions` counts on this system.
+const THREAD_COUNTER: &str = if cfg!(windows) { "cycles" } else { "instructions" };
+
+/// Instructions this thread has retired, where the system tells (macOS). Machine load does not
+/// change them, unlike times. On Windows, which tells instructions only to an administrator,
+/// the cycles this thread has run (`QueryThreadCycleTime`): they do not count waiting either,
+/// but they do count a slower clock.
 fn thread_instructions() -> u64 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::GetCurrentThread;
+        use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+        let mut cycles = 0;
+        if unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) }.is_ok() {
+            return cycles;
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         extern "C" {
@@ -551,6 +565,8 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         // WGPU_BACKEND=vulkan|dx12|metal narrows the pick, as in the golden tests.
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::PRIMARY),
+        // WGPU_DX12_COMPILER=dxc, so wgpu's DX12 compiles with DXC as Bloom's backend does.
+        backend_options: gpu::BackendOptions::from_env_or_default(),
         ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =
@@ -814,8 +830,10 @@ fn run() -> Result<(), String> {
     }
     let measurement_start = Instant::now();
     let mut timing_samples = Vec::with_capacity(config.measured_frames as usize);
+    let mut memory = memory::Peak::new(&engine.renderer.device.adapter_info().name);
     for _ in 0..config.measured_frames {
         timing_samples.push(render_frame(&mut engine, config.workload, material));
+        memory.sample();
     }
     if let Some(file) = &config.capture {
         engine.renderer.screenshot_requested = true;
@@ -845,7 +863,7 @@ fn run() -> Result<(), String> {
         instructions(|t| t.end_frame_instructions),
     );
     println!(
-        "instructions/frame {} draw p10={} p50={} end_frame p10={} p50={}",
+        "{THREAD_COUNTER}/frame {} draw p10={} p50={} end_frame p10={} p50={}",
         config.workload.label(),
         draw.0,
         draw.1,
@@ -860,6 +878,8 @@ fn run() -> Result<(), String> {
         thread.1 as f64 / 1e6,
         end_frame.p50
     );
+    memory.sample();
+    println!("peak memory {} {}", config.workload.label(), memory.report());
     let renderer_paths = engine.renderer.quality_runtime_paths_json();
     let pass_profile = config.profile_passes.then(|| {
         engine.profiler.quality_report_json(
@@ -928,5 +948,75 @@ mod tests {
             assert_eq!(workload.retained_layers(), expected_layers);
         }
         assert!(Workload::parse("visibility").is_err());
+    }
+}
+
+/// The most memory the process held while it measured: its own (private bytes and working
+/// set, as the system counts them) and the GPU's, for this process on its adapter (DXGI).
+/// Windows only; elsewhere nothing is reported.
+mod memory {
+    pub struct Peak {
+        #[cfg(windows)]
+        adapter: Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter3>,
+        gpu: u64,
+    }
+
+    impl Peak {
+        #[allow(unused_variables)]
+        pub fn new(adapter: &str) -> Self {
+            #[cfg(windows)]
+            {
+                use windows::Win32::Graphics::Dxgi::*;
+                let found = (|| {
+                    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+                    (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()).find_map(|a| {
+                        let desc = unsafe { a.GetDesc1() }.ok()?;
+                        let end = desc.Description.iter().position(|c| *c == 0).unwrap_or(128);
+                        let name = String::from_utf16_lossy(&desc.Description[..end]);
+                        (name == adapter).then(|| windows::core::Interface::cast(&a).ok())?
+                    })
+                })();
+                Self { adapter: found, gpu: 0 }
+            }
+            #[cfg(not(windows))]
+            Self { gpu: 0 }
+        }
+
+        /// After a frame: the GPU memory now.
+        pub fn sample(&mut self) {
+            #[cfg(windows)]
+            if let Some(adapter) = &self.adapter {
+                use windows::Win32::Graphics::Dxgi::*;
+                let mut used = 0;
+                for group in [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL] {
+                    let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                    if unsafe { adapter.QueryVideoMemoryInfo(0, group, &mut info) }.is_ok() {
+                        used += info.CurrentUsage;
+                    }
+                }
+                self.gpu = self.gpu.max(used);
+            }
+        }
+
+        pub fn report(&self) -> String {
+            #[cfg(windows)]
+            {
+                use windows::Win32::System::ProcessStatus::*;
+                use windows::Win32::System::Threading::GetCurrentProcess;
+                let mut counters = PROCESS_MEMORY_COUNTERS::default();
+                let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                let _ = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
+                let mb = |bytes: u64| bytes as f64 / (1 << 20) as f64;
+                format!(
+                    "process private={:.1} MiB (now {:.1}) working set={:.1} MiB; gpu (this process, DXGI)={:.1} MiB",
+                    mb(counters.PeakPagefileUsage as u64),
+                    mb(counters.PagefileUsage as u64),
+                    mb(counters.PeakWorkingSetSize as u64),
+                    mb(self.gpu),
+                )
+            }
+            #[cfg(not(windows))]
+            "not measured on this system".into()
+        }
     }
 }
