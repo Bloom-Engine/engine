@@ -181,6 +181,11 @@ impl Instance {
 }
 
 impl Adapter {
+    /// Whether the adapter can present to `surface`, as Bloom's own backends answer it.
+    pub fn is_surface_supported(&self, surface: &super::Surface<'_>) -> bool {
+        self.0.is_surface_supported(&surface.0)
+    }
+
     pub fn get_info(&self) -> super::AdapterInfo {
         super::wgpu_vocab::adapter_info(self.0.get_info())
     }
@@ -192,13 +197,6 @@ impl Adapter {
 
     pub fn limits(&self) -> super::Limits {
         super::wgpu_vocab::limits_of(&self.0.limits())
-    }
-
-    /// Whether it can draw to `surface`, Bloom's surface as the other backends take it (without
-    /// this, wgpu's own method was reached through `Deref` and wanted wgpu's surface: the default
-    /// build of `native/windows` did not compile).
-    pub fn is_surface_supported(&self, surface: &super::Surface<'_>) -> bool {
-        self.0.is_surface_supported(&surface.0)
     }
 
     pub fn request_device(
