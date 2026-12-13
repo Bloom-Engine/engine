@@ -153,11 +153,13 @@ pub fn library(
             let data = dispatch2::DispatchData::from_bytes(&bytes);
             match device.newLibraryWithData_error(&data) {
                 Ok(library) => return Ok(library),
-                // A metallib for another system or a newer one: compiled as without a pack.
-                Err(error) => eprintln!(
-                    "gpu shaders: the cooked library of {function} ({name}) does not load: {}; compiled now",
+                // A metallib for another system or a newer one: compiled as without a pack,
+                // and counted so.
+                Err(error) => cooked::not_loaded(format!(
+                    "the cooked library of {function} ({name}) does not load: {}",
                     error.localizedDescription()
-                ),
+                ))
+                .map_err(BuildError::Shader)?,
             }
         }
         Ok(None) => {}

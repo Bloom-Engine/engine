@@ -125,10 +125,15 @@ pub fn use_bundled_cooked_shaders() -> Option<usize> {
     let folder = exe.parent()?;
     let resources = if cfg!(target_os = "macos") {
         // .app/Contents/MacOS/<exe>
-        if folder.file_name()? != "MacOS" {
+        let contents = folder.parent()?;
+        let app = contents.parent()?;
+        if folder.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
             return None;
         }
-        folder.parent()?.join("Resources")
+        if app.extension()? != "app" {
+            return None;
+        }
+        contents.join("Resources")
     } else {
         // .app/<exe>
         if folder.extension()? != "app" {
@@ -136,8 +141,10 @@ pub fn use_bundled_cooked_shaders() -> Option<usize> {
         }
         folder.to_owned()
     };
-    let used = use_cooked_shaders(&resources.join("shaders").join("metal.pack"));
-    if used.is_none() {
+    let pack = resources.join("shaders").join("metal.pack");
+    let used = use_cooked_shaders(&pack);
+    // A pack that is there but not used has said why already.
+    if !pack.is_file() {
         eprintln!(
             "gpu shaders: no pack of cooked shaders in the app; they are cooked in the process"
         );

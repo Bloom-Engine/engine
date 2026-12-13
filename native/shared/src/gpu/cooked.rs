@@ -375,8 +375,8 @@ fn settings() -> &'static Settings {
         // A pack that cannot be read is said and not used; a strict run stops on it.
         let pack = pack.and_then(|path| match opened(&path) {
             Ok(pack) => Some(pack),
-            Err(error) if strict => panic!("gpu: {}: {error}", path.display()),
             Err(error) => {
+                stop_if_strict(strict, &path, &error);
                 not_used(&path, &error);
                 None
             }
@@ -400,6 +400,13 @@ fn opened(path: &Path) -> std::io::Result<Pack> {
     Ok(pack)
 }
 
+/// A strict run stops on a pack that cannot be read.
+fn stop_if_strict(strict: bool, path: &Path, error: &std::io::Error) {
+    if strict {
+        panic!("gpu: {}: {error}", path.display());
+    }
+}
+
 /// The one line for a pack that cannot be read.
 fn not_used(path: &Path, error: &std::io::Error) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -418,14 +425,35 @@ pub fn use_pack(path: &Path) -> std::io::Result<()> {
 }
 
 /// The app's pack if it has one: `use_pack` on `path` if a file is there, and nothing,
-/// not even a line, if none is. The number of modules if one is used.
+/// not even a line, if none is. The number of modules if one is used. A strict run stops on
+/// a pack that is there but cannot be read, as it does on one named by `BLOOM_COOKED_SHADERS`.
 pub fn use_pack_if_there(path: &Path) -> Option<usize> {
     if !path.is_file() {
         return None;
     }
-    use_pack(path).ok()?;
+    if let Err(error) = use_pack(path) {
+        stop_if_strict(settings().strict, path, &error);
+        return None;
+    }
     let pack = settings().pack.read().unwrap_or_else(|e| e.into_inner());
     pack.as_ref().map(|pack| pack.places.len())
+}
+
+/// A module `find` gave that the backend could not use after all (Metal refused the
+/// library): counted as cooked in the process, not as from the pack, and said. `Err` in a
+/// strict run, which cooks nothing in the process.
+pub fn not_loaded(what: String) -> Result<(), String> {
+    moved_to_missed();
+    if settings().strict {
+        return Err(what);
+    }
+    eprintln!("gpu shaders: {what}; cooked now");
+    Ok(())
+}
+
+fn moved_to_missed() {
+    FOUND.fetch_sub(1, Relaxed);
+    MISSED.fetch_add(1, Relaxed);
 }
 
 /// `counts` in a line on stderr, if a pack is in use: for a proof run to read without
@@ -573,6 +601,31 @@ mod tests {
         .unwrap();
         let bytes = std::fs::read(&path).unwrap();
         (path, bytes)
+    }
+
+    /// A module that came from the pack but was not loaded counts as cooked in the process.
+    /// (Only this test moves the counts without a pack: `find` counts nothing without one.)
+    #[test]
+    fn a_module_not_loaded_counts_as_cooked() {
+        let (found, missed) = (FOUND.load(Relaxed), MISSED.load(Relaxed));
+        FOUND.fetch_add(1, Relaxed);
+        moved_to_missed();
+        assert_eq!(
+            (FOUND.load(Relaxed), MISSED.load(Relaxed)),
+            (found, missed + 1)
+        );
+    }
+
+    /// A strict run stops on a pack it cannot read; one that is not strict goes on.
+    #[test]
+    fn a_strict_run_stops_on_a_bad_pack() {
+        let (path, whole) = a_pack("strict");
+        std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+        let error = open(&path).err().unwrap();
+        stop_if_strict(false, &path, &error);
+        let stopped = std::panic::catch_unwind(|| stop_if_strict(true, &path, &error));
+        assert!(stopped.is_err());
+        let _ = std::fs::remove_file(path);
     }
 
     /// No pack where the app looks for one: nothing used, nothing said, no error.
