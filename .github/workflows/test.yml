@@ -111,6 +111,65 @@ jobs:
           name: shared-tests-reference
 
   # ---------------------------------------------------------------------------
+  # Bloom's own backends on Windows, by name: the build and the library suite.
+  # The runner has only WARP, which the golden suite refuses, so the golden
+  # tests skip; tools/gpu_kit_windows.ps1 runs them on a machine with a GPU.
+  # d3d12-backend joins the matrix when it is on main (PR 284); the kit's d3d12
+  # arm is ready and says it proved nothing in a checkout without the feature.
+  # The kit runs here too: on a runner it must stop at once with
+  # "KIT PROVED NOTHING" and exit 2, which checks the script on Windows.
+  # ---------------------------------------------------------------------------
+  shared-tests-windows-backends:
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [vulkan-backend]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-shared-${{ matrix.feature }}-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-shared-${{ matrix.feature }}-
+
+      - name: The Windows kit stops by itself without a GPU
+        shell: pwsh
+        run: |
+          foreach ($backend in @("d3d12", "vulkan", "wgpu")) {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 $backend "target\ci\kit-$backend"
+            $code = $LASTEXITCODE
+            $result = Get-Content "target\ci\kit-$backend\result.txt"
+            Write-Host "kit $backend exit ${code}: $result"
+            if ($code -ne 2 -or -not ($result -like "KIT PROVED NOTHING: *")) { exit 1 }
+          }
+
+      - name: full / shared-tests-backend
+        shell: bash
+        env:
+          BLOOM_BACKEND_FEATURE: ${{ matrix.feature }}
+        run: ./scripts/ci-check.sh --full --component shared-tests-backend
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: shared-tests-windows-${{ matrix.feature }}
+
+  # ---------------------------------------------------------------------------
   # FFI parity: every function in package.json's perry.nativeLibrary manifest
   # must be exported with matching arity by every platform crate (hand-written
   # or via define_core_ffi!/define_physics_ffi!). This is the check whose

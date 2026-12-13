@@ -79,7 +79,7 @@ done
 lane_components() {
   case "$1" in
     quick) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory" ;;
-    full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference" ;;
+    full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     software) printf '%s\n' "vulkan-lavapipe" ;;
@@ -248,6 +248,17 @@ run_component() {
       # wgpu, the reference, where the default is Bloom's own backend (macOS), so it does not rot.
       hr "bloom-shared: cargo test --release --features wgpu-backend"
       ( cd native/shared && cargo test --release --features wgpu-backend )
+      ;;
+    shared-tests-backend)
+      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan, and
+      # D3D12 once it is on main). Without a GPU the golden tests skip; the build and the library suite
+      # still run on that backend.
+      if [ -z "${BLOOM_BACKEND_FEATURE:-}" ]; then
+        hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
+      else
+        hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
+        ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+      fi
       ;;
     wasm-check)
       hr "bloom-shared: cargo check (wasm32, web feature)"
