@@ -106,6 +106,15 @@ fn load(flags: InstanceFlags) -> Option<Loaded> {
             .enabled_extension_names(&names)
             .flags(create);
         let raw = entry.create_instance(&info, None).ok()?;
+        // Once per process, so a run that asked for validation shows whether it got it: zero
+        // messages mean nothing when the layer is not there (tools/vulkan_run.py reads the line).
+        if flags.contains(InstanceFlags::VALIDATION) {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| match validate {
+                true => eprintln!("bloom vulkan: validation layer on"),
+                false => eprintln!("bloom vulkan: validation layer asked for and not found"),
+            });
+        }
         let debug = debug.then(|| {
             let debug = ash::ext::debug_utils::Instance::new(&entry, &raw);
             let info = vk::DebugUtilsMessengerCreateInfoEXT::default()
@@ -322,6 +331,50 @@ impl Adapter {
             })
     }
 
+    /// Ray queries: the extensions and the features they need, all of them. Offered only with
+    /// `BLOOM_VULKAN_RAYS=1` until the renderer's ray-query paths have run on this backend.
+    fn rays(&self) -> bool {
+        if std::env::var_os("BLOOM_VULKAN_RAYS").is_none_or(|v| v != "1") {
+            return false;
+        }
+        let available = self.extensions();
+        let all = RAYS.iter().all(|name| {
+            available
+                .iter()
+                .any(|e| e.extension_name_as_c_str() == Ok(*name))
+        });
+        if !all {
+            return false;
+        }
+        let mut structures = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
+        let mut queries = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
+        let mut addresses = vk::PhysicalDeviceBufferDeviceAddressFeatures::default();
+        let mut features = vk::PhysicalDeviceFeatures2::default()
+            .push_next(&mut structures)
+            .push_next(&mut queries)
+            .push_next(&mut addresses);
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_features2(self.physical, &mut features)
+        };
+        structures.acceleration_structure == vk::TRUE
+            && queries.ray_query == vk::TRUE
+            && addresses.buffer_device_address == vk::TRUE
+    }
+
+    /// What a build's scratch memory is aligned to.
+    fn scratch_alignment(&self) -> u64 {
+        let mut structures = vk::PhysicalDeviceAccelerationStructurePropertiesKHR::default();
+        let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut structures);
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_properties2(self.physical, &mut all)
+        };
+        u64::from(structures.min_acceleration_structure_scratch_offset_alignment).max(1)
+    }
+
     /// The queue family the device will use: the first that draws and computes.
     pub(super) fn family(&self) -> Option<u32> {
         let instance = &self.loaded.raw;
@@ -345,8 +398,8 @@ impl Adapter {
         info(&self.loaded, self.physical)
     }
 
-    /// No ray queries yet: the backend does not do them. Timestamps at the ends of passes
-    /// only (wgpu's `TIMESTAMP_QUERY`), which is all the engine asks for.
+    /// Ray queries only when asked for (`rays`). Timestamps at the ends of passes only
+    /// (wgpu's `TIMESTAMP_QUERY`), which is all the engine asks for.
     pub fn features(&self) -> Features {
         let supported = self.supported();
         let mut out = Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
@@ -371,6 +424,22 @@ impl Adapter {
             Features::TIMESTAMP_QUERY,
             self.properties().limits.timestamp_compute_and_graphics == vk::TRUE,
         );
+        // A fragment shader may read which triangle it is in (`@builtin(primitive_index)`) where
+        // the device has geometry shaders: that is the feature Vulkan ties the built-in to. The
+        // device is made with every feature the GPU has, and the cooker allows every capability.
+        out.set(
+            Features::PRIMITIVE_INDEX,
+            supported.geometry_shader == vk::TRUE,
+        );
+        // The number of draws read from a buffer: the extension, and several draws from one call.
+        out.set(
+            Features::MULTI_DRAW_INDIRECT_COUNT,
+            supported.multi_draw_indirect == vk::TRUE
+                && self.extensions().iter().any(|e| {
+                    e.extension_name_as_c_str() == Ok(ash::khr::draw_indirect_count::NAME)
+                }),
+        );
+        out.set(Features::EXPERIMENTAL_RAY_QUERY, self.rays());
         out
     }
 
@@ -471,11 +540,24 @@ impl Adapter {
             .contains(Features::TEXTURE_BINDING_ARRAY);
         let indexing = ash::ext::descriptor_indexing::NAME;
         let surfaces = self.loaded.surfaces;
+        let counted = desc
+            .required_features
+            .contains(Features::MULTI_DRAW_INDIRECT_COUNT);
+        let rays = desc
+            .required_features
+            .contains(Features::EXPERIMENTAL_RAY_QUERY);
         let wanted = [
             (c"VK_KHR_portability_subset", true),
-            (indexing, arrays),
+            (indexing, arrays || rays),
             (ash::khr::swapchain::NAME, surfaces),
+            (ash::khr::draw_indirect_count::NAME, counted),
         ];
+        // `features` offered them only when every one is there.
+        let wanted = wanted.into_iter().chain(
+            RAYS.iter()
+                .filter(|name| **name != indexing)
+                .map(|name| (*name, rays)),
+        );
         // Views of a swapchain's images in another format: all three or none.
         let mutable = super::surface::MUTABLE;
         let mutable_too = surfaces
@@ -539,6 +621,17 @@ impl Adapter {
                 info = info.push_next(&mut image_robustness);
             }
         }
+        let mut structures = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
+            .acceleration_structure(true);
+        let mut queries = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        let mut addresses =
+            vk::PhysicalDeviceBufferDeviceAddressFeatures::default().buffer_device_address(true);
+        if rays {
+            info = info
+                .push_next(&mut structures)
+                .push_next(&mut queries)
+                .push_next(&mut addresses);
+        }
         let raw = match unsafe { instance.create_device(self.physical, &info, None) } {
             Ok(raw) => raw,
             Err(error) => return ready(Err(RequestDeviceError(format!("no device: {error}")))),
@@ -555,8 +648,21 @@ impl Adapter {
         };
         if std::env::var_os("BLOOM_VULKAN_INFO").is_some() {
             eprintln!("bloom vulkan: zeroing {zeroing:?}, checks {checks:?}, arrays {arrays}");
+            // What the optional paths need, whether or not this device was made with them.
+            let has = |name: &std::ffi::CStr| {
+                available
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str() == Ok(name))
+            };
+            eprintln!(
+                "bloom vulkan: the driver has: draw count {}, ray queries {}, acceleration structures {}, geometry shaders {}",
+                has(ash::khr::draw_indirect_count::NAME),
+                has(ash::khr::ray_query::NAME),
+                has(ash::khr::acceleration_structure::NAME),
+                features.geometry_shader == vk::TRUE,
+            );
         }
-        let core = Core::new(
+        let mut core = Core::new(
             self.loaded.clone(),
             self.physical,
             raw,
@@ -564,6 +670,23 @@ impl Adapter {
             zeroing,
             checks,
         );
+        // Asked for only when `features` offered it, so the extension is there and enabled.
+        if counted {
+            core.draw_count = Some(ash::khr::draw_indirect_count::Device::new(
+                &self.loaded.raw,
+                &core.raw,
+            ));
+        }
+        if rays {
+            let instance = &self.loaded.raw;
+            core.rays = Some(super::core::Rays {
+                structures: ash::khr::acceleration_structure::Device::new(instance, &core.raw),
+                addresses: ash::khr::buffer_device_address::Device::new(instance, &core.raw),
+                scratch_alignment: self.scratch_alignment(),
+            });
+            // Before anything is allocated: a build reads buffers by their addresses.
+            super::core::lock(&core.memory).addresses = true;
+        }
         let shared = Arc::new(Shared::new(
             Arc::new(core),
             desc.required_features,
@@ -573,6 +696,17 @@ impl Adapter {
         ready(Ok((Device(shared.clone()), Queue(shared))))
     }
 }
+
+/// The device extensions ray queries need, with the ones they need in turn (Vulkan 1.1).
+const RAYS: [&std::ffi::CStr; 7] = [
+    ash::khr::acceleration_structure::NAME,
+    ash::khr::ray_query::NAME,
+    ash::khr::deferred_host_operations::NAME,
+    ash::khr::buffer_device_address::NAME,
+    ash::ext::descriptor_indexing::NAME,
+    ash::khr::spirv_1_4::NAME,
+    ash::khr::shader_float_controls::NAME,
+];
 
 fn info(loaded: &Loaded, physical: vk::PhysicalDevice) -> AdapterInfo {
     let properties = unsafe { loaded.raw.get_physical_device_properties(physical) };

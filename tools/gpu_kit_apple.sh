@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# The GPU test kit for a Mac: the library suite and the golden suite on one backend, written to one
+# folder. Anyone can run it on any Mac and send the folder back; it says by itself when it proved
+# nothing. docs/gpu-interface.md, "Test kits".
+#
+#   tools/gpu_kit_apple.sh <metal|wgpu> <folder>
+#
+#   metal   Bloom's Metal (the feature metal-native, so it runs where Metal is not the default yet)
+#   wgpu    the wgpu backend (wgpu-backend), the reference on the same GPU while wgpu exists
+#
+# Needs: macOS 13 or later, Xcode's command line tools (xcode-select --install), CMake, Rust stable,
+# the repository cloned with --recurse-submodules, and about 15 GB free. Writes into <folder>:
+#   kit.log      the machine (system, GPUs, the one Metal picks), the build, both suites
+#   frames/      every frame the golden suite captured (tools/compare_frames.py compares two kits)
+#   differs/     the golden tests whose frames differ from the repository's, with their pictures
+#   result.txt   one line: what the run proved, or "KIT PROVED NOTHING: <why>"
+# Exit code: 0 when everything ran, 1 when tests failed (the run still counts), 2 when it proved nothing.
+set -u
+backend="${1:-}"
+out="${2:-}"
+case "$backend" in
+  metal) features="metal-native"; cfg="bloom_metal" ;;
+  wgpu) features="wgpu-backend"; cfg="" ;;
+  *) echo "usage: tools/gpu_kit_apple.sh <metal|wgpu> <folder>" >&2; exit 2 ;;
+esac
+[ -n "$out" ] || { echo "usage: tools/gpu_kit_apple.sh <metal|wgpu> <folder>" >&2; exit 2; }
+root="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+log="$out/kit.log"
+: > "$log"
+nothing() {
+  echo "KIT PROVED NOTHING: $1" | tee -a "$log" > "$out/result.txt"
+  exit 2
+}
+
+{
+  echo "=== gpu kit, backend $backend, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "--- system"; sw_vers; uname -m; sysctl -n machdep.cpu.brand_string
+  echo "--- engine"; git -C "$root" log --oneline -1; git -C "$root" status --short | head -20
+  echo "--- toolchain"; rustc -V; cargo -V; xcrun --show-sdk-version 2>/dev/null
+} >> "$log" 2>&1
+
+# Every Metal device, and the one a process gets by default: on a Mac with two GPUs it may be either.
+swift_file="$(mktemp -t gpukit).swift"
+cat > "$swift_file" <<'SWIFT'
+import Metal
+for d in MTLCopyAllDevices() {
+    print("metal device: \(d.name), argument buffers tier \(d.argumentBuffersSupport.rawValue + 1), unified memory \(d.hasUnifiedMemory), low power \(d.isLowPower), removable \(d.isRemovable)")
+}
+if let d = MTLCreateSystemDefaultDevice() { print("metal default device: \(d.name)") } else { print("metal default device: none") }
+SWIFT
+{ echo "--- gpus"; xcrun swift "$swift_file" 2>&1; } >> "$log"
+rm -f "$swift_file"
+if ! grep -q '^metal default device: ' "$log" || grep -q '^metal default device: none$' "$log"; then
+  nothing "no Metal device on this Mac (or Swift is missing: xcode-select --install)"
+fi
+
+cd "$root/native/shared" || nothing "no native/shared in $root (clone the repository with --recurse-submodules)"
+export CARGO_TARGET_DIR="$root/target/gpu-kit-$backend"
+rm -rf target/golden-artifacts "$out/frames" "$out/differs"
+mkdir -p "$out/frames"
+echo "--- build and suites (cargo test --release --no-fail-fast --features $features)" >> "$log"
+BLOOM_FRAME_DUMP_DIR="$out/frames" cargo test --release --no-fail-fast --features "$features" -- --test-threads=2 >> "$log" 2>&1
+status=$?
+
+# The golden suite writes what differs into the crate's own target folder, whatever CARGO_TARGET_DIR is.
+[ -d target/golden-artifacts ] && mv target/golden-artifacts "$out/differs"
+
+# What the build selected: bloom-shared's build script names Bloom's backend; wgpu has none.
+selected="$(cat "$CARGO_TARGET_DIR"/release/build/bloom-shared-*/output 2>/dev/null | grep -o 'rustc-cfg=bloom_[a-z]*' | grep -v bloom_native | sort -u | sed 's/rustc-cfg=//' | tr '\n' ' ')"
+echo "--- selected backend cfg: ${selected:-none (wgpu)}" >> "$log"
+if [ -n "$cfg" ]; then
+  [ "${selected% }" = "$cfg" ] || nothing "built for '${selected:-wgpu}', not $cfg"
+else
+  [ -z "$selected" ] || nothing "built for '$selected', not wgpu"
+fi
+grep -q '^golden adapter: ' "$log" || nothing "the golden suite found no GPU adapter (no 'golden adapter:' line)"
+skipped=$(grep -c '^skip: no GPU adapter' "$log")
+[ "$skipped" -eq 0 ] || nothing "$skipped golden tests were skipped for want of a GPU adapter"
+golden="$(awk '/Running tests\/golden_render.rs/ {on = 1} on && /^test result:/ {print; exit}' "$log")"
+[ -n "$golden" ] || nothing "the golden suite did not run (no result line: a build error? see kit.log)"
+passed=$(echo "$golden" | sed -E 's/.* ([0-9]+) passed.*/\1/')
+[ "${passed:-0}" -gt 0 ] || nothing "no golden test passed: $golden"
+frames=$(find "$out/frames" -type f | wc -l | tr -d ' ')
+[ "$frames" -gt 0 ] || nothing "no frames were captured"
+
+adapter="$(grep -m1 '^golden adapter: ' "$log" | sed 's/^golden adapter: //')"
+result="backend $backend (${selected:-wgpu}) on $adapter; golden: $golden; $frames frames; $(grep -c '^test result: ok' "$log") of $(grep -c '^test result:' "$log") suites ok"
+echo "$result" | tee -a "$log" > "$out/result.txt"
+[ "$status" -eq 0 ] && exit 0 || exit 1

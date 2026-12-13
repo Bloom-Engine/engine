@@ -3,9 +3,9 @@
 //! The backend is chosen at compile time and this module's types are that
 //! backend's types: no trait objects, no function tables, no id lookups, so
 //! the layer costs nothing. Which backend a build has: `build.rs` (`backend`). Bloom's Metal
-//! on Macs with Apple's chips, iPhones and iPads; wgpu everywhere else, and anywhere with
-//! `wgpu-backend`. `d3d12-backend` is Direct3D 12 without wgpu, on Windows. `types.rs` and
-//! `descriptors.rs` hold what they share.
+//! on Macs with Apple's chips, iPhones and iPads; Bloom's Vulkan on Android; wgpu everywhere
+//! else, and anywhere with `wgpu-backend`. `d3d12-backend` is Direct3D 12 without wgpu, on
+//! Windows. `types.rs` and `descriptors.rs` hold what they share.
 //!
 //! No code outside this folder names a graphics API crate. CI runs
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
@@ -15,11 +15,7 @@
 compile_error!("metal-native is for Apple's systems");
 #[cfg(all(
     feature = "metal-native",
-    any(
-        feature = "vulkan-hybrid",
-        feature = "graph-check",
-        feature = "frame-buffer-check"
-    )
+    any(feature = "vulkan-hybrid", feature = "graph-check")
 ))]
 compile_error!("metal-native has no wgpu for the checks and the hybrid to work on");
 #[cfg(all(feature = "vulkan-hybrid", feature = "graph-check"))]
@@ -29,11 +25,7 @@ compile_error!("graph-check reads wgpu's tracking, which does not see vulkan-hyb
 compile_error!("one backend: vulkan-backend or metal-native");
 #[cfg(all(
     feature = "vulkan-backend",
-    any(
-        feature = "vulkan-hybrid",
-        feature = "graph-check",
-        feature = "frame-buffer-check"
-    )
+    any(feature = "vulkan-hybrid", feature = "graph-check")
 ))]
 compile_error!("vulkan-backend has no wgpu for the checks and the hybrid to work on");
 
@@ -72,8 +64,8 @@ compile_error!("one backend: webgpu-backend, vulkan-backend or metal-native");
     )
 ))]
 compile_error!(
-    "one backend: wgpu-backend (named, or implied by graph-check, frame-buffer-check, \
-     vulkan-hybrid or vulkan-reference), or one of Bloom's own"
+    "one backend: wgpu-backend (named, or implied by graph-check, vulkan-hybrid or \
+     vulkan-reference), or one of Bloom's own"
 );
 
 // Shaders cooked before the game runs, for every backend of Bloom's own.
@@ -90,7 +82,7 @@ mod targets;
 mod totals;
 mod types;
 mod vocab;
-#[cfg(feature = "vulkan-native")]
+#[cfg(any(feature = "vulkan-native", bloom_vulkan))]
 mod vulkan;
 #[cfg(feature = "vulkan-hybrid")]
 use vulkan::{halves as metal, hybrid};

@@ -501,19 +501,57 @@ impl RenderPass<'_> {
             .draw_indexed_indirect(arguments.raw().raw, at, count, 20);
     }
 
-    pub fn multi_draw_indirect_count(&mut self, _: &Buffer, _: u64, _: &Buffer, _: u64, _: u32) {
-        panic!("gpu: no draw count from the GPU on Vulkan yet")
+    /// `max` draws at most from `arguments`; how many is the number at `counter_at` in
+    /// `counter`. The device must have been made with `MULTI_DRAW_INDIRECT_COUNT`.
+    #[inline(always)]
+    pub fn multi_draw_indirect_count(
+        &mut self,
+        arguments: &Buffer,
+        at: u64,
+        counter: &Buffer,
+        counter_at: u64,
+        max: u32,
+    ) {
+        self.counted(false, arguments, at, counter, counter_at, max);
     }
 
+    #[inline(always)]
     pub fn multi_draw_indexed_indirect_count(
         &mut self,
-        _: &Buffer,
-        _: u64,
-        _: &Buffer,
-        _: u64,
-        _: u32,
+        arguments: &Buffer,
+        at: u64,
+        counter: &Buffer,
+        counter_at: u64,
+        max: u32,
     ) {
-        panic!("gpu: no draw count from the GPU on Vulkan yet")
+        self.counted(true, arguments, at, counter, counter_at, max);
+    }
+
+    #[inline(always)]
+    fn counted(
+        &mut self,
+        indexed: bool,
+        arguments: &Buffer,
+        at: u64,
+        counter: &Buffer,
+        counter_at: u64,
+        max: u32,
+    ) {
+        let calls = arguments
+            .raw()
+            .core()
+            .draw_count
+            .as_ref()
+            .expect("gpu: a draw count from a buffer needs MULTI_DRAW_INDIRECT_COUNT");
+        self.pass.draw_indirect_count(
+            calls,
+            indexed,
+            arguments.raw().raw,
+            at,
+            counter.raw().raw,
+            counter_at,
+            max,
+        );
     }
 }
 

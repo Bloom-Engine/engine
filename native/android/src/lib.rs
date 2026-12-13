@@ -186,14 +186,41 @@ fn sysprop(name: &str) -> String {
         .to_string()
 }
 
-/// SH-055 diag — wgpu backend selection for the A/B experiment. Default keeps
-/// the shipped behavior (both allowed, wgpu prefers Vulkan).
+/// Whether this build draws with Bloom's own Vulkan backend: the same answer as
+/// `default_backend` and `backend` in bloom-shared's build.rs give, in this crate's words (that
+/// script's cfgs are not visible here). Named, or 64-bit ARM without `wgpu-backend`.
+const BLOOM_VULKAN: bool = cfg!(any(
+    feature = "vulkan-backend",
+    all(target_arch = "aarch64", not(feature = "wgpu-backend"))
+));
+
+/// Which graphics APIs the instance may use. Bloom's own backend is Vulkan and nothing else,
+/// and `debug.bloom.backend` is not read there: a phone that still has it set from a wgpu build
+/// starts all the same. On wgpu both are allowed and wgpu prefers Vulkan; the property picks
+/// one (SH-055 diag, the A/B experiment).
 fn backend_choice() -> gpu::Backends {
+    if BLOOM_VULKAN {
+        return gpu::Backends::VULKAN;
+    }
     match sysprop("debug.bloom.backend").as_str() {
         "gl" => gpu::Backends::GL,
         "vulkan" => gpu::Backends::VULKAN,
         _ => gpu::Backends::VULKAN | gpu::Backends::GL,
     }
+}
+
+/// What a phone needs for this build to draw on it.
+const MINIMUM: &str = if BLOOM_VULKAN {
+    "Vulkan 1.1 with a swapchain, within the renderer's limits"
+} else {
+    "Vulkan or OpenGL ES within the renderer's limits"
+};
+
+/// Stops on a phone the engine cannot draw on, with one sentence that says so and why (it
+/// reaches logcat through the panic logger, tag `BloomPanic`). A game that wants the store
+/// to keep such phones away declares the minimum in its manifest (docs/android-known-issues.md).
+fn below_minimum(found: impl std::fmt::Display) -> ! {
+    panic!("This device is below Bloom's minimum ({MINIMUM}): {found}")
 }
 
 #[no_mangle]
@@ -283,7 +310,7 @@ pub extern "C" fn bloom_init_window(
                 )),
                 raw_window_handle: raw,
             })
-            .expect("Failed to create surface");
+            .unwrap_or_else(|error| below_minimum(format_args!("no surface: {error:?}")));
         __android_log_print(
             3,
             b"BloomEngine\0".as_ptr(),
@@ -304,7 +331,7 @@ pub extern "C" fn bloom_init_window(
                     ..Default::default()
                 })) {
                     Ok(a) => a,
-                    Err(_) => panic!("No GPU adapter found"),
+                    Err(error) => below_minimum(format_args!("no GPU adapter: {error:?}")),
                 }
             }
         };
@@ -343,7 +370,7 @@ pub extern "C" fn bloom_init_window(
                 },
             ),
         )
-        .unwrap_or_else(|error| panic!("Failed to create renderer device: {error}"));
+        .unwrap_or_else(|error| below_minimum(format_args!("no renderer device: {error}")));
         let negotiation_report = negotiated.report.report_json();
         let msg = std::ffi::CString::new(format!(
             "renderer device negotiation = {negotiation_report}"

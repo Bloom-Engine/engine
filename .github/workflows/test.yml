@@ -111,6 +111,41 @@ jobs:
           name: shared-tests-reference
 
   # ---------------------------------------------------------------------------
+  # The Windows GPU kit (tools/gpu_kit_windows.ps1) on a runner. The runner has
+  # only Microsoft's software adapters, so the kit must stop at once with
+  # "KIT PROVED NOTHING" and exit 2 for every backend: that checks the script on
+  # Windows, not a GPU. The library suite on Bloom's backends by name follows in
+  # its own job once it passes on Windows.
+  # ---------------------------------------------------------------------------
+  gpu-kit-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        # The kit logs rustc and cargo before it looks for a GPU.
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: The Windows kit stops by itself without a GPU
+        shell: pwsh
+        run: |
+          foreach ($backend in @("d3d12", "vulkan", "wgpu")) {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 $backend "target\ci\kit-$backend"
+            $code = $LASTEXITCODE
+            $result = Get-Content "target\ci\kit-$backend\result.txt"
+            Write-Host "kit $backend exit ${code}: $result"
+            if ($code -ne 2 -or -not ($result -like "KIT PROVED NOTHING: *")) { exit 1 }
+          }
+          # The runner's PowerShell exits with the last program's code, which is the kit's expected 2.
+          exit 0
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: gpu-kit-windows
+
+  # ---------------------------------------------------------------------------
   # FFI parity: every function in package.json's perry.nativeLibrary manifest
   # must be exported with matching arity by every platform crate (hand-written
   # or via define_core_ffi!/define_physics_ffi!). This is the check whose
@@ -152,6 +187,61 @@ jobs:
         uses: ./.github/actions/upload-ci-failure
         with:
           name: gpu-facade
+
+  # ---------------------------------------------------------------------------
+  # Bloom's Vulkan backend on Mesa's software Vulkan (lavapipe) with the
+  # validation layer: the only job in which that backend draws. The quick kit
+  # run (wgpu beside ours, frames compared), then the whole golden suite on
+  # ours, which must fail exactly the tests listed in
+  # native/shared/tests/golden_lavapipe_expected.txt.
+  # ---------------------------------------------------------------------------
+  vulkan-lavapipe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build deps, lavapipe and the validation layer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential pkg-config \
+            mesa-vulkan-drivers libvulkan1 vulkan-tools vulkan-validationlayers \
+            libasound2-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev
+          python3 -m pip install --user --break-system-packages numpy Pillow || true
+          vulkaninfo --summary
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-lavapipe-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-lavapipe-
+
+      - name: software / vulkan-lavapipe
+        run: ./scripts/ci-check.sh --software --component vulkan-lavapipe
+
+      - name: Upload the kit's results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-lavapipe-results-${{ github.run_attempt }}
+          path: vulkan-results/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: vulkan-lavapipe
 
   # ---------------------------------------------------------------------------
   # Lint: rustfmt plus a strict clippy correctness/performance ratchet.
@@ -305,15 +395,35 @@ jobs:
           - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
           - { crate: android, target: armv7-linux-androideabi, runner: ubuntu-22.04, features: "models3d,image-extras" }
           - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
+          # Bloom's own Vulkan by name on every Android target, so it keeps compiling where it is
+          # not the target's default yet (native/shared/build.rs, `default_backend`).
+          - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
+          - { crate: android, target: armv7-linux-androideabi, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
+          - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
           - { crate: ios, target: aarch64-apple-ios, runner: macos-15, features: "models3d,image-extras" }
           - { crate: ios, target: aarch64-apple-ios-sim, runner: macos-15, features: "models3d,image-extras" }
           - { crate: ios, target: x86_64-apple-ios, runner: macos-15, features: "models3d,image-extras" }
+          # The frame-buffer check compiles on Bloom's Metal and on wgpu.
+          - { crate: shared, target: aarch64-apple-darwin, runner: macos-15, features: "frame-buffer-check,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-darwin, runner: macos-15, features: "frame-buffer-check,wgpu-backend,models3d,image-extras" }
           - { crate: tvos, target: aarch64-apple-tvos, runner: macos-15, features: "models3d,image-extras" }
           - { crate: tvos, target: aarch64-apple-tvos-sim, runner: macos-15, features: "models3d,image-extras" }
           - { crate: visionos, target: aarch64-apple-visionos, runner: macos-15, features: "models3d,image-extras" }
           - { crate: visionos, target: aarch64-apple-visionos-sim, runner: macos-15, features: "models3d,image-extras" }
           - { crate: watchos, target: aarch64-apple-watchos, runner: macos-15, features: "" }
           - { crate: watchos, target: aarch64-apple-watchos-sim, runner: macos-15, features: "" }
+          # Bloom's Metal (named, since these targets do not have it by default yet) on every Apple
+          # target where it is not the default: what fails to compile is the work list
+          # (docs/gpu-interface.md, "Test kits").
+          - { crate: shared, target: x86_64-apple-darwin, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-ios-sim, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: x86_64-apple-ios, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-tvos, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-tvos-sim, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-visionos, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-visionos-sim, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-ios-macabi, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: x86_64-apple-ios-macabi, runner: macos-15, features: "metal-native,models3d,image-extras" }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -350,7 +460,7 @@ jobs:
         if: failure()
         uses: ./.github/actions/upload-ci-failure
         with:
-          name: mobile-${{ matrix.crate }}-${{ matrix.target }}
+          name: mobile-${{ matrix.crate }}-${{ matrix.target }}-${{ strategy.job-index }}
 
   # ---------------------------------------------------------------------------
   # Web / WASM. No submodule needed: bloom-shared's build.rs early-exits on

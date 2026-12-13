@@ -28,7 +28,8 @@ webgpu-backend = ["web"]
 # features that work on wgpu imply it, so that they stay on wgpu where the default is Bloom's own.
 wgpu-backend = []
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
-frame-buffer-check = ["wgpu-backend"]
+# On any backend (src/gpu/frame_buffer.rs, `check`).
+frame-buffer-check = []
 # Tests only: compares what each graph step declares with what wgpu's usage tracking saw (renderer/graph/check.rs).
 # Needs the patched wgpu-core.
 graph-check = ["wgpu-backend", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
@@ -100,7 +101,9 @@ bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true
 wgpu = "29"
 wgpu-core = { version = "29", optional = true }
 ash = { version = "0.38", optional = true }
-naga = { version = "29", features = ["glsl-in", "wgsl-out"] }
+# Its WGSL front end is the renderer's own on every target (shader checks, mobile shading, shadows) and every
+# backend of Bloom's; named here rather than coming with wgpu, so that it stays when wgpu goes.
+naga = { version = "29", features = ["glsl-in", "wgsl-in", "wgsl-out"] }
 log = "0.4"
 raw-window-handle = "0.6"
 fontdue = "0.9"
@@ -134,6 +137,9 @@ web-time = { version = "0.2", optional = true }
 # (app_services/apple.rs): plain msg_send!, no framework binding crates.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
+# Bloom's Metal translates WGSL to Metal's language with naga's MSL writer, on every Apple target (the default
+# ones and those with `metal-native`); named here rather than coming with wgpu's Metal backend.
+naga = { version = "29", features = ["msl-out"] }
 block2 = { version = "0.6", optional = true }
 objc2-metal = { version = "0.3", optional = true }
 # Cooked libraries handed to Metal as bytes (src/gpu/metal/cooked.rs); objc2-metal already takes it.
@@ -166,6 +172,13 @@ dispatch2 = { version = "0.3", default-features = false, features = ["block2"] }
 objc2-foundation = "0.3"
 objc2-quartz-core = "0.3"
 raw-window-metal = "1.1"
+
+# Bloom's Vulkan is the backend of Android on 64-bit ARM: build.rs, `default_backend`, says the same targets. The
+# crates of the `vulkan-backend` feature, without it: ash, and naga with the two halves the shader
+# cooker needs (a second entry for one crate adds its features for this target).
+[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
+ash = "0.38"
+naga = { version = "29", features = ["wgsl-in", "spv-out"] }
 
 # Download packs' completion handlers (app_services/asset_packs_apple.rs, iOS / tvOS)
 [target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]

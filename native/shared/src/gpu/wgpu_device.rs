@@ -30,11 +30,15 @@ wraps!(Adapter);
 wraps!(Queue);
 
 #[derive(Clone, Debug)]
-#[cfg_attr(not(feature = "frame-buffer-check"), repr(transparent))]
-pub struct Device(
-    ::wgpu::Device,
-    #[cfg(feature = "frame-buffer-check")] pub(super) std::sync::Arc<super::frame_buffer::Check>,
-);
+#[repr(transparent)]
+pub struct Device(::wgpu::Device);
+
+impl Device {
+    /// Whether two handles are one device.
+    pub fn same(&self, other: &Device) -> bool {
+        self.0 == other.0
+    }
+}
 
 impl Deref for Device {
     type Target = ::wgpu::Device;
@@ -197,11 +201,7 @@ impl Adapter {
         let device = self.0.request_device(&super::wgpu_vocab::device(desc));
         async move {
             device.await.map(|(device, queue)| {
-                let device = Device(
-                    device,
-                    #[cfg(feature = "frame-buffer-check")]
-                    Default::default(),
-                );
+                let device = Device(device);
                 (device, Queue(queue))
             })
         }

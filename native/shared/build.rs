@@ -64,6 +64,13 @@ fn default_backend() -> Option<&'static str> {
         // The dependencies come without a feature for the same targets (Cargo.toml,
         // `[target.'cfg(...)'.dependencies]`); the two lists must agree.
         ("macos" | "ios", "aarch64", true) => Some("bloom_metal"),
+        // Android phones and tablets with 64-bit ARM: Bloom's Vulkan
+        // (docs/android-known-issues.md, section 5). A phone below its minimum (Vulkan 1.1 and
+        // the engine's limits) is told so at start. Not the emulators (x86) nor 32-bit ARM, where
+        // nothing has run it: they stay on wgpu, with its Vulkan and its GL ES. ash and naga's two
+        // halves come without a feature for the same targets (Cargo.toml), and the Android crate
+        // asks the same question in its own words (`BLOOM_VULKAN` in its lib.rs).
+        ("android", "aarch64", _) => Some("bloom_vulkan"),
         _ => None,
     }
 }

@@ -59,6 +59,8 @@ extern "C" {
         entry: *const u8,
         entry_len: usize,
         constants: *const u32,
+        label: *const u8,
+        label_len: usize,
     ) -> u32;
 
     pub fn canvas_configure(
@@ -175,5 +177,9 @@ extern "C" {
     pub fn features() -> u32;
     pub fn error_scope_push(filter: u32);
     pub fn error_scope_pop();
+    /// The length in bytes of the oldest queued error's text; 0 when no error is queued.
+    pub fn error_next() -> u32;
+    /// Writes that text at `ptr` and removes the error. Its kind: 0 validation, 1 out of memory, 2 internal.
+    pub fn error_take(ptr: *mut u8) -> u32;
     pub fn work_done(token: u32);
 }
