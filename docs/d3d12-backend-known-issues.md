@@ -218,6 +218,38 @@ Where the gate is not met:
   compiles the process holds less than wgpu's: after 1,600 frames 805 MiB against 1010.
 - **The debug layer was not run** (above).
 
+### Gate 6: again after merging main 246c3743
+
+The same runs, same computer, on the merged branch (both backends built from it):
+
+| | | wgpu | Direct3D 12 |
+|---|---|---|---|
+| static-ultra | cycles in `end_frame` | 8.50M [8.34–8.83] | 2.02M [1.94–4.02] |
+| | CPU frame, p50 | 7.469 ms [7.434–7.503] | 7.394 ms [7.364–7.413] |
+| | GPU frame (profiled) | 7.01 ms [6.97–7.04] | 6.93 ms [6.85–7.00] |
+| | peak private memory | 1084 MiB [1084–1085] | 1066 MiB [1056–1070] |
+| | GPU memory (DXGI) | 828 MiB | 667 MiB |
+| material-draws | cycles in `end_frame` | 8.22M [7.43–9.39] | 3.38M [2.69–3.80] |
+| | CPU frame, p50 | 4.761 ms [4.745–4.910] | 4.728 ms [4.715–4.856] |
+| | GPU frame (profiled) | 4.03 ms [4.02–4.03] | 3.96 ms [3.95–3.97] |
+| | peak private memory | 1086 MiB [1085–1087] | **1090 MiB [1081–1100]** |
+| | GPU memory (DXGI) | 829 MiB | 692 MiB |
+| visibility-layered-overdraw | cycles in `end_frame` | 22.1M [22.0–22.4] | 16.1M [16.0–16.2] |
+| | CPU frame, p50 | 5.385 ms [5.384–5.445] | **5.533 ms [5.522–5.535]** |
+| | GPU frame (profiled) | 7.36 ms [7.34–7.37] | 6.39 ms [6.34–6.43] |
+| | peak private memory | 2019 MiB [2018–2019] | 1127 MiB [1126–1128] |
+| | GPU memory (DXGI) | 1725 MiB | 695 MiB |
+
+- **Cycles rose on both backends after the merge.** wgpu rose by 0.25–0.9M, which points
+  to more work in main's renderer per frame. On material-draws this backend went from
+  2.13M to 3.38M, with a wide range. Two more runs gave 2.52M and 2.68M. Where the rest
+  comes from was not split out. It stays well under wgpu's.
+- **Peak private memory on material-draws:** 1090 MiB against 1086, the ranges
+  overlapping. The two extra runs peaked at 1094 and 1096.
+- **Memory held after the run on visibility-layered-overdraw:** 1078 MiB, against 861 in
+  gate 5. wgpu holds 1989. The peak is unchanged; the cause was not chased.
+- visibility-layered-overdraw is 2.7 % slower per frame, for the reason above.
+
 Startup, whole runs of 60 frames without a pack: static-ultra 1.9 s against wgpu's 1.5,
 material-draws 1.7 against 1.3, visibility-layered-overdraw 4.2 against 2.1. Before the
 cache of compiled stages (above) it was 2.9, 2.7 and 5.7 s.
