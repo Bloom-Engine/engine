@@ -1,0 +1,3 @@
+# LF in every checkout, Windows included. Tests compare text from include_str! with "\n"
+# (renderer-capability-tiers.md, the WGSL sources), and a CRLF checkout fails them.
+* text=auto eol=lf
