@@ -334,7 +334,7 @@ Where a build gets which backend with no feature set:
 | Target | Backend | Why |
 |---|---|---|
 | macOS, Apple's chips | Bloom's Metal | The pictures, cost and the game, below. |
-| macOS, Intel | wgpu | Compiles with `metal-native` (CI, `mobile-targets`, since 13 December 2026). Never run on an Intel Mac's GPU (AMD or Intel, other argument buffer tiers): the Mac kit (5f) is the run. |
+| macOS, Intel | wgpu | Compiles with `metal-native` (CI, `apple-targets`, since 13 December 2026). Never run on an Intel Mac's GPU (AMD or Intel, other argument buffer tiers): the Mac kit (5f) is the run. |
 | iOS, iPadOS devices | Bloom's Metal | The golden suite on an iPad Pro (A12Z), below. An iPhone run is wanted before it ships. |
 | iOS simulators | wgpu | Their Metal has 31 texture slots a stage, and the direct groups' textures are at 30 to 95: on an iPhone 17 Pro simulator (iOS 26.5), golden_render with direct groups was 20 passed, 80 failed ("texture binding has argument index 42 that is greater than 30"). With `metal-native` named, `shader::FEW_SLOTS` makes no group direct there, so only writable textures have slots (0 to 29), and the limits say 31 textures a stage and no texture arrays. **Not yet run**; the row moves after the simulator golden run. |
 | tvOS, visionOS simulators | wgpu | Follow their devices. bloom-shared compiles with `metal-native` for both (CI). |
@@ -541,7 +541,7 @@ the device (`SIGN`, `PROFILE`, `TEAM`). It is for iOS today; tvOS and visionOS d
 argument. **Simulators**: the library and golden suites run on the Mac with `--target aarch64-apple-ios-sim` under
 `xcrun simctl spawn`; their kit follows the simulator path (`shader::FEW_SLOTS`).
 
-**Compiling in CI**: the `mobile-targets` job checks bloom-shared with `metal-native` on every Apple target where Bloom's
+**Compiling in CI**: the `apple-targets` job checks bloom-shared with `metal-native` on every Apple target where Bloom's
 Metal is not the default (x86_64 macOS, the iOS, tvOS and visionOS simulators and devices, Mac Catalyst on both
 architectures). All nine rows passed on their first run (#314): bloom-shared itself has no compile gap left on Apple's
 targets; what is left is the platform crates and runs.
