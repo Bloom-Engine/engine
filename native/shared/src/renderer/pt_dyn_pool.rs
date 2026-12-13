@@ -1,0 +1,304 @@
+//! Opt-in (`set_ray_scene_skin_pool`): the skinned meshes' windows of the
+//! ray-scene megabuffers kept from frame to frame.
+//!
+//! Without it the dynamic windows are laid out afresh, in draw order, every
+//! frame the set of skinned draws changes: a crowd walking into and out of
+//! view re-uploads every skinned mesh (hundreds of MB) and gives every slot
+//! after the first changed one a new BLAS. On a street of a few dozen people
+//! that happened several times a second, and the memory freed by it (CPU
+//! staging vectors, upload buffers, acceleration structures) was not given
+//! back as fast as it was let go: the process grew by gigabytes a minute.
+//!
+//! With the pool a window belongs to a mesh (model cache handle, mesh index)
+//! and is used by any one draw of that mesh in a frame; a draw takes the free
+//! window of its mesh that was last drawn nearest to it, so a person keeps
+//! their window, and their BLAS stays a refit of their own pose. A mesh drawn
+//! more often than before gets a new window at the end, written once. Windows
+//! not drawn stay until the buffers have to grow; then the pool is laid out
+//! again from the windows of that frame only, so it never holds more than
+//! about twice the most skinned geometry drawn at once.
+
+use super::pt_dynamic_skin::PtDynBlas;
+use super::*;
+use crate::gpu;
+
+pub(super) const NO_POOL: usize = usize::MAX;
+
+/// A draw that moved further than this (metres, squared) from where its
+/// window was last drawn is taken to be someone else: its BLAS is rebuilt,
+/// not refitted.
+const OCCUPANT_MOVED_SQ: f32 = 1.0;
+
+pub(super) struct PoolWin {
+    handle: u64,
+    mesh: usize,
+    ptr: usize,
+    pub(super) v_base: u32,
+    v_count: u32,
+    pub(super) i_base: u32,
+    i_count: u32,
+    used: u64,
+    at: [f32; 3],
+    pub(super) blas: Option<PtDynBlas>,
+}
+
+#[derive(Default)]
+pub(super) struct PtDynPool {
+    pub(super) on: bool,
+    /// The megabuffers hold these windows (false after anything else wrote them).
+    pub(super) valid: bool,
+    pub(super) wins: Vec<PoolWin>,
+    by_key: HashMap<(u64, usize, usize), Vec<usize>>,
+    v_end: u32,
+    i_end: u32,
+    frame: u64,
+}
+
+impl PtDynPool {
+    pub(super) fn clear(&mut self) {
+        self.valid = false;
+        self.wins.clear();
+        self.by_key.clear();
+        self.v_end = 0;
+        self.i_end = 0;
+    }
+}
+
+/// Where a draw is: the centre of its bounds when it has them, else the
+/// model matrix's translation.
+fn draw_at(d: &PtDynamicDraw) -> [f32; 3] {
+    if d.wmin[0] <= d.wmax[0] {
+        [
+            (d.wmin[0] + d.wmax[0]) * 0.5,
+            (d.wmin[1] + d.wmax[1]) * 0.5,
+            (d.wmin[2] + d.wmax[2]) * 0.5,
+        ]
+    } else {
+        [d.model[3][0], d.model[3][1], d.model[3][2]]
+    }
+}
+
+fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (x, y, z) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    x * x + y * y + z * z
+}
+
+impl Renderer {
+    /// Turn the pool on or off (off by default). Either way the megabuffers'
+    /// dynamic contents are written afresh on the next frame.
+    pub fn set_ray_scene_skin_pool(&mut self, on: bool) {
+        if self.pt_dyn_pool.on != on {
+            self.pt_dyn_pool.on = on;
+            self.pt_dyn_pool.clear();
+            self.pt_dyn_uploaded_layout = Vec::new();
+            self.pt_dyn_blas.clear();
+        }
+    }
+
+    /// The pool's window for each of this frame's skinned draws, and whether
+    /// its BLAS must be rebuilt (someone else is in it now); `None` for a draw
+    /// left out of the ray scene. Writes new windows to the megabuffers.
+    /// Returns `None` (the caller lays the windows out the old way) when a
+    /// draw needs the secondary-UV stream, which the pool does not keep.
+    pub(super) fn pool_assign(&mut self, draws: &[PtDynamicDraw]) -> Option<Vec<Option<(usize, bool)>>> {
+        let uv1 = self.pt_texture_arrays_enabled
+            && draws.iter().any(|d| {
+                matches!(self.model_gpu_cache.get(&d.cache_handle),
+                    Some(Some(m)) if m.get(d.mesh_idx).is_some_and(|m| m.cpu_secondary_uvs.is_some()))
+            });
+        if uv1 {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("bloom: skinned meshes with a second UV set: the ray-scene skin pool is not used for them");
+            }
+            self.pt_dyn_pool.clear();
+            return None;
+        }
+        let pool = &mut self.pt_dyn_pool;
+        pool.frame = pool.frame.wrapping_add(1);
+        let frame = pool.frame;
+        let mut out: Vec<Option<(usize, bool)>> = vec![None; draws.len()];
+        // (draw, key, vertex count, index count, where)
+        let mut pending: Vec<(usize, (u64, usize, usize), u32, u32, [f32; 3])> = Vec::new();
+        for (k, d) in draws.iter().enumerate() {
+            let Some(Some(meshes)) = self.model_gpu_cache.get(&d.cache_handle) else { continue };
+            let Some(mesh) = meshes.get(d.mesh_idx) else { continue };
+            let (Some(cv), Some(ci)) = (&mesh.cpu_vertices, &mesh.cpu_indices) else { continue };
+            if cv.is_empty() || ci.is_empty() {
+                continue;
+            }
+            let key = (d.cache_handle, d.mesh_idx, cv.as_ptr() as usize);
+            let at = draw_at(d);
+            let mut best = NO_POOL;
+            let mut best_d = f32::MAX;
+            if pool.valid {
+                if let Some(list) = pool.by_key.get(&key) {
+                    for &w in list {
+                        let win = &pool.wins[w];
+                        if win.used != frame && win.v_count as usize == cv.len() && win.i_count as usize == ci.len() {
+                            let dd = dist_sq(win.at, at);
+                            if dd < best_d {
+                                best_d = dd;
+                                best = w;
+                            }
+                        }
+                    }
+                }
+            }
+            if best != NO_POOL {
+                let win = &mut pool.wins[best];
+                win.used = frame;
+                win.at = at;
+                out[k] = Some((best, best_d > OCCUPANT_MOVED_SQ));
+            } else {
+                pending.push((k, key, cv.len() as u32, ci.len() as u32, at));
+            }
+        }
+        if pending.is_empty() {
+            return Some(out);
+        }
+        let budget = self.pt_geometry_budget(false);
+        let need_v: u64 = pending.iter().map(|p| u64::from(p.2)).sum();
+        let need_i: u64 = pending.iter().map(|p| u64::from(p.3)).sum();
+        let cap_v = self.pt_geo_vertex_buffer.as_ref().map_or(0, |b| b.size() / 96);
+        let cap_i = self.pt_geo_index_buffer.as_ref().map_or(0, |b| b.size() / 4);
+        let pool = &mut self.pt_dyn_pool;
+        let fits = pool.valid
+            && u64::from(pool.v_end) + need_v <= cap_v
+            && u64::from(pool.i_end) + need_i <= cap_i;
+        if fits {
+            let start = pool.wins.len();
+            for (k, key, vc, ic, at) in pending {
+                if !budget.admits(pool.v_end, pool.i_end, vc as usize, ic as usize) {
+                    continue;
+                }
+                let w = pool.wins.len();
+                pool.wins.push(PoolWin {
+                    handle: key.0,
+                    mesh: key.1,
+                    ptr: key.2,
+                    v_base: pool.v_end,
+                    v_count: vc,
+                    i_base: pool.i_end,
+                    i_count: ic,
+                    used: frame,
+                    at,
+                    blas: None,
+                });
+                pool.by_key.entry(key).or_default().push(w);
+                pool.v_end += vc;
+                pool.i_end += ic;
+                out[k] = Some((w, true));
+            }
+            for w in start..self.pt_dyn_pool.wins.len() {
+                self.pool_write(w);
+            }
+            return Some(out);
+        }
+        // Lay the pool out again: this frame's windows (kept with their
+        // BLAS) and the new ones, from the start, in buffers with room.
+        let old = std::mem::take(&mut pool.wins);
+        pool.by_key.clear();
+        let mut remap = vec![NO_POOL; old.len()];
+        let mut wins: Vec<PoolWin> = Vec::with_capacity(old.len() + pending.len());
+        let (mut v_end, mut i_end) = (0u32, 0u32);
+        for (o, win) in old.into_iter().enumerate() {
+            if win.used != frame || !budget.admits(v_end, i_end, win.v_count as usize, win.i_count as usize) {
+                continue;
+            }
+            remap[o] = wins.len();
+            let (vc, ic) = (win.v_count, win.i_count);
+            wins.push(PoolWin { v_base: v_end, i_base: i_end, ..win });
+            v_end += vc;
+            i_end += ic;
+        }
+        for slot in out.iter_mut() {
+            if let Some((w, fresh)) = *slot {
+                *slot = if remap[w] == NO_POOL { None } else { Some((remap[w], fresh)) };
+            }
+        }
+        let mut left_out = 0;
+        for (k, key, vc, ic, at) in pending {
+            if !budget.admits(v_end, i_end, vc as usize, ic as usize) {
+                left_out += 1;
+                continue;
+            }
+            out[k] = Some((wins.len(), true));
+            wins.push(PoolWin {
+                handle: key.0,
+                mesh: key.1,
+                ptr: key.2,
+                v_base: v_end,
+                v_count: vc,
+                i_base: i_end,
+                i_count: ic,
+                used: frame,
+                at,
+                blas: None,
+            });
+            v_end += vc;
+            i_end += ic;
+        }
+        pt_geometry::report_pt_geometry_overflow(left_out, &budget);
+        for (w, win) in wins.iter().enumerate() {
+            pool.by_key.entry((win.handle, win.mesh, win.ptr)).or_default().push(w);
+        }
+        pool.wins = wins;
+        pool.v_end = v_end;
+        pool.i_end = i_end;
+        // Room for half as much again, to the next power of two (and the
+        // device's limit): growing is rare and lays the pool out again.
+        let want_v = (u64::from(v_end) * 96 * 3 / 2).max(16);
+        let want_i = (u64::from(i_end) * 4 * 3 / 2).max(16);
+        let maximum = budget.buffer_bytes;
+        let alloc = |want: u64, need: u64| want.checked_next_power_of_two().unwrap_or(want).min(maximum).max(need);
+        let usage = if self.hw_rt_enabled {
+            gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST | gpu::BufferUsages::BLAS_INPUT
+        } else {
+            gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST
+        };
+        let need_vb = (u64::from(v_end) * 96).max(16);
+        let need_ib = (u64::from(i_end) * 4).max(16);
+        let mut recreated = false;
+        if self.pt_geo_vertex_buffer.as_ref().is_none_or(|b| b.size() < need_vb || b.size() > maximum) {
+            self.pt_geo_vertex_buffer = Some(self.device.create_buffer(&gpu::BufferDescriptor {
+                label: Some("pt_geo_vertices"),
+                size: alloc(want_v, need_vb),
+                usage,
+                mapped_at_creation: false,
+            }));
+            recreated = true;
+        }
+        if self.pt_geo_index_buffer.as_ref().is_none_or(|b| b.size() < need_ib || b.size() > maximum) {
+            self.pt_geo_index_buffer = Some(self.device.create_buffer(&gpu::BufferDescriptor {
+                label: Some("pt_geo_indices"),
+                size: alloc(want_i, need_ib),
+                usage,
+                mapped_at_creation: false,
+            }));
+            recreated = true;
+        }
+        if recreated {
+            self.pt_bg = [None, None];
+        }
+        self.pt_dyn_pool.valid = true;
+        for w in 0..self.pt_dyn_pool.wins.len() {
+            self.pool_write(w);
+        }
+        Some(out)
+    }
+
+    /// Write window `w`'s bind-pose vertices and its indices to the megabuffers.
+    fn pool_write(&mut self, w: usize) {
+        let win = &self.pt_dyn_pool.wins[w];
+        let Some(Some(meshes)) = self.model_gpu_cache.get(&win.handle) else { return };
+        let Some(mesh) = meshes.get(win.mesh) else { return };
+        let (Some(cv), Some(ci)) = (&mesh.cpu_vertices, &mesh.cpu_indices) else { return };
+        if cv.len() != win.v_count as usize || ci.len() != win.i_count as usize {
+            return;
+        }
+        let (Some(vb), Some(ib)) = (&self.pt_geo_vertex_buffer, &self.pt_geo_index_buffer) else { return };
+        self.queue.write_buffer(vb, u64::from(win.v_base) * 96, bytemuck::cast_slice(cv));
+        self.queue.write_buffer(ib, u64::from(win.i_base) * 4, bytemuck::cast_slice(ci));
+    }
+}

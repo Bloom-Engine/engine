@@ -75,6 +75,27 @@ pub(crate) fn shading_device_supported(device: &gpu::Device) -> bool {
     device.features().contains(gpu::Features::PRIMITIVE_INDEX) && shading_storage_supported(device)
 }
 
+/// The shading pass binds one storage buffer more in its fragment stage than the core contract
+/// asks of a device. The device is asked for that many only when shading was asked for
+/// (`BLOOM_VISIBILITY_BUFFER=shade` or `request_shading`), the primitive index is there, and the
+/// adapter has them; otherwise the request is what it was and shading reports
+/// "storage-buffer-limit". Before, only a device made with ray queries got the ninth buffer, so
+/// shading was tied to ray queries without needing them.
+pub(crate) fn request_shading_storage_if_supported(
+    supported: gpu::Features,
+    adapter: &gpu::Limits,
+    limits: &mut gpu::Limits,
+) {
+    if requested_mode().shades()
+        && supported.contains(gpu::Features::PRIMITIVE_INDEX)
+        && adapter.max_storage_buffers_per_shader_stage >= SHADE_FRAGMENT_STORAGE_BUFFERS
+    {
+        limits.max_storage_buffers_per_shader_stage = limits
+            .max_storage_buffers_per_shader_stage
+            .max(SHADE_FRAGMENT_STORAGE_BUFFERS);
+    }
+}
+
 fn shading_storage_supported(device: &gpu::Device) -> bool {
     device.limits().max_storage_buffers_per_shader_stage >= SHADE_FRAGMENT_STORAGE_BUFFERS
 }

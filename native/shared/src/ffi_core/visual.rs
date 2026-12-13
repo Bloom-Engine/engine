@@ -361,6 +361,34 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_bounce_light(r: f64, g: f64, b: f64, intensity: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_bounce_light", move || {
+                engine().renderer.set_bounce_light(r, g, b, intensity);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_ray_scene_skin_pool(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_ray_scene_skin_pool", move || {
+                engine().renderer.set_ray_scene_skin_pool(on != 0.0);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_bounce_terms", move || {
+                engine().renderer.set_bounce_terms(ground, wall);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_bounce_grid(data: *const u8) -> f64 {
+            $crate::ffi::guard("bloom_set_bounce_grid", move || {
+                engine().renderer.set_bounce_grid($crate::string_header::str_from_header(data)) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_irradiance_intensity(value: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_irradiance_intensity", move || {
                 engine().renderer.set_irradiance_intensity(value as f32);

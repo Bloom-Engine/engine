@@ -1,0 +1,5 @@
+# The visibility buffer tests that fail on Mesa's lavapipe (the CI job vulkan-lavapipe), and why.
+# tools/ci/golden_expected.py checks a run against it, as for golden_lavapipe_expected.txt: a test leaving or
+# joining this list fails the job, and a listed test must fail with the words in its last column in the log.
+# <test> | <reason> | <numbers, for a measurement> | <words the log must hold>
+visibility_shading_matches_forward_reference | SIGSEGV at 0x410c8 in JIT shader code in the visibility shading pass on lavapipe (Mesa 25.2.8); identical on wgpu, so not the backend; cause not known (lavapipe or the renderer's shader/bindings), 13 December 2026 |  | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8
