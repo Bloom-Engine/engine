@@ -160,11 +160,21 @@ jobs:
           exit 0
 
       - name: full / shared-tests-backend
-        # The default shell, as in shared-tests and build-windows: under `shell: bash` Git's
-        # /usr/bin/link (coreutils) comes before MSVC's link.exe and every build script fails to link.
+        # Bash, because under the default pwsh `./scripts/ci-check.sh` hands the file to Windows and
+        # returns success without running anything. In Git's bash /usr/bin/link (coreutils) comes
+        # before MSVC's link.exe, so MSVC's bin folder goes first; the step stops if it does not.
+        shell: bash
         env:
           BLOOM_BACKEND_FEATURE: ${{ matrix.feature }}
-        run: ./scripts/ci-check.sh --full --component shared-tests-backend
+        run: |
+          msvc_bin="$(cygpath -u "${VCToolsInstallDir}bin/HostX64/x64")"
+          export PATH="$msvc_bin:$PATH"
+          echo "link: $(command -v link)"
+          case "$(command -v link)" in
+            "$msvc_bin/link" | "$msvc_bin/link.exe") ;;
+            *) echo "MSVC link.exe is not first on PATH" >&2; exit 1 ;;
+          esac
+          ./scripts/ci-check.sh --full --component shared-tests-backend
 
       - name: Upload failure evidence
         if: failure()
