@@ -592,10 +592,11 @@ jobs:
           key: ${{ runner.os }}-web-own-${{ hashFiles('native/web/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-web-own-
       - name: web / wasm-build with Bloom's WebGPU backend
+        env:
+          BLOOM_WEB_OWN_GPU: "1"
         run: |
-          cd native/web
-          wasm-pack build --release --target web --out-dir pkg-own -- --features webgpu-backend
-          python3 use_bloom_gpu.py pkg-own
+          ./scripts/ci-check.sh --web --component wasm-build
+          node tools/ci-ran.js --web wasm-build
       - uses: actions/upload-artifact@v4
         with:
           name: bloom-web-package-own-${{ github.run_id }}

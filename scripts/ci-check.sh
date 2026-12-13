@@ -363,8 +363,18 @@ run_component() {
         echo "wasm-pack is required for the '$LANE' lane" >&2
         return 2
       fi
-      hr "bloom-web: wasm-pack build --release --target web"
-      ( cd native/web && wasm-pack build --release --target web )
+      if [ "${BLOOM_WEB_OWN_GPU:-}" = 1 ]; then
+        # Bloom's own WebGPU backend by name (the browser-smoke-own job), into pkg-own, marked for
+        # bloom_gpu.js; the default package is untouched.
+        hr "bloom-web: wasm-pack build --release --target web, Bloom's WebGPU backend, into pkg-own"
+        ( cd native/web && wasm-pack build --release --target web --out-dir pkg-own -- --features webgpu-backend )
+        python3 native/web/use_bloom_gpu.py native/web/pkg-own
+        grep -q "bloomOwnGpu" native/web/pkg-own/bloom_web.js \
+          || { echo "pkg-own is not marked for Bloom's WebGPU (no bloomOwnGpu)" >&2; return 1; }
+      else
+        hr "bloom-web: wasm-pack build --release --target web"
+        ( cd native/web && wasm-pack build --release --target web )
+      fi
       ;;
     browser-smoke)
       hr "Bloom WebGPU real-browser known-frame smoke"
