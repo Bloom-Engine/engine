@@ -4,7 +4,7 @@ Found while building Bloom's own Direct3D 12 backend (#278, branch `d3d12-backen
 `d3d12-backend`, off by default) and written down instead of fixed, unless a line says
 otherwise. Each says where it was seen and what was not checked. Seen on one computer: an AMD
 Radeon 760M (integrated, driver 32.0.12033.1030), Windows 11 build 26300, DXC 1.8, without
-administrator rights.
+administrator rights (Graphics Tools, for the debug layer, were installed by the owner).
 
 ## Decisions
 
@@ -76,18 +76,33 @@ administrator rights.
 
 ## The debug layer
 
-- **Not run.** On this computer the Direct3D 12 debug layer does not load. Both the system's
-  and the Agility SDK's (1.616.1 and 1.621.0, through `BLOOM_D3D12_AGILITY`) fail with
-  0x887A002D, "the SDK component is missing or mismatched". Installing the Graphics Tools
-  optional feature needs administrator rights, which this run did not have. So **the gate's
-  "debug layer with GPU-based validation silent" was not checked.**
-- What was run in its place: `BLOOM_D3D12_CHECK_BARRIERS=1` records each texture barrier on
-  its own scratch list and reports any the runtime refuses. Over the golden suite it reports
-  none. It found two real faults, both fixed:
+- **Run, with GPU-based validation, over the whole golden suite on both shader models:
+  silent.** Graphics Tools were installed for it (they need administrator rights; the
+  Agility SDK's layer, 1.616.1 and 1.621.0, still fails with 0x887A002D without them).
+  `BLOOM_D3D12_DEBUG=1 BLOOM_D3D12_GPU_VALIDATION=1`, `--test-threads=2`. On 6.0 and on 6.8:
+  - 99 passed, and the one that fails on wgpu too failed;
+  - not one message from the layer: no corruption, error or warning, and none from GPU-based
+    validation.
+
+  The indirect and visibility-buffer tests are silent on both models too.
+- **What the first run found, fixed:**
+  - **Error 925, 222 times:** a pipeline whose colour targets are all `None` was made with
+    `NumRenderTargets` 1 and an UNKNOWN format. The count now runs to the last target that
+    is there (`native/objects.rs`). The frames are unchanged: 1664 of 1669 bit-identical to
+    wgpu's, as before.
+  - **Warnings 820 and 821** (18,386): a clear of a target made without a clear value. The
+    interface gives no clear value when a texture is made, so every clear raised them. wgpu's
+    DX12 drops the same two (`wgpu-hal`, `auxil/dxgi/exception.rs`), and this backend now
+    drops them too.
+- **The layer's message cost moves time-based tests.** `procedural_foliage_wind…` takes its
+  wind from the clock (a 20 ms sleep per frame). Under GPU-based validation, in the first
+  full run, it saw no motion (`moving_pixels=0`) and failed. Alone it passed, with 3,569 and
+  5,225 moving pixels against about 7,290 without the layer, and it passed in the three full
+  runs after. Not a fault of the backend.
+- `BLOOM_D3D12_CHECK_BARRIERS=1`, the stand-in used before the layer could load, still
+  reports nothing. It found two real faults earlier, both fixed:
   - a global barrier that named depth-stencil writes alongside other accesses;
   - shader-resource access in the depth-read layout.
-- `BLOOM_D3D12_DEBUG=1` turns the layer on and `BLOOM_D3D12_GPU_VALIDATION=1` adds GPU-based
-  validation, where the layer can be loaded. To be run on a computer with Graphics Tools.
 
 ## Tests
 
@@ -216,7 +231,6 @@ Where the gate is not met:
   (1085–1094 against 1085–1091). The peak comes while shaders compile, two at a time
   (below); three or four at a time start faster and peak at 1111–1129 MiB. After the
   compiles the process holds less than wgpu's: after 1,600 frames 805 MiB against 1010.
-- **The debug layer was not run** (above).
 
 ### Gate 6: again after merging main 246c3743
 

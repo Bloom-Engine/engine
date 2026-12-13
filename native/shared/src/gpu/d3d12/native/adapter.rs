@@ -67,6 +67,13 @@ unsafe extern "system" fn heard(
     if severity.0 > D3D12_MESSAGE_SEVERITY_WARNING.0 {
         return;
     }
+    // A clear of a target made without a clear value: the interface has no clear value when
+    // a texture is made, so every clear says so. wgpu's DX12 drops the same two.
+    if id == D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE
+        || id == D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE
+    {
+        return;
+    }
     HEARD.fetch_add(1, Relaxed);
     let text = unsafe { text.to_string() }.unwrap_or_default();
     let kind = match severity {

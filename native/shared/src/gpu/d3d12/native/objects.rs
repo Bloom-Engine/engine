@@ -1131,7 +1131,12 @@ fn render_state(
             None => D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
         },
         PrimitiveTopologyType: kind,
-        NumRenderTargets: targets.len() as u32,
+        // Up to the last target that is there: a pipeline whose targets are all `None` writes
+        // none, and D3D12 refuses a count over formats that are all UNKNOWN (debug layer, 925).
+        NumRenderTargets: targets
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |last| last + 1) as u32,
         RTVFormats: formats,
         DSVFormat: desc
             .depth_stencil
