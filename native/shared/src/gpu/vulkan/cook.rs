@@ -12,8 +12,9 @@
 //!
 //! What differs from wgpu, and why:
 //!
-//! - One SPIR-V version, 1.3 (Vulkan 1.1). wgpu takes 1.0, 1.3, 1.5 or 1.6 by
-//!   the device's Vulkan version.
+//! - One SPIR-V version, 1.3 (Vulkan 1.1), and 1.4 for a module with ray
+//!   queries (`VK_KHR_ray_query` comes with `VK_KHR_spirv_1_4`, `rays.rs`).
+//!   wgpu takes 1.0, 1.3, 1.5 or 1.6 by the device's Vulkan version.
 //! - Bindings keep the numbers the WGSL gives them. wgpu renumbers them 0, 1,
 //!   2... in the order of the bind group layout, which is not known here; the
 //!   backend's layouts use the WGSL's numbers instead.
@@ -125,7 +126,7 @@ pub fn cook(wgsl: &str, array_size: Option<u32>) -> Result<Vec<Cooked>, String> 
         for (name, value) in &overrides {
             constants.insert(name.clone(), f64::from(u8::from(*value)));
         }
-        let options = options(binding_map.clone(), checks, Zeroing::Polyfill);
+        let options = options(&module, binding_map.clone(), checks, Zeroing::Polyfill);
         for entry in &module.entry_points {
             let pipeline = spv::PipelineOptions {
                 shader_stage: entry.stage,
@@ -183,7 +184,18 @@ fn binding_map(
     binding_map
 }
 
+/// Whether `module` traces rays: SPIR-V 1.4 for it.
+fn traces(module: &naga::Module) -> bool {
+    module.types.iter().any(|(_, ty)| {
+        matches!(
+            ty.inner,
+            naga::TypeInner::RayQuery { .. } | naga::TypeInner::AccelerationStructure { .. }
+        )
+    })
+}
+
 fn options(
+    module: &naga::Module,
     binding_map: spv::BindingMap,
     checks: Checks,
     zeroing: Zeroing,
@@ -193,7 +205,7 @@ fn options(
         Checks::ByDevice => BoundsCheckPolicy::Unchecked,
     };
     spv::Options {
-        lang_version: (1, 3),
+        lang_version: if traces(module) { (1, 4) } else { (1, 3) },
         flags: spv::WriterFlags::FORCE_POINT_SIZE,
         capabilities: None,
         bounds_check_policies: BoundsCheckPolicies {
@@ -248,7 +260,7 @@ pub fn cook_entry(
             .name
             .clone(),
     };
-    let options = options(binding_map(&module, array_size), checks, zeroing);
+    let options = options(&module, binding_map(&module, array_size), checks, zeroing);
     let pipeline = spv::PipelineOptions {
         shader_stage: stage,
         entry_point: name.clone(),

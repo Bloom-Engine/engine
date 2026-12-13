@@ -67,11 +67,35 @@ pub struct Core {
     /// `MULTI_DRAW_INDIRECT_COUNT`. The extension and not Vulkan 1.2's own calls: the instance
     /// is asked for Vulkan 1.1.
     pub draw_count: Option<ash::khr::draw_indirect_count::Device>,
+    /// The calls of acceleration structures, when the device was made with
+    /// `EXPERIMENTAL_RAY_QUERY` (`rays.rs`).
+    pub rays: Option<Rays>,
     list: Mutex<Dropped>,
     /// The device's owner is gone: what is dropped from now on is destroyed at once.
     closed: AtomicBool,
     /// Encoders and command buffers not submitted. They may name what is on the list.
     pub open: AtomicUsize,
+}
+
+/// What ray queries need of the device: the extensions' calls, as the instance is asked for
+/// Vulkan 1.1 and its own calls come with 1.2.
+pub struct Rays {
+    pub structures: ash::khr::acceleration_structure::Device,
+    pub addresses: ash::khr::buffer_device_address::Device,
+    /// What a build's scratch memory is aligned to.
+    pub scratch_alignment: u64,
+}
+
+impl Core {
+    /// The address shaders and builds know `buffer` by. Only on a device with ray queries.
+    pub fn address(&self, buffer: vk::Buffer) -> vk::DeviceAddress {
+        let rays = self
+            .rays
+            .as_ref()
+            .expect("gpu: addresses on a device with ray queries");
+        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer);
+        unsafe { rays.addresses.get_buffer_device_address(&info) }
+    }
 }
 
 impl std::fmt::Debug for Core {
@@ -120,6 +144,7 @@ impl Core {
             passes: Mutex::new(Passes::new(raw.clone())),
             counters: Default::default(),
             draw_count: None,
+            rays: None,
             loaded,
             physical,
             raw,
