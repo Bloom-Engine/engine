@@ -160,7 +160,8 @@ jobs:
           exit 0
 
       - name: full / shared-tests-backend
-        shell: bash
+        # The default shell, as in shared-tests and build-windows: under `shell: bash` Git's
+        # /usr/bin/link (coreutils) comes before MSVC's link.exe and every build script fails to link.
         env:
           BLOOM_BACKEND_FEATURE: ${{ matrix.feature }}
         run: ./scripts/ci-check.sh --full --component shared-tests-backend
