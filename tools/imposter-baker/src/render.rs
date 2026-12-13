@@ -6,9 +6,9 @@
 //! V1 shading: Lambert with a fixed sun. Optional normal-encoded and
 //! linear-depth atlases share the same camera setup and grid layout.
 
-use bytemuck::{Pod, Zeroable};
 use bloom_shared::gpu;
 use bloom_shared::gpu::util::DeviceExt;
+use bytemuck::{Pod, Zeroable};
 
 use crate::gltf_load::MeshData;
 use crate::octahedral::cell_direction;
@@ -25,10 +25,10 @@ pub struct Vertex {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniforms {
-    view_proj:  [[f32; 4]; 4],
-    view:       [[f32; 4]; 4],
-    sun_dir:    [f32; 4],     // xyz dir, w unused
-    radius_inv: [f32; 4],     // x = 1 / model_radius (depth normalize), yzw unused
+    view_proj: [[f32; 4]; 4],
+    view: [[f32; 4]; 4],
+    sun_dir: [f32; 4],    // xyz dir, w unused
+    radius_inv: [f32; 4], // x = 1 / model_radius (depth normalize), yzw unused
 }
 
 pub struct BakeOptions<'a> {
@@ -43,9 +43,9 @@ pub struct BakeOptions<'a> {
 pub struct BakedAtlas {
     pub width: u32,
     pub height: u32,
-    pub color: Option<Vec<u8>>,   // RGBA8 (sRGB)
-    pub normal: Option<Vec<u8>>,  // RGBA8 (linear, oct-encoded normal in xy)
-    pub depth: Option<Vec<u8>>,   // R8 (linear normalized depth)
+    pub color: Option<Vec<u8>>,  // RGBA8 (sRGB)
+    pub normal: Option<Vec<u8>>, // RGBA8 (linear, oct-encoded normal in xy)
+    pub depth: Option<Vec<u8>>,  // R8 (linear normalized depth)
 }
 
 const COLOR_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
@@ -95,7 +95,12 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
         .positions
         .iter()
         .zip(opts.mesh.normals.iter())
-        .map(|(p, n)| Vertex { pos: *p, _pad0: 0.0, nrm: *n, _pad1: 0.0 })
+        .map(|(p, n)| Vertex {
+            pos: *p,
+            _pad0: 0.0,
+            nrm: *n,
+            _pad1: 0.0,
+        })
         .collect();
     let vbuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
         label: Some("imposter-vb"),
@@ -133,7 +138,10 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
     let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("imposter-bg"),
         layout: &bgl,
-        entries: &[gpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
+        entries: &[gpu::BindGroupEntry {
+            binding: 0,
+            resource: ubuf.as_entire_binding(),
+        }],
     });
 
     let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
@@ -160,15 +168,23 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: gpu::VertexStepMode::Vertex,
                     attributes: &[
-                        gpu::VertexAttribute { format: gpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-                        gpu::VertexAttribute { format: gpu::VertexFormat::Float32x3, offset: 16, shader_location: 1 },
+                        gpu::VertexAttribute {
+                            format: gpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        gpu::VertexAttribute {
+                            format: gpu::VertexFormat::Float32x3,
+                            offset: 16,
+                            shader_location: 1,
+                        },
                     ],
                 }],
                 compilation_options: Default::default(),
             },
             primitive: gpu::PrimitiveState {
                 topology: gpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,   // many GLBs have inconsistent winding; bake both sides.
+                cull_mode: None, // many GLBs have inconsistent winding; bake both sides.
                 ..Default::default()
             },
             depth_stencil: Some(gpu::DepthStencilState {
@@ -194,26 +210,44 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
         })
     };
 
-    let color_pipeline = opts.bake_color.then(|| make_pipeline("fs_lambert", COLOR_FORMAT));
-    let normal_pipeline = opts.bake_normal.then(|| make_pipeline("fs_normal", NORMAL_FORMAT));
-    let depth_pipeline = opts.bake_depth.then(|| make_pipeline("fs_depth_vis", DEPTH_VIS_FORMAT));
+    let color_pipeline = opts
+        .bake_color
+        .then(|| make_pipeline("fs_lambert", COLOR_FORMAT));
+    let normal_pipeline = opts
+        .bake_normal
+        .then(|| make_pipeline("fs_normal", NORMAL_FORMAT));
+    let depth_pipeline = opts
+        .bake_depth
+        .then(|| make_pipeline("fs_depth_vis", DEPTH_VIS_FORMAT));
 
     // ── Atlases (one per output) ────────────────────────────────────
     let mk_atlas = |label: &str, fmt: gpu::TextureFormat| {
         device.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
-            size: gpu::Extent3d { width: atlas_w, height: atlas_h, depth_or_array_layers: 1 },
+            size: gpu::Extent3d {
+                width: atlas_w,
+                height: atlas_h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
             format: fmt,
-            usage: gpu::TextureUsages::COPY_SRC | gpu::TextureUsages::COPY_DST | gpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu::TextureUsages::COPY_SRC
+                | gpu::TextureUsages::COPY_DST
+                | gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         })
     };
-    let color_atlas = color_pipeline.as_ref().map(|_| mk_atlas("color-atlas", COLOR_FORMAT));
-    let normal_atlas = normal_pipeline.as_ref().map(|_| mk_atlas("normal-atlas", NORMAL_FORMAT));
-    let depth_atlas = depth_pipeline.as_ref().map(|_| mk_atlas("depth-atlas", DEPTH_VIS_FORMAT));
+    let color_atlas = color_pipeline
+        .as_ref()
+        .map(|_| mk_atlas("color-atlas", COLOR_FORMAT));
+    let normal_atlas = normal_pipeline
+        .as_ref()
+        .map(|_| mk_atlas("normal-atlas", NORMAL_FORMAT));
+    let depth_atlas = depth_pipeline
+        .as_ref()
+        .map(|_| mk_atlas("depth-atlas", DEPTH_VIS_FORMAT));
 
     // ── Per-cell render targets (reused across views) ───────────────
     let mk_cell = |label: &str, fmt: gpu::TextureFormat, attach_only: bool| {
@@ -223,7 +257,11 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
         }
         device.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
-            size: gpu::Extent3d { width: cell, height: cell, depth_or_array_layers: 1 },
+            size: gpu::Extent3d {
+                width: cell,
+                height: cell,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
@@ -232,15 +270,27 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
             view_formats: &[],
         })
     };
-    let color_cell = color_pipeline.as_ref().map(|_| mk_cell("color-cell", COLOR_FORMAT, false));
-    let normal_cell = normal_pipeline.as_ref().map(|_| mk_cell("normal-cell", NORMAL_FORMAT, false));
-    let depth_vis_cell = depth_pipeline.as_ref().map(|_| mk_cell("depth-vis-cell", DEPTH_VIS_FORMAT, false));
+    let color_cell = color_pipeline
+        .as_ref()
+        .map(|_| mk_cell("color-cell", COLOR_FORMAT, false));
+    let normal_cell = normal_pipeline
+        .as_ref()
+        .map(|_| mk_cell("normal-cell", NORMAL_FORMAT, false));
+    let depth_vis_cell = depth_pipeline
+        .as_ref()
+        .map(|_| mk_cell("depth-vis-cell", DEPTH_VIS_FORMAT, false));
     let depth_cell = mk_cell("depth-cell", DEPTH_FORMAT, true);
 
     let depth_view = depth_cell.create_view(&Default::default());
-    let color_view = color_cell.as_ref().map(|t| t.create_view(&Default::default()));
-    let normal_view = normal_cell.as_ref().map(|t| t.create_view(&Default::default()));
-    let depth_vis_view = depth_vis_cell.as_ref().map(|t| t.create_view(&Default::default()));
+    let color_view = color_cell
+        .as_ref()
+        .map(|t| t.create_view(&Default::default()));
+    let normal_view = normal_cell
+        .as_ref()
+        .map(|t| t.create_view(&Default::default()));
+    let depth_vis_view = depth_vis_cell
+        .as_ref()
+        .map(|t| t.create_view(&Default::default()));
 
     // ── Camera basis ────────────────────────────────────────────────
     let center = opts.mesh.center();
@@ -259,7 +309,11 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
                 center[2] + dir[2] * cam_dist,
             ];
             // Up vector: avoid degenerate look-at when dir ≈ ±Y.
-            let up = if dir[1].abs() > 0.999 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
+            let up = if dir[1].abs() > 0.999 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
             let view = look_at_rh(eye, center, up);
             // Orthographic sized to the bounding sphere with a little
             // margin. Near/far span the view-aligned bounds.
@@ -283,23 +337,66 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
             });
 
             // Render each enabled output into its per-cell texture.
-            if let (Some(pipe), Some(view_t), Some(atlas)) =
-                (color_pipeline.as_ref(), color_view.as_ref(), color_atlas.as_ref())
-            {
-                render_one(&mut enc, pipe, view_t, &depth_view, &bg, &vbuf, &ibuf, index_count, true);
+            if let (Some(pipe), Some(view_t), Some(atlas)) = (
+                color_pipeline.as_ref(),
+                color_view.as_ref(),
+                color_atlas.as_ref(),
+            ) {
+                render_one(
+                    &mut enc,
+                    pipe,
+                    view_t,
+                    &depth_view,
+                    &bg,
+                    &vbuf,
+                    &ibuf,
+                    index_count,
+                    true,
+                );
                 blit_into_atlas(&mut enc, color_cell.as_ref().unwrap(), atlas, i, j, cell);
             }
-            if let (Some(pipe), Some(view_t), Some(atlas)) =
-                (normal_pipeline.as_ref(), normal_view.as_ref(), normal_atlas.as_ref())
-            {
-                render_one(&mut enc, pipe, view_t, &depth_view, &bg, &vbuf, &ibuf, index_count, true);
+            if let (Some(pipe), Some(view_t), Some(atlas)) = (
+                normal_pipeline.as_ref(),
+                normal_view.as_ref(),
+                normal_atlas.as_ref(),
+            ) {
+                render_one(
+                    &mut enc,
+                    pipe,
+                    view_t,
+                    &depth_view,
+                    &bg,
+                    &vbuf,
+                    &ibuf,
+                    index_count,
+                    true,
+                );
                 blit_into_atlas(&mut enc, normal_cell.as_ref().unwrap(), atlas, i, j, cell);
             }
-            if let (Some(pipe), Some(view_t), Some(atlas)) =
-                (depth_pipeline.as_ref(), depth_vis_view.as_ref(), depth_atlas.as_ref())
-            {
-                render_one(&mut enc, pipe, view_t, &depth_view, &bg, &vbuf, &ibuf, index_count, true);
-                blit_into_atlas(&mut enc, depth_vis_cell.as_ref().unwrap(), atlas, i, j, cell);
+            if let (Some(pipe), Some(view_t), Some(atlas)) = (
+                depth_pipeline.as_ref(),
+                depth_vis_view.as_ref(),
+                depth_atlas.as_ref(),
+            ) {
+                render_one(
+                    &mut enc,
+                    pipe,
+                    view_t,
+                    &depth_view,
+                    &bg,
+                    &vbuf,
+                    &ibuf,
+                    index_count,
+                    true,
+                );
+                blit_into_atlas(
+                    &mut enc,
+                    depth_vis_cell.as_ref().unwrap(),
+                    atlas,
+                    i,
+                    j,
+                    cell,
+                );
             }
 
             queue.submit(Some(enc.finish()));
@@ -309,15 +406,27 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
     // ── Readback ────────────────────────────────────────────────────
     let color = if let Some(t) = &color_atlas {
         Some(read_atlas(&device, &queue, t, atlas_w, atlas_h, 4).await?)
-    } else { None };
+    } else {
+        None
+    };
     let normal = if let Some(t) = &normal_atlas {
         Some(read_atlas(&device, &queue, t, atlas_w, atlas_h, 4).await?)
-    } else { None };
+    } else {
+        None
+    };
     let depth = if let Some(t) = &depth_atlas {
         Some(read_atlas(&device, &queue, t, atlas_w, atlas_h, 1).await?)
-    } else { None };
+    } else {
+        None
+    };
 
-    Ok(BakedAtlas { width: atlas_w, height: atlas_h, color, normal, depth })
+    Ok(BakedAtlas {
+        width: atlas_w,
+        height: atlas_h,
+        color,
+        normal,
+        depth,
+    })
 }
 
 fn render_one(
@@ -338,8 +447,16 @@ fn render_one(
     };
     let mut rp = enc.begin_render(&gpu::RenderTargets {
         label: Some("imposter-pass"),
-        color: &[Some(gpu::ColorTarget::new(color_view, load, gpu::StoreOp::Store))],
-        depth: Some(gpu::DepthTarget::new(depth_view, gpu::LoadOp::Clear(1.0), gpu::StoreOp::Store)),
+        color: &[Some(gpu::ColorTarget::new(
+            color_view,
+            load,
+            gpu::StoreOp::Store,
+        ))],
+        depth: Some(gpu::DepthTarget::new(
+            depth_view,
+            gpu::LoadOp::Clear(1.0),
+            gpu::StoreOp::Store,
+        )),
         timestamps: None,
     });
     rp.set_pipeline(pipe);
@@ -367,10 +484,18 @@ fn blit_into_atlas(
         gpu::TexelCopyTextureInfo {
             texture: atlas,
             mip_level: 0,
-            origin: gpu::Origin3d { x: i * cell_px, y: j * cell_px, z: 0 },
+            origin: gpu::Origin3d {
+                x: i * cell_px,
+                y: j * cell_px,
+                z: 0,
+            },
             aspect: gpu::TextureAspect::All,
         },
-        gpu::Extent3d { width: cell_px, height: cell_px, depth_or_array_layers: 1 },
+        gpu::Extent3d {
+            width: cell_px,
+            height: cell_px,
+            depth_or_array_layers: 1,
+        },
     );
 }
 
@@ -396,9 +521,16 @@ async fn read_atlas(
         mapped_at_creation: false,
     });
 
-    let mut enc = device.create_command_encoder(&gpu::CommandEncoderDescriptor { label: Some("readback-enc") });
+    let mut enc = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("readback-enc"),
+    });
     enc.copy_texture_to_buffer(
-        gpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: gpu::Origin3d::ZERO, aspect: gpu::TextureAspect::All },
+        gpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
+        },
         gpu::TexelCopyBufferInfo {
             buffer: &buf,
             layout: gpu::TexelCopyBufferLayout {
@@ -407,14 +539,23 @@ async fn read_atlas(
                 rows_per_image: Some(height),
             },
         },
-        gpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        gpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit(Some(enc.finish()));
 
     let slice = buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(gpu::MapMode::Read, move |r| { let _ = tx.send(r); });
-    let _ = device.poll(gpu::PollType::Wait { submission_index: None, timeout: None });
+    slice.map_async(gpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    let _ = device.poll(gpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    });
     rx.recv()
         .map_err(|e| format!("map_async send: {e}"))?
         .map_err(|e| format!("map_async: {e}"))?;
@@ -442,18 +583,24 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
     [v[0] / l, v[1] / l, v[2] / l]
 }
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 { a[0]*b[0] + a[1]*b[1] + a[2]*b[2] }
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
 
 fn look_at_rh(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [[f32; 4]; 4] {
     let f = normalize3([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
     let s = normalize3(cross(f, up));
     let u = cross(s, f);
     [
-        [ s[0],  u[0], -f[0], 0.0],
-        [ s[1],  u[1], -f[1], 0.0],
-        [ s[2],  u[2], -f[2], 0.0],
+        [s[0], u[0], -f[0], 0.0],
+        [s[1], u[1], -f[1], 0.0],
+        [s[2], u[2], -f[2], 0.0],
         [-dot3(s, eye), -dot3(u, eye), dot3(f, eye), 1.0],
     ]
 }
