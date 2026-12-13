@@ -443,14 +443,14 @@ run_component() {
           || { grep -E "FAILED|panicked|BLOOM_GPU_TESTS_REQUIRED" ../../vulkan-results/library-gpu.log | head -40; exit 1; }
       ) || return 1
       grep -E "^test result" vulkan-results/library-gpu.log
-      # Integer targets cleared to their integers, read back bit for bit (tests/integer_clears.rs):
+      # Integer targets cleared to their integers, read back bit for bit (src/gpu/clear_tests.rs):
       # a clear in the wrong member of Vulkan's union broke the visibility IDs on every GPU, and only
       # a test that dies on lavapipe compared them (issue 329, pull request 344).
       hr "integer clears on Bloom's Vulkan on lavapipe, validation layer on"
       (
         cd native/shared
         BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan \
-          cargo test --release --features vulkan-backend --test integer_clears -- --nocapture \
+          cargo test --release --features vulkan-backend --lib gpu::clear_tests -- --nocapture \
           > ../../vulkan-results/integer-clears.log 2>&1 \
           || { grep -E "integer clears|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
       ) || return 1

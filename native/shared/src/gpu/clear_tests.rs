@@ -6,10 +6,12 @@
 //! unsigned and signed targets, one to four channels, to values whose float bits differ from their
 //! integer bits, reads them back and compares the bits.
 //!
-//! On the build's backend. Without an adapter it says so on a "skip:" line and proves nothing;
-//! with `BLOOM_GPU_TESTS_REQUIRED=1` (the vulkan-lavapipe job) that is a failure.
+//! On the build's backend, through the facade only, so every backend runs the same test wherever
+//! the library tests run. Without an adapter it says so on a "skip:" line and proves nothing; with
+//! `BLOOM_GPU_TESTS_REQUIRED=1` (the vulkan-lavapipe job), or on a macOS CI runner, that is a
+//! failure.
 
-use bloom_shared::gpu;
+use crate::gpu;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 2;
@@ -28,11 +30,12 @@ fn device() -> Option<(gpu::Device, gpu::Queue)> {
                 pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor::default())).ok()
             });
     if found.is_none() {
+        // A macOS CI runner always has a GPU (Metal), so none there is a failure.
         assert!(
-            std::env::var("BLOOM_GPU_TESTS_REQUIRED").as_deref() != Ok("1"),
-            "no device, and BLOOM_GPU_TESTS_REQUIRED=1"
+            std::env::var_os("CI").is_none() || !cfg!(target_os = "macos"),
+            "integer clears: no device on a macOS CI runner"
         );
-        eprintln!("skip: integer clears: no device; the test proved nothing");
+        crate::test_device::proved_nothing("integer clears: no device");
     }
     found
 }
@@ -149,7 +152,7 @@ fn integer_targets_are_cleared_to_their_integers() {
     let color = |r: f64, g: f64, b: f64, a: f64| gpu::Color { r, g, b, a };
     use gpu::TextureFormat as F;
     // (format, channels, bytes a channel, clear, the words expected).
-    let cases: [(F, usize, usize, gpu::Color, Vec<u32>); 6] = [
+    let cases: [(F, usize, usize, gpu::Color, Vec<u32>); 7] = [
         (F::R32Uint, 1, 4, color(7.0, 0.0, 0.0, 0.0), vec![7]),
         // u32::MAX, the visibility buffer's "nothing here": 0x4F800000 if cleared as a float.
         (
@@ -172,6 +175,13 @@ fn integer_targets_are_cleared_to_their_integers() {
             4,
             color(-2.0, 0.0, 0.0, 0.0),
             vec![(-2i32) as u32],
+        ),
+        (
+            F::R32Sint,
+            1,
+            4,
+            color(-5.0, 0.0, 0.0, 0.0),
+            vec![(-5i32) as u32],
         ),
         (
             F::Rgba32Sint,
