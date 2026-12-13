@@ -376,20 +376,6 @@ run_component() {
       grep -E "^test result|^skip:" "$vis" || true
       grep -m1 "bloom vulkan: the driver has" "$vis" || true
       grep "visibility raster: counted draws" "$vis" || true
-      # Each of the three binaries ran and said how it went: a build failure or a crash of a whole
-      # binary leaves fewer, and the list's check alone would not see a binary that never ran.
-      # (cargo colours "Running", so the name is matched alone.)
-      for name in visibility_buffer_runtime visibility_buffer_parity visibility_buffer_shading_runtime; do
-        if ! awk -v t="tests/$name.rs" 'index($0, "Running") && index($0, " tests/") { on = index($0, t) > 0 }
-            on && /^test result/ { found = 1 } END { exit !found }' "$vis"; then
-          echo "KIT PROVED NOTHING: tests/$name.rs did not run to its result line on Bloom's Vulkan" >&2
-          return 2
-        fi
-      done
-      if grep -q "^skip:" "$vis"; then
-        echo "KIT PROVED NOTHING: a visibility buffer test skipped on Bloom's Vulkan" >&2
-        return 2
-      fi
       # The shading child of the parity test, once with the validation layer and once with the
       # shaders' own bounds clamps (on lavapipe the device's robust access is on by default,
       # so the shaders are cooked without them): whether either names the cause of the listed
@@ -410,6 +396,47 @@ run_component() {
         shade_child checked BLOOM_COOK_CHECKS=checked "$child" --exact visibility_shading_child_capture --nocapture \
           > vulkan-results/shading-child-checked.log 2>&1 || true
         grep -E "FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-checked.log | head -10 || true
+      fi
+      # Each of the three binaries ran and said how it went: a build failure or a crash of a whole
+      # binary leaves fewer, and the list's check alone would not see a binary that never ran.
+      # A binary on tests/visibility_lavapipe_crashes.txt must instead die with the words recorded
+      # there and print no result: passing, or dying another way, fails the job. Each listed crash
+      # is run on wgpu as well, and must crash there the same way: if not, it is Bloom's.
+      # (cargo colours "Running", so the name is matched alone.)
+      section() {
+        awk -v t="tests/$1.rs" 'index($0, "Running") && index($0, " tests/") { on = index($0, t) > 0 }
+          on { print }' "$2"
+      }
+      for name in visibility_buffer_runtime visibility_buffer_parity visibility_buffer_shading_runtime; do
+        words="$(grep -v '^#' native/shared/tests/visibility_lavapipe_crashes.txt | awk -F' [|] ' -v n="$name" '$1 == n { print $3 }')"
+        if [ -n "$words" ]; then
+          if section "$name" "$vis" | grep -q "^test result"; then
+            echo "tests/$name.rs is on tests/visibility_lavapipe_crashes.txt and ran to its result: take its line out" >&2
+            return 1
+          fi
+          if ! section "$name" "$vis" | grep -qF "$words"; then
+            echo "tests/$name.rs did not die with the recorded words ($words) on Bloom's Vulkan" >&2
+            section "$name" "$vis" | tail -20 || true
+            return 1
+          fi
+          hr "tests/$name.rs on wgpu's Vulkan: it must crash the same way (evidence, every run while listed)"
+          ( cd native/shared && BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+              --test "$name" -- --nocapture > "../../vulkan-results/visibility-wgpu-$name.log" 2>&1 || true )
+          grep -E "^test .* (ok|FAILED)$|^test result|FATAL|panicked" "vulkan-results/visibility-wgpu-$name.log" || true
+          if ! grep -qF "$words" "vulkan-results/visibility-wgpu-$name.log"; then
+            echo "tests/$name.rs does not crash the same way on wgpu: the crash is Bloom's Vulkan's" >&2
+            return 1
+          fi
+          continue
+        fi
+        if ! section "$name" "$vis" | grep -q "^test result"; then
+          echo "KIT PROVED NOTHING: tests/$name.rs did not run to its result line on Bloom's Vulkan" >&2
+          return 2
+        fi
+      done
+      if grep -q "^skip:" "$vis"; then
+        echo "KIT PROVED NOTHING: a visibility buffer test skipped on Bloom's Vulkan" >&2
+        return 2
       fi
       if ! python3 tools/ci/golden_expected.py "$vis" native/shared/tests/visibility_lavapipe_expected.txt; then
         tail -60 "$vis" || true
