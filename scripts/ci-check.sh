@@ -116,6 +116,22 @@ case "$host_os" in
   *) host_crate="" ;;
 esac
 
+# On Windows, Git's bash has /usr/bin/link (coreutils) before MSVC's link.exe, and rustc then
+# links with the wrong program. Where a Visual Studio environment is set up (VCToolsInstallDir,
+# as ilammy/msvc-dev-cmd sets it), MSVC's bin folder goes first, and the run stops if `link` is
+# still not MSVC's. Without that environment rustc finds MSVC by itself.
+if [ "$host_crate" = "windows" ] && [ -n "${VCToolsInstallDir:-}" ]; then
+  msvc_bin="$(cygpath -u "${VCToolsInstallDir}bin/HostX64/x64")"
+  export PATH="$msvc_bin:$PATH"
+  case "$(command -v link)" in
+    "$msvc_bin/link" | "$msvc_bin/link.exe") echo "link: $msvc_bin/link" ;;
+    *)
+      echo "MSVC link.exe is not first on PATH (found $(command -v link))" >&2
+      exit 2
+      ;;
+  esac
+fi
+
 ALLOWED_COMPONENTS="$(lane_components "$LANE")"
 if [ -n "$COMPONENT" ]; then
   case " $ALLOWED_COMPONENTS " in
@@ -135,6 +151,9 @@ if [ -z "$SUMMARY_PATH" ]; then
 elif [ "${SUMMARY_PATH#/}" = "$SUMMARY_PATH" ]; then
   SUMMARY_PATH="$ROOT/$SUMMARY_PATH"
 fi
+
+# A summary left by an earlier run must not stand for this one (tools/ci-ran.js reads it).
+rm -f "$SUMMARY_PATH"
 
 STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 START_SECONDS="$(date '+%s')"
@@ -170,6 +189,9 @@ write_summary() {
   BLOOM_CI_FINISHED_AT="$finished_at" \
   BLOOM_CI_DURATION_SECONDS="$duration_seconds" \
   BLOOM_CI_SUMMARY_PATH="$SUMMARY_PATH" \
+  BLOOM_CI_RUN_ID="${GITHUB_RUN_ID:-}" \
+  BLOOM_CI_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
+  BLOOM_CI_JOB="${GITHUB_JOB:-}" \
   node -e '
     const fs = require("fs");
     const env = process.env;
@@ -185,7 +207,11 @@ write_summary() {
       host_os: env.BLOOM_CI_HOST_OS,
       started_at: env.BLOOM_CI_STARTED_AT,
       finished_at: env.BLOOM_CI_FINISHED_AT,
-      duration_seconds: Number(env.BLOOM_CI_DURATION_SECONDS)
+      duration_seconds: Number(env.BLOOM_CI_DURATION_SECONDS),
+      // Which GitHub run wrote it, for tools/ci-ran.js (null outside GitHub Actions).
+      github_run_id: env.BLOOM_CI_RUN_ID || null,
+      github_run_attempt: env.BLOOM_CI_RUN_ATTEMPT || null,
+      github_job: env.BLOOM_CI_JOB || null
     };
     fs.writeFileSync(env.BLOOM_CI_SUMMARY_PATH, JSON.stringify(summary, null, 2) + "\n");
   '

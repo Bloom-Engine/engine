@@ -21,6 +21,14 @@ env:
   # LC_VERSION_MIN regardless of which runner image Apple rolls to next.
   MACOSX_DEPLOYMENT_TARGET: "13.0"
 
+# Bash on every OS. Under Windows' default pwsh, `./scripts/ci-check.sh` hands the file to
+# Windows and returns 0 without running anything: build-windows and shared-tests (windows) were
+# green that way from 5c2497ff (2026-07-28) on. Each ci-check.sh step also ends with
+# tools/ci-ran.js, which fails unless the script really ran and passed in that step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   # ---------------------------------------------------------------------------
   # Shared crate unit tests on all three host OSes. Runs the jolt_sys smoke
@@ -68,7 +76,9 @@ jobs:
           restore-keys: ${{ runner.os }}-shared-
 
       - name: quick / shared-tests
-        run: ./scripts/ci-check.sh --quick --component shared-tests
+        run: |
+          ./scripts/ci-check.sh --quick --component shared-tests
+          node tools/ci-ran.js --quick shared-tests
 
       - name: Upload failure evidence
         if: failure()
@@ -102,7 +112,9 @@ jobs:
           restore-keys: ${{ runner.os }}-shared-reference-
 
       - name: full / shared-tests-reference
-        run: ./scripts/ci-check.sh --full --component shared-tests-reference
+        run: |
+          ./scripts/ci-check.sh --full --component shared-tests-reference
+          node tools/ci-ran.js --full shared-tests-reference
 
       - name: Upload failure evidence
         if: failure()
@@ -125,9 +137,13 @@ jobs:
         with:
           submodules: recursive
       - name: quick / contracts
-        run: ./scripts/ci-check.sh --quick --component contracts
+        run: |
+          ./scripts/ci-check.sh --quick --component contracts
+          node tools/ci-ran.js --quick contracts
       - name: quick / example-inventory
-        run: ./scripts/ci-check.sh --quick --component example-inventory
+        run: |
+          ./scripts/ci-check.sh --quick --component example-inventory
+          node tools/ci-ran.js --quick example-inventory
 
       - name: Upload failure evidence
         if: failure()
@@ -145,7 +161,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: quick / gpu-facade
-        run: ./scripts/ci-check.sh --quick --component gpu-facade
+        run: |
+          ./scripts/ci-check.sh --quick --component gpu-facade
+          node tools/ci-ran.js --quick gpu-facade
 
       - name: Upload failure evidence
         if: failure()
@@ -191,7 +209,9 @@ jobs:
           restore-keys: ${{ runner.os }}-lavapipe-
 
       - name: software / vulkan-lavapipe
-        run: ./scripts/ci-check.sh --software --component vulkan-lavapipe
+        run: |
+          ./scripts/ci-check.sh --software --component vulkan-lavapipe
+          node tools/ci-ran.js --software vulkan-lavapipe
 
       - name: Upload the kit's results
         if: always()
@@ -226,7 +246,9 @@ jobs:
           components: rustfmt, clippy
 
       - name: quick / lint
-        run: ./scripts/ci-check.sh --quick --component lint
+        run: |
+          ./scripts/ci-check.sh --quick --component lint
+          node tools/ci-ran.js --quick lint
 
       - name: Upload failure evidence
         if: failure()
@@ -264,7 +286,9 @@ jobs:
           restore-keys: ${{ runner.os }}-macos-crate-
 
       - name: full / host-build
-        run: ./scripts/ci-check.sh --full --component host-build
+        run: |
+          ./scripts/ci-check.sh --full --component host-build
+          node tools/ci-ran.js --full host-build
 
       - name: Upload failure evidence
         if: failure()
@@ -301,7 +325,9 @@ jobs:
           restore-keys: ${{ runner.os }}-linux-crate-
 
       - name: full / host-build
-        run: ./scripts/ci-check.sh --full --component host-build
+        run: |
+          ./scripts/ci-check.sh --full --component host-build
+          node tools/ci-ran.js --full host-build
 
       - name: Upload failure evidence
         if: failure()
@@ -337,7 +363,9 @@ jobs:
           restore-keys: ${{ runner.os }}-windows-crate-
 
       - name: full / host-build
-        run: ./scripts/ci-check.sh --full --component host-build
+        run: |
+          ./scripts/ci-check.sh --full --component host-build
+          node tools/ci-ran.js --full host-build
 
       - name: Upload failure evidence
         if: failure()
@@ -419,7 +447,9 @@ jobs:
           BLOOM_CROSS_CRATE: ${{ matrix.crate }}
           BLOOM_CROSS_TARGET: ${{ matrix.target }}
           BLOOM_CROSS_FEATURES: ${{ matrix.features }}
-        run: ./scripts/ci-check.sh --cross --component target-check
+        run: |
+          ./scripts/ci-check.sh --cross --component target-check
+          node tools/ci-ran.js --cross target-check
 
       - name: Upload failure evidence
         if: failure()
@@ -457,10 +487,14 @@ jobs:
           restore-keys: ${{ runner.os }}-web-
 
       - name: web / wasm-check
-        run: ./scripts/ci-check.sh --web --component wasm-check
+        run: |
+          ./scripts/ci-check.sh --web --component wasm-check
+          node tools/ci-ran.js --web wasm-check
 
       - name: web / wasm-build
-        run: ./scripts/ci-check.sh --web --component wasm-build
+        run: |
+          ./scripts/ci-check.sh --web --component wasm-build
+          node tools/ci-ran.js --web wasm-build
 
       - name: Upload qualified web package
         uses: actions/upload-artifact@v4
@@ -493,7 +527,9 @@ jobs:
           path: native/web/pkg
 
       - name: web / browser-smoke
-        run: ./scripts/ci-check.sh --web --component browser-smoke
+        run: |
+          ./scripts/ci-check.sh --web --component browser-smoke
+          node tools/ci-ran.js --web browser-smoke
 
       - name: Upload browser quality evidence
         if: always()

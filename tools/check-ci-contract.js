@@ -86,6 +86,44 @@ for (const [name, workflow] of [
   }
 }
 
+// A ci-check.sh step must not be able to go green without running the script (Windows' pwsh
+// returns 0 for `./scripts/ci-check.sh` and runs nothing). Each workflow runs in bash by
+// default, no ci-check.sh step names another shell, and each call is followed by
+// tools/ci-ran.js, which fails unless that call wrote a passing summary in this step.
+for (const [name, workflow] of [
+  ["test.yml", testWorkflow],
+  ["quality.yml", qualityWorkflow],
+]) {
+  if (!/^defaults:\n  run:\n    shell: bash\n/m.test(workflow)) {
+    console.error(`FAIL  ${name} must default every step to bash (defaults: run: shell: bash)`);
+    failures += 1;
+  }
+  const lines = workflow.split("\n");
+  lines.forEach((line, index) => {
+    const call = line.match(/^(\s*)(?:run: )?\.\/scripts\/ci-check\.sh --([a-z]+) --component ([a-z0-9-]+)\s*$/);
+    if (!call) return;
+    const [, indent, lane, component] = call;
+    const proof = `node tools/ci-ran.js --${lane} ${component}`;
+    if ((lines[index + 1] || "") !== `${indent}${proof}`) {
+      console.error(`FAIL  ${name}:${index + 1}: ci-check.sh --${lane} --component ${component} must be followed by: ${proof}`);
+      failures += 1;
+    }
+    // The step's own lines: back to its "- " and on to the next step.
+    let start = index;
+    while (start > 0 && !/^\s*- /.test(lines[start])) start -= 1;
+    const stepIndent = lines[start].indexOf("-");
+    let end = index + 1;
+    while (end < lines.length && !(lines[end].trim() !== "" && lines[end].search(/\S/) <= stepIndent)) end += 1;
+    for (const stepLine of lines.slice(start, end)) {
+      const shell = stepLine.match(/^\s*-?\s*shell:\s*(\S+)/);
+      if (shell && shell[1] !== "bash") {
+        console.error(`FAIL  ${name}:${index + 1}: a ci-check.sh step runs in ${shell[1]}, not bash`);
+        failures += 1;
+      }
+    }
+  });
+}
+
 for (const evidencePath of [
   "target/ci",
   "native/shared/tests/golden/**/*.actual.png",
