@@ -117,6 +117,27 @@ administrator rights (Graphics Tools, for the debug layer, were installed by the
 - **`motion_producer_audit::procedural_foliage_wind…` is not the same twice.** Its 5 frames
   differ between two runs of the same backend, wgpu's as well as this one (up to 141 levels
   on 17 % of the pixels). Every comparison below counts them as differing.
+- **The visibility runtime and shading tests skipped on this backend until 101153e1.** It did
+  not offer `PRIMITIVE_INDEX`, so they said "primitive-index-unavailable", and earlier lines
+  here that called them passed counted the skip. Offered now. That showed a signature
+  mismatch: naga sorts `SV_PrimitiveID` first among a fragment's inputs, for FXC, which gives
+  it no register; DXC gives it one, which moves `SV_Position` (the cooker now puts it last,
+  `cook::primitive_id_last`). The three visibility tests now pass on 6.0 and 6.8 with counted
+  draws, the barrier check and GPU-based validation, the layer silent. wgpu's DX12 passes
+  them because the tests make their own device and so compile with FXC.
+- **Found in review and not yet fixed** (CodeRabbit on #284; each checked against the code):
+  - descriptor limits advertised per stage that the one shared heap cannot hold for two
+    such groups at once;
+  - a mapped readback is reported `Ok` when the device is lost before the copy finished;
+  - a buffer's mapped range is not guarded against a later submission writing it;
+  - a compute pass tracks every bound group, also those the current pipeline does not use,
+    which can put a texture back in `STORAGE` before a dispatch that samples it;
+  - a buffer-texture copy that starts partway into a row can make a footprint wider than
+    its pitch;
+  - the sampler cache keeps every distinct sampler, so the 2,049th panics even after the
+    others were dropped;
+  - `Surface::configure` can run queue callbacks while it holds the surface lock;
+  - colour attachments with a gap (`[None, Some]`) lose their slot (the engine has none).
 - **`visibility_buffer_parity` fails on wgpu's Direct3D 12 here** (max difference 2) and
   passes on this backend, on both shader models.
 
