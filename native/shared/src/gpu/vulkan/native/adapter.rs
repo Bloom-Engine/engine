@@ -331,10 +331,16 @@ impl Adapter {
             })
     }
 
-    /// Ray queries: the extensions and the features they need, all of them. Offered only with
-    /// `BLOOM_VULKAN_RAYS=1` until the renderer's ray-query paths have run on this backend.
+    /// Ray queries: the extensions and the features they need, all of them. `BLOOM_VULKAN_RAYS=0`
+    /// turns them off, `=1` on. Off by default on Android, where this backend is the default
+    /// and no device has run them yet; on by default elsewhere, where it is not the default.
     fn rays(&self) -> bool {
-        if std::env::var_os("BLOOM_VULKAN_RAYS").is_none_or(|v| v != "1") {
+        let wanted = match std::env::var("BLOOM_VULKAN_RAYS").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => !cfg!(target_os = "android"),
+        };
+        if !wanted {
             return false;
         }
         let available = self.extensions();

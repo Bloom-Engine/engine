@@ -383,9 +383,9 @@ run_component() {
         echo "KIT PROVED NOTHING: the visibility buffer tests' skips on Bloom's Vulkan are not the one known skip" >&2
         return 2
       fi
-      # Ray queries on Bloom's Vulkan, offered by BLOOM_VULKAN_RAYS=1 (the test sets it) until the
-      # renderer's ray-query paths run here: one ray against a known triangle and one past it,
-      # validation layer on. BLOOM_REQUIRE_RAY_QUERY=1 makes a device without them a failure.
+      # Ray queries on Bloom's Vulkan (on by default off Android; the golden suite above runs its
+      # ray-query paths): one ray against a known triangle and one past it, validation layer on.
+      # BLOOM_REQUIRE_RAY_QUERY=1 makes a device without them a failure.
       hr "a ray against a known triangle on Bloom's Vulkan, validation layer on"
       (
         cd native/shared
