@@ -405,6 +405,33 @@ run_component() {
           return 2
         fi
       done
+      # A window: an Xlib window on Xvfb, frames taken, drawn and presented through four sizes, a
+      # minimised window without a swapchain (tests/vulkan_surface.rs), validation layer on.
+      hr "Bloom's Vulkan presenting to an Xlib window on Xvfb, validation layer on"
+      if ! command -v xvfb-run >/dev/null 2>&1; then
+        echo "KIT PROVED NOTHING: xvfb-run is not installed, so no window was drawn to" >&2
+        return 2
+      fi
+      (
+        cd native/shared
+        BLOOM_VULKAN_INFO=1 WGPU_VALIDATION=1 xvfb-run -a -s "-screen 0 640x480x24" \
+          cargo test --release --features vulkan-backend --test vulkan_surface \
+          > ../../vulkan-results/vulkan-surface.log 2>&1 \
+          || { tail -60 ../../vulkan-results/vulkan-surface.log; exit 1; }
+      ) || return 1
+      grep -E "framebuffers made|vulkan_surface: ok|gpu validation:" vulkan-results/vulkan-surface.log | head -20 || true
+      if ! grep -q "bloom vulkan: validation layer on" vulkan-results/vulkan-surface.log; then
+        echo "KIT PROVED NOTHING: the window test ran without the validation layer" >&2
+        return 2
+      fi
+      if ! grep -q "^vulkan_surface: ok$" vulkan-results/vulkan-surface.log; then
+        echo "KIT PROVED NOTHING: the window test did not reach its end (no \"vulkan_surface: ok\")" >&2
+        return 2
+      fi
+      if grep -q "gpu validation:" vulkan-results/vulkan-surface.log; then
+        echo "the validation layer spoke during the window test (lines above)" >&2
+        return 1
+      fi
       hr "the whole golden suite on Bloom's Vulkan against tests/golden_lavapipe_expected.txt"
       (
         cd native/shared

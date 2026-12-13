@@ -276,7 +276,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake build-essential pkg-config \
-            mesa-vulkan-drivers libvulkan1 vulkan-tools vulkan-validationlayers gdb \
+            mesa-vulkan-drivers libvulkan1 vulkan-tools vulkan-validationlayers gdb xvfb \
             libasound2-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev
           python3 -m pip install --user --break-system-packages numpy Pillow || true
           vulkaninfo --summary
