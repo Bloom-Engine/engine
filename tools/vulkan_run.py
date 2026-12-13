@@ -24,6 +24,10 @@ WGPU = ["--features", os.environ["BLOOM_RUN_WGPU_FEATURES"]] if os.environ.get("
 WORKLOADS = ["static-ultra", "visibility-layered-overdraw", "material-draws"]
 VALIDATION = {"WGPU_VALIDATION": "1", "WGPU_DEBUG": "1"}
 notes = []
+# What a run could not prove at all (no adapter, nothing drawn, no validation layer): said in one
+# wording at the end ("KIT PROVED NOTHING: <why>"), and the tool then exits with 2. A person running this elsewhere must not
+# have to know where to look.
+nothing = []
 ADAPTER = {}
 
 
@@ -96,6 +100,13 @@ def goldens(name, features, env=None, threads="2"):
     args += [f"--test-threads={threads}", "--nocapture"]
     run(args, SHARED, f"golden-{name}.log", dict(env or {}, BLOOM_FRAME_DUMP_DIR=str(frames)))
     print("     ", tail(f"golden-{name}.log", r"^test result"))
+    log = read(f"golden-{name}.log")
+    if "golden adapter:" not in log:
+        nothing.append(f"golden-{name}: no adapter line, so no test drew anything")
+    elif not any(frames.iterdir()):
+        nothing.append(f"golden-{name}: no frame was written")
+    if "WGPU_VALIDATION" in (env or {}) and name.startswith("native") and "bloom vulkan: validation layer on" not in log:
+        nothing.append(f"golden-{name}: the validation layer was not on, so its silence means nothing")
     return frames
 
 
@@ -252,9 +263,12 @@ def main():
         for line in messages(name):
             print("       ", line)
 
-    print("3. frame times, the two builds in turn")
+    # A software rasterizer (Mesa's lavapipe in CI) has no frame times worth reading, and render-perf refuses it.
+    software = ", Cpu)" in tail("golden-native.log", r"golden adapter:")
+    print("3. frame times: not measured, the adapter is a software rasterizer" if software
+          else "3. frame times, the two builds in turn")
     binaries = {}
-    for name, features in (("wgpu", WGPU), ("native", NATIVE)):
+    for name, features in (() if software else (("wgpu", WGPU), ("native", NATIVE))):
         run(["cargo", "build", "--release", *features], PERF, f"perf-build-{name}.log")
         built = PERF / "target" / "release" / f"bloom-render-perf{EXE}"
         if built.exists():
@@ -294,6 +308,19 @@ def main():
     if notes:
         print("Commands that did not exit with 0 (expected for the golden runs if a test fails):")
         print("\n".join("  " + note for note in notes))
+    # The wording and the exit codes are the same in every kit (tools/gpu_kit_apple.sh):
+    # 2 proved nothing, 1 ran and something failed, 0 ran and passed.
+    if nothing:
+        lines = "\n".join("KIT PROVED NOTHING: " + line for line in nothing)
+        print(lines)
+        (OUT / "result.txt").write_text(lines + "\n", encoding="utf-8")
+        sys.exit(2)
+    (OUT / "result.txt").write_text(
+        f"vulkan-backend | {tail('golden-native.log', r'golden adapter:')} | {tail('golden-native.log', r'^test result')}"
+        f" | {compare.splitlines()[0] if compare else 'no comparison'} | {'ok' if not notes else 'failures: ' + str(len(notes))}\n",
+        encoding="utf-8")
+    if notes:
+        sys.exit(1)
 
 
 main()
