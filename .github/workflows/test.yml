@@ -314,6 +314,18 @@ jobs:
           - { crate: visionos, target: aarch64-apple-visionos-sim, runner: macos-15, features: "models3d,image-extras" }
           - { crate: watchos, target: aarch64-apple-watchos, runner: macos-15, features: "" }
           - { crate: watchos, target: aarch64-apple-watchos-sim, runner: macos-15, features: "" }
+          # Bloom's Metal (named, since these targets do not have it by default yet) on every Apple
+          # target where it is not the default: what fails to compile is the work list
+          # (docs/gpu-interface.md, "Test kits").
+          - { crate: shared, target: x86_64-apple-darwin, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-ios-sim, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: x86_64-apple-ios, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-tvos, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-tvos-sim, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-visionos, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-visionos-sim, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-ios-macabi, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: shared, target: x86_64-apple-ios-macabi, runner: macos-15, features: "metal-native,models3d,image-extras" }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
