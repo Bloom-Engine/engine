@@ -371,8 +371,14 @@ run_component() {
           || { tail -60 ../../vulkan-results/visibility-native.log; exit 1; }
       )
       grep -E "^test result|^skip:" vulkan-results/visibility-native.log
-      if grep -q "^skip:" vulkan-results/visibility-native.log; then
-        echo "KIT PROVED NOTHING: a visibility buffer test skipped on Bloom's Vulkan" >&2
+      # One skip is known and has its reason: the shading test needs 9 storage buffers in a
+      # shader stage, and the renderer asks the device for 9 only together with ray queries
+      # (device_negotiation.rs), which Bloom's Vulkan does not offer yet. The raster and
+      # reconstruction test must run. Any other skip, or this one gone, fails the job, so the
+      # line is taken out when shading runs here.
+      known='skip: requested visibility shading unavailable ("storage-buffer-limit")'
+      if [ "$(grep "^skip:" vulkan-results/visibility-native.log)" != "$known" ]; then
+        echo "KIT PROVED NOTHING: the visibility buffer tests' skips on Bloom's Vulkan are not the one known skip" >&2
         return 2
       fi
       hr "the same on wgpu, for comparison while it exists (does not gate)"
