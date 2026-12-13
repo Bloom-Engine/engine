@@ -52,14 +52,17 @@ fn backend() -> Option<&'static str> {
 /// dependencies for that target without a feature), in a change of its own with its gate.
 fn default_backend() -> Option<&'static str> {
     let target = |key: &str| std::env::var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
-    match (target("OS").as_str(), target("ARCH").as_str(), target("ENV").as_str()) {
+    // A simulator or Mac Catalyst says so in `env` on today's Rust and in `abi` on some older
+    // releases: both must be empty.
+    let device = target("ENV").is_empty() && target("ABI").is_empty();
+    match (target("OS").as_str(), target("ARCH").as_str(), device) {
         // Macs with Apple's chips, and iPhones and iPads: Bloom's Metal (docs/gpu-interface.md,
         // 5d). Not Intel Macs, whose GPUs nothing has run it on; not the simulators (`env` "sim"),
         // whose Metal has 31 texture slots where the direct groups use up to 78; not Mac Catalyst
         // ("macabi"), which nothing has run; tvOS and visionOS wait for a golden run on the device.
         // The dependencies come without a feature for the same targets (Cargo.toml,
         // `[target.'cfg(...)'.dependencies]`); the two lists must agree.
-        ("macos", "aarch64", "") | ("ios", "aarch64", "") => Some("bloom_metal"),
+        ("macos" | "ios", "aarch64", true) => Some("bloom_metal"),
         _ => None,
     }
 }

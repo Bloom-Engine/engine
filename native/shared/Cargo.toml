@@ -138,7 +138,7 @@ raw-window-metal = { version = "1.1", optional = true }
 # Bloom's Metal is the backend of Macs with Apple's chips and of iPhones and iPads (not their
 # simulators): build.rs, `default_backend`, says the same targets. The crates of the `metal-native`
 # feature, without it.
-[target.'cfg(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64", target_env = ""))'.dependencies]
+[target.'cfg(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64", target_env = "", target_abi = ""))'.dependencies]
 block2 = "0.6"
 objc2-metal = "0.3"
 dispatch2 = { version = "0.3", default-features = false, features = ["block2"] }
