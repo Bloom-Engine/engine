@@ -511,6 +511,46 @@ jobs:
         with:
           name: build-web
 
+  # The golden tests in headless Chrome on wgpu's WebGPU and on Bloom's own (--features webgpu-backend),
+  # compared frame for frame (tools/web_goldens_kit.sh). Not gating while the web default is wgpu: its
+  # result line says what Bloom's backend still lacks before that flips.
+  browser-goldens:
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-web-goldens-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-web-goldens-
+
+      - name: Python packages for the frame comparison
+        run: python3 -m pip install --break-system-packages numpy pillow
+
+      - name: web / browser goldens, wgpu against Bloom's WebGPU backend
+        run: tools/web_goldens_kit.sh target/web-goldens-kit
+
+      - name: Upload the kit's log, frames and result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-goldens-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/web-goldens-kit
+          if-no-files-found: error
+          retention-days: 14
+
   # Linux remains the required WASM build host. Its GPU-less Chrome image can
   # expose a SwiftShader adapter but cannot allocate a WebGPU swap-chain shared
   # image, so validate the exact Linux-built package in macOS Chrome, which has
