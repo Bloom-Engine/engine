@@ -380,6 +380,14 @@ impl Adapter {
             Features::TIMESTAMP_QUERY,
             self.properties().limits.timestamp_compute_and_graphics == vk::TRUE,
         );
+        // The number of draws read from a buffer: the extension, and several draws from one call.
+        out.set(
+            Features::MULTI_DRAW_INDIRECT_COUNT,
+            supported.multi_draw_indirect == vk::TRUE
+                && self.extensions().iter().any(|e| {
+                    e.extension_name_as_c_str() == Ok(ash::khr::draw_indirect_count::NAME)
+                }),
+        );
         out
     }
 
@@ -480,10 +488,14 @@ impl Adapter {
             .contains(Features::TEXTURE_BINDING_ARRAY);
         let indexing = ash::ext::descriptor_indexing::NAME;
         let surfaces = self.loaded.surfaces;
+        let counted = desc
+            .required_features
+            .contains(Features::MULTI_DRAW_INDIRECT_COUNT);
         let wanted = [
             (c"VK_KHR_portability_subset", true),
             (indexing, arrays),
             (ash::khr::swapchain::NAME, surfaces),
+            (ash::khr::draw_indirect_count::NAME, counted),
         ];
         // Views of a swapchain's images in another format: all three or none.
         let mutable = super::surface::MUTABLE;
@@ -564,8 +576,21 @@ impl Adapter {
         };
         if std::env::var_os("BLOOM_VULKAN_INFO").is_some() {
             eprintln!("bloom vulkan: zeroing {zeroing:?}, checks {checks:?}, arrays {arrays}");
+            // What the optional paths need, whether or not this device was made with them.
+            let has = |name: &std::ffi::CStr| {
+                available
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str() == Ok(name))
+            };
+            eprintln!(
+                "bloom vulkan: the driver has: draw count {}, ray queries {}, acceleration structures {}, geometry shaders {}",
+                has(ash::khr::draw_indirect_count::NAME),
+                has(ash::khr::ray_query::NAME),
+                has(ash::khr::acceleration_structure::NAME),
+                features.geometry_shader == vk::TRUE,
+            );
         }
-        let core = Core::new(
+        let mut core = Core::new(
             self.loaded.clone(),
             self.physical,
             raw,
@@ -573,6 +598,13 @@ impl Adapter {
             zeroing,
             checks,
         );
+        // Asked for only when `features` offered it, so the extension is there and enabled.
+        if counted {
+            core.draw_count = Some(ash::khr::draw_indirect_count::Device::new(
+                &self.loaded.raw,
+                &core.raw,
+            ));
+        }
         let shared = Arc::new(Shared::new(
             Arc::new(core),
             desc.required_features,
