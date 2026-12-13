@@ -514,6 +514,26 @@ tools/compare_frames.py kit/wgpu/frames kit/metal/frames
 The golden baselines are an M1 Max's, so another GPU may differ from them on both backends; the comparison of the two
 kits on the same GPU is what tells our backend's differences from the GPU's.
 
+**Windows** (`tools\gpu_kit_windows.ps1 <d3d12|vulkan|wgpu> <folder> [-Validation]`). The same folder, line and exit
+codes as the Mac kit. Needs Windows 10 or 11, Visual Studio 2022 Build Tools with "Desktop development with C++",
+CMake, Rust stable, Git and about 15 GB; run from a "Developer PowerShell for VS 2022". `kit.log` lists every display
+adapter with its driver (the golden suite's `golden adapter:` line says which one the backend took). `vulkan` needs a
+Vulkan 1.1 driver; `wgpu` picks DX12 or Vulkan unless `WGPU_BACKEND` says which. `d3d12` needs a checkout with the
+`d3d12-backend` feature (PR 284 and later); without it the kit says it proved nothing. `-Validation` asks for the
+backend's validation layer; for D3D12's GPU-based validation, "Graphics Tools" must be installed once (Optional
+features, as an administrator); a run that asked for the layer and did not get it proved nothing. On one PC:
+
+```
+git clone --recurse-submodules https://github.com/Bloom-Engine/engine.git; cd engine
+powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 vulkan kit\vulkan
+powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 wgpu kit\wgpu
+python tools\compare_frames.py kit\wgpu\frames kit\vulkan\frames
+```
+
+CI (`gpu-kit-windows`) runs the kit for all three backends on a runner, where it must stop with `KIT PROVED NOTHING`
+(the runner has only Microsoft's software adapters): that checks the script on Windows, not a GPU. The library suite
+on Bloom's backends by name does not run on Windows in CI yet.
+
 **iPhones and iPads** (`tools/device_goldens.py`): the golden suite as an app on an attached device, built for each
 backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with `run <name> <UDID>
 <folder>`, then `tools/compare_frames.py`. Needs an Apple Development identity and a development profile that lists

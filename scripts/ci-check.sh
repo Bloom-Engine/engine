@@ -409,6 +409,26 @@ run_component() {
         echo "KIT PROVED NOTHING: the visibility buffer tests' skips on Bloom's Vulkan are not the one known skip" >&2
         return 2
       fi
+      # Ray queries on Bloom's Vulkan, offered by BLOOM_VULKAN_RAYS=1 (the test sets it) until the
+      # renderer's ray-query paths run here: one ray against a known triangle and one past it,
+      # validation layer on. BLOOM_REQUIRE_RAY_QUERY=1 makes a device without them a failure.
+      hr "a ray against a known triangle on Bloom's Vulkan, validation layer on"
+      (
+        cd native/shared
+        BLOOM_REQUIRE_RAY_QUERY=1 BLOOM_VULKAN_INFO=1 WGPU_VALIDATION=1 WGPU_DEBUG=1 WGPU_BACKEND=vulkan \
+          cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture \
+          > ../../vulkan-results/ray-query-native.log 2>&1 \
+          || { tail -80 ../../vulkan-results/ray-query-native.log; exit 1; }
+      )
+      grep -E "^test result|^ray query trace:|bloom vulkan: the driver has" vulkan-results/ray-query-native.log
+      if ! grep -q "bloom vulkan: validation layer on" vulkan-results/ray-query-native.log; then
+        echo "KIT PROVED NOTHING: the ray query test ran without the validation layer" >&2
+        return 2
+      fi
+      if grep "gpu validation:" vulkan-results/ray-query-native.log | grep -v "were not shown"; then
+        echo "the ray query test made the validation layer speak (above)" >&2
+        return 1
+      fi
       hr "the same on wgpu, for comparison while it exists (does not gate)"
       (
         cd native/shared
