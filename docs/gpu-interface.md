@@ -337,9 +337,9 @@ Where a build gets which backend with no feature set:
 | macOS, Intel | wgpu | Compiles with `metal-native` (CI, `mobile-targets`, since 13 December 2026). Never run on an Intel Mac's GPU (AMD or Intel, other argument buffer tiers): the Mac kit (5f) is the run. |
 | iOS, iPadOS devices | Bloom's Metal | The golden suite on an iPad Pro (A12Z), below. An iPhone run is wanted before it ships. |
 | iOS simulators | wgpu | Their Metal has 31 texture slots a stage, and the direct groups' textures are at 30 to 95: on an iPhone 17 Pro simulator (iOS 26.5), golden_render with direct groups was 20 passed, 80 failed ("texture binding has argument index 42 that is greater than 30"). With `metal-native` named, `shader::FEW_SLOTS` makes no group direct there, so only writable textures have slots (0 to 29), and the limits say 31 textures a stage and no texture arrays. **Not yet run**; the row moves after the simulator golden run. |
-| tvOS, visionOS simulators | wgpu | Follow their devices. bloom-shared compiles with `metal-native` for both (CI). |
+| tvOS, visionOS simulators | wgpu | Follow their devices. bloom-shared compiles with `metal-native` for both (CI), and so does the visionOS crate for its simulator. Their Metal gets `shader::FEW_SLOTS`, as the iOS simulators' does (`target_env = "sim"`), not yet run. `tools/device_goldens.py --target aarch64-apple-visionos-sim` (or `-tvos-sim`) runs the golden suite there. |
 | tvOS devices | wgpu | Run with the game on an Apple TV 4K (A12): the title, a five-minute soak, a correct picture, less processor time, the first frame twice as fast, and two faults on wgpu that Metal did not show. Not run: the golden suite on the device, and the surface fixes of #300 there. It moves with its own change after that run. |
-| visionOS devices | wgpu | bloom-shared compiles with `metal-native` (CI, since 13 December 2026). Left: `native/visionos` built on it (its surface) and a run on a device. |
+| visionOS devices | wgpu | The visionOS crate compiles with `metal-native` for the device and the simulator (CI, `mobile-targets`). It's a flat window in the Shared Space: its UIKit view's `CAMetalLayer`, which Bloom's Metal takes on every UIKit target. Like the iOS crate, it now follows the view's size and display scale each frame (the window can be resized), pauses the game thread in the background (`app_state`), takes an sRGB surface format (it was non-sRGB) and allows screenshots (`COPY_SRC`). **Not built:** an immersive space (Compositor Services, stereo), which is a separate piece. **Not run:** any of it. The colour with the sRGB format is unverified until a frame exists. The kit is `tools/device_goldens.py --target aarch64-apple-visionos` on a Vision Pro. |
 | Mac Catalyst | wgpu | bloom-shared compiles with `metal-native` on both architectures (CI, since 13 December 2026). Left: the app side (the iOS crate built for Catalyst, its surface) and a run; on Apple's chips the Mac kit's device is the same GPU. |
 | watchOS | none | The watchOS crate does not use bloom-shared's renderer. |
 | Android, 64-bit ARM | Bloom's Vulkan | Since 13 December 2026. A game on a Pixel 4a (Adreno 618): start, a level, home and back, a change of the surface's size, screen off and unlock, equal to wgpu in frame times (`android-known-issues.md`, section 5). The golden suite ran on that phone on 11 December, not with this commit. No Mali GPU, no second phone. |
@@ -534,12 +534,16 @@ CI (`gpu-kit-windows`) runs the kit for all three backends on a runner, where it
 (the runner has only Microsoft's software adapters): that checks the script on Windows, not a GPU. The library suite
 on Bloom's backends by name does not run on Windows in CI yet.
 
-**iPhones and iPads** (`tools/device_goldens.py`): the golden suite as an app on an attached device, built for each
-backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with `run <name> <UDID>
-<folder>`, then `tools/compare_frames.py`. Needs an Apple Development identity and a development profile that lists
-the device (`SIGN`, `PROFILE`, `TEAM`). It is for iOS today; tvOS and visionOS devices need its target triple made an
-argument. **Simulators**: the library and golden suites run on the Mac with `--target aarch64-apple-ios-sim` under
-`xcrun simctl spawn`; their kit follows the simulator path (`shader::FEW_SLOTS`).
+**iPhones, iPads, Apple TVs, Vision Pros and their simulators** (`tools/device_goldens.py`): the golden suite as an
+app, built for each backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with
+`run <name> <UDID> <folder>`, then `tools/compare_frames.py`. `--target <triple>`, given alike to both, picks the
+platform: `aarch64-apple-ios` (the default), `aarch64-apple-tvos`, `aarch64-apple-visionos`, or a simulator's
+(`aarch64-apple-ios-sim`, `-tvos-sim`, `-visionos-sim`). A device is reached with `xcrun devicectl` and needs an
+Apple Development identity and a development profile that lists it (`SIGN`, `PROFILE`, `TEAM`). A simulator is
+reached with `xcrun simctl`, and the app is signed ad hoc; the simulators get `shader::FEW_SLOTS`. `run` ends with one
+line and exits 0 when every test passed, 1 when some failed, and 2 with `KIT PROVED NOTHING: <why>` when no test ran or
+no frame came back. Only the iOS device path has run (the iPad Pro, above); tvOS, visionOS and every simulator path
+have not.
 
 **Compiling in CI**: the `mobile-targets` job checks bloom-shared with `metal-native` on every Apple target where Bloom's
 Metal is not the default (x86_64 macOS, the iOS, tvOS and visionOS simulators and devices, Mac Catalyst on both
