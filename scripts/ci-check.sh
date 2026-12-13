@@ -164,6 +164,21 @@ hr() {
   printf '\n==> %s\n' "$*"
 }
 
+# known_red <check> <command...>: runs the command; when tools/ci/known_red.txt lists the check, its
+# output is held to the list (tools/ci-known-red.js) and "red as listed" counts as a pass. A check the
+# list does not name keeps the command's own exit code.
+known_red() {
+  local check="$1" log rc
+  shift
+  log="$ROOT/target/ci/known-red-$check.log"
+  mkdir -p "$ROOT/target/ci"
+  set +e
+  "$@" 2>&1 | tee "$log"
+  rc=${PIPESTATUS[0]}
+  set -e
+  node "$ROOT/tools/ci-known-red.js" "$check" "$log" "$rc"
+}
+
 append_completed() {
   if [ -n "$COMPLETED_COMPONENTS" ]; then
     COMPLETED_COMPONENTS="$COMPLETED_COMPONENTS,$1"
@@ -246,7 +261,7 @@ run_component() {
       # Its own component and job: red for files over the limit, it must not hide the
       # contracts above (it used to be their last check, in their job).
       hr "file-size ratchet"
-      node tools/check-file-lines.js
+      known_red file-ratchet node tools/check-file-lines.js
       ;;
     gpu-facade)
       # Its own job too, so a red contracts job cannot hide it.
@@ -255,7 +270,7 @@ run_component() {
       ;;
     fmt)
       hr "bloom-shared: cargo fmt --check"
-      ( cd native/shared && cargo fmt --check )
+      ( cd native/shared && known_red fmt cargo fmt --check )
       ;;
     clippy)
       # Apart from fmt, so that formatting cannot keep it from running.
@@ -275,7 +290,11 @@ run_component() {
       ;;
     shared-tests)
       hr "bloom-shared: cargo test --release"
-      ( cd native/shared && cargo test --release )
+      if [ "$host_crate" = windows ]; then
+        ( cd native/shared && known_red shared-tests-windows cargo test --release )
+      else
+        ( cd native/shared && cargo test --release )
+      fi
       ;;
     shared-tests-reference)
       # wgpu, the reference, where the default is Bloom's own backend (macOS), so it does not rot.

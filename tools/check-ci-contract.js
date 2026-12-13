@@ -153,6 +153,24 @@ for (const [name, workflow] of [
   });
 }
 
+// Each check tools/ci/known_red.txt lists must be held to it by ci-check.sh (`known_red <check>`):
+// a list nothing reads would let its check go red unseen again.
+{
+  const script = read("scripts/ci-check.sh");
+  const checks = new Set(
+    read("tools/ci/known_red.txt")
+      .split("\n")
+      .filter((line) => line.trim() && !line.startsWith("#"))
+      .map((line) => line.split("|")[0].trim()),
+  );
+  for (const check of checks) {
+    if (!new RegExp(`known_red ${check} `).test(script)) {
+      console.error(`FAIL  tools/ci/known_red.txt lists ${check}, which scripts/ci-check.sh does not hold to it`);
+      failures += 1;
+    }
+  }
+}
+
 for (const evidencePath of [
   "target/ci",
   "native/shared/tests/golden/**/*.actual.png",

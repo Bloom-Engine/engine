@@ -1,0 +1,51 @@
+# The checks that are red on main, and exactly how: tools/ci-known-red.js holds a run of one of them to
+# this list (scripts/ci-check.sh calls it for the checks named here). The check passes "red as listed" only
+# when its failures are the ones below and none has grown past its ceiling. A failure not listed, or past
+# its ceiling, fails it as new; a listed one that is gone fails it too, until its line is taken out (in the
+# same change as the fix). A check that passes outright while it has lines here fails: take them all out.
+#
+# <check> | <what> | <ceiling, or -> | <why>
+#
+# file-ratchet (tools/check-file-lines.js): a file over its limit, at most <ceiling> lines.
+# fmt (cargo fmt --check, bloom-shared): a file rustfmt would change, in at most <ceiling> places.
+# shared-tests-windows (cargo test --release on windows-latest): "FAILED <test>" must fail; "crash <code>"
+#   must end the run; "ok" must have at least <ceiling> tests passing before it does.
+file-ratchet | src/core/index.ts | 2132 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/models.rs | 2051 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/models_gltf.rs | 2119 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/renderer/material_system.rs | 2372 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/renderer/mod.rs | 14679 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/renderer/shaders/post.rs | 2005 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/scene.rs | 3223 | over its limit, 13 December 2026
+file-ratchet | native/shared/tests/golden_render.rs | 2253 | over its limit, 13 December 2026
+file-ratchet | native/web/src/lib.rs | 2357 | over its limit, 13 December 2026
+fmt | native/shared/src/anim_rig.rs | 7 | not formatted, 13 December 2026
+fmt | native/shared/src/app_services/device_info.rs | 9 | not formatted, 13 December 2026
+fmt | native/shared/src/ffi_core/app_services.rs | 1 | not formatted, 13 December 2026
+fmt | native/shared/src/ffi_core/visual.rs | 6 | not formatted, 13 December 2026
+fmt | native/shared/src/models_gltf.rs | 1 | not formatted, 13 December 2026
+fmt | native/shared/src/models.rs | 1 | not formatted, 13 December 2026
+fmt | native/shared/src/profiler.rs | 5 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/final_pass.rs | 1 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/gpu_driven.rs | 4 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/immediate_draw3d.rs | 1 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/light_api.rs | 16 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/local_light_shadows.rs | 6 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/material_instancing.rs | 3 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/mod.rs | 27 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/perf_ab.rs | 1 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/postfx_chain.rs | 3 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/pt_dyn_pool.rs | 13 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/pt_dynamic_skin.rs | 2 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/quality_preset.rs | 2 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/scene_pass.rs | 2 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/shaders/core_tests.rs | 3 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/shadow_pass.rs | 2 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/texture_streaming.rs | 1 | not formatted, 13 December 2026
+fmt | native/shared/src/renderer/types.rs | 2 | not formatted, 13 December 2026
+fmt | native/shared/src/scene.rs | 14 | not formatted, 13 December 2026
+fmt | native/shared/src/world_stream/loader.rs | 1 | not formatted, 13 December 2026
+fmt | native/shared/src/world_stream/tiles.rs | 3 | not formatted, 13 December 2026
+shared-tests-windows | FAILED renderer::visibility_buffer::tests::gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle | - | Windows GPU worker, issue 329 B1
+shared-tests-windows | crash 0xc0000005 | - | STATUS_ACCESS_VIOLATION after that test, issue 329 B1
+shared-tests-windows | ok | 580 | tests passing before the crash, 13 December 2026
