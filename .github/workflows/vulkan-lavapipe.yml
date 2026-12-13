@@ -43,6 +43,8 @@ jobs:
             libasound2-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev
           python3 -m pip install --user --break-system-packages numpy Pillow || true
           vulkaninfo --summary
+          # Whether this lavapipe has what the backend's optional paths need.
+          vulkaninfo | grep -E 'VK_KHR_(ray_query|acceleration_structure|draw_indirect_count|deferred_host_operations)|geometryShader|multiDrawIndirect ' | sort -u
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -85,7 +87,13 @@ jobs:
         run: |
           cargo test --release --features vulkan-backend --test golden_render -- --test-threads=2 \
             > ../../vulkan-results/golden-native-all.log 2>&1 || true
-          grep -E 'golden adapter:|^test .*(FAILED|ok)$|^test result' ../../vulkan-results/golden-native-all.log | tail -130
+          cargo test --release --test golden_render -- --test-threads=2 \
+            > ../../vulkan-results/golden-wgpu-all.log 2>&1 || true
+          for name in native wgpu; do
+            echo "== $name"
+            grep -E -o 'golden adapter:.*' ../../vulkan-results/golden-$name-all.log | head -1
+            grep -E '^test .*FAILED$|^test result' ../../vulkan-results/golden-$name-all.log
+          done
 
       - name: Upload the results
         if: always()
