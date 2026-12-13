@@ -33,6 +33,24 @@ fn configured_backends() -> gpu::Backends {
     }
 }
 
+/// The window's `Win32WindowHandle` with its module (`hinstance`) set. Vulkan needs it
+/// (`VkWin32SurfaceCreateInfoKHR`): without it wgpu's Vulkan refuses the surface ("Vulkan requires
+/// raw-window-handle's Win32::hinstance to be set") and Bloom's Vulkan cannot make one, so a game
+/// with no DXC beside it, whose wgpu has no DX12, could not start. The window's own module, which
+/// for a window the host made may not be this program's; this program's if the window says none.
+#[cfg(windows)]
+fn win32_window_handle(hwnd: std::num::NonZeroIsize) -> raw_window_handle::Win32WindowHandle {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWLP_HINSTANCE};
+    let mut handle = raw_window_handle::Win32WindowHandle::new(hwnd);
+    let own = unsafe { GetWindowLongPtrW(HWND(hwnd.get() as _), GWLP_HINSTANCE) };
+    let module = || unsafe { GetModuleHandleW(None) }.map_or(0, |m| m.0 as isize);
+    handle.hinstance =
+        std::num::NonZeroIsize::new(own).or_else(|| std::num::NonZeroIsize::new(module()));
+    handle
+}
+
 fn engine() -> &'static mut EngineState {
     unsafe { ENGINE.get_mut().expect("Engine not initialized") }
 }
@@ -760,9 +778,7 @@ unsafe fn init_engine_for_hwnd(
     });
 
     let surface = unsafe {
-        let mut handle = raw_window_handle::Win32WindowHandle::new(
-            std::num::NonZeroIsize::new(hwnd.0 as isize).unwrap(),
-        );
+        let handle = win32_window_handle(std::num::NonZeroIsize::new(hwnd.0 as isize).unwrap());
         let raw = raw_window_handle::RawWindowHandle::Win32(handle);
         instance
             .create_surface_unsafe(gpu::SurfaceTargetUnsafe::RawHandle {
@@ -962,7 +978,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
             return 0.0;
         };
         let target = {
-            let h = raw_window_handle::Win32WindowHandle::new(hwnd_nz);
+            let h = win32_window_handle(hwnd_nz);
             gpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Windows(
                     raw_window_handle::WindowsDisplayHandle::new(),
