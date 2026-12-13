@@ -100,6 +100,16 @@ extern "C" {
     pub fn submit(ptr: *const u32, count: u32);
     pub fn render_pass_begin(encoder: u32, ptr: *const u32) -> u32;
     pub fn compute_pass_begin(encoder: u32) -> u32;
+    pub fn pass_timestamps(set: u32, beginning: u32, end: u32);
+    pub fn query_set_create(count: u32, label: *const u8, label_len: usize) -> u32;
+    pub fn resolve_query_set(
+        encoder: u32,
+        set: u32,
+        first: u32,
+        count: u32,
+        buffer: u32,
+        offset: f64,
+    );
     pub fn pass_select(pass: u32);
     pub fn pass_end(pass: u32);
     pub fn set_pipeline(pipeline: u32);

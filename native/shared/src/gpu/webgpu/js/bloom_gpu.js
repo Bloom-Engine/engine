@@ -61,7 +61,7 @@ export const NAMES = {
 /** The features the backend knows, in the order of the bits `features()` answers with. */
 const FEATURES = ["texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable",
   "depth32float-stencil8", "depth-clip-control", "indirect-first-instance", "rg11b10ufloat-renderable", "bgra8unorm-storage",
-  "shader-f16", "dual-source-blending", "float32-blendable", "clip-distances"];
+  "shader-f16", "dual-source-blending", "float32-blendable", "clip-distances", "timestamp-query"];
 
 /** Asks the browser for a device and makes the backend's side for it. A page does this before the
  *  engine starts, because the engine does not wait for a device; so the page names what the engine will
@@ -112,6 +112,7 @@ export function createBloomGpu(device, canvas, adapter) {
   // The pass the pass commands go to. Rust says so (`pass_select`) only when it changes, so a draw
   // carries no handle.
   let pass = null;
+  let timestamps = null; // the next pass's timestampWrites (pass_timestamps)
 
   // Pipeline constants in a record: a count, then for each its name (where, how long) and its
   // value as the two halves of an f64.
@@ -203,6 +204,10 @@ export function createBloomGpu(device, canvas, adapter) {
     },
 
     // ---- objects --------------------------------------------------------------------------
+    /** A set of timestamp queries (the only kind the engine makes). */
+    query_set_create(count, label, labelLen) {
+      return put(device.createQuerySet({ type: "timestamp", count, label: text(label, labelLen) }));
+    },
     buffer_create(size, usage, mapped, label, labelLen) {
       return put(device.createBuffer({ size, usage, mappedAtCreation: !!mapped, label: text(label, labelLen) }));
     },
@@ -415,10 +420,23 @@ export function createBloomGpu(device, canvas, adapter) {
         }
         descriptor.depthStencilAttachment = a;
       }
+      if (timestamps) descriptor.timestampWrites = timestamps;
+      timestamps = null;
       return put((pass = objects[encoder].beginRenderPass(descriptor)));
     },
     compute_pass_begin(encoder) {
-      return put((pass = objects[encoder].beginComputePass()));
+      const descriptor = timestamps ? { timestampWrites: timestamps } : {};
+      timestamps = null;
+      return put((pass = objects[encoder].beginComputePass(descriptor)));
+    },
+    /** Where the next pass begun writes its timestamps; an index of 0xffffffff writes none. */
+    pass_timestamps(set, beginning, end) {
+      timestamps = { querySet: objects[set] };
+      if (beginning !== 0xffffffff) timestamps.beginningOfPassWriteIndex = beginning;
+      if (end !== 0xffffffff) timestamps.endOfPassWriteIndex = end;
+    },
+    resolve_query_set(encoder, set, first, count, buffer, offset) {
+      objects[encoder].resolveQuerySet(objects[set], first, count, objects[buffer], offset);
     },
     pass_select(handle) {
       pass = objects[handle];
