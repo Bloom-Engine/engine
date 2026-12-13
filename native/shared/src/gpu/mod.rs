@@ -3,7 +3,7 @@
 //! The backend is chosen at compile time and this module's types are that
 //! backend's types: no trait objects, no function tables, no id lookups, so
 //! the layer costs nothing. Which backend a build has: `build.rs` (`backend`). Bloom's Metal
-//! on Macs with Apple's chips, iPhones and iPads; wgpu everywhere else, and anywhere with `wgpu-backend`. `types.rs` and `descriptors.rs` hold what they share.
+//! on Macs with Apple's chips, iPhones and iPads; Bloom's Vulkan on Android; wgpu everywhere else, and anywhere with `wgpu-backend`. `types.rs` and `descriptors.rs` hold what they share.
 //!
 //! No code outside this folder names a graphics API crate. CI runs
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
@@ -67,7 +67,7 @@ mod targets;
 mod totals;
 mod types;
 mod vocab;
-#[cfg(feature = "vulkan-native")]
+#[cfg(any(feature = "vulkan-native", bloom_vulkan))]
 mod vulkan;
 #[cfg(feature = "vulkan-hybrid")]
 use vulkan::{halves as metal, hybrid};
