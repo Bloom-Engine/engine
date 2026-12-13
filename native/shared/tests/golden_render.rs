@@ -1285,6 +1285,9 @@ fn physical_transmission_casts_a_bounded_colored_directional_shadow() {
         return;
     };
     eng.renderer.set_shadows_enabled(true);
+    // The direct light's attenuation is what is compared: GI could change tracer (screen space,
+    // then the SDF once its bake is in) between the two short captures and move every colour.
+    eng.renderer.set_ssgi_enabled(false);
 
     let transform = |scale: [f32; 3], translation: [f32; 3]| -> [[f32; 4]; 4] {
         [
