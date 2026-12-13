@@ -175,7 +175,9 @@ jobs:
         run: |
           ./scripts/ci-check.sh --quick --component contracts
           node tools/ci-ran.js --quick contracts
+      # Runs even when contracts fails: a failed step must not leave the next one unproven.
       - name: quick / example-inventory
+        if: ${{ !cancelled() }}
         run: |
           ./scripts/ci-check.sh --quick --component example-inventory
           node tools/ci-ran.js --quick example-inventory
@@ -185,6 +187,25 @@ jobs:
         uses: ./.github/actions/upload-ci-failure
         with:
           name: ffi-contracts
+
+  # ---------------------------------------------------------------------------
+  # The file-size ratchet (tools/check-file-lines.js), a job of its own: while files
+  # are over the limit it is red, and it must not hide the contracts beside it.
+  # ---------------------------------------------------------------------------
+  file-size-ratchet:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: quick / file-ratchet
+        run: |
+          ./scripts/ci-check.sh --quick --component file-ratchet
+          node tools/ci-ran.js --quick file-ratchet
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: file-size-ratchet
 
   # ---------------------------------------------------------------------------
   # The render backend layer's rule (tools/gpu_facade.py): no direct wgpu use
@@ -280,10 +301,17 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: quick / lint
+      - name: quick / fmt
         run: |
-          ./scripts/ci-check.sh --quick --component lint
-          node tools/ci-ran.js --quick lint
+          ./scripts/ci-check.sh --quick --component fmt
+          node tools/ci-ran.js --quick fmt
+
+      # Runs even when fmt fails, so a formatting debt cannot keep clippy from running.
+      - name: quick / clippy
+        if: ${{ !cancelled() }}
+        run: |
+          ./scripts/ci-check.sh --quick --component clippy
+          node tools/ci-ran.js --quick clippy
 
       - name: Upload failure evidence
         if: failure()
@@ -619,6 +647,7 @@ jobs:
           node tools/ci-ran.js --web wasm-check
 
       - name: web / wasm-build
+        if: ${{ !cancelled() }}
         run: |
           ./scripts/ci-check.sh --web --component wasm-build
           node tools/ci-ran.js --web wasm-build
