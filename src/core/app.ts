@@ -101,6 +101,16 @@ export function getMemoryAvailableMb(): number { return bloom_get_device_metric(
  */
 export function getFrameCounter(what: number): number { return bloom_get_device_metric(10 + what); }
 
+/**
+ * GPU memory now, in MiB, for a diagnostics readout (Bloom's Metal; -1 on other backends): 0 everything the Metal
+ * device has allocated for the process (currentAllocatedSize), 1 textures, 2 vertex buffers, 3 index buffers,
+ * 4 uniform buffers, 5 other buffers (storage, indirect, copies), 6 the staging memory writes go through, 7 meshes'
+ * acceleration structures (BLAS), 8 scenes' (TLAS). A buffer counts once, by the first of its usages in that order.
+ * Freed memory leaves the count when the GPU is done with it. If 0 grows while 1 to 8 do not, the growth is
+ * memory those kinds do not count (drawables, pipelines, the driver's own).
+ */
+export function getGpuMemoryMb(what: number): number { return bloom_get_device_metric(20 + what); }
+
 /** The hardware model: "iPad14,5", "iPhone16,1", "AppleTV14,1" (hw.machine), "MacBookPro18,2" (hw.model); "" unknown. */
 export function getDeviceModel(): string { return bloom_get_device_model(); }
 
