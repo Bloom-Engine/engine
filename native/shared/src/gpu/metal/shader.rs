@@ -9,6 +9,14 @@ use std::sync::{Arc, OnceLock};
 
 const _: () = assert!(DIRECT_TEXTURES[0] == GROUPS * TEXTURES);
 
+/// A simulator's Metal: 31 texture slots a stage (0 to 30), where a direct group's textures
+/// are at 30 to 95. There every group is an argument buffer (`group::direct`), so only the
+/// writable textures (0 to 29) have slots, and the limits say 31 textures a stage
+/// (`native::adapter`). The cfg is the target's: a simulator's `env` on today's Rust,
+/// its `abi` on some older releases.
+pub const FEW_SLOTS: bool = cfg!(any(target_env = "sim", target_abi = "sim"));
+const _: () = assert!(GROUPS * TEXTURES <= 31);
+
 /// Buffer slots. Groups are at their own index, 0 to 4.
 pub const GROUPS: usize = 5;
 /// The buffer with a dynamic offset of group `g` is at `DYNAMIC + g`.

@@ -90,6 +90,10 @@ fn writes(entry: &BindGroupLayoutEntry) -> bool {
 /// A12Z Metal then compiles the scene's shaders to code that rounds differently from
 /// wgpu's. `tier1` are the GPUs of its kind, and there such a group is direct too.
 fn direct(entries: &[BindGroupLayoutEntry], index: usize, tier1: bool) -> bool {
+    // A simulator has no slots for a direct group's textures (`shader::FEW_SLOTS`).
+    if super::shader::FEW_SLOTS {
+        return false;
+    }
     let count = |is: fn(&BindingType) -> bool| {
         let members = entries.iter().filter(|e| place(e) == Place::Member);
         members.filter(|e| is(&e.ty)).count()
