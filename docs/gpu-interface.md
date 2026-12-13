@@ -281,7 +281,26 @@ Rulings and planned work:
 - **Language versions.** A pack carries every language version that the game's lowest supported system can ask for (3.2 from macOS 15 / iOS 18, 3.1
   from 14 / 17, 3.0 before). A miss is slower, never broken. tvOS is not built until an Apple TV is available; simulators compile in the process
   (the variant does not tell them from devices, so their library fails to load and is compiled).
-- **Not yet wired into the apps.** No platform crate calls `use_pack` with the bundle's path yet, as for Vulkan; next after the vocabulary's first slice.
+- **In the apps.** The macOS and iOS crates call `gpu::use_bundled_cooked_shaders()` before the renderer makes its first pipeline: it uses
+  `shaders/metal.pack` in a Mac app's `Contents/Resources`, or beside an iOS app's executable, and says in one line on stderr whether it found one
+  and how many modules it has. A program outside an app, or a run with `BLOOM_COOKED_SHADERS`, does not look. The game's release step copies the
+  pack into the base app (it is needed at the first start, before any download pack); that is the game's change.
+- **A pack never stops a start.** Format `BLPACK02` ends with a hash of all before it, and each backend's section names its cooker's version and its
+  variants. A file that is cut short or changed is not used; a section made by another cooker, or without this device's variant (another system or
+  language version), is not used for that backend. Either is said in one line on stderr and the shaders are compiled in the process as without a
+  pack; with `BLOOM_COOK_STRICT=1` either is an error. Older `BLPACK01` packs are refused the same way.
+- **What a recording covers.** A pack answers only the translations it has seen, and which ones a device asks for depends on more than its
+  system: (1) the argument-buffer tier, which changes how groups are bound in the MSL (tier 1: the A12Z and Apple5 GPUs and older; tier 2: A13 and
+  later, Macs); (2) the adapter's features and limits, which choose pipelines and shaders (texture binding arrays pick the renderer's HighEnd tier;
+  `PRIMITIVE_INDEX`, Apple7 and Macs, the visibility buffer; ray queries; the sampled-texture, storage-buffer and binding-array limits of each GPU
+  family); (3) iOS's compile-time choices (no volumetric fog grid, no local-light shadows, smaller atmosphere tables); (4) the game's own choices by
+  platform. **A Mac recording does not cover iPhones or iPads**: each GPU family is recorded on a device of it. Packs from several devices add up
+  (`pack_requests` takes several request folders; a request is named by its key, so the same one from two devices is cooked once, and different
+  MSL for the same system and language version simply sits beside it). A family nobody recorded misses and compiles in the process as without a
+  pack, so shipping with partial coverage is safe, only slower there. Order: the Mac first; then record, cook, run strictly and measure the cold
+  start on the iPad in one session; then an iPhone.
+- **Counts for proof runs.** With a pack in use, each prewarm that runs to its end prints `gpu shaders: <n> from the pack, <m> cooked in the
+  process` (`gpu::say_cooked_counts`), so a run shows a pack's coverage without being strict.
 - **Planned, its own step with its own decision: naga out of shipping metal-native builds** (about 760 KB of code on iOS, 2026-12-12). The key would come
   from the WGSL request, as Vulkan's does (text, entry, constants, arrays, and the layouts' places in `own`), and the payload would carry the metallib
   and `Translated`'s metadata, so a hit needs no naga. The in-process path would go behind a feature (`metal-compile`) that shipping builds leave off,
