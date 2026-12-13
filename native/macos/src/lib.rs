@@ -48,7 +48,8 @@ fn engine() -> &'static mut EngineState {
 /// Asset-path hook for define_core_ffi! — identity on desktop, where game
 /// asset paths are valid relative to the working directory.
 fn bloom_resolve_asset_path(path: &str) -> std::borrow::Cow<'_, str> {
-    std::borrow::Cow::Borrowed(path)
+    // (identity unless download packs are simulated: app_services::asset_packs)
+    bloom_shared::app_services::asset_packs::resolve(path, std::borrow::Cow::Borrowed(path))
 }
 
 // The full shared (non-physics) FFI surface. See bloom_shared::ffi_core
@@ -423,6 +424,8 @@ pub extern "C" fn bloom_init_window(
             raw_window_handle: RawWindowHandle::AppKit(handle),
         }
     };
+    // Before the first pipeline: the app's cooked shaders, if it ships them.
+    gpu::use_bundled_cooked_shaders();
     let engine_state = if headless_pixel_exact {
         bloom_shared::attach::attach_headless_engine(
             gpu::Backends::METAL,

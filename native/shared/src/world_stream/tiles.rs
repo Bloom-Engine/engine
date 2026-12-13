@@ -810,7 +810,7 @@ impl WorldStream {
         }
 
         // commit, nearest first, inside the frame's slice
-        let started = std::time::Instant::now();
+        let started = crate::Instant::now();
         let budget = std::time::Duration::from_secs_f32(self.config.commit_ms.max(0.05) / 1000.0);
         let mut warm_left = self.config.warm_bytes;
         self.stats.warm_bytes_frame = 0;

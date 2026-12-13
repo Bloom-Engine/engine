@@ -1253,7 +1253,7 @@ impl Renderer {
 
     /// Once a frame: turn what was asked for into at most a few swaps.
     fn texture_streaming_schedule(&mut self) {
-        let began = std::time::Instant::now();
+        let began = crate::Instant::now();
         let before = self.texture_streaming.uploaded_total;
         self.finish_level_reads();
         {

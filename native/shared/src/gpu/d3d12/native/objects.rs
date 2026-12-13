@@ -23,7 +23,7 @@ use crate::gpu::descriptors::{
     BindGroupDescriptor, BindingResource, ComputePipelineDescriptor, PipelineLayoutDescriptor,
     RenderPipelineDescriptor,
 };
-use ::wgpu::{
+use crate::gpu::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BufferBindingType,
     SamplerDescriptor,
 };
@@ -38,6 +38,10 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 #[derive(Clone, Debug)]
 pub struct ShaderModule(Arc<Source>);
+
+/// A pipeline cache. This backend keeps none yet: a descriptor's `cache` is `None`.
+#[derive(Clone, Debug)]
+pub struct PipelineCache(());
 
 /// WGSL, and what naga made of it if it is right.
 pub struct Source {
@@ -514,11 +518,11 @@ pub struct Sampler(Kept<RawSampler>);
 
 pub type SamplerKey = SamplerDescriptor<'static>;
 
-fn stage_of(stage: naga::ShaderStage) -> ::wgpu::ShaderStages {
+fn stage_of(stage: naga::ShaderStage) -> crate::gpu::ShaderStages {
     match stage {
-        naga::ShaderStage::Vertex => ::wgpu::ShaderStages::VERTEX,
-        naga::ShaderStage::Fragment => ::wgpu::ShaderStages::FRAGMENT,
-        _ => ::wgpu::ShaderStages::COMPUTE,
+        naga::ShaderStage::Vertex => crate::gpu::ShaderStages::VERTEX,
+        naga::ShaderStage::Fragment => crate::gpu::ShaderStages::FRAGMENT,
+        _ => crate::gpu::ShaderStages::COMPUTE,
     }
 }
 
@@ -528,7 +532,7 @@ fn cooked(
     module: &ShaderModule,
     stage: naga::ShaderStage,
     entry: Option<&str>,
-    options: &::wgpu::PipelineCompilationOptions<'_>,
+    options: &crate::gpu::PipelineCompilationOptions<'_>,
     signature: &Signature,
     fragment_inputs: Option<Vec<u32>>,
 ) -> Result<(String, Vec<u8>), String> {
@@ -574,11 +578,12 @@ fn unowned(signature: &ID3D12RootSignature) -> std::mem::ManuallyDrop<Option<ID3
 }
 
 impl Device {
-    pub fn create_shader_module(&self, desc: ::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
-        let text = match &desc.source {
-            ::wgpu::ShaderSource::Wgsl(text) => text.to_string(),
-            _ => panic!("gpu: shaders are WGSL"),
-        };
+    pub fn create_shader_module(
+        &self,
+        desc: crate::gpu::ShaderModuleDescriptor<'_>,
+    ) -> ShaderModule {
+        let crate::gpu::ShaderSource::Wgsl(text) = &desc.source;
+        let text = text.to_string();
         let parsed = naga::front::wgsl::parse_str(&text)
             .map_err(|error| error.emit_to_string(&text))
             .and_then(|module| {
@@ -669,7 +674,7 @@ impl Device {
             // Some(whether shaders may write it) for a storage texture.
             let storage = match layout_entry.ty {
                 BindingType::StorageTexture { access, .. } => {
-                    Some(access != ::wgpu::StorageTextureAccess::ReadOnly)
+                    Some(access != crate::gpu::StorageTextureAccess::ReadOnly)
                 }
                 _ => None,
             };
@@ -677,7 +682,7 @@ impl Device {
                 let writes = matches!(
                     layout_entry.ty,
                     BindingType::Buffer {
-                        ty: ::wgpu::BufferBindingType::Storage { read_only: false },
+                        ty: crate::gpu::BufferBindingType::Storage { read_only: false },
                         ..
                     }
                 );
@@ -1016,7 +1021,7 @@ fn render_state(
     vs: &[u8],
     fs: Option<&[u8]>,
 ) -> Result<RawRender, String> {
-    use ::wgpu::{Face, FrontFace, PrimitiveTopology as T, VertexStepMode};
+    use crate::gpu::{Face, FrontFace, PrimitiveTopology as T, VertexStepMode};
     use windows::Win32::Graphics::Direct3D::*;
     let semantic = PCSTR(c"LOC".as_ptr().cast());
     let mut inputs = Vec::new();
@@ -1067,7 +1072,7 @@ fn render_state(
         .as_ref()
         .map(|d| d.bias)
         .unwrap_or_default();
-    let targets: &[Option<::wgpu::ColorTargetState>] =
+    let targets: &[Option<crate::gpu::ColorTargetState>] =
         desc.fragment.as_ref().map_or(&[], |f| f.targets);
     let mut formats = [DXGI_FORMAT_UNKNOWN; 8];
     for (format, target) in formats.iter_mut().zip(targets) {
@@ -1087,7 +1092,7 @@ fn render_state(
         SampleMask: desc.multisample.mask as u32,
         RasterizerState: D3D12_RASTERIZER_DESC {
             FillMode: match primitive.polygon_mode {
-                ::wgpu::PolygonMode::Line => D3D12_FILL_MODE_WIREFRAME,
+                crate::gpu::PolygonMode::Line => D3D12_FILL_MODE_WIREFRAME,
                 _ => D3D12_FILL_MODE_SOLID,
             },
             CullMode: match primitive.cull_mode {
@@ -1121,8 +1126,8 @@ fn render_state(
             NumElements: inputs.len() as u32,
         },
         IBStripCutValue: match primitive.strip_index_format {
-            Some(::wgpu::IndexFormat::Uint16) => D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF,
-            Some(::wgpu::IndexFormat::Uint32) => D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF,
+            Some(crate::gpu::IndexFormat::Uint16) => D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF,
+            Some(crate::gpu::IndexFormat::Uint32) => D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF,
             None => D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
         },
         PrimitiveTopologyType: kind,
@@ -1195,12 +1200,12 @@ fn merge(all: &mut Vec<(u32, BindGroupLayoutEntry)>, more: Vec<(u32, BindGroupLa
 }
 
 fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> BindingType {
-    use ::wgpu::{TextureSampleType as S, TextureViewDimension as D};
+    use crate::gpu::{TextureSampleType as S, TextureViewDimension as D};
     match ty {
         naga::TypeInner::Sampler { comparison } => BindingType::Sampler(if *comparison {
-            ::wgpu::SamplerBindingType::Comparison
+            crate::gpu::SamplerBindingType::Comparison
         } else {
-            ::wgpu::SamplerBindingType::Filtering
+            crate::gpu::SamplerBindingType::Filtering
         }),
         naga::TypeInner::AccelerationStructure { .. } => BindingType::AccelerationStructure {
             vertex_return: false,
@@ -1235,11 +1240,11 @@ fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> BindingType 
                 }
                 naga::ImageClass::Storage { access, .. } => BindingType::StorageTexture {
                     access: if access.contains(naga::StorageAccess::STORE) {
-                        ::wgpu::StorageTextureAccess::ReadWrite
+                        crate::gpu::StorageTextureAccess::ReadWrite
                     } else {
-                        ::wgpu::StorageTextureAccess::ReadOnly
+                        crate::gpu::StorageTextureAccess::ReadOnly
                     },
-                    format: ::wgpu::TextureFormat::Rgba8Unorm,
+                    format: crate::gpu::TextureFormat::Rgba8Unorm,
                     view_dimension,
                 },
                 naga::ImageClass::External => panic!("gpu: no external textures"),

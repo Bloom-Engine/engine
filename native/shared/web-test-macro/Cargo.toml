@@ -1,0 +1,11 @@
+[package]
+name = "bloom-web-test-macro"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "#[test] for Bloom's golden tests in a browser. Compiled for wasm32 test builds only."
+
+[lib]
+proc-macro = true
+
+[workspace]

@@ -283,7 +283,8 @@ and `src/gpu/vulkan/cooked.rs` (Vulkan's part). How to make and use a pack:
    so one pack serves every Vulkan device; `spirv-val` judges every module; a refused module fails the step.
    The text of `BLOOM_COOK_ABOUT` ships with the game: no names of people, computers or folders in it.
 3. Use: `BLOOM_COOKED_SHADERS=<file>` for tests, or `gpu::use_cooked_shaders(path)` from an app before its
-   first pipeline. A request that is not in the pack is named on stderr and cooked in the process;
+   first pipeline (it returns the number of modules, or `None` with no file there). A pack that cannot be read,
+   or whose section was made by another cooker or lacks the device's variant, is said once and not used. A request that is not in the pack is named on stderr and cooked in the process;
    `BLOOM_COOK_STRICT=1` makes it an error instead. The instance says at its end how many modules came from the
    pack and how many were cooked in the process.
 
@@ -631,3 +632,18 @@ morning. Native passed that test with this morning's frames. Not chased.
 
 **Not mine, seen:** clippy with CI's flags and the feature `vulkan-backend` on stops at
 `src/renderer/occlusion.rs:264` (`drop` of a value without `Drop`); CI runs it without the feature.
+
+## The Pixel 4a with the fix for the folded tier's scene-colour input (f65b7110), 2026-12-11
+
+On main (6b340681) with that renderer commit on top, which was not merged at the time of the run. The three
+tests that had `gpu check:` lines and that wgpu-Vulkan refused:
+
+- **Native (`vulkan-check`):** 0 `gpu check:` lines where there were 82 (66, 8 and 8); the three pass, and their
+  76 frames are bit-identical to those before the fix.
+- **wgpu-Vulkan:** runs all three now. Two pass with frames bit-identical to native.
+
+**wgpu only, once, not chased:** `transparency::weighted_transparency_is_order_independent_for_intersecting_imported_blend`
+failed in wgpu-Vulkan's first run of it ("weighted composition changed with submission order", 43 % of the
+pixels off, its frame 003 not native's). In the 12 runs after it on wgpu-Vulkan it passed, and in all 11 runs
+on native; every passing run of either backend drew the same 8 frames. So it is not the backend's, and with
+the decal test above it is the second time wgpu-Vulkan alone drew one wrong result on this phone.

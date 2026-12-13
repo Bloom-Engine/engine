@@ -24,11 +24,11 @@
 
 use super::core::Com;
 use super::Device;
-use crate::gpu::{ComputePipelineDescriptor, PipelineLayoutDescriptor};
-use ::wgpu::{
+use crate::gpu::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BufferBindingType,
     PipelineCompilationOptions, ShaderModuleDescriptor, ShaderSource, ShaderStages,
 };
+use crate::gpu::{ComputePipelineDescriptor, PipelineLayoutDescriptor};
 use windows::Win32::Graphics::Direct3D12::*;
 
 /// naga's three constants are the dispatch's `num_workgroups` in a compute shader: here

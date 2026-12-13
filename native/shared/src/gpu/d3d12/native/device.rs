@@ -6,11 +6,12 @@
 
 use super::buffer::RawBuffer;
 use super::core::{lock, must, Core, Dropped, Kept};
-use super::texture::RawTexture;
 use super::recorder::{Pool, Recorded, Recorder};
+use super::texture::RawTexture;
 use super::uploads::{Staging, Zero};
-use ::wgpu::wgt::AdapterInfo;
-use ::wgpu::{Features, Limits};
+use crate::gpu::AdapterInfo;
+use crate::gpu::PollType;
+use crate::gpu::{Features, Limits};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -82,8 +83,6 @@ struct Submission {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubmissionIndex(u64);
-
-pub type PollType = ::wgpu::wgt::PollType<SubmissionIndex>;
 
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]
@@ -356,8 +355,8 @@ impl Device {
         self.0.limits.clone()
     }
 
-    pub fn poll(&self, until: PollType) -> Result<::wgpu::wgt::PollStatus, ::wgpu::wgt::PollError> {
-        use ::wgpu::wgt::{PollError, PollStatus};
+    pub fn poll(&self, until: PollType) -> Result<crate::gpu::PollStatus, crate::gpu::PollError> {
+        use crate::gpu::{PollError, PollStatus};
         let waited = match until {
             PollType::Poll => false,
             PollType::Wait {

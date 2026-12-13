@@ -51,6 +51,8 @@ static mut UI_VIEW: Option<Retained<AnyObject>> = None;
 static mut TOUCH_MAP: [*const c_void; 10] = [std::ptr::null(); 10];
 static mut BUNDLE_PATH: Option<String> = None;
 static mut SCREEN_SCALE: f64 = 1.0;
+/// Surface pixels per point: `SCREEN_SCALE` times the game's `setSurfaceScale` (1 unless set).
+static mut PIXEL_SCALE: f64 = 1.0;
 /// The Menu tap recognizer that keeps Menu from leaving the app, and the root view controller:
 /// both switch over when the game lets Menu leave (setMenuButtonExits).
 static mut MENU_TAP: Option<Retained<AnyObject>> = None;
@@ -185,7 +187,8 @@ fn engine() -> &'static mut EngineState {
 /// Asset-path hook for define_core_ffi! — routes through this platform's
 /// resolve_path (relative paths don't resolve from the app working dir here).
 fn bloom_resolve_asset_path(path: &str) -> std::borrow::Cow<'_, str> {
-    std::borrow::Cow::Owned(resolve_path(path))
+    // (a path in a download pack, once the pack is on the device: app_services::asset_packs)
+    bloom_shared::app_services::asset_packs::resolve(path, std::borrow::Cow::Owned(resolve_path(path)))
 }
 
 // The full shared (non-physics) FFI surface. See bloom_shared::ffi_core
@@ -362,8 +365,8 @@ unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
         if let Some(eng) = ENGINE.get_mut() {
             let active = !matches!(phase, TouchPhase::Ended);
             // Scale touch from points to pixels to match getScreenWidth/Height
-            let sx = loc.x * SCREEN_SCALE;
-            let sy = loc.y * SCREEN_SCALE;
+            let sx = loc.x * PIXEL_SCALE;
+            let sy = loc.y * PIXEL_SCALE;
             eng.input.set_touch(index, sx, sy, active);
 
             // No mouse from these touches. On tvOS every touch is a finger on the remote's touch
@@ -768,6 +771,7 @@ unsafe extern "C" fn scene_will_connect(
     let pixel_width = (bounds.size.width * scale) as u32;
     let pixel_height = (bounds.size.height * scale) as u32;
     SCREEN_SCALE = scale;
+    PIXEL_SCALE = scale;
 
     // Create BloomWindow (captures press events) attached to the scene
     let window_cls = AnyClass::get(c"BloomWindow").unwrap();
@@ -801,6 +805,7 @@ unsafe extern "C" fn scene_will_connect(
     let layer: Retained<AnyObject> = msg_send![&*view, layer];
     let drawable_size = CGSize { width: pixel_width as f64, height: pixel_height as f64 };
     let _: () = msg_send![&*layer, setDrawableSize: drawable_size];
+    eprintln!("[bloom-tvos] drawable {pixel_width}x{pixel_height} at creation (display scale {scale})");
     let _: () = msg_send![&*layer, setContentsScale: scale];
     let _: () = msg_send![&*layer, setOpaque: Bool::YES];
     let _: () = msg_send![&*layer, setFramebufferOnly: Bool::NO];
@@ -866,7 +871,10 @@ unsafe extern "C" fn scene_will_connect(
         .unwrap_or(surface_caps.formats[0]);
 
     let surface_config = gpu::SurfaceConfiguration {
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+        // COPY_SRC (where the surface offers it, as Metal does): bloom_take_screenshot reads
+        // the swapchain back, and without the flag the copy is a validation error that aborts.
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | (surface_caps.usages & gpu::TextureUsages::COPY_SRC),
         format,
         width: pixel_width,
         height: pixel_height,
@@ -1006,6 +1014,7 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let pixel_width = (bounds.size.width * scale) as u32;
     let pixel_height = (bounds.size.height * scale) as u32;
     SCREEN_SCALE = scale;
+    PIXEL_SCALE = scale;
 
     // Create window WITH the scene (required on tvOS for visibility)
     let window_cls = AnyClass::get(c"BloomWindow").unwrap();
@@ -1035,6 +1044,7 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let layer: Retained<AnyObject> = msg_send![&*view, layer];
     let drawable_size = CGSize { width: pixel_width as f64, height: pixel_height as f64 };
     let _: () = msg_send![&*layer, setDrawableSize: drawable_size];
+    eprintln!("[bloom-tvos] drawable {pixel_width}x{pixel_height} at creation (display scale {scale})");
     let _: () = msg_send![&*layer, setContentsScale: scale];
     let _: () = msg_send![&*layer, setOpaque: Bool::YES];
     let _: () = msg_send![&*layer, setFramebufferOnly: Bool::NO];
@@ -1112,7 +1122,10 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
         .unwrap_or(surface_caps.formats[0]);
 
     let surface_config = gpu::SurfaceConfiguration {
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+        // COPY_SRC (where the surface offers it, as Metal does): bloom_take_screenshot reads
+        // the swapchain back, and without the flag the copy is a validation error that aborts.
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | (surface_caps.usages & gpu::TextureUsages::COPY_SRC),
         format,
         width: pixel_width,
         height: pixel_height,
@@ -1159,6 +1172,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
 
     // Store scale for touch coordinate conversion (points → pixels)
     SCREEN_SCALE = scale;
+    PIXEL_SCALE = scale;
 
     // Create BloomWindow — attached to scene if available, otherwise plain
     let window_cls = AnyClass::get(c"BloomWindow").unwrap();
@@ -1197,6 +1211,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     let layer: Retained<AnyObject> = msg_send![&*view, layer];
     let drawable_size = CGSize { width: pixel_width as f64, height: pixel_height as f64 };
     let _: () = msg_send![&*layer, setDrawableSize: drawable_size];
+    eprintln!("[bloom-tvos] drawable {pixel_width}x{pixel_height} at creation (display scale {scale})");
     let _: () = msg_send![&*layer, setContentsScale: scale];
     let _: () = msg_send![&*layer, setOpaque: Bool::YES];
 
@@ -1670,11 +1685,29 @@ pub extern "C" fn bloom_begin_drawing() {
             let traits: *const AnyObject = msg_send![&**view, traitCollection];
             if !traits.is_null() {
                 let s: f64 = msg_send![&*traits, displayScale];
-                if s.is_finite() && s > 0.0 { bloom_shared::display::set_display_scale(s); }
+                if s.is_finite() && s > 0.0 { SCREEN_SCALE = s; }
             }
+            // (opt-in, setSurfaceScale: a drawable smaller than the display, scaled up by the
+            // system; as on iOS)
+            PIXEL_SCALE = SCREEN_SCALE * bloom_shared::display::surface_scale();
+            bloom_shared::display::set_display_scale(PIXEL_SCALE);
             let insets: UIEdgeInsets = msg_send![&**view, safeAreaInsets];
-            let s = bloom_shared::display::display_scale();
+            let s = PIXEL_SCALE;
             bloom_shared::display::set_safe_area_insets(insets.top * s, insets.right * s, insets.bottom * s, insets.left * s);
+            let view_bounds: CGRect = msg_send![&**view, bounds];
+            let pw = (view_bounds.size.width * s) as u32;
+            let ph = (view_bounds.size.height * s) as u32;
+            let eng = engine();
+            if pw > 0 && ph > 0 && (pw != eng.renderer.width() || ph != eng.renderer.height()) {
+                let layer: Retained<AnyObject> = msg_send![&**view, layer];
+                let _: () = msg_send![&*layer, setDrawableSize: CGSize { width: pw as f64, height: ph as f64 }];
+                eng.renderer.resize(pw, ph, pw, ph);
+                let display_scale = SCREEN_SCALE;
+                eprintln!(
+                    "[bloom-tvos] drawable {pw}x{ph} (display scale {display_scale}, surface scale {:.3})",
+                    bloom_shared::display::surface_scale()
+                );
+            }
         }
     }
     sync_menu_exits();

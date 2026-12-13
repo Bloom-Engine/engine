@@ -936,7 +936,7 @@ impl Renderer {
         let vp = self.current_vp_matrix;
         let prev_vp = self.velocity_ref_vp;
         let occlusion = use_occlusion.then_some(&self.occlusion);
-        let started = std::time::Instant::now();
+        let started = crate::Instant::now();
         scene.prepare_with_refraction(
             &self.device,
             &self.queue,
@@ -947,7 +947,7 @@ impl Renderer {
             &mut self.gpu_driven,
             self.imported_refraction_enabled,
         );
-        let nodes_done = std::time::Instant::now();
+        let nodes_done = crate::Instant::now();
         scene.prepare_materials(self);
         use std::sync::atomic::Ordering::Relaxed;
         crate::scene::PREPARE_DETAIL[3]

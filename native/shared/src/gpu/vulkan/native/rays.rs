@@ -1,8 +1,8 @@
 //! Acceleration structures for ray queries. Not yet on Vulkan: the adapter reports no ray
 //! queries, so nothing here is reached.
 
-use super::{Buffer, CommandEncoder, Device};
-use ::wgpu::{BlasGeometrySizeDescriptors, BlasTriangleGeometrySizeDescriptor};
+use super::{CommandEncoder, Device};
+use crate::gpu::{BlasGeometries, BlasGeometrySizeDescriptors};
 
 /// The triangles of one mesh.
 #[derive(Clone, Debug)]
@@ -34,31 +34,16 @@ pub struct BlasBuildEntry<'a> {
     pub geometry: BlasGeometries<'a>,
 }
 
-pub enum BlasGeometries<'a> {
-    TriangleGeometries(Vec<BlasTriangleGeometry<'a>>),
-}
-
-pub struct BlasTriangleGeometry<'a> {
-    pub size: &'a BlasTriangleGeometrySizeDescriptor,
-    pub vertex_buffer: &'a Buffer,
-    pub first_vertex: u32,
-    pub vertex_stride: u64,
-    pub index_buffer: Option<&'a Buffer>,
-    pub first_index: Option<u32>,
-    pub transform_buffer: Option<&'a Buffer>,
-    pub transform_buffer_offset: Option<u64>,
-}
-
 impl Device {
     pub fn create_blas(
         &self,
-        _: &::wgpu::CreateBlasDescriptor<'_>,
+        _: &crate::gpu::CreateBlasDescriptor<'_>,
         _: BlasGeometrySizeDescriptors,
     ) -> Blas {
         panic!("gpu: no ray queries on Vulkan yet")
     }
 
-    pub fn create_tlas(&self, _: &::wgpu::CreateTlasDescriptor<'_>) -> Tlas {
+    pub fn create_tlas(&self, _: &crate::gpu::CreateTlasDescriptor<'_>) -> Tlas {
         panic!("gpu: no ray queries on Vulkan yet")
     }
 }

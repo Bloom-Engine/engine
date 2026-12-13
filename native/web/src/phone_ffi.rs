@@ -65,6 +65,23 @@ pub fn bloom_get_gpu_frame_ms(_what: f64) -> f64 {
 }
 #[wasm_bindgen]
 pub fn bloom_set_frame_pacing(_fps: f64) {}
+/// Download packs: a page has every asset it was given; a declared pack is ready at once.
+#[wasm_bindgen]
+pub fn bloom_asset_pack_declare(_id: f64, _prefixes: f64, _bytes: f64) -> f64 {
+    2.0
+}
+#[wasm_bindgen]
+pub fn bloom_asset_pack_request(_id: f64) -> f64 {
+    2.0
+}
+#[wasm_bindgen]
+pub fn bloom_asset_pack_status(_id: f64, what: f64) -> f64 {
+    if what < 0.5 { 2.0 } else if what < 1.5 { 1.0 } else { 0.0 }
+}
+#[wasm_bindgen]
+pub fn bloom_asset_pack_simulate(_spec: f64) -> f64 {
+    0.0
+}
 /// A smaller drawable than the display (iOS): the canvas has its own size in a browser.
 #[wasm_bindgen]
 pub fn bloom_set_surface_scale(_scale: f64) {}

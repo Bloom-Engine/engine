@@ -83,7 +83,7 @@ pub struct Core {
     pub indirect: std::sync::OnceLock<super::indirect::Fixup>,
     /// The shader model shaders are cooked for (`cook::ShaderModel`).
     pub shader_model: crate::gpu::d3d12::cook::ShaderModel,
-    pub counters: ::wgpu::wgt::InternalCounters,
+    pub counters: crate::gpu::InternalCounters,
     list: Mutex<Dropped>,
     /// The device's owner is gone: what is dropped from now on is released at once.
     closed: AtomicBool,

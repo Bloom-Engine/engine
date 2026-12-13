@@ -7,7 +7,7 @@ use super::core::{lock, Core, Kept};
 use super::descriptors::Slot;
 use super::recorder::{self, ImageState};
 use super::surface::Swap;
-use ::wgpu::{
+use crate::gpu::{
     Extent3d, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
     TextureViewDescriptor, TextureViewDimension,
 };
@@ -275,11 +275,11 @@ impl Texture {
         self.size().mip_level_size(level, self.dimension())
     }
 
-    pub fn as_image_copy(&self) -> super::TexelCopyTextureInfo<'_> {
-        super::TexelCopyTextureInfo {
+    pub fn as_image_copy(&self) -> crate::gpu::TexelCopyTextureInfo<'_> {
+        crate::gpu::TexelCopyTextureInfo {
             texture: self,
             mip_level: 0,
-            origin: ::wgpu::Origin3d::ZERO,
+            origin: crate::gpu::Origin3d::ZERO,
             aspect: TextureAspect::All,
         }
     }

@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 #[path = "refractive_quality.rs"]
 mod refractive_quality;
@@ -190,17 +192,17 @@ fn smooth_dark_dielectric_retains_environment_specular_without_ssr() {
     for _ in 0..16 {
         capture(&mut eng, 4.0);
     }
-    let diagnostic_dir = std::env::temp_dir().join(format!(
+    let diagnostic_dir = files::temp_dir().join(format!(
         "bloom-smooth-dielectric-ssr-{}",
-        std::process::id()
+        files::process_id()
     ));
-    let _ = std::fs::remove_dir_all(&diagnostic_dir);
+    let _ = files::remove_dir_all(&diagnostic_dir);
     eng.renderer.pending_quality_capture_dir = Some(diagnostic_dir.to_string_lossy().into_owned());
     let reflected_with_ssr = capture(&mut eng, 4.0);
-    let ssr_diagnostic = image::open(diagnostic_dir.join("ssr.png"))
+    let ssr_diagnostic = files::open_image(diagnostic_dir.join("ssr.png"))
         .expect("smooth-dielectric qualification did not emit SSR")
         .to_rgb8();
-    let _ = std::fs::remove_dir_all(&diagnostic_dir);
+    let _ = files::remove_dir_all(&diagnostic_dir);
     let region_mean = |image: &[u8]| {
         let mut sum = 0.0;
         let mut samples = 0usize;
@@ -341,20 +343,20 @@ fn dark_interior_ssr_rejects_fireflies_and_preserves_smooth_reflections() {
     for _ in 0..24 {
         capture(&mut eng, 0.0);
     }
-    let directory = std::env::temp_dir().join(format!("bloom-ssr-interior-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    let directory = files::temp_dir().join(format!("bloom-ssr-interior-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     let static_directory = directory.join("static");
     eng.renderer.pending_quality_capture_dir =
         Some(static_directory.to_string_lossy().into_owned());
     capture(&mut eng, 0.0);
-    let static_rejection = image::open(static_directory.join("ssr-rejection-reason.png"))
+    let static_rejection = files::open_image(static_directory.join("ssr-rejection-reason.png"))
         .expect("static SSR qualification did not emit temporal rejection reasons")
         .to_rgb8();
     let accepted_history = static_rejection
         .pixels()
         .filter(|pixel| pixel[0] < 40 && pixel[1] > 140 && pixel[2] < 60)
         .count();
-    let static_confidence = image::open(static_directory.join("ssr-temporal-confidence.png"))
+    let static_confidence = files::open_image(static_directory.join("ssr-temporal-confidence.png"))
         .expect("static SSR qualification did not emit temporal confidence")
         .to_rgb8();
     let retained_history = static_confidence
@@ -369,14 +371,14 @@ fn dark_interior_ssr_rejects_fireflies_and_preserves_smooth_reflections() {
     // appeared while navigating the Bistro.
     let moved_camera_x = 0.24;
     let ssr_enabled = capture(&mut eng, moved_camera_x);
-    let ssr = image::open(directory.join("ssr.png"))
+    let ssr = files::open_image(directory.join("ssr.png"))
         .expect("SSR qualification capture did not emit its logical graph resource")
         .to_rgb8();
     let active = ssr.pixels().filter(|pixel| luma(pixel) > 10.0).count();
     let hot = ssr.pixels().filter(|pixel| luma(pixel) > 220.0).count();
     let isolated = isolated_hot_pixels(&ssr);
     let metrics: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(directory.join("ssr.metrics.json"))
+        &files::read(directory.join("ssr.metrics.json"))
             .expect("SSR qualification capture did not emit raw HDR metrics"),
     )
     .unwrap();
@@ -386,13 +388,13 @@ fn dark_interior_ssr_rejects_fireflies_and_preserves_smooth_reflections() {
     let non_finite = metrics["non_finite_pixels"].as_u64().unwrap();
     let hit_alpha_pixels = metrics["hit_alpha_pixels"].as_u64().unwrap();
     let raw_metrics: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(directory.join("ssr-raw.metrics.json"))
+        &files::read(directory.join("ssr-raw.metrics.json"))
             .expect("SSR qualification capture did not emit raw-march HDR metrics"),
     )
     .unwrap();
     let raw_hit_alpha_pixels = raw_metrics["hit_alpha_pixels"].as_u64().unwrap();
     let raw_march_max = raw_metrics["max_luminance"].as_f64().unwrap();
-    let rejection = image::open(directory.join("ssr-rejection-reason.png"))
+    let rejection = files::open_image(directory.join("ssr-rejection-reason.png"))
         .expect("SSR qualification capture did not emit temporal rejection reasons")
         .to_rgb8();
     let neighborhood_clamps = rejection
@@ -403,7 +405,7 @@ fn dark_interior_ssr_rejects_fireflies_and_preserves_smooth_reflections() {
         .pixels()
         .filter(|pixel| pixel[0] > 220 && pixel[1] < 40 && pixel[2] > 160)
         .count();
-    let moved_confidence = image::open(directory.join("ssr-temporal-confidence.png"))
+    let moved_confidence = files::open_image(directory.join("ssr-temporal-confidence.png"))
         .expect("SSR qualification capture did not emit temporal confidence")
         .to_rgb8();
     let motion_refreshed = moved_confidence
@@ -470,6 +472,6 @@ fn dark_interior_ssr_rejects_fireflies_and_preserves_smooth_reflections() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept dark-interior SSR diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }

@@ -281,6 +281,11 @@ fn render_scene(path: &Path) {
         .renderer
         .begin_mode_3d(0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 45.0, 0.0);
     engine.renderer.set_ambient_light(210.0, 225.0, 255.0, 0.25);
+    // The analytic tone map (compact ACES), not AgX's baked table (652e5ea6): the table's
+    // filtered lookup turns a sub-LSB difference in HDR into 2 codes at a few pixels, so a
+    // comparison after it tests the table, not the shading this test is about. Both children
+    // (forward and visibility) draw this scene.
+    engine.renderer.set_tonemap_kind(0);
     engine
         .renderer
         .set_directional_light(0.35, 0.42, 1.0, 255.0, 235.0, 215.0, 1.35);

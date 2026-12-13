@@ -11,9 +11,10 @@ use super::core::{lock, Loaded};
 use super::device::Shared;
 use super::{Adapter, Device, Instance, Texture};
 use crate::gpu::vulkan::convert;
-use ::wgpu::{
+use crate::gpu::SurfaceTargetUnsafe;
+use crate::gpu::{
     CompositeAlphaMode, Extent3d, PresentMode, SurfaceCapabilities, SurfaceConfiguration,
-    SurfaceTargetUnsafe, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
 };
 use ash::vk;
 use std::ffi::CStr;
@@ -163,7 +164,7 @@ pub enum CurrentSurfaceTexture {
 #[allow(unused_variables)]
 unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::SurfaceKHR, String> {
     #[allow(unused_imports)]
-    use ::wgpu::rwh::{RawDisplayHandle as D, RawWindowHandle as W};
+    use crate::gpu::rwh::{RawDisplayHandle as D, RawWindowHandle as W};
     let (entry, instance) = (&loaded.entry, &loaded.raw);
     let failed = |error: vk::Result| format!("gpu: no surface: {error}");
     match target {

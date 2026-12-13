@@ -393,8 +393,8 @@ fn gather(
             let binding = entry.binding;
             let unused = || {
                 let ty = match entry.ty {
-                    wgpu::BindingType::Texture { .. } => "metal::texture2d<float>",
-                    wgpu::BindingType::Sampler(_) => "metal::sampler",
+                    crate::gpu::BindingType::Texture { .. } => "metal::texture2d<float>",
+                    crate::gpu::BindingType::Sampler(_) => "metal::sampler",
                     _ => "constant void*",
                 };
                 format!("{ty} unused{binding}")

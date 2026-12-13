@@ -3,6 +3,13 @@
 // the crate root rather than leaving 16+ warnings in every build.
 #![allow(static_mut_refs)]
 
+/// The clock. In a browser std's own panics ("time not implemented on this
+/// platform"), so code the web build runs names this one, not `std::time::Instant`.
+#[cfg(not(feature = "web"))]
+pub(crate) use std::time::Instant;
+#[cfg(feature = "web")]
+pub(crate) use web_time::Instant;
+
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
 pub mod app_services;
@@ -10,6 +17,7 @@ pub mod app_services;
 #[cfg(target_vendor = "apple")]
 pub mod apple_pads;
 pub mod audio;
+pub mod capture_files;
 pub mod compressed_texture;
 #[cfg(all(feature = "models3d", not(target_arch = "wasm32")))]
 pub mod cooked_scene_store;
@@ -33,6 +41,8 @@ pub mod text_renderer;
 pub mod textures;
 #[cfg(feature = "models3d")]
 pub mod virtual_geometry;
+#[cfg(all(target_arch = "wasm32", feature = "web-goldens"))]
+pub mod web_goldens;
 pub mod world_stream;
 // Not gated on models3d: the mixer is pure per-instance state embedded in
 // ModelAnimation (always compiled); only the gltf/image_dds LOADERS are

@@ -411,7 +411,11 @@ pub fn start_locations(source: &str, entry: &str) -> Result<String, String> {
     if inputs.is_empty() {
         return Ok(out);
     }
-    let comma = if source[open..close].trim().is_empty() { "" } else { ", " };
+    let comma = if source[open..close].trim().is_empty() {
+        ""
+    } else {
+        ", "
+    };
     // `open` and `close` are of `source`, and the entry point's line comes before any use of
     // the constants it replaced (they are read in its body): the same in `out`.
     let inputs = format!("{comma}{}", inputs.join(", "));
@@ -686,7 +690,13 @@ pub fn cook_entry(
     let profile = own.shader_model.profile(stage);
     let key = {
         let mut bytes = Vec::with_capacity(source.len() + entry.len() + profile.len() + 2);
-        for part in [source.as_bytes(), b"\0", entry.as_bytes(), b"\0", profile.as_bytes()] {
+        for part in [
+            source.as_bytes(),
+            b"\0",
+            entry.as_bytes(),
+            b"\0",
+            profile.as_bytes(),
+        ] {
             bytes.extend_from_slice(part);
         }
         crate::gpu::cooked::hash(&bytes)
@@ -720,8 +730,7 @@ mod compiled {
 
     type Slot = Arc<OnceLock<Result<Vec<u8>, String>>>;
 
-    static SLOTS: Mutex<Option<(HashMap<crate::gpu::cooked::Key, Slot>, usize)>> =
-        Mutex::new(None);
+    static SLOTS: Mutex<Option<(HashMap<crate::gpu::cooked::Key, Slot>, usize)>> = Mutex::new(None);
 
     /// The slot for `key`: a thread that finds it empty compiles into it while the others
     /// wait for that (`OnceLock::get_or_init`).

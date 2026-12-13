@@ -8,7 +8,6 @@
 //! set before a draw whose values differ from the last. For an indirect draw they come from
 //! the arguments (`indirect.rs`).
 
-use super::copies::{TexelCopyBufferInfo, TexelCopyTextureInfo};
 use super::core::{Com, Core, Kept};
 use super::counts::Counted;
 use super::device::{Open, Shared};
@@ -17,13 +16,13 @@ use super::objects::{Group, Root, Signature, SPECIAL};
 use super::recorder::{self, write_barriers, List, Recorded, Recorder};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::targets::{LoadOp, RenderTargets};
-use crate::gpu::Label;
-use ::wgpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
+use crate::gpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
+use crate::gpu::{ComputePassDescriptor, TexelCopyBufferInfo, TexelCopyTextureInfo};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
-use windows::Win32::Foundation::RECT;
 use windows::core::Interface;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT};
 
@@ -95,26 +94,6 @@ pub struct QuerySet(Kept<RawQuerySet>);
 
 fn stamp(list: &List, set: &QuerySet, index: u32) {
     unsafe { list.EndQuery(&set.0 .0 .0, D3D12_QUERY_TYPE_TIMESTAMP, index) };
-}
-
-#[derive(Clone, Debug)]
-pub struct RenderPassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ComputePassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ComputePassDescriptor<'a> {
-    pub label: Label<'a>,
-    pub timestamp_writes: Option<ComputePassTimestampWrites<'a>>,
 }
 
 /// A bind group as a pass sets it: what the list is given for it.
@@ -247,7 +226,7 @@ impl Device {
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
         assert!(
-            matches!(desc.ty, ::wgpu::QueryType::Timestamp),
+            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
             "gpu: only timestamp queries on Direct3D 12, not {:?}",
             desc.ty
         );
@@ -460,7 +439,9 @@ impl CommandEncoder {
         }
         let shared = self.shared.clone();
         let zeros = shared.state().zeros_buffer(&shared.core);
-        let list = self.recorder().flush_for(&[(id(&buffer.raw().raw.0), true)]);
+        let list = self
+            .recorder()
+            .flush_for(&[(id(&buffer.raw().raw.0), true)]);
         let mut done = 0;
         while done < size {
             let part = (size - done).min(super::uploads::ZEROS);

@@ -16,7 +16,8 @@ use crate::gpu::descriptors::{
 };
 use crate::gpu::vulkan::group::{self, GroupLayout, Resource};
 use crate::gpu::vulkan::{convert, cooked, pipeline};
-use ::wgpu::{BindGroupLayoutDescriptor, BindGroupLayoutEntry, SamplerDescriptor};
+use crate::gpu::BindGroupLayoutDescriptor;
+use crate::gpu::{BindGroupLayoutEntry, SamplerDescriptor};
 use ash::vk;
 use std::any::Any;
 use std::ops::Range;
@@ -127,11 +128,11 @@ impl ComputePipeline {
     }
 }
 
-fn stage_of(stage: naga::ShaderStage) -> ::wgpu::ShaderStages {
+fn stage_of(stage: naga::ShaderStage) -> crate::gpu::ShaderStages {
     match stage {
-        naga::ShaderStage::Vertex => ::wgpu::ShaderStages::VERTEX,
-        naga::ShaderStage::Fragment => ::wgpu::ShaderStages::FRAGMENT,
-        _ => ::wgpu::ShaderStages::COMPUTE,
+        naga::ShaderStage::Vertex => crate::gpu::ShaderStages::VERTEX,
+        naga::ShaderStage::Fragment => crate::gpu::ShaderStages::FRAGMENT,
+        _ => crate::gpu::ShaderStages::COMPUTE,
     }
 }
 
@@ -142,7 +143,7 @@ fn cooked(
     module: &ShaderModule,
     stage: naga::ShaderStage,
     entry: Option<&str>,
-    options: &::wgpu::PipelineCompilationOptions<'_>,
+    options: &crate::gpu::PipelineCompilationOptions<'_>,
     layout: &pipeline::PipelineLayout,
 ) -> Result<(String, Vec<u32>), String> {
     let mut arrays = Vec::new();
@@ -179,10 +180,12 @@ fn cooked(
 }
 
 impl Device {
-    pub fn create_shader_module(&self, desc: ::wgpu::ShaderModuleDescriptor<'_>) -> ShaderModule {
+    pub fn create_shader_module(
+        &self,
+        desc: crate::gpu::ShaderModuleDescriptor<'_>,
+    ) -> ShaderModule {
         let text = match &desc.source {
-            ::wgpu::ShaderSource::Wgsl(text) => text.to_string(),
-            _ => panic!("gpu: shaders are WGSL"),
+            crate::gpu::ShaderSource::Wgsl(text) => text.to_string(),
         };
         let parsed = naga::front::wgsl::parse_str(&text)
             .map_err(|error| error.emit_to_string(&text))
@@ -240,7 +243,7 @@ impl Device {
             let raw = view.raw();
             let storage = matches!(
                 layout.entry(binding).ty,
-                ::wgpu::BindingType::StorageTexture { .. }
+                crate::gpu::BindingType::StorageTexture { .. }
             );
             let image_layout = match (storage, raw.format.is_depth_stencil_format()) {
                 (true, _) => vk::ImageLayout::GENERAL,
@@ -404,10 +407,9 @@ impl Device {
                         .as_ref()
                         .map_or(&[], |fragment| fragment.targets),
                 };
-                let mut passes = super::core::lock(&core.passes);
                 Some(pipeline::RenderPipeline::new(
                     core.raw.clone(),
-                    &mut passes,
+                    |shape| super::core::lock(&core.passes).render_pass(shape),
                     &source,
                 ))
             }
@@ -462,7 +464,7 @@ impl Device {
 }
 
 fn sampler_info(desc: &SamplerDescriptor<'_>) -> vk::SamplerCreateInfo<'static> {
-    use ::wgpu::{
+    use crate::gpu::{
         AddressMode as A, FilterMode as F, MipmapFilterMode as M, SamplerBorderColor as B,
     };
     let address = |mode| match mode {
@@ -553,13 +555,13 @@ fn merge(all: &mut Vec<(u32, BindGroupLayoutEntry)>, more: Vec<(u32, BindGroupLa
     }
 }
 
-fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::BindingType {
-    use ::wgpu::{BindingType as B, TextureSampleType as S, TextureViewDimension as D};
+fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> crate::gpu::BindingType {
+    use crate::gpu::{BindingType as B, TextureSampleType as S, TextureViewDimension as D};
     match ty {
         naga::TypeInner::Sampler { comparison } => B::Sampler(if *comparison {
-            ::wgpu::SamplerBindingType::Comparison
+            crate::gpu::SamplerBindingType::Comparison
         } else {
-            ::wgpu::SamplerBindingType::Filtering
+            crate::gpu::SamplerBindingType::Filtering
         }),
         naga::TypeInner::AccelerationStructure { .. } => B::AccelerationStructure {
             vertex_return: false,
@@ -594,12 +596,12 @@ fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::Bind
                 }
                 naga::ImageClass::Storage { access, .. } => B::StorageTexture {
                     access: if access.contains(naga::StorageAccess::STORE) {
-                        ::wgpu::StorageTextureAccess::ReadWrite
+                        crate::gpu::StorageTextureAccess::ReadWrite
                     } else {
-                        ::wgpu::StorageTextureAccess::ReadOnly
+                        crate::gpu::StorageTextureAccess::ReadOnly
                     },
                     // A Vulkan binding does not know the format, and nothing here reads it.
-                    format: ::wgpu::TextureFormat::Rgba8Unorm,
+                    format: crate::gpu::TextureFormat::Rgba8Unorm,
                     view_dimension,
                 },
                 naga::ImageClass::External => panic!("gpu: no external textures"),
@@ -607,10 +609,10 @@ fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::Bind
         }
         _ => B::Buffer {
             ty: match space {
-                naga::AddressSpace::Storage { access } => ::wgpu::BufferBindingType::Storage {
+                naga::AddressSpace::Storage { access } => crate::gpu::BufferBindingType::Storage {
                     read_only: !access.contains(naga::StorageAccess::STORE),
                 },
-                _ => ::wgpu::BufferBindingType::Uniform,
+                _ => crate::gpu::BufferBindingType::Uniform,
             },
             has_dynamic_offset: false,
             min_binding_size: None,
@@ -622,3 +624,7 @@ fn binding_type(ty: &naga::TypeInner, space: naga::AddressSpace) -> ::wgpu::Bind
 pub(super) fn raw_buffer(buffer: &Buffer) -> vk::Buffer {
     buffer.raw().raw
 }
+
+/// A pipeline cache. This backend keeps none yet: a descriptor's `cache` is `None`.
+#[derive(Clone, Debug)]
+pub struct PipelineCache(());

@@ -5,7 +5,7 @@ use super::memory::Allocation;
 use super::recorder::ImageState;
 use super::surface::Swap;
 use crate::gpu::vulkan::convert;
-use ::wgpu::{
+use crate::gpu::{
     Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
     TextureViewDescriptor, TextureViewDimension,
 };
@@ -276,12 +276,12 @@ impl Texture {
         self.size().mip_level_size(level, self.dimension())
     }
 
-    pub fn as_image_copy(&self) -> super::TexelCopyTextureInfo<'_> {
-        super::TexelCopyTextureInfo {
+    pub fn as_image_copy(&self) -> crate::gpu::TexelCopyTextureInfo<'_> {
+        crate::gpu::TexelCopyTextureInfo {
             texture: self,
             mip_level: 0,
-            origin: ::wgpu::Origin3d::ZERO,
-            aspect: ::wgpu::TextureAspect::All,
+            origin: crate::gpu::Origin3d::ZERO,
+            aspect: crate::gpu::TextureAspect::All,
         }
     }
 
@@ -312,7 +312,7 @@ impl Texture {
             && desc.array_layer_count.is_none()
             && desc.dimension.is_none()
             && desc.usage.is_none()
-            && desc.aspect == ::wgpu::TextureAspect::All;
+            && desc.aspect == crate::gpu::TextureAspect::All;
         if kept {
             let views = lock(&self.0.views);
             if let Some((_, view)) = views.iter().find(|(theirs, _)| *theirs == format) {
@@ -321,8 +321,8 @@ impl Texture {
         }
         // One aspect of a depth-stencil format when a shader is to read it.
         let aspects = match desc.aspect {
-            ::wgpu::TextureAspect::DepthOnly => vk::ImageAspectFlags::DEPTH,
-            ::wgpu::TextureAspect::StencilOnly => vk::ImageAspectFlags::STENCIL,
+            crate::gpu::TextureAspect::DepthOnly => vk::ImageAspectFlags::DEPTH,
+            crate::gpu::TextureAspect::StencilOnly => vk::ImageAspectFlags::STENCIL,
             _ => aspect(format),
         };
         let core = self.0.core();

@@ -10,6 +10,9 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
+
 /// A grid of `n` by `n` squares, each corner placed by `at(u, v)` with u and v in 0..=1.
 fn cloth_mesh(n: u32, color: [f32; 4], at: impl Fn(f32, f32) -> [f32; 3]) -> MeshData {
     let mut vertices = Vec::new();

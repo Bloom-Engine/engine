@@ -285,6 +285,37 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_asset_pack_declare",
+          "params": [
+            "string",
+            "string",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_asset_pack_request",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_asset_pack_status",
+          "params": [
+            "string",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_asset_pack_simulate",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_frame_pacing",
           "params": [
             "f64"

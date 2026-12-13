@@ -1,14 +1,16 @@
 //! Recording: the encoder and its passes.
 
-use super::copies::{TexelCopyBufferInfo, TexelCopyTextureInfo};
 use super::device::{Open, Shared};
 use super::objects::Group;
 use super::recorder::{Recorded, Recorder};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::targets::{LoadOp, RenderTargets, StoreOp};
 use crate::gpu::vulkan::{convert, record};
-use crate::gpu::Label;
-use ::wgpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
+use crate::gpu::ComputePassDescriptor;
+use crate::gpu::Extent3d;
+use crate::gpu::TexelCopyBufferInfo;
+use crate::gpu::TexelCopyTextureInfo;
+use crate::gpu::{CommandEncoderDescriptor, IndexFormat, QuerySetDescriptor};
 use ash::vk;
 use std::mem::ManuallyDrop;
 use std::ops::Range;
@@ -134,26 +136,6 @@ fn stamp(core: &super::core::Core, commands: vk::CommandBuffer, pool: vk::QueryP
     unsafe { core.raw.cmd_write_timestamp(commands, stage, pool, index) };
 }
 
-#[derive(Clone, Debug)]
-pub struct RenderPassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ComputePassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ComputePassDescriptor<'a> {
-    pub label: Label<'a>,
-    pub timestamp_writes: Option<ComputePassTimestampWrites<'a>>,
-}
-
 impl Device {
     pub fn create_command_encoder(&self, _: &CommandEncoderDescriptor<'_>) -> CommandEncoder {
         CommandEncoder {
@@ -165,7 +147,7 @@ impl Device {
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
         assert!(
-            matches!(desc.ty, ::wgpu::QueryType::Timestamp),
+            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
             "gpu: only timestamp queries on Vulkan, not {:?}",
             desc.ty
         );

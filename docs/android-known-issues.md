@@ -80,3 +80,59 @@ Android recreate it was not traced; the manifest's `configChanges` covers orient
 **To go on:** reproduce it on demand first (fresh install, or a forced recreate) and show the two lines. The likely
 fix is a process-wide guard (companion object) in place of the field. Mind the case where the old Activity finished
 and its `main()` is still returning when a new one starts. Other games built on the same template may share the code.
+
+## 3. On the folded tier an imported refractive material sees black behind it (open design choice)
+
+**On:** Android and the web, the tiers built with `fold_scene_inputs` (`native/shared/build.rs`), where the seven scene
+inputs live in the per-frame group 0.
+
+**What happens:** there, an imported refractive material gets no snapshot of the scene behind it:
+`frame_graph_runtime.rs` keeps `imported_refraction` out of `FRAME_FEATURE_SCENE_SNAPSHOTS` when the inputs are
+folded. In a frame with no other scene-reading material its scene-colour input is the black 1×1 stub, so it refracts
+black. Until 11 December 2026 that slot held `hdr_rt` itself, the texture the pass draws to: wgpu refused the pass,
+and Bloom's Vulkan backend sampled the image in an undefined layout.
+
+**The choice:** to show the scene through such a material on these tiers, take the snapshot there too: one copy of
+`hdr_rt` (and of depth, if the material reads it) per frame that draws one. Not built; on the owner's list.
+
+**How to see the folded tier off a phone:** `RUSTFLAGS="--cfg fold_scene_inputs" cargo test --release --test
+golden_render` in `native/shared`, with a target folder of its own (`CARGO_TARGET_DIR`), runs the goldens with the
+inputs folded, on any computer.
+
+## 4. A game's `perry.toml` features line did not reach the Android build (toolchain of 11 December; open until checked with a newer one)
+
+Seen on 12 December 2026 while building a game twice for a Pixel 4a, once on wgpu's Vulkan and once on Bloom's own
+(`vulkan-backend`), with the Perry compiler built from PerryTS main at commit `2dbb8d0a4d`.
+
+**What happened:** the game's `perry.toml` got
+
+    [native-library."@bloomengine/engine"]
+    features = ["vulkan-backend"]
+
+and the build went through with exit code 0, but the engine in it was the default one: wgpu. Nothing in the
+build's output says which features the engine crate was built with.
+
+**How it was caught:** by a string that only the backend holds. `strings -a lib<game>.so | grep -c "bloom
+vulkan: zeroing"` gave 0 for the build that should have had the backend (it is 1 when it is in). Without that
+check the two builds would have been the same engine, and the comparison would have measured nothing.
+
+**What was done instead:** `vulkan-backend` was added to the `default` features of `native/android/Cargo.toml` in
+the engine checkout for the one build, and taken out again (never committed). The marker then read 1. After a
+change of features, delete the game's `.perry-cache` and `node_modules/.cache/perry` and touch `src/main.ts`, or
+the old engine is linked again.
+
+**The likely cause:** that compiler is 45 commits older than PerryTS/perry#16514 ("read `[native-library]` from
+the entry file's project", merged 11 December 2026). The game's build calls `perry compile --target android
+src/main.ts` from the project folder, the case that change is about. Not confirmed: check with the next
+toolchain, by the same marker, before trusting the line.
+
+**Until then:** whoever builds a game with a non-default engine feature for Android checks the built library for
+something only that feature brings.
+
+Two more things met in the same build, both about building a game from a copy of its folder:
+
+- `node_modules/@perryts/storekit` is a relative link out of the game's folder; in a copy it points nowhere and
+  the compile stops with "Cannot find package '@perryts/storekit'". Point it at the package by its full path.
+- The engine's `native/third_party/bloom_jolt/build/android-aarch64/lib` is taken as it is when the two archives
+  exist. Empty archives left there by an earlier cross-check gave one undefined symbol at the game's link
+  (`bj_global_init`), far from its cause. Delete the folder and the next build makes the real ones.

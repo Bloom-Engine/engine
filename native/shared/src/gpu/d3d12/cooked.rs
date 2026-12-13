@@ -124,7 +124,9 @@ pub fn module(
     parsed: Parsed<'_>,
 ) -> Result<(String, Vec<u8>), String> {
     let own = Own::read(&request.own).ok_or("a request of another kind")?;
-    match cooked::find(request, text, cooker(), &own.shader_model.name())? {
+    // The shader model is in the request's own bytes; the variant is the cooker's version.
+    let name = own.shader_model.name();
+    match cooked::find(request, text, cooker(), &name, cooker())? {
         Some(found) => Ok(found),
         None => dxil(request, parsed),
     }
@@ -172,8 +174,16 @@ mod tests {
                     shader_model: model,
                 };
                 let constants = [("scale".to_owned(), 2.0)];
-                cook::cook_entry(CANARY, None, stage, Some(entry), &constants, &[(1, 0, 4)], &own)
-                    .unwrap_or_else(|error| panic!("{entry} {model:?}: {error}"));
+                cook::cook_entry(
+                    CANARY,
+                    None,
+                    stage,
+                    Some(entry),
+                    &constants,
+                    &[(1, 0, 4)],
+                    &own,
+                )
+                .unwrap_or_else(|error| panic!("{entry} {model:?}: {error}"));
             }
         }
     }
@@ -245,7 +255,7 @@ mod tests {
             "{run}; {asked} requests, {}, DXC {major}.{minor}",
             names.join(" ")
         );
-        cooked::write_pack(&to, &about, TAG, &modules).unwrap();
+        cooked::write_pack(&to, &about, TAG, cooker(), &names, &modules).unwrap();
         println!(
             "{asked} requests: {} modules, {:.1} MB, {} refused; pack {}",
             modules.len(),

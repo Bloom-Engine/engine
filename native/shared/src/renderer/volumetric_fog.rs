@@ -734,6 +734,11 @@ fn pick_lights(
 }
 
 impl Renderer {
+    /// Whether this platform has the lit fog at all (`platform_supported`). For tests that need it.
+    pub fn lit_fog_supported() -> bool {
+        platform_supported()
+    }
+
     /// Switch the lit fog on or off and describe the medium: `density` is the
     /// extinction per metre at and below `height_ref`, thinning by
     /// `height_falloff` per metre above it (0 = uniform), out to `range`

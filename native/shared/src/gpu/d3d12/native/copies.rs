@@ -7,13 +7,11 @@
 
 use super::convert;
 use super::recorder::{self, Recorder};
-use super::{Buffer, Texture};
-use ::wgpu::{Extent3d, TexelCopyBufferLayout, TextureAspect, TextureDimension};
+use super::Texture;
+use crate::gpu::TexelCopyTextureInfo;
+use crate::gpu::{Extent3d, TexelCopyBufferLayout, TextureAspect, TextureDimension};
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D12::*;
-
-pub type TexelCopyTextureInfo<'a> = ::wgpu::wgt::TexelCopyTextureInfo<&'a Texture>;
-pub type TexelCopyBufferInfo<'a> = ::wgpu::wgt::TexelCopyBufferInfo<&'a Buffer>;
 
 fn stencil(texture: &Texture, aspect: TextureAspect) -> bool {
     aspect == TextureAspect::StencilOnly

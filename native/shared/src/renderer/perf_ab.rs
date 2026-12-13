@@ -87,7 +87,7 @@ pub(super) fn skip_window(tag: &str) -> bool {
 
 /// When this frame's recording began and what it took up to its submission
 /// (`BLOOM_GPU_TIME=1` only).
-static CPU_CLOCK: Mutex<(Option<std::time::Instant>, f64)> = Mutex::new((None, 0.0));
+static CPU_CLOCK: Mutex<(Option<crate::Instant>, f64)> = Mutex::new((None, 0.0));
 
 fn gpu_time_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -100,7 +100,7 @@ pub(super) fn begin_frame() {
         FRAME.fetch_add(1, Ordering::Relaxed);
     }
     if gpu_time_enabled() {
-        CPU_CLOCK.lock().unwrap().0 = Some(std::time::Instant::now());
+        CPU_CLOCK.lock().unwrap().0 = Some(crate::Instant::now());
     }
 }
 

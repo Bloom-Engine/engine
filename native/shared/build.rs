@@ -17,6 +17,57 @@ fn write_brdf_lut() {
     std::fs::write(&out, bytes).expect("write brdf_lut.bin");
 }
 
+/// Which backend of Bloom's own this build has, if any. In this order:
+///
+/// 1. A backend feature that is named wins (`metal-native`, `vulkan-backend`,
+///    `d3d12-backend`, `webgpu-backend`): that is how a test or a tool takes a backend on a target whose default
+///    is another.
+/// 2. `wgpu-backend` means wgpu, the reference, on every target. The test features that work on
+///    wgpu imply it (Cargo.toml).
+/// 3. Otherwise the target decides (`default_backend`).
+///
+/// Two named backends, or one with `wgpu-backend`, are refused in `src/gpu/mod.rs`, which can say
+/// so better than a panic here; this then answers none.
+fn backend() -> Option<&'static str> {
+    let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
+    let named: Vec<&str> = [
+        ("METAL_NATIVE", "bloom_metal"),
+        ("VULKAN_BACKEND", "bloom_vulkan"),
+        ("D3D12_BACKEND", "bloom_d3d12"),
+        ("WEBGPU_BACKEND", "bloom_webgpu"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| feature(name))
+    .map(|(_, cfg)| cfg)
+    .collect();
+    let wgpu = feature("WGPU_BACKEND");
+    match named[..] {
+        [one] if !wgpu => Some(one),
+        [] if !wgpu => default_backend(),
+        _ => None,
+    }
+}
+
+/// The backend a target gets when no feature says. Every target answers wgpu today: a platform
+/// moves to Bloom's own backend by getting a row here (and, in Cargo.toml, the backend's
+/// dependencies for that target without a feature), in a change of its own with its gate.
+fn default_backend() -> Option<&'static str> {
+    let target = |key: &str| std::env::var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
+    // A simulator or Mac Catalyst says so in `env` on today's Rust and in `abi` on some older
+    // releases: both must be empty.
+    let device = target("ENV").is_empty() && target("ABI").is_empty();
+    match (target("OS").as_str(), target("ARCH").as_str(), device) {
+        // Macs with Apple's chips, and iPhones and iPads: Bloom's Metal (docs/gpu-interface.md,
+        // 5d). Not Intel Macs, whose GPUs nothing has run it on; not the simulators (`env` "sim"),
+        // whose Metal has 31 texture slots where the direct groups use up to 78; not Mac Catalyst
+        // ("macabi"), which nothing has run; tvOS and visionOS wait for a golden run on the device.
+        // The dependencies come without a feature for the same targets (Cargo.toml,
+        // `[target.'cfg(...)'.dependencies]`); the two lists must agree.
+        ("macos" | "ios", "aarch64", true) => Some("bloom_metal"),
+        _ => None,
+    }
+}
+
 fn main() {
     // Always re-run when these change.
     println!("cargo:rerun-if-changed=build.rs");
@@ -31,14 +82,20 @@ fn main() {
         println!("cargo:rustc-cfg=bloom_hybrid");
     }
 
-    // `bloom_native`: a backend of Bloom's own is the backend of the build, and wgpu's is not
-    // compiled (src/gpu/metal/native, src/gpu/vulkan/native, src/gpu/d3d12/native).
-    println!("cargo:rustc-check-cfg=cfg(bloom_native)");
-    let native = ["METAL_NATIVE", "VULKAN_BACKEND", "D3D12_BACKEND"]
-        .iter()
-        .any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some());
-    if native {
+    // The backend of the build: `bloom_metal`, `bloom_vulkan`, `bloom_d3d12` or `bloom_webgpu`, and with any of
+    // them `bloom_native` (a backend of Bloom's own, wgpu's not compiled). None of them: wgpu.
+    for cfg in [
+        "bloom_native",
+        "bloom_metal",
+        "bloom_vulkan",
+        "bloom_d3d12",
+        "bloom_webgpu",
+    ] {
+        println!("cargo:rustc-check-cfg=cfg({cfg})");
+    }
+    if let Some(backend) = backend() {
         println!("cargo:rustc-cfg=bloom_native");
+        println!("cargo:rustc-cfg={backend}");
     }
 
     // SH-055 — `fold_scene_inputs` cfg. GPUs that cap `maxBindGroups` at 4 —

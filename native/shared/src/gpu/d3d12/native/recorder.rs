@@ -501,11 +501,9 @@ impl Recorder {
     fn hazard(&self, uses: &[Use]) -> bool {
         !self.synced
             || self.unknown
-            || uses.iter().any(|(id, writes)| {
-                self.since
-                    .get(id)
-                    .is_some_and(|wrote| *wrote || *writes)
-            })
+            || uses
+                .iter()
+                .any(|(id, writes)| self.since.get(id).is_some_and(|wrote| *wrote || *writes))
     }
 
     fn note(&mut self, uses: &[Use]) {

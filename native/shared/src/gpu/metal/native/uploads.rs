@@ -4,11 +4,14 @@
 use super::commands::first_of_copy;
 use super::copies::{copy_extent, Image};
 use super::queue::{Shared, State};
-use super::{Buffer, Device, Queue, TexelCopyTextureInfo, Texture};
+use super::{Buffer, Device, Queue, Texture};
 use crate::gpu::metal::{self, Blit};
 use crate::gpu::types::{BufferDescriptor, BufferInitDescriptor};
+use crate::gpu::util::TextureDataOrder;
 use crate::gpu::BufferUsages;
-use ::wgpu::{util::TextureDataOrder, Extent3d, TexelCopyBufferLayout, TextureDescriptor};
+use crate::gpu::TexelCopyBufferLayout;
+use crate::gpu::TexelCopyTextureInfo;
+use crate::gpu::{Extent3d, TextureDescriptor};
 use objc2_metal::*;
 
 #[derive(Debug)]
@@ -232,7 +235,7 @@ impl DeviceExt for Device {
         let mut at = 0;
         let mut write = |layer, mip: u32| {
             let mut size = desc.mip_level_size(mip).expect("a mip of the texture");
-            if desc.dimension != ::wgpu::TextureDimension::D3 {
+            if desc.dimension != crate::gpu::TextureDimension::D3 {
                 size.depth_or_array_layers = 1;
             }
             let row = size.width.div_ceil(block_width) * block_bytes;
@@ -242,11 +245,11 @@ impl DeviceExt for Device {
                 TexelCopyTextureInfo {
                     texture: &texture,
                     mip_level: mip,
-                    origin: ::wgpu::Origin3d {
+                    origin: crate::gpu::Origin3d {
                         z: layer,
                         ..Default::default()
                     },
-                    aspect: ::wgpu::TextureAspect::All,
+                    aspect: crate::gpu::TextureAspect::All,
                 },
                 &data[at..at + bytes],
                 TexelCopyBufferLayout {

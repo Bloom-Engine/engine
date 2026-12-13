@@ -1,7 +1,8 @@
 //! Errors of creating objects: caught by a scope of the thread, or the end.
 
 use super::Device;
-use ::wgpu::{Error, ErrorFilter};
+use crate::gpu::Error;
+use crate::gpu::ErrorFilter;
 use std::cell::RefCell;
 use std::future::{ready, Ready};
 

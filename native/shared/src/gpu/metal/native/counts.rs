@@ -4,7 +4,7 @@
 use super::queue::Shared;
 use super::Device;
 use crate::gpu::metal::Dropped;
-use ::wgpu::wgt::{HalCounters, InternalCounter, InternalCounters};
+use crate::gpu::{HalCounters, InternalCounter, InternalCounters};
 use std::sync::Arc;
 
 type Counter = fn(&HalCounters) -> &InternalCounter;

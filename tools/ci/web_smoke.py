@@ -202,11 +202,13 @@ def receive_exact(stream: socket.socket, length: int) -> bytes:
 
 
 class DevTools:
-    def __init__(self, url: str):
+    def __init__(self, url: str, timeout: float = 10.0, origin: bool = True):
         from urllib.parse import urlparse
 
         parsed = urlparse(url)
-        self.stream = socket.create_connection((parsed.hostname, parsed.port), timeout=10)
+        # One call may take as long as the whole check is given (--timeout). A fixed 10 s
+        # here ended the check on a slow runner in the first 3D step, whatever --timeout said.
+        self.stream = socket.create_connection((parsed.hostname, parsed.port), timeout=timeout)
         key = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
         target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
         request = (
@@ -216,7 +218,10 @@ class DevTools:
             "Connection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {key}\r\n"
             "Sec-WebSocket-Version: 13\r\n"
-            "Origin: http://127.0.0.1\r\n\r\n"
+            # A Chrome not started with --remote-allow-origins (the one on a phone)
+            # refuses a connection that names an origin, and takes one that names none.
+            + ("Origin: http://127.0.0.1\r\n" if origin else "")
+            + "\r\n"
         )
         self.stream.sendall(request.encode("ascii"))
         response = bytearray()
@@ -377,15 +382,25 @@ def devtools_target(port: int, url: str, deadline: float) -> str | None:
     return None
 
 
+# What each call into the page took, in order: [expression, seconds]. A call that did not
+# return is in it too, with the seconds until it was given up. It goes into result.json, so a
+# run on a slow machine says which step was slow and by how much.
+STEP_SECONDS: list[list[Any]] = []
+
+
 def evaluated_value(devtools: DevTools, expression: str) -> Any:
-    result = devtools.call(
-        "Runtime.evaluate",
-        {
-            "expression": expression,
-            "returnByValue": True,
-            "awaitPromise": True,
-        },
-    )
+    started = time.monotonic()
+    try:
+        result = devtools.call(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "returnByValue": True,
+                "awaitPromise": True,
+            },
+        )
+    finally:
+        STEP_SECONDS.append([expression[:64], round(time.monotonic() - started, 3)])
     return result.get("result", {}).get("value")
 
 
@@ -518,7 +533,9 @@ def main() -> int:
     screenshot.unlink(missing_ok=True)
     profile = tempfile.mkdtemp(prefix="bloom-web-smoke-")
     debug_port = free_local_port()
-    command = [browser, "--headless=new"]
+    # No copy of Chrome.app for code signing (macOS): Chrome leaves one in the
+    # user's cache folder at every start, about 30 MB each.
+    command = [browser, "--headless=new", "--disable-features=MacAppCodeSignClone"]
     command.extend(
         [
             "--no-sandbox",
@@ -575,7 +592,7 @@ def main() -> int:
         if target is None:
             failures.append("DevTools did not expose the Bloom smoke page")
         else:
-            devtools = DevTools(target)
+            devtools = DevTools(target, args.timeout)
             devtools.call("Page.enable")
             devtools.call("Runtime.enable")
             while time.monotonic() < deadline:
@@ -764,6 +781,7 @@ def main() -> int:
         "schema": REPORT_SCHEMA,
         "status": "fail" if failures else "pass",
         "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+        "step_seconds": STEP_SECONDS,
         "browser": browser,
         "command": command,
         "url": url,

@@ -152,8 +152,10 @@ dependencies = [
  "block2",
  "bloom-geometry-format",
  "bloom-scene-format",
+ "bloom-web-test-macro",
  "bytemuck",
  "cmake",
+ "dispatch2",
  "earcutr",
  "fontdue",
  "gltf",
@@ -179,8 +181,13 @@ dependencies = [
  "web-time",
  "wgpu",
  "wgpu-core",
+ "wgpu-types",
  "windows",
 ]
+
+[[package]]
+name = "bloom-web-test-macro"
+version = "0.0.0"
 
 [[package]]
 name = "bumpalo"
@@ -340,6 +347,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.11.0",
+ "block2",
  "objc2",
 ]
 

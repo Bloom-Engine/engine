@@ -1,7 +1,7 @@
 //! wgpu's plain data as Direct3D 12's: as wgpu's Direct3D 12 backend maps it (wgpu-hal
 //! `auxil/dxgi/conv.rs`, `dx12/conv.rs`), so the two draw the same.
 
-use ::wgpu::{
+use crate::gpu::{
     BlendComponent, BlendFactor, BlendOperation, ColorTargetState, CompareFunction,
     DepthStencilState, StencilFaceState, StencilOperation, TextureFormat, VertexFormat,
 };
@@ -316,8 +316,8 @@ pub fn depth_stencil(state: &DepthStencilState) -> D3D12_DEPTH_STENCIL_DESC {
     }
 }
 
-pub fn sampler(desc: &::wgpu::SamplerDescriptor<'_>) -> D3D12_SAMPLER_DESC {
-    use ::wgpu::{AddressMode as A, FilterMode as F, MipmapFilterMode as M};
+pub fn sampler(desc: &crate::gpu::SamplerDescriptor<'_>) -> D3D12_SAMPLER_DESC {
+    use crate::gpu::{AddressMode as A, FilterMode as F, MipmapFilterMode as M};
     let filter = |mode| match mode {
         F::Nearest => D3D12_FILTER_TYPE_POINT,
         F::Linear => D3D12_FILTER_TYPE_LINEAR,
@@ -345,7 +345,7 @@ pub fn sampler(desc: &::wgpu::SamplerDescriptor<'_>) -> D3D12_SAMPLER_DESC {
         A::ClampToEdge => D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
         A::ClampToBorder => D3D12_TEXTURE_ADDRESS_MODE_BORDER,
     };
-    use ::wgpu::SamplerBorderColor as B;
+    use crate::gpu::SamplerBorderColor as B;
     D3D12_SAMPLER_DESC {
         Filter: raw,
         AddressU: address(desc.address_mode_u),

@@ -16,7 +16,7 @@ use super::core::{lock, must, Com, Core};
 use super::device::Shared;
 use super::recorder;
 use super::{Adapter, Device, Instance, Texture};
-use ::wgpu::{
+use crate::gpu::{
     CompositeAlphaMode, Extent3d, PresentMode, SurfaceCapabilities, SurfaceConfiguration,
     SurfaceTargetUnsafe, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
 };
@@ -136,7 +136,7 @@ impl Instance {
         &self,
         target: SurfaceTargetUnsafe,
     ) -> Result<Surface<'window>, String> {
-        use ::wgpu::rwh::RawWindowHandle;
+        use crate::gpu::rwh::RawWindowHandle;
         let loaded = self
             .loaded()
             .ok_or("gpu: no Direct3D 12 on this computer")?;

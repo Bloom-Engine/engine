@@ -2228,10 +2228,13 @@ impl MaterialSystem {
     pub fn update_scene_inputs(
         &mut self,
         device: &gpu::Device,
-        scene_color_view: &gpu::TextureView,
+        scene_color_view: Option<&gpu::TextureView>,
         scene_depth_view: Option<&gpu::TextureView>,
         impulse_view: Option<(&gpu::TextureView, &gpu::Sampler)>,
     ) {
+        // Never the target the scene is drawn to: where the scene inputs are folded into
+        // group 0 (`fold_scene_inputs`), every pass that draws to it binds them.
+        let scene_color_view = scene_color_view.unwrap_or(&self._scene_stub_view);
         let depth_view = scene_depth_view.unwrap_or(&self._scene_stub_depth_view);
         // Layout entry 5 is NonFiltering — fallback uses the depth
         // sampler (which is also NonFiltering) rather than the

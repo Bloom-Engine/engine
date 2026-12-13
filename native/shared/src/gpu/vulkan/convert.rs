@@ -3,8 +3,8 @@
 //! The backend's own table, so that it does not need wgpu's. While wgpu is the
 //! reference, `tests` holds it against wgpu-hal's table.
 
+use crate::gpu::{AstcBlock, AstcChannel, TextureFormat};
 use ash::vk;
-use wgpu::{AstcBlock, AstcChannel, TextureFormat};
 
 pub fn format(format: TextureFormat) -> vk::Format {
     use vk::Format as F;
@@ -84,8 +84,8 @@ pub fn samples(count: u32) -> vk::SampleCountFlags {
     vk::SampleCountFlags::from_raw(count)
 }
 
-pub fn compare(function: wgpu::CompareFunction) -> vk::CompareOp {
-    use wgpu::CompareFunction as C;
+pub fn compare(function: crate::gpu::CompareFunction) -> vk::CompareOp {
+    use crate::gpu::CompareFunction as C;
     match function {
         C::Never => vk::CompareOp::NEVER,
         C::Less => vk::CompareOp::LESS,
@@ -98,9 +98,9 @@ pub fn compare(function: wgpu::CompareFunction) -> vk::CompareOp {
     }
 }
 
-pub fn blend_factor(factor: wgpu::BlendFactor) -> vk::BlendFactor {
+pub fn blend_factor(factor: crate::gpu::BlendFactor) -> vk::BlendFactor {
+    use crate::gpu::BlendFactor as B;
     use vk::BlendFactor as V;
-    use wgpu::BlendFactor as B;
     match factor {
         B::Zero => V::ZERO,
         B::One => V::ONE,
@@ -122,8 +122,8 @@ pub fn blend_factor(factor: wgpu::BlendFactor) -> vk::BlendFactor {
     }
 }
 
-pub fn blend_operation(operation: wgpu::BlendOperation) -> vk::BlendOp {
-    use wgpu::BlendOperation as B;
+pub fn blend_operation(operation: crate::gpu::BlendOperation) -> vk::BlendOp {
+    use crate::gpu::BlendOperation as B;
     match operation {
         B::Add => vk::BlendOp::ADD,
         B::Subtract => vk::BlendOp::SUBTRACT,
@@ -133,8 +133,8 @@ pub fn blend_operation(operation: wgpu::BlendOperation) -> vk::BlendOp {
     }
 }
 
-pub fn topology(topology: wgpu::PrimitiveTopology) -> vk::PrimitiveTopology {
-    use wgpu::PrimitiveTopology as T;
+pub fn topology(topology: crate::gpu::PrimitiveTopology) -> vk::PrimitiveTopology {
+    use crate::gpu::PrimitiveTopology as T;
     match topology {
         T::PointList => vk::PrimitiveTopology::POINT_LIST,
         T::LineList => vk::PrimitiveTopology::LINE_LIST,
@@ -144,23 +144,23 @@ pub fn topology(topology: wgpu::PrimitiveTopology) -> vk::PrimitiveTopology {
     }
 }
 
-pub fn stages(stages: wgpu::ShaderStages) -> vk::ShaderStageFlags {
+pub fn stages(stages: crate::gpu::ShaderStages) -> vk::ShaderStageFlags {
     let mut flags = vk::ShaderStageFlags::empty();
-    if stages.contains(wgpu::ShaderStages::VERTEX) {
+    if stages.contains(crate::gpu::ShaderStages::VERTEX) {
         flags |= vk::ShaderStageFlags::VERTEX;
     }
-    if stages.contains(wgpu::ShaderStages::FRAGMENT) {
+    if stages.contains(crate::gpu::ShaderStages::FRAGMENT) {
         flags |= vk::ShaderStageFlags::FRAGMENT;
     }
-    if stages.contains(wgpu::ShaderStages::COMPUTE) {
+    if stages.contains(crate::gpu::ShaderStages::COMPUTE) {
         flags |= vk::ShaderStageFlags::COMPUTE;
     }
     flags
 }
 
 /// The descriptor type of a binding, as wgpu-hal picks it.
-pub fn descriptor_type(ty: &wgpu::BindingType) -> vk::DescriptorType {
-    use wgpu::{BindingType as B, BufferBindingType as U};
+pub fn descriptor_type(ty: &crate::gpu::BindingType) -> vk::DescriptorType {
+    use crate::gpu::{BindingType as B, BufferBindingType as U};
     match *ty {
         B::Buffer {
             ty,
@@ -181,9 +181,9 @@ pub fn descriptor_type(ty: &wgpu::BindingType) -> vk::DescriptorType {
 }
 
 /// Vertex formats the engine's pipelines use.
-pub fn vertex_format(format: wgpu::VertexFormat) -> vk::Format {
+pub fn vertex_format(format: crate::gpu::VertexFormat) -> vk::Format {
+    use crate::gpu::VertexFormat as V;
     use vk::Format as F;
-    use wgpu::VertexFormat as V;
     match format {
         V::Float32 => F::R32_SFLOAT,
         V::Float32x2 => F::R32G32_SFLOAT,

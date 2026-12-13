@@ -147,7 +147,7 @@ pub fn module(
     zero: Zeroing,
 ) -> Result<(String, Vec<u32>), String> {
     let name = variant_name(checks, zero);
-    match cooked::find(request, text, &variant(checks, zero), &name)? {
+    match cooked::find(request, text, &variant(checks, zero), &name, cooker())? {
         Some((entry, bytes)) => {
             let words = bytes.chunks_exact(4);
             let words = words.map(|word| u32::from_le_bytes(word.try_into().expect("four")));
@@ -274,7 +274,8 @@ mod tests {
         let _ = std::fs::remove_file(&scratch);
         let run = std::env::var("BLOOM_COOK_ABOUT").expect("BLOOM_COOK_ABOUT: which run asked");
         let about = format!("{run}; {asked} requests, variants {wanted}");
-        cooked::write_pack(&to, &about, TAG, &modules).unwrap();
+        let names: Vec<String> = variants.iter().map(|(c, z)| variant_name(*c, *z)).collect();
+        cooked::write_pack(&to, &about, TAG, cooker(), &names, &modules).unwrap();
         println!(
             "{} requests, variants {wanted}: {} modules, {:.1} MB, {} refused, {known} kept against VUID 10684 (naga, wgpu issue 7696); pack {}",
             asked,

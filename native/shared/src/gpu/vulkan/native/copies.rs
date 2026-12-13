@@ -1,12 +1,11 @@
 //! Copies between buffers and textures, for the encoder and for the queue's writes.
 
 use super::recorder::Recorder;
-use super::{Buffer, Texture};
-use ::wgpu::{Extent3d, TexelCopyBufferLayout, TextureAspect, TextureDimension};
+use super::Texture;
+use crate::gpu::TexelCopyBufferLayout;
+use crate::gpu::TexelCopyTextureInfo;
+use crate::gpu::{Extent3d, TextureAspect, TextureDimension};
 use ash::vk;
-
-pub type TexelCopyTextureInfo<'a> = ::wgpu::wgt::TexelCopyTextureInfo<&'a Texture>;
-pub type TexelCopyBufferInfo<'a> = ::wgpu::wgt::TexelCopyBufferInfo<&'a Buffer>;
 
 fn aspect(texture: &Texture, aspect: TextureAspect) -> vk::ImageAspectFlags {
     match aspect {

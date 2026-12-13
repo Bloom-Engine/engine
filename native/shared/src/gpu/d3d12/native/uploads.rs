@@ -13,14 +13,14 @@
 //! zero is written, on purpose.
 
 use super::buffer::{self, Heap, RawBuffer};
-use super::copies::TexelCopyTextureInfo;
 use super::core::Core;
 use super::device::{Shared, State, Written};
 use super::recorder::{self, ImageState};
 use super::{texture, Buffer, Device, Queue, Texture};
 use crate::gpu::types::{BufferDescriptor, BufferInitDescriptor, BufferUsages};
-use ::wgpu::util::TextureDataOrder;
-use ::wgpu::{
+use crate::gpu::util::TextureDataOrder;
+use crate::gpu::TexelCopyTextureInfo;
+use crate::gpu::{
     Extent3d, TexelCopyBufferLayout, TextureDescriptor, TextureDimension, TextureFormat,
     TextureUsages,
 };
@@ -563,11 +563,11 @@ impl DeviceExt for Device {
                 TexelCopyTextureInfo {
                     texture: &texture,
                     mip_level: mip,
-                    origin: ::wgpu::Origin3d {
+                    origin: crate::gpu::Origin3d {
                         z: layer,
                         ..Default::default()
                     },
-                    aspect: ::wgpu::TextureAspect::All,
+                    aspect: crate::gpu::TextureAspect::All,
                 },
                 &data[at..at + bytes],
                 TexelCopyBufferLayout {

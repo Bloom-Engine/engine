@@ -622,7 +622,7 @@ impl Renderer {
             return;
         }
         let directory = std::path::Path::new(directory);
-        if let Err(error) = std::fs::create_dir_all(directory) {
+        if let Err(error) = crate::capture_files::create_dir_all(directory) {
             eprintln!("bloom: cannot create MRT capture directory '{directory:?}': {error}");
             return;
         }
@@ -660,7 +660,7 @@ impl Renderer {
         let mut manifest_entries = Vec::with_capacity(attachments.len());
         for (name, format, bytes_per_pixel, bytes) in attachments {
             let path = directory.join(format!("{name}.raw"));
-            if let Err(error) = std::fs::write(&path, bytes) {
+            if let Err(error) = crate::capture_files::write(&path, bytes) {
                 eprintln!("bloom: MRT attachment write '{path:?}' failed: {error}");
                 continue;
             }
@@ -679,7 +679,7 @@ impl Renderer {
             manifest_entries.join(",\n")
         );
         let manifest_path = directory.join("scene-mrt.json");
-        if let Err(error) = std::fs::write(&manifest_path, manifest) {
+        if let Err(error) = crate::capture_files::write(&manifest_path, manifest) {
             eprintln!("bloom: MRT manifest write '{manifest_path:?}' failed: {error}");
         }
     }
@@ -717,7 +717,7 @@ impl Renderer {
                 }
                 match encode_png_simple(readback.width, readback.height, &rgb) {
                     Some(png) => {
-                        if let Err(error) = std::fs::write(&path, png) {
+                        if let Err(error) = crate::capture_files::write(&path, png) {
                             eprintln!("bloom: screenshot write '{path}' failed: {error}");
                         }
                     }
@@ -779,7 +779,7 @@ impl Renderer {
         receivers: Vec<mpsc::Receiver<Result<(), gpu::BufferAsyncError>>>,
     ) {
         let directory = std::path::Path::new(directory);
-        if let Err(error) = std::fs::create_dir_all(directory) {
+        if let Err(error) = crate::capture_files::create_dir_all(directory) {
             eprintln!("bloom: cannot create quality capture directory '{directory:?}': {error}");
             return;
         }
@@ -797,7 +797,7 @@ impl Renderer {
                     readback.padded_bytes_per_row,
                 );
                 let metrics_path = directory.join(format!("{}.metrics.json", readback.name));
-                if let Err(error) = std::fs::write(&metrics_path, metrics) {
+                if let Err(error) = crate::capture_files::write(&metrics_path, metrics) {
                     eprintln!("bloom: HDR metrics write '{metrics_path:?}' failed: {error}");
                 }
             }
@@ -826,7 +826,7 @@ impl Renderer {
             let path = directory.join(format!("{}.png", readback.name));
             match encode_png_simple(readback.width, readback.height, &rgb) {
                 Some(png) => {
-                    if let Err(error) = std::fs::write(&path, png) {
+                    if let Err(error) = crate::capture_files::write(&path, png) {
                         eprintln!("bloom: intermediate write '{path:?}' failed: {error}");
                     }
                 }
@@ -837,7 +837,7 @@ impl Renderer {
         if !vsm_debug_images.is_empty() {
             let path = directory.join("virtual-shadow-report.json");
             if let Err(error) =
-                std::fs::write(&path, self.shadow_map.virtual_map.report_json() + "\n")
+                crate::capture_files::write(&path, self.shadow_map.virtual_map.report_json() + "\n")
             {
                 eprintln!("bloom: VSM debug report write '{path:?}' failed: {error}");
             }
@@ -846,7 +846,7 @@ impl Renderer {
             let path = directory.join(format!("{name}.png"));
             match encode_png_simple(width, height, &rgb) {
                 Some(png) => {
-                    if let Err(error) = std::fs::write(&path, png) {
+                    if let Err(error) = crate::capture_files::write(&path, png) {
                         eprintln!("bloom: VSM debug write '{path:?}' failed: {error}");
                     }
                 }
@@ -898,9 +898,9 @@ impl Renderer {
                 total = total.saturating_add(bytes(palette));
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
         let (_, cached_motion_bytes) = self.cached_model_motion_stats();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "web-goldens")))]
         let cached_motion_bytes = 0;
         let (_, unkeyed_skin_motion_bytes) = self.unkeyed_skin_motion_stats();
         total

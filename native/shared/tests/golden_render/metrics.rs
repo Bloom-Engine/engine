@@ -1,3 +1,5 @@
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 fn luminance(px: &[u8]) -> f64 {
     (0.2126 * px[0] as f64 + 0.7152 * px[1] as f64 + 0.0722 * px[2] as f64) / 255.0
 }

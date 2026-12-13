@@ -77,6 +77,40 @@ jobs:
           name: shared-tests-${{ runner.os }}
 
   # ---------------------------------------------------------------------------
+  # The reference: on macOS the default backend is Bloom's Metal, so shared-tests
+  # above runs it there. This runs the same tests on wgpu (feature wgpu-backend)
+  # so the reference the native backends are compared with keeps working.
+  # ---------------------------------------------------------------------------
+  shared-tests-reference:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-shared-reference-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-shared-reference-
+
+      - name: full / shared-tests-reference
+        run: ./scripts/ci-check.sh --full --component shared-tests-reference
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: shared-tests-reference
+
+  # ---------------------------------------------------------------------------
   # FFI parity: every function in package.json's perry.nativeLibrary manifest
   # must be exported with matching arity by every platform crate (hand-written
   # or via define_core_ffi!/define_physics_ffi!). This is the check whose
@@ -100,6 +134,24 @@ jobs:
         uses: ./.github/actions/upload-ci-failure
         with:
           name: ffi-contracts
+
+  # ---------------------------------------------------------------------------
+  # The render backend layer's rule (tools/gpu_facade.py): no direct wgpu use
+  # outside native/shared/src/gpu, and no backend that names wgpu. Also in
+  # contracts; a job of its own so a red contracts job cannot hide it.
+  # ---------------------------------------------------------------------------
+  gpu-facade:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: quick / gpu-facade
+        run: ./scripts/ci-check.sh --quick --component gpu-facade
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: gpu-facade
 
   # ---------------------------------------------------------------------------
   # Lint: rustfmt plus a strict clippy correctness/performance ratchet.

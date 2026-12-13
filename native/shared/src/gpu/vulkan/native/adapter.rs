@@ -2,13 +2,11 @@
 
 use super::core::{Core, Loaded};
 use super::device::Shared;
-use super::{Device, Queue, Surface};
+use super::{Device, Queue};
 use crate::gpu::vulkan::cook::{Checks, Zeroing};
-use ::wgpu::wgt::AdapterInfo;
-use ::wgpu::{
-    Backends, DeviceDescriptor, Features, InstanceDescriptor, InstanceFlags, Limits,
-    RequestAdapterError,
-};
+use crate::gpu::AdapterInfo;
+use crate::gpu::{Backends, InstanceDescriptor, InstanceFlags, RequestAdapterOptions};
+use crate::gpu::{DeviceDescriptor, Features, Limits, RequestAdapterError};
 use ash::vk;
 use std::ffi::{c_void, CStr};
 use std::future::{ready, Ready};
@@ -35,8 +33,6 @@ impl std::fmt::Debug for Adapter {
         write!(f, "Adapter({:?})", self.physical)
     }
 }
-
-pub type RequestAdapterOptions<'a, 'b> = ::wgpu::wgt::RequestAdapterOptions<&'a Surface<'b>>;
 
 #[derive(Clone, Debug)]
 pub struct RequestDeviceError(String);
@@ -136,12 +132,12 @@ fn load(flags: InstanceFlags) -> Option<Loaded> {
 
 fn not_found() -> RequestAdapterError {
     RequestAdapterError::NotFound {
-        active_backends: Backends::VULKAN,
-        requested_backends: Backends::VULKAN,
-        supported_backends: Backends::VULKAN,
-        no_fallback_backends: Backends::empty(),
-        no_adapter_backends: Backends::VULKAN,
-        incompatible_surface_backends: Backends::empty(),
+        active_backends: crate::gpu::Backends::VULKAN,
+        requested_backends: crate::gpu::Backends::VULKAN,
+        supported_backends: crate::gpu::Backends::VULKAN,
+        no_fallback_backends: crate::gpu::Backends::empty(),
+        no_adapter_backends: crate::gpu::Backends::VULKAN,
+        incompatible_surface_backends: crate::gpu::Backends::empty(),
     }
 }
 
@@ -600,16 +596,16 @@ fn info(loaded: &Loaded, physical: vk::PhysicalDevice) -> AdapterInfo {
         vendor: properties.vendor_id,
         device: properties.device_id,
         device_type: match properties.device_type {
-            vk::PhysicalDeviceType::DISCRETE_GPU => ::wgpu::DeviceType::DiscreteGpu,
-            vk::PhysicalDeviceType::INTEGRATED_GPU => ::wgpu::DeviceType::IntegratedGpu,
-            vk::PhysicalDeviceType::VIRTUAL_GPU => ::wgpu::DeviceType::VirtualGpu,
-            vk::PhysicalDeviceType::CPU => ::wgpu::DeviceType::Cpu,
-            _ => ::wgpu::DeviceType::Other,
+            vk::PhysicalDeviceType::DISCRETE_GPU => crate::gpu::DeviceType::DiscreteGpu,
+            vk::PhysicalDeviceType::INTEGRATED_GPU => crate::gpu::DeviceType::IntegratedGpu,
+            vk::PhysicalDeviceType::VIRTUAL_GPU => crate::gpu::DeviceType::VirtualGpu,
+            vk::PhysicalDeviceType::CPU => crate::gpu::DeviceType::Cpu,
+            _ => crate::gpu::DeviceType::Other,
         },
         device_pci_bus_id: String::new(),
         driver: text(&driver.driver_name),
         driver_info: text(&driver.driver_info),
-        backend: ::wgpu::Backend::Vulkan,
+        backend: crate::gpu::Backend::Vulkan,
         subgroup_min_size: 4,
         subgroup_max_size: 64,
         transient_saves_memory: false,

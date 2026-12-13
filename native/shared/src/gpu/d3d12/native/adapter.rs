@@ -2,10 +2,11 @@
 
 use super::core::{must, Com, Core, Loaded, Signatures};
 use super::device::Shared;
-use super::{Device, Queue, Surface};
+use super::{Device, Queue};
 use crate::gpu::d3d12::cook::ShaderModel;
-use ::wgpu::wgt::AdapterInfo;
-use ::wgpu::{
+use crate::gpu::AdapterInfo;
+use crate::gpu::RequestAdapterOptions;
+use crate::gpu::{
     Backends, DeviceDescriptor, Features, InstanceDescriptor, InstanceFlags, Limits,
     RequestAdapterError,
 };
@@ -41,8 +42,6 @@ impl std::fmt::Debug for Adapter {
         write!(f, "Adapter({})", name(&self.desc))
     }
 }
-
-pub type RequestAdapterOptions<'a, 'b> = ::wgpu::wgt::RequestAdapterOptions<&'a Surface<'b>>;
 
 #[derive(Clone, Debug)]
 pub struct RequestDeviceError(String);
@@ -358,14 +357,14 @@ impl Adapter {
             vendor: desc.VendorId,
             device: desc.DeviceId,
             device_type: match (software(desc), has.uma) {
-                (true, _) => ::wgpu::DeviceType::Cpu,
-                (false, true) => ::wgpu::DeviceType::IntegratedGpu,
-                (false, false) => ::wgpu::DeviceType::DiscreteGpu,
+                (true, _) => crate::gpu::DeviceType::Cpu,
+                (false, true) => crate::gpu::DeviceType::IntegratedGpu,
+                (false, false) => crate::gpu::DeviceType::DiscreteGpu,
             },
             device_pci_bus_id: String::new(),
             driver,
             driver_info: format!("shader model 6.{}", has.shader_model),
-            backend: ::wgpu::Backend::Dx12,
+            backend: crate::gpu::Backend::Dx12,
             subgroup_min_size: 4,
             subgroup_max_size: 128,
             transient_saves_memory: false,

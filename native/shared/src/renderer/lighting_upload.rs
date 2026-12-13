@@ -70,7 +70,7 @@ impl LightingUploadTracker {
         LightingUploadBatch { ranges }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) fn frame_stats(&self) -> LightingUploadStats {
         self.frame_stats
     }

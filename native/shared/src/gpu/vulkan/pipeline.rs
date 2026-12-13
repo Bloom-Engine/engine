@@ -53,11 +53,11 @@ pub struct RenderPipelineSource<'a> {
     pub layout: &'a Arc<PipelineLayout>,
     pub vertex: Stage<'a>,
     pub fragment: Option<Stage<'a>>,
-    pub buffers: &'a [wgpu::VertexBufferLayout<'a>],
-    pub primitive: wgpu::PrimitiveState,
-    pub depth_stencil: Option<wgpu::DepthStencilState>,
-    pub multisample: wgpu::MultisampleState,
-    pub targets: &'a [Option<wgpu::ColorTargetState>],
+    pub buffers: &'a [crate::gpu::VertexBufferLayout<'a>],
+    pub primitive: crate::gpu::PrimitiveState,
+    pub depth_stencil: Option<crate::gpu::DepthStencilState>,
+    pub multisample: crate::gpu::MultisampleState,
+    pub targets: &'a [Option<crate::gpu::ColorTargetState>],
 }
 
 pub struct RenderPipeline {
@@ -72,9 +72,13 @@ fn module(device: &ash::Device, words: &[u32]) -> vk::ShaderModule {
 }
 
 impl RenderPipeline {
+    /// `pass_of` gives the pass object for a shape, from the cache. It is asked once and
+    /// returns before the driver compiles: the cache's lock is not held over a compile. Held
+    /// over it, pipelines compiled one after the other whatever the number of threads, and the
+    /// render thread waited for a compile at its next pass.
     pub fn new(
         device: ash::Device,
-        passes: &mut Passes,
+        pass_of: impl FnOnce(&PassShape) -> vk::RenderPass,
         source: &RenderPipelineSource<'_>,
     ) -> Self {
         // Any pass of these formats will do for making it: this one loads and stores all.
@@ -98,7 +102,7 @@ impl RenderPipeline {
                 .as_ref()
                 .and_then(|target| compatible(convert::format(target.format)));
         }
-        let pass = passes.render_pass(&shape);
+        let pass = pass_of(&shape);
 
         let vertex_module = module(&device, source.vertex.words);
         let fragment_module = source
@@ -131,8 +135,8 @@ impl RenderPipeline {
                     .binding(index as u32)
                     .stride(buffer.array_stride as u32)
                     .input_rate(match buffer.step_mode {
-                        wgpu::VertexStepMode::Vertex => vk::VertexInputRate::VERTEX,
-                        wgpu::VertexStepMode::Instance => vk::VertexInputRate::INSTANCE,
+                        crate::gpu::VertexStepMode::Vertex => vk::VertexInputRate::VERTEX,
+                        crate::gpu::VertexStepMode::Instance => vk::VertexInputRate::INSTANCE,
                     }),
             );
             for attribute in buffer.attributes {
@@ -154,18 +158,18 @@ impl RenderPipeline {
             .primitive_restart_enable(primitive.strip_index_format.is_some());
         let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(match primitive.polygon_mode {
-                wgpu::PolygonMode::Fill => vk::PolygonMode::FILL,
-                wgpu::PolygonMode::Line => vk::PolygonMode::LINE,
-                wgpu::PolygonMode::Point => vk::PolygonMode::POINT,
+                crate::gpu::PolygonMode::Fill => vk::PolygonMode::FILL,
+                crate::gpu::PolygonMode::Line => vk::PolygonMode::LINE,
+                crate::gpu::PolygonMode::Point => vk::PolygonMode::POINT,
             })
             .front_face(match primitive.front_face {
-                wgpu::FrontFace::Ccw => vk::FrontFace::COUNTER_CLOCKWISE,
-                wgpu::FrontFace::Cw => vk::FrontFace::CLOCKWISE,
+                crate::gpu::FrontFace::Ccw => vk::FrontFace::COUNTER_CLOCKWISE,
+                crate::gpu::FrontFace::Cw => vk::FrontFace::CLOCKWISE,
             })
             .cull_mode(match primitive.cull_mode {
                 None => vk::CullModeFlags::NONE,
-                Some(wgpu::Face::Front) => vk::CullModeFlags::FRONT,
-                Some(wgpu::Face::Back) => vk::CullModeFlags::BACK,
+                Some(crate::gpu::Face::Front) => vk::CullModeFlags::FRONT,
+                Some(crate::gpu::Face::Back) => vk::CullModeFlags::BACK,
             })
             .line_width(1.0)
             .depth_clamp_enable(primitive.unclipped_depth);
@@ -345,9 +349,9 @@ mod tests {
         }
         .expect("a sampler");
 
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        let entry = |binding, ty| crate::gpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: crate::gpu::ShaderStages::FRAGMENT,
             ty,
             count: None,
         };
@@ -357,13 +361,13 @@ mod tests {
                 // out of order on purpose: the layout sorts
                 entry(
                     1,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    crate::gpu::BindingType::Sampler(crate::gpu::SamplerBindingType::Filtering),
                 ),
                 entry(
                     0,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    crate::gpu::BindingType::Texture {
+                        sample_type: crate::gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: crate::gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                 ),
@@ -389,7 +393,7 @@ mod tests {
         let mut passes = Passes::new(device.clone());
         let pipeline = RenderPipeline::new(
             device.clone(),
-            &mut passes,
+            |shape| passes.render_pass(shape),
             &RenderPipelineSource {
                 label: Some("probe"),
                 layout: &layout,
@@ -402,10 +406,10 @@ mod tests {
                     entry_point: "fs_main",
                 }),
                 buffers: &[],
-                primitive: wgpu::PrimitiveState::default(),
+                primitive: crate::gpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                multisample: crate::gpu::MultisampleState::default(),
+                targets: &[Some(crate::gpu::TextureFormat::Rgba8Unorm.into())],
             },
         );
 

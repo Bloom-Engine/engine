@@ -13,11 +13,15 @@ pub struct RenderPipelineSource {
     pub label: String,
     pub layouts: Vec<Option<Arc<GroupLayout>>>,
     pub vertex: Stage,
-    pub buffers: Vec<(u64, wgpu::VertexStepMode, Vec<wgpu::VertexAttribute>)>,
-    pub primitive: wgpu::PrimitiveState,
-    pub depth: Option<wgpu::DepthStencilState>,
+    pub buffers: Vec<(
+        u64,
+        crate::gpu::VertexStepMode,
+        Vec<crate::gpu::VertexAttribute>,
+    )>,
+    pub primitive: crate::gpu::PrimitiveState,
+    pub depth: Option<crate::gpu::DepthStencilState>,
     pub samples: u32,
-    pub fragment: Option<(Stage, Vec<Option<wgpu::ColorTargetState>>)>,
+    pub fragment: Option<(Stage, Vec<Option<crate::gpu::ColorTargetState>>)>,
 }
 
 #[derive(Debug)]
@@ -49,7 +53,7 @@ pub struct RenderPipeline(Option<Built>);
 #[derive(Debug)]
 pub struct Built {
     pub state: PipelineState,
-    pub depth: Option<(DepthState, wgpu::DepthBiasState)>,
+    pub depth: Option<(DepthState, crate::gpu::DepthBiasState)>,
     pub primitive: MTLPrimitiveType,
     pub cull: MTLCullMode,
     pub winding: MTLWinding,
@@ -75,7 +79,7 @@ impl RenderPipeline {
     }
 
     fn build(device: &Device, source: &RenderPipelineSource) -> Result<Built, BuildError> {
-        let points = source.primitive.topology == wgpu::PrimitiveTopology::PointList;
+        let points = source.primitive.topology == crate::gpu::PrimitiveTopology::PointList;
         let out = MTLRenderPipelineDescriptor::new();
         out.setLabel(Some(&NSString::from_str(&source.label)));
 
@@ -99,8 +103,10 @@ impl RenderPipeline {
                     } else {
                         layout.setStride(*stride as usize);
                         layout.setStepFunction(match step {
-                            wgpu::VertexStepMode::Vertex => MTLVertexStepFunction::PerVertex,
-                            wgpu::VertexStepMode::Instance => MTLVertexStepFunction::PerInstance,
+                            crate::gpu::VertexStepMode::Vertex => MTLVertexStepFunction::PerVertex,
+                            crate::gpu::VertexStepMode::Instance => {
+                                MTLVertexStepFunction::PerInstance
+                            }
                         });
                     }
                     for attribute in attributes {
@@ -168,7 +174,7 @@ impl RenderPipeline {
             cull: convert::cull(source.primitive.cull_mode),
             winding: convert::winding(source.primitive.front_face),
             fill: match source.primitive.polygon_mode {
-                wgpu::PolygonMode::Line => MTLTriangleFillMode::Lines,
+                crate::gpu::PolygonMode::Line => MTLTriangleFillMode::Lines,
                 _ => MTLTriangleFillMode::Fill,
             },
             clip: if source.primitive.unclipped_depth {
@@ -206,19 +212,12 @@ pub fn function(
     let entry = stage.entry.as_deref();
     let translated = translate(&stage.shader, kind, entry, &constants, layouts, points)
         .map_err(BuildError::Shader)?;
-    let options = MTLCompileOptions::new();
-    options.setLanguageVersion(match super::shader::language() {
-        (3, 2) => MTLLanguageVersion::Version3_2,
-        (3, 1) => MTLLanguageVersion::Version3_1,
-        _ => MTLLanguageVersion::Version3_0,
-    });
-    options.setPreserveInvariance(true);
-    let library = device
-        .newLibraryWithSource_options_error(&NSString::from_str(&translated.source), Some(&options))
-        .map_err(|error| {
-            let error = error.localizedDescription();
-            BuildError::Metal(format!("{error}\n{}", translated.source))
-        })?;
+    let cooked = match kind {
+        naga::ShaderStage::Vertex => crate::gpu::cooked::Stage::Vertex,
+        naga::ShaderStage::Fragment => crate::gpu::cooked::Stage::Fragment,
+        _ => crate::gpu::cooked::Stage::Compute,
+    };
+    let library = super::cooked::library(device, &translated.source, &translated.function, cooked)?;
     let function = library
         .newFunctionWithName(&NSString::from_str(&translated.function))
         .ok_or_else(|| BuildError::Metal("the library lacks the function".into()))?;

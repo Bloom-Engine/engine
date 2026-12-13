@@ -309,17 +309,22 @@ fn dropping_a_renderer_releases_its_textures() {
     let mut r = Renderer::new_headless(device, queue, 256, 256);
     r.begin_frame();
     r.end_frame();
+    // Counted by every wgpu-hal backend. Texture memory is not: Metal's leaves it at zero.
     let live = keep.get_internal_counters().hal;
     assert!(
-        live.texture_memory.read() > 0,
+        live.textures.read() > 0 && live.texture_views.read() > 0,
         "wgpu counters are off: the check would be vacuous"
     );
     drop(r);
     let _ = keep.poll(gpu::PollType::wait_indefinitely());
     let after = keep.get_internal_counters().hal;
     assert_eq!(
-        (after.texture_memory.read(), after.texture_views.read()),
-        (0, 0),
+        (
+            after.textures.read(),
+            after.texture_views.read(),
+            after.texture_memory.read()
+        ),
+        (0, 0, 0),
         "textures outlived their renderer"
     );
 }

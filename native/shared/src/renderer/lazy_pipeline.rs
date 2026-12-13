@@ -76,7 +76,7 @@ impl<P> Lazy<P> {
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
                 .expect("lazy pipeline initializer already taken");
-            let started = log_enabled().then(std::time::Instant::now);
+            let started = log_enabled().then(crate::Instant::now);
             let pipeline = init();
             if let Some(t) = started {
                 let thread = std::thread::current();
@@ -410,23 +410,17 @@ impl Drop for Prewarming {
 }
 
 /// How long a process that ends waits for its prewarm threads.
-#[cfg(all(
-    any(feature = "vulkan-backend", feature = "d3d12-backend"),
-    not(target_arch = "wasm32")
-))]
+#[cfg(any(bloom_vulkan, bloom_d3d12))]
 const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-#[cfg(all(
-    any(feature = "vulkan-backend", feature = "d3d12-backend"),
-    not(target_arch = "wasm32")
-))]
+#[cfg(any(bloom_vulkan, bloom_d3d12))]
 impl Prewarming {
     /// Tells the threads to start nothing more and waits for what they are compiling, but not
     /// longer than `limit`: a compile stuck in a driver must not keep a game from ending. The
     /// number of threads still compiling then. Those are let go: they run on until the process
     /// ends and are cut off wherever they are, as every prewarm thread was before this.
     fn stop_within(&mut self, limit: std::time::Duration) -> usize {
-        let until = std::time::Instant::now() + limit;
+        let until = crate::Instant::now() + limit;
         for (stop, _) in &self.batches {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -439,7 +433,7 @@ impl Prewarming {
                 let _ = thread.join();
             }
             running = still;
-            if running.is_empty() || std::time::Instant::now() >= until {
+            if running.is_empty() || crate::Instant::now() >= until {
                 return running.len();
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -447,10 +441,18 @@ impl Prewarming {
     }
 }
 
-#[cfg(all(
-    any(feature = "vulkan-backend", feature = "d3d12-backend"),
-    not(target_arch = "wasm32")
-))]
+#[cfg(not(any(bloom_vulkan, bloom_d3d12)))]
+impl super::Renderer {
+    /// Exists so that the platform crates need no backend cfg; does nothing off Bloom's Vulkan and
+    /// Direct3D 12, the backends whose prewarm threads must be stopped when the process ends.
+    ///
+    /// # Safety
+    /// As the Vulkan backend's: the renderer stays where it is until the process ends.
+    #[inline]
+    pub unsafe fn stop_prewarm_at_exit(&mut self) {}
+}
+
+#[cfg(any(bloom_vulkan, bloom_d3d12))]
 impl super::Renderer {
     /// Has the process, when it ends, stop this renderer's prewarm threads and wait for them
     /// (`Prewarming::stop_within`, three seconds). A game ends without dropping its engine, and
@@ -516,26 +518,41 @@ pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
         .clamp(1, most)
         .min(queue.len());
     let queue = Arc::new(Mutex::new(queue));
+    // The threads still working: the last to end a batch that ran to its end says where the
+    // shaders came from (`gpu::say_cooked_counts`, a line only with a pack of cooked shaders).
+    let working = Arc::new(std::sync::atomic::AtomicUsize::new(workers));
+    let ended = |working: &std::sync::atomic::AtomicUsize, count: usize, stop: &AtomicBool| {
+        if working.fetch_sub(count, Ordering::AcqRel) == count && !stop.load(Ordering::Relaxed) {
+            gpu::say_cooked_counts();
+        }
+    };
     for _ in 0..workers {
         let queue = queue.clone();
         let stop = stop.clone();
+        let working = working.clone();
         let spawned = std::thread::Builder::new()
             .name("bloom-pipeline-warm".to_owned())
-            .spawn(move || loop {
-                if stop.load(Ordering::Relaxed) {
-                    break;
+            .spawn(move || {
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                    match next {
+                        Some(p) => p.build(),
+                        None => break,
+                    }
                 }
-                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                match next {
-                    Some(p) => p.build(),
-                    None => break,
-                }
+                ended(&working, 1, &stop);
             });
         // no thread: the pipelines build on first use instead
         match spawned {
             Ok(thread) => threads.push(thread),
             Err(_) => break,
         }
+    }
+    if threads.len() < workers {
+        ended(&working, workers - threads.len(), &stop);
     }
     owner.batches.push((stop, threads));
 }
@@ -801,10 +818,7 @@ mod tests {
     }
 
     /// At exit: threads that end are waited for, one that does not is let go after the limit.
-    #[cfg(all(
-        any(feature = "vulkan-backend", feature = "d3d12-backend"),
-        not(target_arch = "wasm32")
-    ))]
+    #[cfg(any(bloom_vulkan, bloom_d3d12))]
     #[test]
     fn stopping_within_a_limit_lets_a_stuck_thread_go() {
         use std::time::{Duration, Instant};
