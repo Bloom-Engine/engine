@@ -220,7 +220,7 @@ impl CommandEncoder {
         for (slot, color) in colors.iter_mut().zip(targets.color) {
             *slot = color.as_ref().map(|color| {
                 let clear = match color.load {
-                    LoadOp::Clear(c) => Some([c.r as f32, c.g as f32, c.b as f32, c.a as f32]),
+                    LoadOp::Clear(c) => Some(convert::clear_color(color.view.raw().format, c)),
                     LoadOp::Load => None,
                 };
                 let layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -229,7 +229,7 @@ impl CommandEncoder {
         }
         let depth = targets.depth.as_ref().map(|depth| {
             let (clear, value) = match depth.load {
-                LoadOp::Clear(value) => (Some([0.0; 4]), value),
+                LoadOp::Clear(value) => (Some(vk::ClearColorValue::default()), value),
                 LoadOp::Load => (None, 0.0),
             };
             let layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
