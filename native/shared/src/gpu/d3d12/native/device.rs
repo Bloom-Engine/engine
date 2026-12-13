@@ -223,6 +223,18 @@ impl Shared {
             callback();
         }
         drop((done, unused));
+        // What those held lands on the list in turn (a bind group's views, their textures):
+        // with nothing running and nothing recorded, free that too, until nothing new lands, as
+        // `Core::close` does. Freed one level a poll, a dropped renderer's textures outlived it.
+        if idle {
+            loop {
+                let more = self.unused_now(&self.state());
+                if more.is_empty() {
+                    break;
+                }
+                drop(more);
+            }
+        }
         idle
     }
 
