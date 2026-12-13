@@ -1,6 +1,8 @@
-//! A second device in one process, after the first is gone.
+//! A second device in one process, after the first is gone, on whichever backend the build has.
 //!
-//! The patched wgpu-core pools the staging buffers of `queue.write_buffer`
+//! Android makes a second device when the Activity is made anew, so no backend may hand a new
+//! device anything of an old one (staging memory, pools, caches). It was found on wgpu: the
+//! patched wgpu-core pools the staging buffers of `queue.write_buffer`
 //! (`third_party/wgpu-core-patched/BLOOM_PATCH.md`). That pool once outlived
 //! its device, and a later device that the allocator put at the same address
 //! was handed the dead device's buffers: on Vulkan an invalid `VkBuffer` in the
@@ -13,6 +15,7 @@
 //! validation layer must stay silent about buffers and about what is left when
 //! a device is destroyed; without the layer the test still fails by crashing.
 
+use bloom_shared::gpu;
 use std::sync::Mutex;
 
 static MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -38,12 +41,14 @@ fn a_second_device_gets_no_buffer_of_the_first() {
     }
     let mut devices = 0;
     for round in 0..8u64 {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()),
-            flags: wgpu::InstanceFlags::default().with_env(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.flags = descriptor.flags.with_env();
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+            ..descriptor
         });
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()));
+        let adapter =
+            pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()));
         let Ok(adapter) = adapter else {
             assert!(
                 std::env::var_os("WGPU_BACKEND").is_none(),
@@ -53,7 +58,8 @@ fn a_second_device_gets_no_buffer_of_the_first() {
             return;
         };
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+            pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor::default()))
+                .expect("a device");
         if round == 0 {
             let info = adapter.get_info();
             eprintln!("second_device adapter: {} ({:?})", info.name, info.backend);
@@ -62,19 +68,24 @@ fn a_second_device_gets_no_buffer_of_the_first() {
         for submit in 0..3u64 {
             for size in [256u64, 1024, 4096, 65536] {
                 for copy in 0..3u64 {
-                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    let buffer = device.create_buffer(&gpu::BufferDescriptor {
                         label: Some("second_device"),
                         size,
-                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::COPY_SRC,
                         mapped_at_creation: false,
                     });
                     let byte = (round + submit + copy) as u8;
                     queue.write_buffer(&buffer, 0, &vec![byte; size as usize]);
                 }
             }
-            queue.submit([]);
+            let encoder =
+                device.create_command_encoder(&gpu::CommandEncoderDescriptor { label: None });
+            queue.submit(std::iter::once(encoder.finish()));
             device
-                .poll(wgpu::PollType::wait_indefinitely())
+                .poll(gpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
                 .expect("the device, idle");
         }
         devices += 1;
