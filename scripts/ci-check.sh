@@ -364,13 +364,15 @@ run_component() {
       hr "the visibility buffer's tests on Bloom's Vulkan"
       (
         cd native/shared
-        BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
+        # BLOOM_VULKAN_INFO: the backend says what the driver has for the optional paths.
+        BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
           --test visibility_buffer_runtime --test visibility_buffer_parity \
           --test visibility_buffer_shading_runtime -- --nocapture \
           > ../../vulkan-results/visibility-native.log 2>&1 \
           || { tail -60 ../../vulkan-results/visibility-native.log; exit 1; }
       )
       grep -E "^test result|^skip:" vulkan-results/visibility-native.log
+      grep -m1 "bloom vulkan: the driver has" vulkan-results/visibility-native.log || true
       # One skip is known and has its reason: the shading test needs 9 storage buffers in a
       # shader stage, and the renderer asks the device for 9 only together with ray queries
       # (device_negotiation.rs), which Bloom's Vulkan does not offer yet. The raster and

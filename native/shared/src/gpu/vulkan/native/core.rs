@@ -63,6 +63,10 @@ pub struct Core {
     pub memory: Mutex<Allocator>,
     pub passes: Mutex<Passes>,
     pub counters: crate::gpu::InternalCounters,
+    /// The calls of `VK_KHR_draw_indirect_count`, when the device was made with
+    /// `MULTI_DRAW_INDIRECT_COUNT`. The extension and not Vulkan 1.2's own calls: the instance
+    /// is asked for Vulkan 1.1.
+    pub draw_count: Option<ash::khr::draw_indirect_count::Device>,
     list: Mutex<Dropped>,
     /// The device's owner is gone: what is dropped from now on is destroyed at once.
     closed: AtomicBool,
@@ -115,6 +119,7 @@ impl Core {
             memory: Mutex::new(Allocator::new(&loaded.raw, physical)),
             passes: Mutex::new(Passes::new(raw.clone())),
             counters: Default::default(),
+            draw_count: None,
             loaded,
             physical,
             raw,
