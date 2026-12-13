@@ -336,7 +336,8 @@ Where a build gets which backend with no feature set:
 | macOS, Apple's chips | Bloom's Metal | The pictures, cost and the game, below. |
 | macOS, Intel | wgpu | Never run on an Intel Mac's GPU (AMD or Intel, other argument buffer tiers). |
 | iOS, iPadOS devices | Bloom's Metal | The golden suite on an iPad Pro (A12Z), below. An iPhone run is wanted before it ships. |
-| iOS, tvOS, visionOS simulators | wgpu | Their Metal has 31 texture slots; the direct groups use up to 78. On an iPhone 17 Pro simulator (iOS 26.5), golden_render: 20 passed, 80 failed, "texture binding has argument index 42 that is greater than 30". |
+| iOS simulators | wgpu | Their Metal has 31 texture slots a stage, and the direct groups' textures are at 30 to 95: on an iPhone 17 Pro simulator (iOS 26.5), golden_render with direct groups was 20 passed, 80 failed ("texture binding has argument index 42 that is greater than 30"). With `metal-native` named, `shader::FEW_SLOTS` makes no group direct there, so only writable textures have slots (0 to 29), and the limits say 31 textures a stage and no texture arrays. **Not yet run**; the row moves after the simulator golden run. |
+| tvOS, visionOS simulators | wgpu | Follow their devices. |
 | tvOS devices | wgpu | Run with the game on an Apple TV 4K (A12): the title, a five-minute soak, a correct picture, less processor time, the first frame twice as fast, and two faults on wgpu that Metal did not show. Not run: the golden suite on the device, and the surface fixes of #300 there. It moves with its own change after that run. |
 | visionOS devices | wgpu | Never compiled or run there. |
 | Mac Catalyst | wgpu | Never run. |
