@@ -340,7 +340,7 @@ Where a build gets which backend with no feature set:
 | tvOS, visionOS simulators | wgpu | Follow their devices. bloom-shared compiles with `metal-native` for both (CI). |
 | tvOS devices | wgpu | Run with the game on an Apple TV 4K (A12): the title, a five-minute soak, a correct picture, less processor time, the first frame twice as fast, and two faults on wgpu that Metal did not show. Not run: the golden suite on the device, and the surface fixes of #300 there. It moves with its own change after that run. |
 | visionOS devices | wgpu | bloom-shared compiles with `metal-native` (CI, since 13 December 2026). Left: `native/visionos` built on it (its surface) and a run on a device. |
-| Mac Catalyst | wgpu | bloom-shared compiles with `metal-native` on both architectures (CI, since 13 December 2026). Left: the app side (the iOS crate built for Catalyst, its surface) and a run; on Apple's chips the Mac kit's device is the same GPU. |
+| Mac Catalyst | wgpu | Apple's chips: the iOS crate compiles for `aarch64-apple-ios-macabi` with `metal-native` (CI, `mobile-targets`). Its surface is the iOS one (a UIKit view's `CAMetalLayer`, which Bloom's Metal takes on every UIKit target), and it follows a resized window, since the drawable is sized from the view each frame. A hardware keyboard and the mouse's other buttons come from GameController (`apple_keyboard_mouse`, also for iPads), and the pointer between clicks from a hover gesture. Not built: the wheel, and the pointer's movement while it is locked. The Mac kit runs the golden suite as a Catalyst build on the Mac itself, with no device (`tools/gpu_kit_apple.sh metal <folder> --target aarch64-apple-ios-macabi`, 5f). **Not run**: the kit, and any app. **No game can be built for it yet**: Perry has no Catalyst target. Intel: the iOS crate compiles for `x86_64-apple-ios-macabi` on wgpu, and Bloom's Metal is not a target there. Intel Macs' GPUs (AMD or Intel) have other argument buffer tiers and feature sets, and nothing has run Bloom's Metal on them. The Intel Mac kit run (the row above) covers that hardware natively. |
 | watchOS | none | The watchOS crate does not use bloom-shared's renderer. |
 | Android, 64-bit ARM | Bloom's Vulkan | Since 13 December 2026. A game on a Pixel 4a (Adreno 618): start, a level, home and back, a change of the surface's size, screen off and unlock, equal to wgpu in frame times (`android-known-issues.md`, section 5). The golden suite ran on that phone on 11 December, not with this commit. No Mali GPU, no second phone. |
 | Android emulators (x86), 32-bit ARM | wgpu | Never run with Bloom's Vulkan. |
@@ -498,12 +498,14 @@ default row for a target follows its run.
 `KIT PROVED NOTHING: <why>`: no GPU adapter, golden tests skipped for want of one, the wrong backend built, no golden
 test passed, no frames captured. Exit 0: everything ran and passed; 1: everything ran and tests failed (the run counts).
 
-**Macs** (`tools/gpu_kit_apple.sh <metal|wgpu> <folder>`). Needs macOS 13 or later, Xcode's command line tools
+**Macs** (`tools/gpu_kit_apple.sh <metal|wgpu> <folder> [--target <triple>]`). Needs macOS 13 or later, Xcode's command line tools
 (`xcode-select --install`), CMake (the Jolt shim), Rust stable, the repository cloned with `--recurse-submodules`, and
 about 15 GB. It writes `kit.log` (the system; every Metal device with its argument-buffer tier, unified memory and
 power; the one Metal gives a process, which on a Mac with two GPUs may be either; the build; both suites), `frames/`
 (every captured frame), `differs/` (the goldens that differ from the repository's, with pictures) and `result.txt`.
-`metal` names `metal-native`, so it runs where Bloom's Metal is not the default yet. On one Mac:
+`metal` names `metal-native`, so it runs where Bloom's Metal is not the default yet. `--target aarch64-apple-ios-macabi`
+(or `x86_64-apple-ios-macabi`) builds both suites for Mac Catalyst and runs them on the Mac itself; the kit says it proved
+nothing when the target is not installed (`rustup target add`) or does not run on that Mac. On one Mac:
 
 ```
 git clone --recurse-submodules https://github.com/Bloom-Engine/engine.git && cd engine
@@ -532,7 +534,8 @@ python tools\compare_frames.py kit\wgpu\frames kit\vulkan\frames
 
 CI (`gpu-kit-windows`) runs the kit for all three backends on a runner, where it must stop with `KIT PROVED NOTHING`
 (the runner has only Microsoft's software adapters): that checks the script on Windows, not a GPU. The library suite
-on Bloom's backends by name does not run on Windows in CI yet.
+on Bloom's backends by name runs in `shared-tests-windows-backends`: the build and the library suite with Bloom's Vulkan
+(D3D12 joins once it is on main); the golden tests and the Vulkan test rig skip there for want of a GPU and say so.
 
 **iPhones and iPads** (`tools/device_goldens.py`): the golden suite as an app on an attached device, built for each
 backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with `run <name> <UDID>

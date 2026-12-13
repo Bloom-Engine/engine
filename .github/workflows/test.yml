@@ -123,11 +123,67 @@ jobs:
           name: shared-tests-reference
 
   # ---------------------------------------------------------------------------
+  # Bloom's own backends on Windows, by name: the build and the library suite.
+  # The runner has only Microsoft's software adapters, so the golden tests and
+  # the Vulkan test rig skip and say so; tools/gpu_kit_windows.ps1 runs them on a
+  # machine with a GPU. d3d12-backend joins the matrix once it is on main (#284).
+  # ---------------------------------------------------------------------------
+  shared-tests-windows-backends:
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [vulkan-backend]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-shared-${{ matrix.feature }}-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-shared-${{ matrix.feature }}-
+
+      - name: full / shared-tests-backend
+        # Bash: under the default pwsh `./scripts/ci-check.sh` returns 0 without running anything
+        # (#333 makes bash the workflow's default). In Git's bash /usr/bin/link (coreutils) comes
+        # before MSVC's link.exe, so MSVC's bin folder goes first; the step stops if it does not.
+        shell: bash
+        env:
+          BLOOM_BACKEND_FEATURE: ${{ matrix.feature }}
+        run: |
+          msvc_bin="$(cygpath -u "${VCToolsInstallDir}bin/HostX64/x64")"
+          export PATH="$msvc_bin:$PATH"
+          echo "link: $(command -v link)"
+          case "$(command -v link)" in
+            "$msvc_bin/link" | "$msvc_bin/link.exe") ;;
+            *) echo "MSVC link.exe is not first on PATH" >&2; exit 1 ;;
+          esac
+          ./scripts/ci-check.sh --full --component shared-tests-backend
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: shared-tests-windows-${{ matrix.feature }}
+
+  # ---------------------------------------------------------------------------
   # The Windows GPU kit (tools/gpu_kit_windows.ps1) on a runner. The runner has
   # only Microsoft's software adapters, so the kit must stop at once with
   # "KIT PROVED NOTHING" and exit 2 for every backend: that checks the script on
-  # Windows, not a GPU. The library suite on Bloom's backends by name follows in
-  # its own job once it passes on Windows.
+  # Windows, not a GPU. The library suite on Bloom's backends by name is
+  # shared-tests-windows-backends, above.
   # ---------------------------------------------------------------------------
   gpu-kit-windows:
     runs-on: windows-latest
@@ -431,6 +487,11 @@ jobs:
           - { crate: ios, target: aarch64-apple-ios, runner: macos-15, features: "models3d,image-extras" }
           - { crate: ios, target: aarch64-apple-ios-sim, runner: macos-15, features: "models3d,image-extras" }
           - { crate: ios, target: x86_64-apple-ios, runner: macos-15, features: "models3d,image-extras" }
+          # Mac Catalyst: the iOS crate. On Apple's chips with Bloom's Metal, named (not the default until
+          # the Mac kit has run it there: tools/gpu_kit_apple.sh metal <folder> --target
+          # aarch64-apple-ios-macabi); on Intel compiled as it is, on wgpu (docs/gpu-interface.md, 5d).
+          - { crate: ios, target: aarch64-apple-ios-macabi, runner: macos-15, features: "metal-native,models3d,image-extras" }
+          - { crate: ios, target: x86_64-apple-ios-macabi, runner: macos-15, features: "models3d,image-extras" }
           # The frame-buffer check compiles on Bloom's Metal and on wgpu.
           - { crate: shared, target: aarch64-apple-darwin, runner: macos-15, features: "frame-buffer-check,models3d,image-extras" }
           - { crate: shared, target: aarch64-apple-darwin, runner: macos-15, features: "frame-buffer-check,wgpu-backend,models3d,image-extras" }
