@@ -20,7 +20,7 @@ fn write_brdf_lut() {
 /// Which backend of Bloom's own this build has, if any. In this order:
 ///
 /// 1. A backend feature that is named wins (`metal-native`, `vulkan-backend`,
-///    `webgpu-backend`): that is how a test or a tool takes a backend on a target whose default
+///    `d3d12-backend`, `webgpu-backend`): that is how a test or a tool takes a backend on a target whose default
 ///    is another.
 /// 2. `wgpu-backend` means wgpu, the reference, on every target. The test features that work on
 ///    wgpu imply it (Cargo.toml).
@@ -33,6 +33,7 @@ fn backend() -> Option<&'static str> {
     let named: Vec<&str> = [
         ("METAL_NATIVE", "bloom_metal"),
         ("VULKAN_BACKEND", "bloom_vulkan"),
+        ("D3D12_BACKEND", "bloom_d3d12"),
         ("WEBGPU_BACKEND", "bloom_webgpu"),
     ]
     .into_iter()
@@ -88,12 +89,13 @@ fn main() {
         println!("cargo:rustc-cfg=bloom_hybrid");
     }
 
-    // The backend of the build: `bloom_metal`, `bloom_vulkan` or `bloom_webgpu`, and with any of
+    // The backend of the build: `bloom_metal`, `bloom_vulkan`, `bloom_d3d12` or `bloom_webgpu`, and with any of
     // them `bloom_native` (a backend of Bloom's own, wgpu's not compiled). None of them: wgpu.
     for cfg in [
         "bloom_native",
         "bloom_metal",
         "bloom_vulkan",
+        "bloom_d3d12",
         "bloom_webgpu",
     ] {
         println!("cargo:rustc-check-cfg=cfg({cfg})");

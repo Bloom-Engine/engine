@@ -286,7 +286,7 @@ GPU = "native/shared/src/gpu/"
 # Each backend's list of what it is: the names `gpu::` means with that backend.
 BACKEND_LISTS = ("wgpu_backend.rs", "metal/native/mod.rs", "vulkan/native/mod.rs", "webgpu/native/mod.rs")
 # The backends of Bloom's own, which are built without wgpu.
-NATIVE_BACKENDS = ("metal/native", "vulkan/native", "webgpu/native")
+NATIVE_BACKENDS = ("metal/native", "vulkan/native", "d3d12/native", "webgpu/native")
 WGPU_CRATE = r"(?:::)?wgpu(?:_types|_core|_hal)?\b"
 
 
