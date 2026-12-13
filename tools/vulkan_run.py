@@ -252,9 +252,12 @@ def main():
         for line in messages(name):
             print("       ", line)
 
-    print("3. frame times, the two builds in turn")
+    # A software rasterizer (Mesa's lavapipe in CI) has no frame times worth reading, and render-perf refuses it.
+    software = ", Cpu)" in tail("golden-native.log", r"golden adapter:")
+    print("3. frame times: not measured, the adapter is a software rasterizer" if software
+          else "3. frame times, the two builds in turn")
     binaries = {}
-    for name, features in (("wgpu", WGPU), ("native", NATIVE)):
+    for name, features in (() if software else (("wgpu", WGPU), ("native", NATIVE))):
         run(["cargo", "build", "--release", *features], PERF, f"perf-build-{name}.log")
         built = PERF / "target" / "release" / f"bloom-render-perf{EXE}"
         if built.exists():
