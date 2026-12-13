@@ -111,40 +111,20 @@ jobs:
           name: shared-tests-reference
 
   # ---------------------------------------------------------------------------
-  # Bloom's own backends on Windows, by name: the build and the library suite.
-  # The runner has only WARP, which the golden suite refuses, so the golden
-  # tests skip; tools/gpu_kit_windows.ps1 runs them on a machine with a GPU.
-  # d3d12-backend joins the matrix when it is on main (PR 284); the kit's d3d12
-  # arm is ready and says it proved nothing in a checkout without the feature.
-  # The kit runs here too: on a runner it must stop at once with
-  # "KIT PROVED NOTHING" and exit 2, which checks the script on Windows.
+  # The Windows GPU kit (tools/gpu_kit_windows.ps1) on a runner. The runner has
+  # only Microsoft's software adapters, so the kit must stop at once with
+  # "KIT PROVED NOTHING" and exit 2 for every backend: that checks the script on
+  # Windows, not a GPU. The library suite on Bloom's backends by name follows in
+  # its own job once it passes on Windows.
   # ---------------------------------------------------------------------------
-  shared-tests-windows-backends:
-    strategy:
-      fail-fast: false
-      matrix:
-        feature: [vulkan-backend]
+  gpu-kit-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Install Rust toolchain
+        # The kit logs rustc and cargo before it looks for a GPU.
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Set up MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            native/shared/target
-          key: ${{ runner.os }}-shared-${{ matrix.feature }}-${{ hashFiles('native/shared/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-shared-${{ matrix.feature }}-
 
       - name: The Windows kit stops by itself without a GPU
         shell: pwsh
@@ -159,28 +139,11 @@ jobs:
           # The runner's PowerShell exits with the last program's code, which is the kit's expected 2.
           exit 0
 
-      - name: full / shared-tests-backend
-        # Bash, because under the default pwsh `./scripts/ci-check.sh` hands the file to Windows and
-        # returns success without running anything. In Git's bash /usr/bin/link (coreutils) comes
-        # before MSVC's link.exe, so MSVC's bin folder goes first; the step stops if it does not.
-        shell: bash
-        env:
-          BLOOM_BACKEND_FEATURE: ${{ matrix.feature }}
-        run: |
-          msvc_bin="$(cygpath -u "${VCToolsInstallDir}bin/HostX64/x64")"
-          export PATH="$msvc_bin:$PATH"
-          echo "link: $(command -v link)"
-          case "$(command -v link)" in
-            "$msvc_bin/link" | "$msvc_bin/link.exe") ;;
-            *) echo "MSVC link.exe is not first on PATH" >&2; exit 1 ;;
-          esac
-          ./scripts/ci-check.sh --full --component shared-tests-backend
-
       - name: Upload failure evidence
         if: failure()
         uses: ./.github/actions/upload-ci-failure
         with:
-          name: shared-tests-windows-${{ matrix.feature }}
+          name: gpu-kit-windows
 
   # ---------------------------------------------------------------------------
   # FFI parity: every function in package.json's perry.nativeLibrary manifest

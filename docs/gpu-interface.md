@@ -530,9 +530,9 @@ powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 wgpu kit\wgpu
 python tools\compare_frames.py kit\wgpu\frames kit\vulkan\frames
 ```
 
-CI (`shared-tests-windows-backends`) builds and runs the library suite with each of Bloom's backends on Windows by name
-(Vulkan now; D3D12 joins when it is on main) and runs the kit there, which must stop with `KIT PROVED NOTHING` (the
-runner has only Microsoft's software adapter): that checks the script on Windows, not the GPU.
+CI (`gpu-kit-windows`) runs the kit for all three backends on a runner, where it must stop with `KIT PROVED NOTHING`
+(the runner has only Microsoft's software adapters): that checks the script on Windows, not a GPU. The library suite
+on Bloom's backends by name does not run on Windows in CI yet.
 
 **iPhones and iPads** (`tools/device_goldens.py`): the golden suite as an app on an attached device, built for each
 backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with `run <name> <UDID>

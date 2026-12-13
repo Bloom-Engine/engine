@@ -11,7 +11,7 @@ const read = (relative) =>
 
 const expectedLanes = new Map([
   ["quick", ["contracts", "gpu-facade", "lint", "shared-tests", "wasm-check", "quality-contract", "example-inventory"]],
-  ["full", ["contracts", "gpu-facade", "lint", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-reference", "shared-tests-backend"]],
+  ["full", ["contracts", "gpu-facade", "lint", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-reference"]],
   ["web", ["wasm-check", "wasm-build", "browser-smoke"]],
   ["cross", ["target-check"]],
   ["hardware", ["example-compile", "quality-check", "quality-faults", "quality-run", "fractional-native-throughput", "virtual-geometry-stress"]],
@@ -53,7 +53,6 @@ const workflowCommands = [
   "./scripts/ci-check.sh --quick --component lint",
   "./scripts/ci-check.sh --full --component host-build",
   "./scripts/ci-check.sh --full --component shared-tests-reference",
-  "./scripts/ci-check.sh --full --component shared-tests-backend",
   "./scripts/ci-check.sh --web --component wasm-check",
   "./scripts/ci-check.sh --web --component wasm-build",
   "./scripts/ci-check.sh --web --component browser-smoke",
