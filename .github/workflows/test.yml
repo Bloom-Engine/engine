@@ -512,11 +512,11 @@ jobs:
           name: build-web
 
   # The golden tests in headless Chrome on wgpu's WebGPU and on Bloom's own (--features webgpu-backend),
-  # compared frame for frame (tools/web_goldens_kit.sh). Not gating while the web default is wgpu: its
-  # result line says what Bloom's backend still lacks before that flips.
+  # compared frame for frame (tools/web_goldens_kit.sh). A backend finding (kit exit 1) does not gate
+  # while the web default is wgpu; its line goes to the job summary, so the check's green does not hide
+  # it. A kit that proved nothing (exit 2) is a broken job and fails.
   browser-goldens:
     runs-on: macos-15
-    continue-on-error: true
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -540,7 +540,25 @@ jobs:
         run: python3 -m pip install --break-system-packages numpy pillow
 
       - name: web / browser goldens, wgpu against Bloom's WebGPU backend
-        run: tools/web_goldens_kit.sh target/web-goldens-kit
+        run: |
+          status=0
+          tools/web_goldens_kit.sh target/web-goldens-kit || status=$?
+          line="$(cat target/web-goldens-kit/result.txt 2>/dev/null || echo "KIT PROVED NOTHING: the kit wrote no result.txt (exit $status)")"
+          {
+            echo "### Browser goldens: wgpu against Bloom's WebGPU backend"
+            echo
+            echo "$line"
+            case "$status" in
+              0) ;;
+              1) echo; echo "Not gating while the web default is wgpu. The differences:"; echo '```'
+                 grep -E "FAILS ON|flaky on|DIFFERS|MISSING" target/web-goldens-kit/tests.txt target/web-goldens-kit/frames.txt | head -80 || true
+                 echo '```' ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$status" in
+            0|1) exit 0 ;;
+            *) echo "$line" >&2; exit 1 ;;
+          esac
 
       - name: Upload the kit's log, frames and result
         if: always()
