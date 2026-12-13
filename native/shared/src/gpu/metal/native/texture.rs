@@ -58,7 +58,9 @@ impl Texture {
         desc: &crate::gpu::TextureDescriptor<'_>,
     ) -> Self {
         let bytes = MTLAllocation::allocatedSize(&*raw);
-        let with = shared.count(|c| &c.textures, Some((|c| &c.texture_memory, bytes)));
+        let mut with = shared.count(|c| &c.textures, Some((|c| &c.texture_memory, bytes)));
+        let kind = crate::gpu::memory::Kind::Texture;
+        with.push(Box::new(crate::gpu::memory::Held::new(kind, bytes)));
         Self(
             Kept::with(&shared.list, raw, with),
             Arc::new(Info {

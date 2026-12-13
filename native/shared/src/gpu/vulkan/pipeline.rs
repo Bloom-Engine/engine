@@ -490,7 +490,7 @@ mod tests {
                 let colors = [Some(Target {
                     view: target_view,
                     format,
-                    clear: Some([0.0; 4]),
+                    clear: Some(vk::ClearColorValue { float32: [0.0; 4] }),
                     store: true,
                 })];
                 let mut recorded = RenderPass::begin(
