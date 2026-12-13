@@ -153,7 +153,9 @@ $frames = @(Get-ChildItem -Path $env:BLOOM_FRAME_DUMP_DIR -File -Recurse -ErrorA
 if ($frames -eq 0) { Nothing "no frames were captured" }
 if ($Validation) {
     # Zero messages mean nothing without the layer. Bloom's Vulkan says once whether it found it.
-    if ($text | Where-Object { $_ -match "validation layer.*asked for and not found|asked for and not found" }) {
+    # Bloom's Direct3D 12 says "gpu validation: no Direct3D 12 debug layer on this computer" without
+    # Graphics Tools: a line that starts like a message, so it must be caught before they are counted.
+    if ($text | Where-Object { $_ -match "validation layer.*asked for and not found|asked for and not found|no Direct3D 12 debug layer" }) {
         Nothing "validation was asked for and the layer is not installed (the Vulkan SDK, or Graphics Tools for D3D12)"
     }
     $said = @($text | Where-Object { $_ -like "gpu validation: *" }).Count
