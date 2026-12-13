@@ -361,27 +361,102 @@ run_component() {
       # The visibility buffer's own tests (the primitive index in a fragment shader, draws counted
       # by the GPU): they say "skip:" and pass where the device lacks what they need, so a skip
       # here is a failure of the job, not a pass.
-      hr "the visibility buffer's tests on Bloom's Vulkan"
+      hr "the visibility buffer's tests on Bloom's Vulkan against tests/visibility_lavapipe_expected.txt"
       (
         cd native/shared
         # BLOOM_VULKAN_INFO: the backend says what the driver has for the optional paths.
-        BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
-          --test visibility_buffer_runtime --test visibility_buffer_parity \
+        # BLOOM_REQUIRE_COUNTED_DRAWS: the raster test fails unless its draws were counted by the GPU.
+        # --no-fail-fast: the listed test fails, and the two binaries after it must still run.
+        BLOOM_REQUIRE_COUNTED_DRAWS=1 BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
+          --no-fail-fast --test visibility_buffer_runtime --test visibility_buffer_parity \
           --test visibility_buffer_shading_runtime -- --nocapture \
-          > ../../vulkan-results/visibility-native.log 2>&1 \
-          || { tail -60 ../../vulkan-results/visibility-native.log; exit 1; }
+          > ../../vulkan-results/visibility-native.log 2>&1 || true
       )
-      grep -E "^test result|^skip:" vulkan-results/visibility-native.log
-      grep -m1 "bloom vulkan: the driver has" vulkan-results/visibility-native.log || true
-      # One skip is known and has its reason: the shading test needs 9 storage buffers in a
-      # shader stage, and the renderer asks the device for 9 only together with ray queries
-      # (device_negotiation.rs), which Bloom's Vulkan does not offer yet. The raster and
-      # reconstruction test must run. Any other skip, or this one gone, fails the job, so the
-      # line is taken out when shading runs here.
-      known='skip: requested visibility shading unavailable ("storage-buffer-limit")'
-      if [ "$(grep "^skip:" vulkan-results/visibility-native.log)" != "$known" ]; then
-        echo "KIT PROVED NOTHING: the visibility buffer tests' skips on Bloom's Vulkan are not the one known skip" >&2
+      vis=vulkan-results/visibility-native.log
+      grep -E "^test result|^skip:" "$vis" || true
+      grep -m1 "bloom vulkan: the driver has" "$vis" || true
+      grep "visibility raster: counted draws" "$vis" || true
+      # The shading child of the parity test, once with the validation layer and once with the
+      # shaders' own bounds clamps (on lavapipe the device's robust access is on by default,
+      # so the shaders are cooked without them): whether either names the cause of the listed
+      # crash. Evidence only; neither gates.
+      child="$(sed -nE 's/.* tests\/visibility_buffer_parity\.rs \(([^)]*)\).*/\1/p' "$vis" | head -1)"
+      shade_child() {
+        ( cd native/shared && mkdir -p "../../vulkan-results/shading-child-$1" &&
+          env BLOOM_VISIBILITY_PARITY_CHILD_OUTPUT="$PWD/../../vulkan-results/shading-child-$1/frame.bin" \
+            BLOOM_VISIBILITY_PARITY_CHILD_MRT_DIR="$PWD/../../vulkan-results/shading-child-$1" \
+            BLOOM_VISIBILITY_BUFFER=shade BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan "${@:2}" )
+      }
+      if [ -n "$child" ]; then
+        hr "the shading child with the validation layer (evidence only)"
+        shade_child validation WGPU_VALIDATION=1 WGPU_DEBUG=1 "$child" --exact visibility_shading_child_capture --nocapture \
+          > vulkan-results/shading-child-validation.log 2>&1 || true
+        grep -E "validation layer|gpu validation:|FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-validation.log | head -40 || true
+        hr "the shading child with the shaders' own bounds clamps (evidence only)"
+        shade_child checked BLOOM_COOK_CHECKS=checked "$child" --exact visibility_shading_child_capture --nocapture \
+          > vulkan-results/shading-child-checked.log 2>&1 || true
+        grep -E "FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-checked.log | head -10 || true
+      fi
+      # Each of the three binaries ran and said how it went: a build failure or a crash of a whole
+      # binary leaves fewer, and the list's check alone would not see a binary that never ran.
+      # A binary on tests/visibility_lavapipe_crashes.txt must instead die with the words recorded
+      # there and print no result: passing, or dying another way, fails the job. Each listed crash
+      # is run on wgpu as well, and must crash there the same way: if not, it is Bloom's.
+      # (cargo colours "Running", so the name is matched alone.)
+      section() {
+        awk -v t="tests/$1.rs" 'index($0, "Running") && index($0, " tests/") { on = index($0, t) > 0 }
+          on { print }' "$2"
+      }
+      for name in visibility_buffer_runtime visibility_buffer_parity visibility_buffer_shading_runtime; do
+        words="$(grep -v '^#' native/shared/tests/visibility_lavapipe_crashes.txt | awk -F' [|] ' -v n="$name" '$1 == n { print $3 }')"
+        if [ -n "$words" ]; then
+          if section "$name" "$vis" | grep -q "^test result"; then
+            echo "tests/$name.rs is on tests/visibility_lavapipe_crashes.txt and ran to its result: take its line out" >&2
+            return 1
+          fi
+          if ! section "$name" "$vis" | grep -qF "$words"; then
+            echo "tests/$name.rs did not die with the recorded words ($words) on Bloom's Vulkan" >&2
+            section "$name" "$vis" | tail -20 || true
+            return 1
+          fi
+          hr "tests/$name.rs on wgpu's Vulkan: it must crash the same way (evidence, every run while listed)"
+          ( cd native/shared && BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+              --test "$name" -- --nocapture > "../../vulkan-results/visibility-wgpu-$name.log" 2>&1 || true )
+          grep -E "^test .* (ok|FAILED)$|^test result|FATAL|panicked" "vulkan-results/visibility-wgpu-$name.log" || true
+          if ! grep -qF "$words" "vulkan-results/visibility-wgpu-$name.log"; then
+            echo "tests/$name.rs does not crash the same way on wgpu: the crash is Bloom's Vulkan's" >&2
+            return 1
+          fi
+          continue
+        fi
+        if ! section "$name" "$vis" | grep -q "^test result"; then
+          echo "KIT PROVED NOTHING: tests/$name.rs did not run to its result line on Bloom's Vulkan" >&2
+          return 2
+        fi
+      done
+      if grep -q "^skip:" "$vis"; then
+        echo "KIT PROVED NOTHING: a visibility buffer test skipped on Bloom's Vulkan" >&2
         return 2
+      fi
+      if ! python3 tools/ci/golden_expected.py "$vis" native/shared/tests/visibility_lavapipe_expected.txt; then
+        tail -60 "$vis" || true
+        # Evidence for whoever reads the failure: where the shading child stops (a crash in it
+        # prints no stack of its own), and what wgpu does with the same tests on this driver.
+        # Neither changes the verdict.
+        if [ -n "$child" ] && command -v gdb >/dev/null 2>&1; then
+          shade_child gdb gdb -batch -ex run -ex "bt 48" -ex "info registers rip" \
+            --args "$child" --exact visibility_shading_child_capture --nocapture \
+            > vulkan-results/visibility-native-backtrace.log 2>&1 || true
+          hr "where the shading child stopped (gdb)"
+          grep -E "^#|SIGSEGV|signal|panicked" vulkan-results/visibility-native-backtrace.log | head -60 || true
+        fi
+        hr "the same three tests on wgpu's Vulkan (evidence only)"
+        ( cd native/shared && BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+            --no-fail-fast --test visibility_buffer_runtime --test visibility_buffer_parity \
+            --test visibility_buffer_shading_runtime -- --nocapture \
+            > ../../vulkan-results/visibility-wgpu.log 2>&1 || true )
+        grep -E "^test .* (ok|FAILED)$|^test result|^skip:|FATAL|panicked" vulkan-results/visibility-wgpu.log | head -30 || true
+        return 1
       fi
       # Ray queries on Bloom's Vulkan (on by default off Android; the golden suite above runs its
       # ray-query paths): one ray against a known triangle and one past it, validation layer on.

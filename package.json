@@ -2339,6 +2339,26 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_bounce_light",
+          "params": ["f64","f64","f64","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_ray_scene_skin_pool",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_bounce_terms",
+          "params": ["f64","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_bounce_grid",
+          "params": ["string"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_fiber_material_profile",
           "params": ["string","f64"],
           "returns": "f64"

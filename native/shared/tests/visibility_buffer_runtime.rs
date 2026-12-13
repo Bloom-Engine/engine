@@ -130,6 +130,27 @@ fn opt_in_runtime_raster_and_reconstruction_execute_on_real_gpu() {
     assert_eq!(runtime["height"], 128);
     assert_eq!(runtime["allocated_bytes"], 128 * 128 * 16);
     assert_eq!(runtime["frame_recorded"], true);
+    // Where the device reads the number of draws from a buffer, the frame recorded above issued
+    // its draws that way (`multi_draw_indexed_indirect_count`). A run that must show that call
+    // working on its backend sets BLOOM_REQUIRE_COUNTED_DRAWS=1 (the lavapipe job).
+    let gpu_driven = &report["runtime_support"]["gpu_driven"];
+    let counted = gpu_driven["indirect_count_supported"] == true;
+    eprintln!(
+        "visibility raster: counted draws {counted}, indirect calls {}",
+        gpu_driven["indirect_calls"]
+    );
+    if std::env::var("BLOOM_REQUIRE_COUNTED_DRAWS").is_ok_and(|value| value == "1") {
+        assert!(
+            counted,
+            "the device does not read the number of draws from a buffer"
+        );
+        assert!(
+            gpu_driven["indirect_calls"]
+                .as_u64()
+                .is_some_and(|calls| calls >= 1),
+            "no indirect draw was issued"
+        );
+    }
 
     // A steady frame must reuse the diagnostic textures and bind group. The
     // first frame was a screenshot frame and is deliberately excluded from
