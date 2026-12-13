@@ -135,7 +135,7 @@ for (const evidencePath of [
     failures += 1;
   }
 }
-if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 14) {
+if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 15) {
   console.error("FAIL  every Tests job must upload failure evidence");
   failures += 1;
 }

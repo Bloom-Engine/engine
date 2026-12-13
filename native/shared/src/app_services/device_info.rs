@@ -23,14 +23,41 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 /// passes (Apple platforms, counted by the patched wgpu-core; -1 elsewhere),
 /// 14 the CPU time of the last frame's `animUpdate` calls in ms (pose blend,
 /// IK and joint matrices), 15 how many there were.
+///
+/// GPU memory now, in MiB (Bloom's Metal; -1 on other backends, `gpu::memory`): 20 all the
+/// Metal device has allocated for the process, 21 textures, 22 vertex buffers, 23 index
+/// buffers, 24 uniform buffers, 25 other buffers (storage, indirect, copies), 26 the staging
+/// memory writes go through, 27 meshes' acceleration structures (BLAS), 28 scenes' (TLAS).
 pub fn device_metric(what: u32) -> f64 {
     match what {
         4 | 5 => imp::memory(what),
+        20..=28 => gpu_memory(what),
         10..=13 => frame_counter(what - 10),
         14 => ANIM_FRAME[0].load(Ordering::Relaxed) as f64 / 1.0e6,
         15 => ANIM_FRAME[1].load(Ordering::Relaxed) as f64,
         _ => imp::metric(what),
     }
+}
+
+// ---- GPU memory by kind ----------------------------------------------------------
+fn gpu_memory(what: u32) -> f64 {
+    use crate::gpu::memory::{self, Kind};
+    const MIB: f64 = 1024.0 * 1024.0;
+    if !memory::counted() {
+        return -1.0;
+    }
+    let kind = match what {
+        20 => return memory::device_allocated().map_or(-1.0, |bytes| bytes as f64 / MIB),
+        21 => Kind::Texture,
+        22 => Kind::VertexBuffer,
+        23 => Kind::IndexBuffer,
+        24 => Kind::UniformBuffer,
+        25 => Kind::OtherBuffer,
+        26 => Kind::Staging,
+        27 => Kind::Blas,
+        _ => Kind::Tlas,
+    };
+    memory::live(kind) as f64 / MIB
 }
 
 // ---- the last frame's draw calls, triangles and passes -----------------------
