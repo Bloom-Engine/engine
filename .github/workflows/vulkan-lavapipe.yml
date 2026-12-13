@@ -1,0 +1,85 @@
+name: Vulkan on lavapipe
+
+# Bloom's Vulkan backend, and wgpu's beside it, on Mesa's software Vulkan (lavapipe) with the
+# validation layer: tools/vulkan_run.py --quick. No other job runs that backend. A software
+# rasterizer says nothing about speed and little about real drivers; it says whether the backend
+# starts, draws the golden frames wgpu draws, and keeps the validation layer silent.
+#
+# Being brought up: runs on pushes to its own branch and by hand, not on pull requests.
+
+on:
+  push:
+    branches: [vulkan-lavapipe-ci]
+  workflow_dispatch:
+
+concurrency:
+  group: vulkan-lavapipe-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The golden suite skips a software rasterizer and passes without an adapter unless told
+  # otherwise (native/shared/tests/golden_render.rs).
+  BLOOM_GOLDEN_CPU: "1"
+  WGPU_BACKEND: vulkan
+
+jobs:
+  vulkan-lavapipe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build deps, lavapipe and the validation layer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential pkg-config \
+            mesa-vulkan-drivers libvulkan1 vulkan-tools vulkan-validationlayers \
+            libasound2-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev
+          python3 -m pip install --user --break-system-packages numpy Pillow || true
+          vulkaninfo --summary
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+            tools/render-perf/target
+          key: ${{ runner.os }}-lavapipe-${{ hashFiles('native/shared/Cargo.lock', 'tools/render-perf/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-lavapipe-
+
+      - name: tools/vulkan_run.py --quick
+        run: python3 tools/vulkan_run.py --quick
+
+      # The tool reports; this step decides. Each golden log must name its adapter (a run that
+      # skipped everything prints none) and end in a passing result.
+      - name: Each golden run drew, on lavapipe, and passed
+        if: always()
+        run: |
+          status=0
+          for name in wgpu-a wgpu-b native wgpu-validation native-validation; do
+            log=vulkan-results/golden-$name.log
+            adapter=$(grep -m1 '^golden adapter:' "$log" || true)
+            result=$(grep '^test result' "$log" | tail -1 || true)
+            echo "$name | ${adapter:-NO ADAPTER LINE} | ${result:-NO RESULT}"
+            case "$adapter" in *llvmpipe*) ;; *) status=1 ;; esac
+            case "$result" in "test result: ok."*) ;; *) status=1 ;; esac
+          done
+          exit $status
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-lavapipe-results
+          path: |
+            vulkan-results/**
+            vulkan-results-*.zip
+          if-no-files-found: warn

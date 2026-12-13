@@ -438,10 +438,17 @@ fn try_engine() -> Option<EngineState> {
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default())).ok();
+    // BLOOM_GOLDEN_CPU=1: a software rasterizer is drawn on too, and no adapter at all is a
+    // failure. For the CI job that runs Bloom's Vulkan on Mesa's lavapipe, where the suite must
+    // not pass by skipping (.github/workflows/vulkan-lavapipe.yml).
+    let software = std::env::var("BLOOM_GOLDEN_CPU").is_ok_and(|value| value == "1");
     // A backend asked for by name and not found is a failure: a skip would pass with nothing run.
     if adapter.is_none() {
         if let Ok(backend) = std::env::var("WGPU_BACKEND") {
             panic!("WGPU_BACKEND={backend}, and no adapter of that backend was found");
+        }
+        if software {
+            panic!("BLOOM_GOLDEN_CPU=1, and no adapter was found");
         }
     }
     let adapter = adapter?;
@@ -459,7 +466,7 @@ fn try_engine() -> Option<EngineState> {
     // surface-less path, and software fidelity differs from the real
     // GPUs the goldens were generated on. Real-GPU coverage comes from
     // the macos-14 runners.
-    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu && !software {
         return None;
     }
     let required_features = adapter.features() & gpu::Features::TIMESTAMP_QUERY;
