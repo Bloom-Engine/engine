@@ -102,6 +102,7 @@ mod opaque_material_pass;
 mod perf_ab;
 mod planar_pass;
 mod postfx_chain;
+mod pt_dyn_pool;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -432,6 +433,10 @@ struct PtDynWindow {
     model: [[f32; 4]; 4],
     cache_handle: u64,
     mesh_idx: usize,
+    /// The ray-scene skin pool's window (`pt_dyn_pool::NO_POOL`: the slot's own, laid out this frame).
+    pool: usize,
+    /// Someone else is in the pool window now: its BLAS is built afresh.
+    fresh: bool,
 }
 
 /// PT-6 — one skinned mesh drawn this frame, registered by
@@ -1152,6 +1157,8 @@ pub struct Renderer {
     /// Counts dynamic-skin frames; staggers the periodic full rebuilds of
     /// refitted dynamic BLASes.
     pt_dyn_blas_frame: u32,
+    /// Opt-in: skinned meshes' megabuffer windows kept across frames (`pt_dyn_pool.rs`).
+    pt_dyn_pool: pt_dyn_pool::PtDynPool,
     /// Writes posed world-space vertices before dynamic BLAS builds.
     pt_skin_pipeline: Option<gpu::ComputePipeline>,
     pt_skin_layout: Option<gpu::BindGroupLayout>,
@@ -8382,6 +8389,7 @@ impl Renderer {
             pt_dyn_windows: Vec::new(),
             pt_dyn_blas: Vec::new(),
             pt_dyn_blas_frame: 0,
+            pt_dyn_pool: Default::default(),
             pt_skin_pipeline: None,
             pt_skin_layout: None,
             pt_skin_params: Vec::new(),
@@ -10196,15 +10204,25 @@ impl Renderer {
         // saves copying every skinned mesh twice per frame (3-4 ms for
         // five characters). Static PT geometry shares the buffers, so the
         // shortcut is limited to frames without it.
+        // Opt-in: the windows kept from frame to frame (`pt_dyn_pool.rs`).
+        let pooled = if self.pt_dyn_pool.on && !build_static_pt_geometry && !dyn_draws.is_empty() {
+            self.pool_assign(&dyn_draws)
+        } else {
+            None
+        };
+        if pooled.is_some() && !self.pt_dyn_uploaded_layout.is_empty() {
+            // (the buffers hold the pool's windows, not the last layout)
+            self.pt_dyn_uploaded_layout = Vec::new();
+        }
         let mut dyn_layout: Vec<(u64, usize, usize, u32, u32)> =
-            Vec::with_capacity(dyn_draws.len());
+            Vec::with_capacity(if pooled.is_some() { 0 } else { dyn_draws.len() });
         // EN-070: a mesh that no longer fits the megabuffers is left out of
         // the ray scene (both loops below skip the same ones).
         let geo_budget = self.pt_geometry_budget(build_static_pt_geometry);
         let mut dyn_vertex_cursor = (geo_vertices.len() / 24) as u32;
         let mut dyn_index_cursor = geo_indices.len() as u32;
         let mut dyn_left_out = 0;
-        for d in &dyn_draws {
+        for d in dyn_draws.iter().take(if pooled.is_some() { 0 } else { dyn_draws.len() }) {
             if let Some(Some(meshes)) = self.model_gpu_cache.get(&d.cache_handle) {
                 if let Some(mesh) = meshes.get(d.mesh_idx) {
                     if let (Some(v), Some(i)) = (&mesh.cpu_vertices, &mesh.cpu_indices) {
@@ -10229,7 +10247,8 @@ impl Renderer {
                 }
             }
         }
-        let reuse_dyn_geometry = !build_static_pt_geometry
+        let reuse_dyn_geometry = pooled.is_some()
+            || !build_static_pt_geometry
             && !dyn_layout.is_empty()
             && dyn_layout == self.pt_dyn_uploaded_layout
             && self.pt_geo_vertex_buffer.is_some()
@@ -10237,7 +10256,14 @@ impl Renderer {
         pt_geometry::report_pt_geometry_overflow(dyn_left_out, &geo_budget);
         dyn_vertex_cursor = (geo_vertices.len() / 24) as u32;
         dyn_index_cursor = geo_indices.len() as u32;
-        for d in &dyn_draws {
+        for (k, d) in dyn_draws.iter().enumerate() {
+            let pool_win = match &pooled {
+                Some(p) => match p[k] {
+                    Some(w) => Some(w),
+                    None => continue,
+                },
+                None => None,
+            };
             let mesh = match self.model_gpu_cache.get(&d.cache_handle) {
                 Some(Some(meshes)) => match meshes.get(d.mesh_idx) {
                     Some(m) => m,
@@ -10249,13 +10275,18 @@ impl Renderer {
                 (Some(v), Some(i)) if !v.is_empty() && !i.is_empty() => (v, i),
                 _ => continue,
             };
-            let vb = dyn_vertex_cursor;
-            let ib = dyn_index_cursor;
-            if !geo_budget.admits(vb, ib, cv.len(), ci.len()) {
-                continue;
-            }
-            dyn_vertex_cursor += cv.len() as u32;
-            dyn_index_cursor += ci.len() as u32;
+            let (vb, ib) = match pool_win {
+                Some((w, _)) => (self.pt_dyn_pool.wins[w].v_base, self.pt_dyn_pool.wins[w].i_base),
+                None => {
+                    let (vb, ib) = (dyn_vertex_cursor, dyn_index_cursor);
+                    if !geo_budget.admits(vb, ib, cv.len(), ci.len()) {
+                        continue;
+                    }
+                    dyn_vertex_cursor += cv.len() as u32;
+                    dyn_index_cursor += ci.len() as u32;
+                    (vb, ib)
+                }
+            };
             if !reuse_dyn_geometry {
                 geo_vertices.extend_from_slice(bytemuck::cast_slice(cv));
                 geo_indices.extend_from_slice(ci);
@@ -10313,6 +10344,8 @@ impl Renderer {
                 model: d.model,
                 cache_handle: d.cache_handle,
                 mesh_idx: d.mesh_idx,
+                pool: pool_win.map_or(pt_dyn_pool::NO_POOL, |w| w.0),
+                fresh: pool_win.is_some_and(|w| w.1),
             });
         }
         let geometry_uploaded = if reuse_dyn_geometry {
@@ -10320,6 +10353,8 @@ impl Renderer {
         } else if build_static_pt_geometry || !dyn_draws.is_empty() {
             let uploaded =
                 self.upload_pt_geometry(&geo_vertices, &geo_indices, geo_secondary_uvs.as_deref());
+            // (the pool's windows, if any, are overwritten)
+            self.pt_dyn_pool.clear();
             // Remember the layout only when the buffers hold nothing but
             // these dynamic windows.
             self.pt_dyn_uploaded_layout = if uploaded && !build_static_pt_geometry {
@@ -10637,7 +10672,7 @@ impl Renderer {
             // output is already world-space).
             for i in 0..dyn_count {
                 let slot = node_count + i;
-                let blas = &self.pt_dyn_blas[i].blas;
+                let blas = pt_dynamic_skin::dyn_blas(&self.pt_dyn_windows, &self.pt_dyn_pool, &self.pt_dyn_blas, i);
                 let instance = gpu::TlasInstance::new(
                     blas,
                     [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
@@ -10726,7 +10761,7 @@ impl Renderer {
             let mega_ib = self.pt_geo_index_buffer.as_ref().unwrap();
             for (i, w) in self.pt_dyn_windows.iter().take(dyn_count).enumerate() {
                 build_entries.push(gpu::BlasBuildEntry {
-                    blas: &self.pt_dyn_blas[i].blas,
+                    blas: pt_dynamic_skin::dyn_blas(&self.pt_dyn_windows, &self.pt_dyn_pool, &self.pt_dyn_blas, i),
                     geometry: gpu::BlasGeometries::TriangleGeometries(vec![
                         gpu::BlasTriangleGeometry {
                             size: &dyn_size_descs[i],

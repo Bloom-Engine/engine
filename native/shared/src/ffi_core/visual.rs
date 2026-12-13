@@ -368,6 +368,13 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_ray_scene_skin_pool(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_ray_scene_skin_pool", move || {
+                engine().renderer.set_ray_scene_skin_pool(on != 0.0);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_bounce_terms", move || {
                 engine().renderer.set_bounce_terms(ground, wall);

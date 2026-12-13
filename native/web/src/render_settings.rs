@@ -109,6 +109,11 @@ pub fn bloom_set_bounce_light(r: f64, g: f64, b: f64, intensity: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_ray_scene_skin_pool(on: f64) -> f64 {
+    engine().renderer.set_ray_scene_skin_pool(on != 0.0);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
     engine().renderer.set_bounce_terms(ground, wall);
     1.0

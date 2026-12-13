@@ -75,6 +75,13 @@ declare function bloom_set_bounce_light(r: number, g: number, b: number, intensi
 export function setBounceLight(r: number, g: number, b: number, intensity: number): void {
   bloom_set_bounce_light(r, g, b, intensity);
 }
+declare function bloom_set_ray_scene_skin_pool(on: number): number;
+/** Opt-in, kept until set again: the skinned meshes' windows of the ray scene are kept from frame to frame, so a crowd
+ *  coming into and going out of view writes only the meshes that are new (and gives only them a new BLAS) instead of
+ *  laying every skinned mesh out again each time the set of skinned draws changes. Off by default. */
+export function setRaySceneSkinPool(on: boolean): void {
+  bloom_set_ray_scene_skin_pool(on ? 1 : 0);
+}
 declare function bloom_set_bounce_terms(ground: number, wall: number): number;
 /** Opt-in, for this frame, with a bounce grid only: the weights of the light given back by the sunlit ground (from below) and
  *  the sunlit walls (from the sides). The grid gives each surface the colours round it; setBounceLight's colour is then the
