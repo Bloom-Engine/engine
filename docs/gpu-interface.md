@@ -341,6 +341,9 @@ Where a build gets which backend with no feature set:
 | visionOS devices | wgpu | Never compiled or run there. |
 | Mac Catalyst | wgpu | Never run. |
 | watchOS | none | The watchOS crate does not use bloom-shared's renderer. |
+| Android, 64-bit ARM | Bloom's Vulkan | Since 13 December 2026. A game on a Pixel 4a (Adreno 618): start, a level, home and back, a change of the surface's size, screen off and unlock, equal to wgpu in frame times (`android-known-issues.md`, section 5). The golden suite ran on that phone on 11 December, not with this commit. No Mali GPU, no second phone. |
+| Android emulators (x86), 32-bit ARM | wgpu | Never run with Bloom's Vulkan. |
+| Windows, Linux, the web | wgpu | Not moved. |
 
 **What a game meets on Bloom's Metal that it did not on wgpu** (12 December 2026; the details are in this section and in `known-issues-macos-window.md`):
 
