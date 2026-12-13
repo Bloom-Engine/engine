@@ -293,7 +293,10 @@ impl Device {
                     }
                     continue;
                 }
-                R::AccelerationStructure(_) => panic!("gpu: no ray queries on Vulkan yet"),
+                R::AccelerationStructure(tlas) => {
+                    named.push(Box::new(tlas.clone()));
+                    Resource::AccelerationStructure(tlas.raw())
+                }
             };
             entries.push((entry.binding, resource));
         }
