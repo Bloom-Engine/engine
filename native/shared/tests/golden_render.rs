@@ -1836,6 +1836,13 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let rt_mask = gpu::Features::EXPERIMENTAL_RAY_QUERY;
+    // BLOOM_GOLDEN_CPU=1 (the lavapipe job): a software rasterizer with ray queries traces too,
+    // as `try_engine` draws on one. Otherwise CPU adapters are left out.
+    let software = std::env::var("BLOOM_GOLDEN_CPU").is_ok_and(|value| value == "1");
+    let usable = |a: &gpu::Adapter| {
+        (software || a.get_info().device_type != gpu::DeviceType::Cpu)
+            && a.features().contains(rt_mask)
+    };
     // The default adapter pick may be an FXC-capped DX12 view of a GPU
     // whose Vulkan view traces fine — enumerate and prefer ray query.
     let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
@@ -1849,9 +1856,7 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
             adapter.features().contains(rt_mask),
         );
     }
-    let adapter_index = adapters.iter().position(|a| {
-        a.get_info().device_type != gpu::DeviceType::Cpu && a.features().contains(rt_mask)
-    });
+    let adapter_index = adapters.iter().position(|a| usable(a));
     let adapter = if let Some(index) = adapter_index {
         Some(adapters.swap_remove(index))
     } else {
@@ -1862,9 +1867,7 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         // default-adapter fallback prevents a supported GPU from false-skipping.
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()
-            .filter(|a| {
-                a.get_info().device_type != gpu::DeviceType::Cpu && a.features().contains(rt_mask)
-            })
+            .filter(|a| usable(a))
     };
     let Some(adapter) = adapter else {
         // With a backend named, "not applicable" must not pass in silence: it is a failure there.

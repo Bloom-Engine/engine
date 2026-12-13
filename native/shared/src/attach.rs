@@ -130,9 +130,11 @@ pub fn attach_headless_engine(
     width: u32,
     height: u32,
 ) -> Result<EngineState, String> {
+    // The flags from the environment (WGPU_VALIDATION, WGPU_DEBUG), as the golden suite takes
+    // them: a headless test asked for the validation layer gets it.
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends,
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
     });
     let (_adapter, device, queue, negotiation) = request_device(&instance, None)?;
     let mut renderer = Renderer::new_headless(device, queue, width.max(1), height.max(1));

@@ -181,6 +181,11 @@ impl Instance {
 }
 
 impl Adapter {
+    /// Whether the adapter can present to `surface`, as Bloom's own backends answer it.
+    pub fn is_surface_supported(&self, surface: &super::Surface<'_>) -> bool {
+        self.0.is_surface_supported(&surface.0)
+    }
+
     pub fn get_info(&self) -> super::AdapterInfo {
         super::wgpu_vocab::adapter_info(self.0.get_info())
     }
