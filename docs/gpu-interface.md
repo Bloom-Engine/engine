@@ -289,6 +289,16 @@ Rulings and planned work:
   variants. A file that is cut short or changed is not used; a section made by another cooker, or without this device's variant (another system or
   language version), is not used for that backend. Either is said in one line on stderr and the shaders are compiled in the process as without a
   pack; with `BLOOM_COOK_STRICT=1` either is an error. Older `BLPACK01` packs are refused the same way.
+- **What a recording covers.** A pack answers only the translations it has seen, and which ones a device asks for depends on more than its
+  system: (1) the argument-buffer tier, which changes how groups are bound in the MSL (tier 1: the A12Z and Apple5 GPUs and older; tier 2: A13 and
+  later, Macs); (2) the adapter's features and limits, which choose pipelines and shaders (texture binding arrays pick the renderer's HighEnd tier;
+  `PRIMITIVE_INDEX`, Apple7 and Macs, the visibility buffer; ray queries; the sampled-texture, storage-buffer and binding-array limits of each GPU
+  family); (3) iOS's compile-time choices (no volumetric fog grid, no local-light shadows, smaller atmosphere tables); (4) the game's own choices by
+  platform. **A Mac recording does not cover iPhones or iPads**: each GPU family is recorded on a device of it. Packs from several devices add up
+  (`pack_requests` takes several request folders; a request is named by its key, so the same one from two devices is cooked once, and different
+  MSL for the same system and language version simply sits beside it). A family nobody recorded misses and compiles in the process as without a
+  pack, so shipping with partial coverage is safe, only slower there. Order: the Mac first; then record, cook, run strictly and measure the cold
+  start on the iPad in one session; then an iPhone.
 - **Counts for proof runs.** With a pack in use, each prewarm that runs to its end prints `gpu shaders: <n> from the pack, <m> cooked in the
   process` (`gpu::say_cooked_counts`), so a run shows a pack's coverage without being strict.
 - **Planned, its own step with its own decision: naga out of shipping metal-native builds** (about 760 KB of code on iOS, 2026-12-12). The key would come

@@ -258,8 +258,9 @@ mod tests {
         assert_ne!(a.key(text, &[]), b.key(text, &[]));
     }
 
-    /// Compiles the Metal requests of a folder (`BLOOM_COOK_RECORD` of a metal-native run wrote
-    /// it) for each system asked, with Apple's `metal` and `metallib` (Xcode's Metal toolchain),
+    /// Compiles the Metal requests of one folder or several, comma-separated (`BLOOM_COOK_RECORD`
+    /// of metal-native runs wrote them, on any devices: a request's file is named by its key, so
+    /// the folders simply add up) for each system asked, with Apple's `metal` and `metallib` (Xcode's Metal toolchain),
     /// and writes the pack:
     ///
     /// `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked: no names of people, computers or folders, it ships>" [BLOOM_COOK_SYSTEMS=macos,ios,tvos,visionos]
@@ -271,8 +272,7 @@ mod tests {
     #[test]
     #[ignore = "needs BLOOM_COOK_REQUESTS, BLOOM_COOK_PACK and Xcode's Metal toolchain"]
     fn pack_requests() {
-        let from =
-            PathBuf::from(std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS"));
+        let from = std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS");
         let to = PathBuf::from(std::env::var("BLOOM_COOK_PACK").expect("BLOOM_COOK_PACK"));
         let wanted = std::env::var("BLOOM_COOK_SYSTEMS").unwrap_or_else(|_| "macos".into());
         let systems: Vec<System> = wanted
@@ -282,12 +282,15 @@ mod tests {
         // Measurements only: a comment at the top of every compiled text (not of its key) makes
         // the system's shader cache see new libraries, as a first start after an install does.
         let salt = std::env::var("BLOOM_MTL_COOK_SALT").ok();
-        let mut files: Vec<_> = std::fs::read_dir(&from)
-            .unwrap()
+        // The same request recorded on two devices is one file name: compiled once.
+        let mut files: Vec<_> = from
+            .split(',')
+            .flat_map(|folder| std::fs::read_dir(folder).unwrap())
             .map(|file| file.unwrap().path())
             .filter(|file| file.extension().is_some_and(|e| e == "request"))
             .collect();
-        files.sort();
+        files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        files.dedup_by(|a, b| a.file_name() == b.file_name());
         let scratch = std::env::temp_dir().join(format!("bloom-metal-pack-{}", std::process::id()));
         std::fs::create_dir_all(&scratch).unwrap();
         let (mut modules, mut refused, mut bytes, mut asked) = (Vec::new(), Vec::new(), 0usize, 0);
