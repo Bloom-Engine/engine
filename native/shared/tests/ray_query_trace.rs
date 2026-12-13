@@ -73,6 +73,13 @@ fn a_ray_hits_a_known_triangle_and_another_misses() {
     eprintln!("ray query trace: {} ({:?})", info.name, info.backend);
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features: gpu::Features::EXPERIMENTAL_RAY_QUERY,
+        // wgpu refuses an experimental feature without this (ExperimentalFeaturesNotEnabled);
+        // Bloom's backends ignore it.
+        experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
+        // And the counts of acceleration structures, which it validates a build against (0 by
+        // default): the adapter's own.
+        required_limits:
+            gpu::Limits::default().using_acceleration_structure_values(adapter.limits()),
         ..Default::default()
     }))
     .expect("a device with ray queries");
