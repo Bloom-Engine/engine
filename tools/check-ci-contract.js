@@ -58,6 +58,7 @@ const workflowCommands = [
   "./scripts/ci-check.sh --web --component wasm-build",
   "./scripts/ci-check.sh --web --component browser-smoke",
   "./scripts/ci-check.sh --cross --component target-check",
+  "./scripts/ci-check.sh --software --component vulkan-lavapipe-windows",
   "./scripts/ci-check.sh --quick --component quality-contract",
   "./scripts/ci-check.sh --hardware --component example-compile",
   "./scripts/ci-check.sh --hardware --component quality-check",
@@ -135,7 +136,7 @@ for (const evidencePath of [
     failures += 1;
   }
 }
-if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 14) {
+if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 15) {
   console.error("FAIL  every Tests job must upload failure evidence");
   failures += 1;
 }

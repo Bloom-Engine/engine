@@ -320,6 +320,84 @@ jobs:
           name: vulkan-lavapipe
 
   # ---------------------------------------------------------------------------
+  # Bloom's Vulkan on Windows, on Mesa's lavapipe, with the validation layer
+  # (issue 329, B3). Both pinned by version and checksum: lavapipe from
+  # mesa-dist-win (the build wgpu's CI uses on Windows), the layer from the
+  # LunarG SDK's installer. The backend's unit tests with the test rig
+  # required, one ray against a known triangle, the visibility raster with its
+  # draws counted, and the shading binary's listed crash
+  # (native/shared/tests/visibility_lavapipe_crashes.txt, fourth column).
+  # ---------------------------------------------------------------------------
+  vulkan-lavapipe-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      MESA_VERSION: "26.2.6"
+      MESA_SHA256: b2e00615feaba45942343c265cc8c5f576142ca682c1ac6661922d4b72492877
+      VULKAN_SDK_VERSION: "1.4.363.0"
+      VULKAN_SDK_SHA256: 94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install lavapipe and the validation layer (pinned)
+        run: |
+          curl.exe -L --fail --retry 5 --retry-all-errors -o mesa.7z \
+            "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA_VERSION/mesa3d-$MESA_VERSION-release-msvc.7z"
+          echo "$MESA_SHA256 *mesa.7z" | sha256sum -c -
+          7z.exe e mesa.7z -omesa x64/vulkan_lvp.dll x64/lvp_icd.x86_64.json
+          echo "VK_DRIVER_FILES=$(cygpath --windows "$PWD/mesa/lvp_icd.x86_64.json")" >> "$GITHUB_ENV"
+          curl.exe -L --fail --retry 5 --retry-all-errors -o vulkan-sdk.exe \
+            "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$VULKAN_SDK_VERSION.exe"
+          echo "$VULKAN_SDK_SHA256 *vulkan-sdk.exe" | sha256sum -c -
+          ./vulkan-sdk.exe --accept-licenses --default-answer --confirm-command install
+          echo "C:/VulkanSDK/$VULKAN_SDK_VERSION/Bin" >> "$GITHUB_PATH"
+
+      - name: The Vulkan the tests will see
+        run: |
+          export VK_DRIVER_FILES
+          vulkaninfo --summary
+          vulkaninfo --summary | grep -q "llvmpipe" || { echo "lavapipe is not the device" >&2; exit 1; }
+          vulkaninfo --summary | grep -q "VK_LAYER_KHRONOS_validation" || { echo "no validation layer" >&2; exit 1; }
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-lavapipe-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-lavapipe-
+
+      - name: software / vulkan-lavapipe-windows
+        run: |
+          ./scripts/ci-check.sh --software --component vulkan-lavapipe-windows
+          node tools/ci-ran.js --software vulkan-lavapipe-windows
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-lavapipe-windows-results-${{ github.run_attempt }}
+          path: vulkan-results/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: vulkan-lavapipe-windows
+
+  # ---------------------------------------------------------------------------
   # Lint: rustfmt plus a strict clippy correctness/performance ratchet.
   # Legacy style debt is documented in scripts/ci-check.sh rather than making
   # findings advisory or silently accepting new correctness regressions.

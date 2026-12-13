@@ -1,11 +1,13 @@
 # Visibility buffer test binaries that die whole on Mesa's lavapipe (the CI job vulkan-lavapipe), so no test of
 # theirs can be listed in visibility_lavapipe_expected.txt. scripts/ci-check.sh checks each: it must die with the
 # words in the last column and print no result, on Bloom's Vulkan and on wgpu's alike, or the job fails.
-# <binary> | <reason> | <words the log must hold>
+# <binary> | <reason> | <words the log must hold> | <words on Windows, if it dies there too>
+# The fourth column is checked by the job vulkan-lavapipe-windows (Mesa's lavapipe from mesa-dist-win): on Windows the
+# test process dies with no words of its own, and cargo's line about its exit is what the log holds.
 # What CI has ruled out for the 0x410c8 crash (runs 49127247648 and 49130122118, each check confirmed on by its
 # own log line; the job repeats all three every run while the crash is listed):
 #   1. Vulkan validation layer on ("bloom vulkan: validation layer on"): silent up to the crash.
 #   2. The shaders' own buffer and image bounds clamps ("checks InShader"): same crash.
 #   3. Binding-array indices clamped too ("binding-array indices clamped in shaders"): same crash.
 # wgpu crashes the same way. A real GPU (issue 329, task 5) is the next evidence.
-visibility_buffer_shading_runtime | SIGSEGV at 0x410c8 in the visibility shading pass on lavapipe (Mesa 25.2.8), the same fault as the shade child of visibility_shading_matches_forward_reference; the job runs it on wgpu each time and fails unless wgpu crashes the same way; cause not known; llvmpipe JIT suspected (CI ruled out the three checks above), 13 December 2026 | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8
+visibility_buffer_shading_runtime | SIGSEGV at 0x410c8 in the visibility shading pass on lavapipe (Mesa 25.2.8), the same fault as the shade child of visibility_shading_matches_forward_reference; the job runs it on wgpu each time and fails unless wgpu crashes the same way; cause not known; llvmpipe JIT suspected (CI ruled out the three checks above), 13 December 2026; also on lavapipe on Windows, Mesa 26.2.6 (mesa-dist-win), on Bloom's Vulkan and wgpu's alike, an access violation, 13 December 2026 | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8 | exit code: 0xc0000005, STATUS_ACCESS_VIOLATION

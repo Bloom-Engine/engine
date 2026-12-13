@@ -8,6 +8,7 @@
 #   ./scripts/ci-check.sh --cross
 #   ./scripts/ci-check.sh --hardware
 #   ./scripts/ci-check.sh --software --component vulkan-lavapipe
+#   ./scripts/ci-check.sh --software --component vulkan-lavapipe-windows
 #   ./scripts/ci-check.sh --quick --component lint
 #   ./scripts/ci-check.sh --list
 #
@@ -82,7 +83,7 @@ lane_components() {
     full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
-    software) printf '%s\n' "vulkan-lavapipe" ;;
+    software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows" ;;
     hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress" ;;
     *)
       echo "unknown lane: $1" >&2
@@ -569,6 +570,108 @@ run_component() {
       )
       python3 tools/ci/golden_expected.py vulkan-results/golden-wgpu-all.log \
         native/shared/tests/golden_lavapipe_expected.txt || echo "wgpu differs from the list (not gating)"
+      ;;
+    vulkan-lavapipe-windows)
+      # Bloom's Vulkan on Windows on Mesa's lavapipe (mesa-dist-win, VK_DRIVER_FILES) with the
+      # LunarG SDK's validation layer, both pinned in the job. A part of what vulkan-lavapipe runs
+      # on Linux: the backend's unit tests with the test rig required, one ray against a known
+      # triangle, and the visibility raster with its draws counted by the GPU. The shading binary
+      # dies on lavapipe here as on Linux: it must die with the words in the fourth column of
+      # tests/visibility_lavapipe_crashes.txt, on Bloom's Vulkan and on wgpu's alike.
+      if [ "$host_crate" != "windows" ]; then
+        echo "KIT PROVED NOTHING: vulkan-lavapipe-windows runs on Windows (this is $host_os)" >&2
+        return 2
+      fi
+      if [ -z "${VK_DRIVER_FILES:-}" ]; then
+        echo "KIT PROVED NOTHING: VK_DRIVER_FILES does not name lavapipe's ICD" >&2
+        return 2
+      fi
+      mkdir -p vulkan-results
+      # Bloom's adapter line and the golden suite's say which device ran; the layer must be on.
+      export BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan BLOOM_VULKAN_INFO=1
+      hr "Bloom's Vulkan unit tests on lavapipe (Windows), validation layer required"
+      (
+        cd native/shared
+        BLOOM_VULKAN_RIG_REQUIRED=1 cargo test --release --features vulkan-backend --lib gpu::vulkan:: \
+          > ../../vulkan-results/vulkan-unit.log 2>&1 \
+          || { tail -60 ../../vulkan-results/vulkan-unit.log; exit 1; }
+      )
+      grep -E "^test result" vulkan-results/vulkan-unit.log
+      for name in pass::tests::a_cached_pass_clears_its_targets \
+        pipeline::tests::a_pipeline_draws_with_a_bind_group_into_a_cached_pass; do
+        if ! grep -q "^test gpu::vulkan::$name ... ok\s*$" vulkan-results/vulkan-unit.log; then
+          echo "KIT PROVED NOTHING: gpu::vulkan::$name did not run and pass on lavapipe" >&2
+          return 2
+        fi
+      done
+      hr "a ray against a known triangle on Bloom's Vulkan (Windows lavapipe), validation layer on"
+      (
+        cd native/shared
+        BLOOM_REQUIRE_RAY_QUERY=1 WGPU_VALIDATION=1 WGPU_DEBUG=1 \
+          cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture \
+          > ../../vulkan-results/ray-query-native.log 2>&1 \
+          || { tail -80 ../../vulkan-results/ray-query-native.log; exit 1; }
+      )
+      grep -E "^test result|^ray query trace:|bloom vulkan: the driver has" vulkan-results/ray-query-native.log
+      if ! grep -q "bloom vulkan: validation layer on" vulkan-results/ray-query-native.log; then
+        echo "KIT PROVED NOTHING: the ray query test ran without the validation layer" >&2
+        return 2
+      fi
+      if grep "gpu validation:" vulkan-results/ray-query-native.log | grep -v "were not shown"; then
+        echo "the ray query test made the validation layer speak (above)" >&2
+        return 1
+      fi
+      hr "the visibility raster on Bloom's Vulkan (Windows lavapipe), draws counted by the GPU"
+      (
+        cd native/shared
+        BLOOM_REQUIRE_COUNTED_DRAWS=1 WGPU_VALIDATION=1 \
+          cargo test --release --features vulkan-backend --test visibility_buffer_runtime -- --nocapture \
+          > ../../vulkan-results/visibility-runtime-native.log 2>&1 \
+          || { tail -80 ../../vulkan-results/visibility-runtime-native.log; exit 1; }
+      )
+      vis=vulkan-results/visibility-runtime-native.log
+      grep -E "^test result|^skip:|visibility raster: counted draws" "$vis" || true
+      if grep -q "^skip:" "$vis" || ! grep -q "^test result: ok" "$vis"; then
+        echo "KIT PROVED NOTHING: the visibility raster test skipped or gave no result" >&2
+        return 2
+      fi
+      if ! grep -q "bloom vulkan: validation layer on" "$vis"; then
+        echo "KIT PROVED NOTHING: the visibility raster test ran without the validation layer" >&2
+        return 2
+      fi
+      if grep "gpu validation:" "$vis" | grep -v "were not shown"; then
+        echo "the visibility raster test made the validation layer speak (above)" >&2
+        return 1
+      fi
+      if grep "bloom: renderer device negotiation = " "$vis" | grep -q '"selected_request":"bloom_device_fallback"'; then
+        echo "the renderer fell back to its lesser device on Bloom's Vulkan (report in the log)" >&2
+        return 1
+      fi
+      name=visibility_buffer_shading_runtime
+      words="$(grep -v '^#' native/shared/tests/visibility_lavapipe_crashes.txt | awk -F' [|] ' -v n="$name" '$1 == n { print $4 }')"
+      if [ -z "$words" ]; then
+        echo "tests/visibility_lavapipe_crashes.txt has no Windows words (fourth column) for $name" >&2
+        return 1
+      fi
+      for backend in native wgpu; do
+        hr "tests/$name.rs on $backend Vulkan (Windows lavapipe): listed, it must die with: $words"
+        features=""
+        if [ "$backend" = native ]; then features="--features vulkan-backend"; fi
+        # shellcheck disable=SC2086
+        ( cd native/shared && cargo test --release $features --test "$name" -- --nocapture \
+            > "../../vulkan-results/visibility-shading-$backend.log" 2>&1 || true )
+        log="vulkan-results/visibility-shading-$backend.log"
+        grep -E "^test .* (ok|FAILED)$|^test result|panicked|process didn't exit" "$log" || true
+        if grep -q "^test result" "$log"; then
+          echo "tests/$name.rs is on tests/visibility_lavapipe_crashes.txt and ran to its result on $backend: take its Windows words out" >&2
+          return 1
+        fi
+        if ! grep -qF "$words" "$log"; then
+          echo "tests/$name.rs did not die with the recorded Windows words ($words) on $backend" >&2
+          tail -20 "$log" || true
+          return 1
+        fi
+      done
       ;;
     target-check)
       cross_crate="${BLOOM_CROSS_CRATE:-}"
