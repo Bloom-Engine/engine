@@ -155,22 +155,14 @@ jobs:
           key: ${{ runner.os }}-shared-${{ matrix.feature }}-${{ hashFiles('native/shared/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-shared-${{ matrix.feature }}-
 
+      # Bash, the workflow's default; ci-check.sh puts MSVC's link.exe before Git's coreutils link
+      # and stops if it cannot.
       - name: full / shared-tests-backend
-        # Bash: under the default pwsh `./scripts/ci-check.sh` returns 0 without running anything
-        # (#333 makes bash the workflow's default). In Git's bash /usr/bin/link (coreutils) comes
-        # before MSVC's link.exe, so MSVC's bin folder goes first; the step stops if it does not.
-        shell: bash
         env:
           BLOOM_BACKEND_FEATURE: ${{ matrix.feature }}
         run: |
-          msvc_bin="$(cygpath -u "${VCToolsInstallDir}bin/HostX64/x64")"
-          export PATH="$msvc_bin:$PATH"
-          echo "link: $(command -v link)"
-          case "$(command -v link)" in
-            "$msvc_bin/link" | "$msvc_bin/link.exe") ;;
-            *) echo "MSVC link.exe is not first on PATH" >&2; exit 1 ;;
-          esac
           ./scripts/ci-check.sh --full --component shared-tests-backend
+          node tools/ci-ran.js --full shared-tests-backend
 
       - name: Upload failure evidence
         if: failure()
