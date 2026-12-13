@@ -512,9 +512,11 @@ fn render(
     (w, h, data)
 }
 
-/// Where `tests/` is. On a device (`tools/device_goldens.py`) in the app itself.
+/// Where `tests/` is. On a device (`tools/device_goldens.py`, `tools/android_goldens.py`) beside the program.
 fn root() -> std::path::PathBuf {
-    if cfg!(target_os = "ios") {
+    // On Android the test program is run from a folder it was pushed to with `tests/` beside it
+    // (`tools/android_goldens.py`).
+    if cfg!(any(target_os = "ios", target_os = "android")) {
         let app = std::env::current_exe().expect("the app");
         return app.parent().expect("its folder").to_owned();
     }
