@@ -349,10 +349,16 @@ impl Adapter {
             })
     }
 
-    /// Ray queries: the extensions and the features they need, all of them. Offered only with
-    /// `BLOOM_VULKAN_RAYS=1` until the renderer's ray-query paths have run on this backend.
+    /// Ray queries: the extensions and the features they need, all of them. `BLOOM_VULKAN_RAYS=0`
+    /// turns them off, `=1` on. Off by default on Android, where this backend is the default
+    /// and no device has run them yet; on by default elsewhere, where it is not the default.
     fn rays(&self) -> bool {
-        if std::env::var_os("BLOOM_VULKAN_RAYS").is_none_or(|v| v != "1") {
+        let wanted = match std::env::var("BLOOM_VULKAN_RAYS").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => !cfg!(target_os = "android"),
+        };
+        if !wanted {
             return false;
         }
         let available = self.extensions();
@@ -381,8 +387,10 @@ impl Adapter {
             && addresses.buffer_device_address == vk::TRUE
     }
 
-    /// What a build's scratch memory is aligned to.
-    fn scratch_alignment(&self) -> u64 {
+    /// The device's numbers for acceleration structures: scratch alignment, then the counts
+    /// `limits` reports (primitives and geometries of a mesh, instances of a scene, structures
+    /// a stage binds).
+    fn structure_properties(&self) -> (u64, [u32; 4]) {
         let mut structures = vk::PhysicalDeviceAccelerationStructurePropertiesKHR::default();
         let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut structures);
         unsafe {
@@ -390,7 +398,16 @@ impl Adapter {
                 .raw
                 .get_physical_device_properties2(self.physical, &mut all)
         };
-        u64::from(structures.min_acceleration_structure_scratch_offset_alignment).max(1)
+        let count = |n: u64| n.min(u64::from(u32::MAX)) as u32;
+        (
+            u64::from(structures.min_acceleration_structure_scratch_offset_alignment).max(1),
+            [
+                count(structures.max_primitive_count),
+                count(structures.max_geometry_count),
+                count(structures.max_instance_count),
+                structures.max_per_stage_descriptor_acceleration_structures,
+            ],
+        )
     }
 
     /// The queue family the device will use: the first that draws and computes.
@@ -484,7 +501,18 @@ impl Adapter {
                 .max_descriptor_set_update_after_bind_samplers
                 .min(indexing.max_per_stage_descriptor_update_after_bind_samplers);
         }
+        // With ray queries the renderer asks for these too (`device_negotiation.rs`): left at
+        // zero, its request fails and it falls back to a device without them.
+        let [primitives, geometries, instances, structures] =
+            match self.features().contains(Features::EXPERIMENTAL_RAY_QUERY) {
+                true => self.structure_properties().1,
+                false => [0; 4],
+            };
         Limits {
+            max_blas_primitive_count: primitives,
+            max_blas_geometry_count: geometries,
+            max_tlas_instance_count: instances,
+            max_acceleration_structures_per_shader_stage: structures,
             max_binding_array_elements_per_shader_stage: array_elements,
             max_binding_array_sampler_elements_per_shader_stage: array_samplers,
             max_texture_dimension_1d: has.max_image_dimension1_d,
@@ -700,7 +728,7 @@ impl Adapter {
             core.rays = Some(super::core::Rays {
                 structures: ash::khr::acceleration_structure::Device::new(instance, &core.raw),
                 addresses: ash::khr::buffer_device_address::Device::new(instance, &core.raw),
-                scratch_alignment: self.scratch_alignment(),
+                scratch_alignment: self.structure_properties().0,
             });
             // Before anything is allocated: a build reads buffers by their addresses.
             super::core::lock(&core.memory).addresses = true;
