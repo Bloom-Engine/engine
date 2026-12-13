@@ -1,6 +1,12 @@
 //! A Vulkan device for this folder's tests, without wgpu, with the validation
 //! layer on and its messages kept. A test ends with `Rig::finish`, which fails
 //! on any message.
+//!
+//! Without a Vulkan loader or a device (a Windows CI runner has the loader alone),
+//! `Rig::try_new` says why on a "skip:" line and the test passes having proved nothing. With a
+//! device and no validation layer the test runs without it, and a line says the layer's silence
+//! proves nothing. `BLOOM_VULKAN_RIG_REQUIRED=1` makes either a failure: the lavapipe job sets
+//! it, so it fails if it loses the layer or the device.
 
 use ash::vk;
 use std::ffi::{c_void, CStr};
@@ -27,8 +33,8 @@ unsafe extern "system" fn heard(
 pub struct Rig {
     _entry: ash::Entry,
     instance: ash::Instance,
-    debug: ash::ext::debug_utils::Instance,
-    messenger: vk::DebugUtilsMessengerEXT,
+    /// The validation layer's messenger, when the layer is there.
+    debug: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
     pub physical: vk::PhysicalDevice,
     pub device: ash::Device,
     pub queue: vk::Queue,
@@ -36,50 +42,95 @@ pub struct Rig {
     pool: vk::CommandPool,
 }
 
+fn required() -> bool {
+    std::env::var("BLOOM_VULKAN_RIG_REQUIRED").as_deref() == Ok("1")
+}
+
+/// What a rig cannot do without: `None` and a "skip:" line, or a failure when
+/// `BLOOM_VULKAN_RIG_REQUIRED=1`.
+fn missing(what: &str) -> Option<Rig> {
+    if required() {
+        panic!("{what}, and BLOOM_VULKAN_RIG_REQUIRED=1");
+    }
+    eprintln!("skip: the Vulkan test rig: {what}; the test proved nothing");
+    None
+}
+
 impl Rig {
-    pub fn new() -> Self {
+    /// The rig, or `None` after a "skip:" line where this computer cannot have one (see the
+    /// file's comment).
+    pub fn try_new() -> Option<Self> {
         unsafe {
-            let entry = ash::Entry::load().expect("the Vulkan loader");
+            let Ok(entry) = ash::Entry::load() else {
+                return missing("no Vulkan loader");
+            };
             let layer = c"VK_LAYER_KHRONOS_validation";
-            let layers = entry.enumerate_instance_layer_properties().expect("layers");
-            assert!(
-                layers.iter().any(|l| l.layer_name_as_c_str() == Ok(layer)),
-                "VK_LAYER_KHRONOS_validation is not installed where the loader looks"
-            );
+            let layers = entry
+                .enumerate_instance_layer_properties()
+                .unwrap_or_default();
+            let validated = layers.iter().any(|l| l.layer_name_as_c_str() == Ok(layer));
             let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
-            let layer_names = [layer.as_ptr()];
+            let layer_names: Vec<_> = validated.then(|| layer.as_ptr()).into_iter().collect();
+            let offered = entry
+                .enumerate_instance_extension_properties(None)
+                .unwrap_or_default();
+            let has = |name: &std::ffi::CStr| {
+                offered
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str() == Ok(name))
+            };
+            let mut extensions = Vec::new();
+            // The layer brings the messenger's extension.
+            if validated {
+                extensions.push(ash::ext::debug_utils::NAME.as_ptr());
+            }
             // MoltenVK is a portability driver: the loader hides it unless asked.
-            let extensions = [
-                ash::ext::debug_utils::NAME.as_ptr(),
-                ash::khr::portability_enumeration::NAME.as_ptr(),
-            ];
-            let instance = entry
-                .create_instance(
-                    &vk::InstanceCreateInfo::default()
-                        .application_info(&app)
-                        .enabled_layer_names(&layer_names)
-                        .enabled_extension_names(&extensions)
-                        .flags(vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR),
-                    None,
-                )
-                .expect("an instance");
-            let debug = ash::ext::debug_utils::Instance::new(&entry, &instance);
-            let messenger = debug
-                .create_debug_utils_messenger(
-                    &vk::DebugUtilsMessengerCreateInfoEXT::default()
-                        .message_severity(
-                            vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
-                                | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
-                        )
-                        .message_type(
-                            vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
-                                | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION,
-                        )
-                        .pfn_user_callback(Some(heard)),
-                    None,
-                )
-                .expect("a messenger");
-            let physical = instance.enumerate_physical_devices().expect("devices")[0];
+            let mut flags = vk::InstanceCreateFlags::empty();
+            if has(ash::khr::portability_enumeration::NAME) {
+                extensions.push(ash::khr::portability_enumeration::NAME.as_ptr());
+                flags |= vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR;
+            }
+            let Ok(instance) = entry.create_instance(
+                &vk::InstanceCreateInfo::default()
+                    .application_info(&app)
+                    .enabled_layer_names(&layer_names)
+                    .enabled_extension_names(&extensions)
+                    .flags(flags),
+                None,
+            ) else {
+                return missing("no Vulkan 1.1 instance");
+            };
+            let devices = instance.enumerate_physical_devices().unwrap_or_default();
+            let Some(&physical) = devices.first() else {
+                instance.destroy_instance(None);
+                return missing("no Vulkan device");
+            };
+            if !validated {
+                if required() {
+                    instance.destroy_instance(None);
+                    panic!("VK_LAYER_KHRONOS_validation is not installed where the loader looks, and BLOOM_VULKAN_RIG_REQUIRED=1");
+                }
+                eprintln!("skip: the Vulkan test rig runs without the validation layer (not installed where the loader looks); its silence proves nothing");
+            }
+            let debug = validated.then(|| {
+                let debug = ash::ext::debug_utils::Instance::new(&entry, &instance);
+                let messenger = debug
+                    .create_debug_utils_messenger(
+                        &vk::DebugUtilsMessengerCreateInfoEXT::default()
+                            .message_severity(
+                                vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
+                                    | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
+                            )
+                            .message_type(
+                                vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                                    | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION,
+                            )
+                            .pfn_user_callback(Some(heard)),
+                        None,
+                    )
+                    .expect("a messenger");
+                (debug, messenger)
+            });
             let families = instance.get_physical_device_queue_family_properties(physical);
             let family = families
                 .iter()
@@ -119,17 +170,16 @@ impl Rig {
                 )
                 .expect("a command pool");
             MESSAGES.lock().unwrap().clear();
-            Self {
+            Some(Self {
                 _entry: entry,
                 instance,
                 debug,
-                messenger,
                 physical,
                 device,
                 queue,
                 family,
                 pool,
-            }
+            })
         }
     }
 
@@ -322,8 +372,9 @@ impl Rig {
         unsafe {
             self.device.destroy_command_pool(self.pool, None);
             self.device.destroy_device(None);
-            self.debug
-                .destroy_debug_utils_messenger(self.messenger, None);
+            if let Some((debug, messenger)) = &self.debug {
+                debug.destroy_debug_utils_messenger(*messenger, None);
+            }
             self.instance.destroy_instance(None);
         }
         let messages = std::mem::take(&mut *MESSAGES.lock().unwrap());

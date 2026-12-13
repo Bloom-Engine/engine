@@ -326,7 +326,9 @@ mod tests {
     /// viewport. The source holds one colour, so every texel of the result is known.
     #[test]
     fn a_pipeline_draws_with_a_bind_group_into_a_cached_pass() {
-        let rig = Rig::new();
+        let Some(rig) = Rig::try_new() else {
+            return;
+        };
         let device = &rig.device;
         let size = 8;
         let format = vk::Format::R8G8B8A8_UNORM;

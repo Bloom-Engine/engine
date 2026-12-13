@@ -350,6 +350,24 @@ run_component() {
       # software rasterizer and fail without an adapter, where it otherwise skips and passes.
       hr "Bloom's Vulkan and wgpu's on lavapipe: tools/vulkan_run.py --quick"
       BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan python3 tools/vulkan_run.py --quick
+      # The backend's own unit tests (gpu::vulkan::*, the test rig in testing.rs): with
+      # BLOOM_VULKAN_RIG_REQUIRED=1 a missing validation layer or device fails them instead of a
+      # "skip:" line, and the two rig tests must be among those that passed.
+      hr "Bloom's Vulkan unit tests on lavapipe, validation layer required"
+      (
+        cd native/shared
+        BLOOM_VULKAN_RIG_REQUIRED=1 cargo test --release --features vulkan-backend --lib gpu::vulkan:: \
+          > ../../vulkan-results/vulkan-unit.log 2>&1 \
+          || { tail -60 ../../vulkan-results/vulkan-unit.log; exit 1; }
+      )
+      grep -E "^test result" vulkan-results/vulkan-unit.log
+      for name in pass::tests::a_cached_pass_clears_its_targets \
+        pipeline::tests::a_pipeline_draws_with_a_bind_group_into_a_cached_pass; do
+        if ! grep -q "^test gpu::vulkan::$name ... ok$" vulkan-results/vulkan-unit.log; then
+          echo "KIT PROVED NOTHING: gpu::vulkan::$name did not run and pass on lavapipe" >&2
+          return 2
+        fi
+      done
       hr "the whole golden suite on Bloom's Vulkan against tests/golden_lavapipe_expected.txt"
       (
         cd native/shared
