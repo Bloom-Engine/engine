@@ -637,6 +637,61 @@ jobs:
   # target_arch=wasm32, and web physics is bridged to JoltPhysics.js at
   # runtime rather than a native Jolt static lib.
   # ---------------------------------------------------------------------------
+  # The Android golden kit on an x86_64 emulator (KVM), Bloom's Vulkan against wgpu's
+  # (tools/ci/android_emulator_kit.sh). Not gating: its line goes to the job summary. On pushes to
+  # main and on pull requests that touch Android or Bloom's Vulkan.
+  android-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: paths
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+              | grep -qE '^(native/android/|native/shared/src/gpu/vulkan/|tools/android_goldens\.py|tools/ci/android_emulator_kit\.sh)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Android emulator kit: not run, this pull request touches neither Android nor Bloom's Vulkan." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: KVM for the emulator
+        if: steps.paths.outputs.run == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install Rust toolchain (x86_64 Android)
+        if: steps.paths.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - name: Python packages for the frame comparison
+        if: steps.paths.outputs.run == 'true'
+        run: python3 -m pip install --break-system-packages numpy pillow
+      - name: android / golden kit on an x86_64 emulator
+        if: steps.paths.outputs.run == 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: tools/ci/android_emulator_kit.sh
+      - name: Upload the kit's logs and frames
+        if: always() && steps.paths.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: android-results
+          if-no-files-found: error
+          retention-days: 14
+
   build-web:
     runs-on: ubuntu-22.04
     steps:
