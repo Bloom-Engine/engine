@@ -264,6 +264,8 @@ def exported():
     own = re.sub(r"//[^\n]*", "", "".join((EXPORTS.parent / f).read_text() for f in ("mod.rs", "types.rs", "targets.rs", "frame_buffer.rs", "descriptors.rs", "vocab.rs")) + "".join(f.read_text() for f in sorted((EXPORTS.parent / "vocab").glob("*.rs"))))
     groups += re.findall(r"^pub (?:struct|enum|type|trait|const|fn) (\w+)", own, re.M) + re.findall(r"^flags! \{\s*(\w+):", own, re.M)
     groups += re.findall(r"^pub use [\w:]+ as (\w+);", own, re.M)  # a crate under Bloom's name (`rwh`)
+    # A module of Bloom's own in gpu/mod.rs, the same with every backend (`memory`).
+    groups += re.findall(r"^pub mod (\w+);", (EXPORTS.parent / "mod.rs").read_text(), re.M)
     groups += re.findall(r"^macro_rules! (\w+)", (EXPORTS.parent / "vocab.rs").read_text(), re.M)
     return {n for group in groups for n in re.findall(r"\w+", group)} - {"Label"}
 
