@@ -155,14 +155,20 @@ fn fair_shares(spans: &[(u64, u64)]) -> Vec<f64> {
 /// its own end, which is its fragment work plus whatever it waited for. The
 /// parts add up to the busy time. One value per input interval, in ticks.
 fn completion_shares(spans: &[(u64, u64)]) -> Vec<f64> {
-    let mut order: Vec<usize> = (0..spans.len()).filter(|&i| spans[i].1 > spans[i].0).collect();
+    let mut order: Vec<usize> = (0..spans.len())
+        .filter(|&i| spans[i].1 > spans[i].0)
+        .collect();
     order.sort_unstable_by_key(|&i| spans[i].1);
     let mut out = vec![0.0; spans.len()];
     let mut done: Option<u64> = None;
     for (rank, &i) in order.iter().enumerate() {
         let (begin, end) = spans[i];
         // the GPU was idle from `done` until the earliest pass still unfinished began
-        let earliest = order[rank..].iter().map(|&j| spans[j].0).min().unwrap_or(begin);
+        let earliest = order[rank..]
+            .iter()
+            .map(|&j| spans[j].0)
+            .min()
+            .unwrap_or(begin);
         let from = done.map_or(earliest, |d| d.max(earliest));
         out[i] = end.saturating_sub(from) as f64;
         done = Some(end);
@@ -489,8 +495,7 @@ impl Profiler {
         // end prints its CPU phases and what the scene prepare was made of
         // (what a hitch was made of; the rest of the time was spent waiting).
         static HITCH_MS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-        static LAST_END: std::sync::Mutex<Option<crate::Instant>> =
-            std::sync::Mutex::new(None);
+        static LAST_END: std::sync::Mutex<Option<crate::Instant>> = std::sync::Mutex::new(None);
         let hitch_ms = *HITCH_MS.get_or_init(|| {
             std::env::var("BLOOM_HITCH_MS")
                 .ok()
@@ -512,15 +517,10 @@ impl Profiler {
                 .and_then(|mut last| last.replace(now))
                 .map_or(0.0, |last| (now - last).as_secs_f64() * 1000.0);
             if wall_ms >= hitch_ms {
-                let mut line =
-                    format!("bloom: hitch frame {}: {wall_ms:.1} ms:", self.frame_count);
+                let mut line = format!("bloom: hitch frame {}: {wall_ms:.1} ms:", self.frame_count);
                 for sample in &self.frame {
                     if sample.cpu_us >= 300.0 {
-                        line.push_str(&format!(
-                            " {} {:.1}",
-                            sample.label,
-                            sample.cpu_us / 1000.0
-                        ));
+                        line.push_str(&format!(" {} {:.1}", sample.label, sample.cpu_us / 1000.0));
                     }
                 }
                 line.push_str(&format!(
@@ -575,7 +575,11 @@ impl Profiler {
                 // Each label reports its SHARE of the GPU's busy time (see
                 // `fair_shares`), so the rows add up to the frame total.
                 let mut by_label: HashMap<&'static str, f64> = HashMap::new();
-                let shares = if use_completion_shares() { completion_shares(&all) } else { fair_shares(&all) };
+                let shares = if use_completion_shares() {
+                    completion_shares(&all)
+                } else {
+                    fair_shares(&all)
+                };
                 for (label, share) in labels.iter().zip(shares) {
                     *by_label.entry(*label).or_default() += ticks_to_us(share);
                 }

@@ -3,8 +3,8 @@
 //! Kept in one module so the compiled frame graph can execute the complete
 //! visible frame without growing `renderer/mod.rs`.
 
-use crate::gpu;
 use super::{CompositeParams, Renderer};
+use crate::gpu;
 
 impl Renderer {
     pub(super) fn record_final_composite_pass(
