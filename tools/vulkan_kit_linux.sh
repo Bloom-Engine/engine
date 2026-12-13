@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Bloom's Vulkan on a Linux PC with a real GPU: the gate of Linux's default backend, and the first answer from
-# a real GPU on the lavapipe shading crash. By hand on any such PC, or from the workflow vulkan-kit-linux.
+# Bloom's Vulkan on a Linux PC with a real GPU: the gate of Linux's default backend (one run on any real Linux
+# GPU), and the first answer from a real GPU on the lavapipe shading crash. By hand on any such PC; the
+# workflow vulkan-kit-linux (optional) runs it on a self-hosted runner.
 #
 #     tools/vulkan_kit_linux.sh [folder]          (default target/vulkan-kit-linux)
 #

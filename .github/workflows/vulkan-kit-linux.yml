@@ -1,8 +1,8 @@
 name: Vulkan kit (Linux, real GPU)
 
-# Bloom's Vulkan on the RTX 4080 (tools/vulkan_kit_linux.sh): the gate of Linux's default backend. By hand
-# only: it runs on the owner's self-hosted machine, so each run needs the owner's word. The same script
-# runs on any Linux PC with a GPU without this workflow.
+# Optional: tools/vulkan_kit_linux.sh on the self-hosted RTX 4080, if that runner is ever online. By hand
+# only, so each run needs the owner's word. The gate of Linux's default backend is one run of the kit on
+# any real Linux GPU; the script runs by hand on any Linux PC with a GPU, without this workflow.
 on:
   workflow_dispatch:
 
