@@ -11,13 +11,17 @@ use std::sync::Mutex;
 pub struct Scene {
     pub all: AccelerationStructure,
     meshes: Mutex<Vec<Option<Kept<AccelerationStructure>>>>,
+    /// `all`'s bytes in `gpu::memory`, until the scene is freed.
+    _memory: crate::gpu::memory::Held,
 }
 
 impl Scene {
     pub fn new(all: AccelerationStructure) -> Self {
+        let bytes = MTLAllocation::allocatedSize(&*all);
         Self {
             all,
             meshes: Mutex::default(),
+            _memory: crate::gpu::memory::Held::new(crate::gpu::memory::Kind::Tlas, bytes),
         }
     }
 
