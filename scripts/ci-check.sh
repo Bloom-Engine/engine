@@ -358,6 +358,31 @@ run_component() {
       )
       python3 tools/ci/golden_expected.py vulkan-results/golden-native-all.log \
         native/shared/tests/golden_lavapipe_expected.txt
+      # The visibility buffer's own tests (the primitive index in a fragment shader, draws counted
+      # by the GPU): they say "skip:" and pass where the device lacks what they need, so a skip
+      # here is a failure of the job, not a pass.
+      hr "the visibility buffer's tests on Bloom's Vulkan"
+      (
+        cd native/shared
+        # BLOOM_VULKAN_INFO: the backend says what the driver has for the optional paths.
+        BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
+          --test visibility_buffer_runtime --test visibility_buffer_parity \
+          --test visibility_buffer_shading_runtime -- --nocapture \
+          > ../../vulkan-results/visibility-native.log 2>&1 \
+          || { tail -60 ../../vulkan-results/visibility-native.log; exit 1; }
+      )
+      grep -E "^test result|^skip:" vulkan-results/visibility-native.log
+      grep -m1 "bloom vulkan: the driver has" vulkan-results/visibility-native.log || true
+      # One skip is known and has its reason: the shading test needs 9 storage buffers in a
+      # shader stage, and the renderer asks the device for 9 only together with ray queries
+      # (device_negotiation.rs), which Bloom's Vulkan does not offer yet. The raster and
+      # reconstruction test must run. Any other skip, or this one gone, fails the job, so the
+      # line is taken out when shading runs here.
+      known='skip: requested visibility shading unavailable ("storage-buffer-limit")'
+      if [ "$(grep "^skip:" vulkan-results/visibility-native.log)" != "$known" ]; then
+        echo "KIT PROVED NOTHING: the visibility buffer tests' skips on Bloom's Vulkan are not the one known skip" >&2
+        return 2
+      fi
       hr "the same on wgpu, for comparison while it exists (does not gate)"
       (
         cd native/shared

@@ -380,6 +380,13 @@ impl Adapter {
             Features::TIMESTAMP_QUERY,
             self.properties().limits.timestamp_compute_and_graphics == vk::TRUE,
         );
+        // A fragment shader may read which triangle it is in (`@builtin(primitive_index)`) where
+        // the device has geometry shaders: that is the feature Vulkan ties the built-in to. The
+        // device is made with every feature the GPU has, and the cooker allows every capability.
+        out.set(
+            Features::PRIMITIVE_INDEX,
+            supported.geometry_shader == vk::TRUE,
+        );
         // The number of draws read from a buffer: the extension, and several draws from one call.
         out.set(
             Features::MULTI_DRAW_INDIRECT_COUNT,
