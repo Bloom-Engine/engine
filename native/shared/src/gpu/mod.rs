@@ -13,11 +13,7 @@
 compile_error!("metal-native is for Apple's systems");
 #[cfg(all(
     feature = "metal-native",
-    any(
-        feature = "vulkan-hybrid",
-        feature = "graph-check",
-        feature = "frame-buffer-check"
-    )
+    any(feature = "vulkan-hybrid", feature = "graph-check")
 ))]
 compile_error!("metal-native has no wgpu for the checks and the hybrid to work on");
 #[cfg(all(feature = "vulkan-hybrid", feature = "graph-check"))]
@@ -27,11 +23,7 @@ compile_error!("graph-check reads wgpu's tracking, which does not see vulkan-hyb
 compile_error!("one backend: vulkan-backend or metal-native");
 #[cfg(all(
     feature = "vulkan-backend",
-    any(
-        feature = "vulkan-hybrid",
-        feature = "graph-check",
-        feature = "frame-buffer-check"
-    )
+    any(feature = "vulkan-hybrid", feature = "graph-check")
 ))]
 compile_error!("vulkan-backend has no wgpu for the checks and the hybrid to work on");
 
@@ -51,8 +43,8 @@ compile_error!("one backend: webgpu-backend, vulkan-backend or metal-native");
     )
 ))]
 compile_error!(
-    "one backend: wgpu-backend (named, or implied by graph-check, frame-buffer-check, \
-     vulkan-hybrid or vulkan-reference), or one of Bloom's own"
+    "one backend: wgpu-backend (named, or implied by graph-check, vulkan-hybrid or \
+     vulkan-reference), or one of Bloom's own"
 );
 
 // Shaders cooked before the game runs, for every backend of Bloom's own.

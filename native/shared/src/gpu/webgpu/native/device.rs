@@ -152,6 +152,8 @@ impl Queue {
 /// Hands the errors the page has queued to the device's handler. A frame without errors is one
 /// call into the page and nothing else; without a handler the errors stay queued.
 pub fn frame_ended(_device: &Device, _queue: &Queue) {
+    #[cfg(feature = "frame-buffer-check")]
+    crate::gpu::frame_buffer::check::frame_ended(_device, _queue);
     if unsafe { imports::error_next() } != 0 {
         deliver();
     }
@@ -182,5 +184,12 @@ fn deliver() {
                 description,
             },
         });
+    }
+}
+
+impl Device {
+    /// Whether two handles are one device.
+    pub fn same(&self, other: &Device) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }

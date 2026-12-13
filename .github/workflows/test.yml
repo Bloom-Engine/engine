@@ -368,6 +368,9 @@ jobs:
           - { crate: ios, target: aarch64-apple-ios, runner: macos-15, features: "models3d,image-extras" }
           - { crate: ios, target: aarch64-apple-ios-sim, runner: macos-15, features: "models3d,image-extras" }
           - { crate: ios, target: x86_64-apple-ios, runner: macos-15, features: "models3d,image-extras" }
+          # The frame-buffer check compiles on Bloom's Metal and on wgpu.
+          - { crate: shared, target: aarch64-apple-darwin, runner: macos-15, features: "frame-buffer-check,models3d,image-extras" }
+          - { crate: shared, target: aarch64-apple-darwin, runner: macos-15, features: "frame-buffer-check,wgpu-backend,models3d,image-extras" }
           - { crate: tvos, target: aarch64-apple-tvos, runner: macos-15, features: "models3d,image-extras" }
           - { crate: tvos, target: aarch64-apple-tvos-sim, runner: macos-15, features: "models3d,image-extras" }
           - { crate: visionos, target: aarch64-apple-visionos, runner: macos-15, features: "models3d,image-extras" }
@@ -422,7 +425,7 @@ jobs:
         if: failure()
         uses: ./.github/actions/upload-ci-failure
         with:
-          name: mobile-${{ matrix.crate }}-${{ matrix.target }}
+          name: mobile-${{ matrix.crate }}-${{ matrix.target }}-${{ strategy.job-index }}
 
   # ---------------------------------------------------------------------------
   # Web / WASM. No submodule needed: bloom-shared's build.rs early-exits on

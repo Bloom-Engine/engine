@@ -327,7 +327,7 @@ What it taught:
 
 `src/gpu/metal/native/`. No wgpu device is made. **The default on Macs with Apple's chips and on iPhones and iPads** (since 12 December 2026, `build.rs`, `default_backend`):
 a game gets it with no feature set, and wgpu stays the reference with the feature `wgpu-backend`. Feature `metal-native` still names it, on any Apple target.
-The `wgpu` crate is still linked for naga. `vulkan-hybrid`, `graph-check` and `frame-buffer-check` imply `wgpu-backend`, so they run on wgpu.
+The `wgpu` crate is still linked for naga. `vulkan-hybrid` and `graph-check` imply `wgpu-backend`, so they run on wgpu; `frame-buffer-check` runs on any backend.
 
 Where a build gets which backend with no feature set:
 
