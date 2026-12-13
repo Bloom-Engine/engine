@@ -419,8 +419,11 @@ run_component() {
           --exact visibility_shading_child_capture --nocapture \
           > vulkan-results/shading-child-arrays.log 2>&1 || true
         grep -E "FATAL|^test .* (ok|FAILED)$|binding-array indices clamped|checks InShader" vulkan-results/shading-child-arrays.log | head -10 || true
+        grep -m3 -E "module is not validated|array checks:" vulkan-results/shading-child-arrays.log || true
         if ! grep -q "bloom vulkan: binding-array indices clamped in shaders" vulkan-results/shading-child-arrays.log; then
           echo "PROVED NOTHING (evidence): the array-clamped run of the shading child did not say its indices were clamped"
+        elif grep -qE "module is not validated|array checks:" vulkan-results/shading-child-arrays.log; then
+          echo "PROVED NOTHING (evidence): a shader of the array-clamped run did not cook, so it never shaded"
         fi
       fi
       # Each of the three binaries ran and said how it went: a build failure or a crash of a whole
