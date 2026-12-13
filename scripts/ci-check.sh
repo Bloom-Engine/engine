@@ -358,6 +358,23 @@ run_component() {
       )
       python3 tools/ci/golden_expected.py vulkan-results/golden-native-all.log \
         native/shared/tests/golden_lavapipe_expected.txt
+      # The visibility buffer's own tests (the primitive index in a fragment shader, draws counted
+      # by the GPU): they say "skip:" and pass where the device lacks what they need, so a skip
+      # here is a failure of the job, not a pass.
+      hr "the visibility buffer's tests on Bloom's Vulkan"
+      (
+        cd native/shared
+        BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
+          --test visibility_buffer_runtime --test visibility_buffer_parity \
+          --test visibility_buffer_shading_runtime -- --nocapture \
+          > ../../vulkan-results/visibility-native.log 2>&1 \
+          || { tail -60 ../../vulkan-results/visibility-native.log; exit 1; }
+      )
+      grep -E "^test result|^skip:" vulkan-results/visibility-native.log
+      if grep -q "^skip:" vulkan-results/visibility-native.log; then
+        echo "KIT PROVED NOTHING: a visibility buffer test skipped on Bloom's Vulkan" >&2
+        return 2
+      fi
       hr "the same on wgpu, for comparison while it exists (does not gate)"
       (
         cd native/shared
