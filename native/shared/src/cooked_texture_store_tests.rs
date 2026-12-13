@@ -446,7 +446,9 @@ fn try_device_or_none(require_bc: bool) -> Option<(gpu::Device, gpu::Queue)> {
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
-    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
+    // A software adapter is skipped here, except where a device is required: the vulkan-lavapipe
+    // job's only device is lavapipe's, and there these tests are to run on it.
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu && !crate::test_device::required() {
         return None;
     }
     if require_bc

@@ -3,8 +3,8 @@
 //! Bloom's Vulkan once put every clear colour in the `float32` member of Vulkan's union, so an
 //! `R32Uint` target cleared to 7 held 0x40E00000 (issue 329, pull request 344): the visibility IDs
 //! were wrong on every GPU, and only a test that died on lavapipe compared them. This clears
-//! unsigned and signed targets, one to four channels, to values whose float bits differ from their
-//! integer bits, reads them back and compares the bits.
+//! the integer targets the renderer uses (R32Uint, Rg32Uint, Rgba8Uint) to values whose float bits
+//! differ from their integer bits, reads them back and compares the bits.
 //!
 //! On the build's backend, through the facade only, so every backend runs the same test wherever
 //! the library tests run. Without an adapter it says so on a "skip:" line and proves nothing; with
@@ -151,8 +151,10 @@ fn integer_targets_are_cleared_to_their_integers() {
     };
     let color = |r: f64, g: f64, b: f64, a: f64| gpu::Color { r, g, b, a };
     use gpu::TextureFormat as F;
-    // (format, channels, bytes a channel, clear, the words expected).
-    let cases: [(F, usize, usize, gpu::Color, Vec<u32>); 7] = [
+    // (format, channels, bytes a channel, clear, the words expected). The integer formats the
+    // renderer draws to, which every backend maps; no backend maps a signed or 16-bit integer
+    // format, and Bloom's Metal has no Rgba32Uint, so those are not cleared here.
+    let cases: [(F, usize, usize, gpu::Color, Vec<u32>); 3] = [
         (F::R32Uint, 1, 4, color(7.0, 0.0, 0.0, 0.0), vec![7]),
         // u32::MAX, the visibility buffer's "nothing here": 0x4F800000 if cleared as a float.
         (
@@ -162,40 +164,13 @@ fn integer_targets_are_cleared_to_their_integers() {
             color(4294967295.0, 123456789.0, 0.0, 0.0),
             vec![u32::MAX, 123456789],
         ),
+        // 255 as a float is 0x437F0000, whose low byte is 0.
         (
-            F::Rgba32Uint,
+            F::Rgba8Uint,
             4,
-            4,
-            color(1.0, 2.0, 3.0, 4.0),
-            vec![1, 2, 3, 4],
-        ),
-        (
-            F::R32Sint,
             1,
-            4,
-            color(-2.0, 0.0, 0.0, 0.0),
-            vec![(-2i32) as u32],
-        ),
-        (
-            F::R32Sint,
-            1,
-            4,
-            color(-5.0, 0.0, 0.0, 0.0),
-            vec![(-5i32) as u32],
-        ),
-        (
-            F::Rgba32Sint,
-            4,
-            4,
-            color(-1.0, 5.0, -2147483648.0, 2147483647.0),
-            vec![u32::MAX, 5, 0x8000_0000, 0x7FFF_FFFF],
-        ),
-        (
-            F::Rgba16Uint,
-            4,
-            2,
-            color(65535.0, 3.0, 300.0, 1.0),
-            vec![65535, 3, 300, 1],
+            color(255.0, 3.0, 200.0, 1.0),
+            vec![255, 3, 200, 1],
         ),
     ];
     let mut wrong = Vec::new();

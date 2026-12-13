@@ -46,7 +46,8 @@ mod surface {
     /// A Mac view with a Metal layer.
     #[cfg(target_os = "macos")]
     mod window {
-        use bloom_shared::gpu::{self, rwh};
+        use bloom_shared::gpu;
+        use bloom_shared::gpu::rwh;
         use objc2::{class, msg_send, runtime::AnyObject};
         #[link(name = "QuartzCore", kind = "framework")]
         #[link(name = "AppKit", kind = "framework")]
@@ -89,7 +90,8 @@ mod surface {
     /// An Xlib window on `DISPLAY`'s server. The calls are declared here: the crate has no X11 crate.
     #[cfg(target_os = "linux")]
     mod window {
-        use bloom_shared::gpu::{self, rwh};
+        use bloom_shared::gpu;
+        use bloom_shared::gpu::rwh;
         use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 
         #[link(name = "X11")]
