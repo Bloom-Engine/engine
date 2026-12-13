@@ -443,6 +443,26 @@ run_component() {
           || { grep -E "FAILED|panicked|BLOOM_GPU_TESTS_REQUIRED" ../../vulkan-results/library-gpu.log | head -40; exit 1; }
       ) || return 1
       grep -E "^test result" vulkan-results/library-gpu.log
+      # Integer targets cleared to their integers, read back bit for bit (tests/integer_clears.rs):
+      # a clear in the wrong member of Vulkan's union broke the visibility IDs on every GPU, and only
+      # a test that dies on lavapipe compared them (issue 329, pull request 344).
+      hr "integer clears on Bloom's Vulkan on lavapipe, validation layer on"
+      (
+        cd native/shared
+        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan \
+          cargo test --release --features vulkan-backend --test integer_clears -- --nocapture \
+          > ../../vulkan-results/integer-clears.log 2>&1 \
+          || { grep -E "integer clears|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
+      ) || return 1
+      grep -E "^integer clears: " vulkan-results/integer-clears.log
+      grep -q "bloom vulkan: validation layer on" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the integer clears ran without the validation layer" >&2; return 2; }
+      grep -q "^integer clears: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the integer clears did not reach their end" >&2; return 2; }
+      if grep -q "gpu validation:" vulkan-results/integer-clears.log; then
+        echo "the validation layer spoke during the integer clears" >&2
+        return 1
+      fi
       hr "the whole golden suite on Bloom's Vulkan against tests/golden_lavapipe_expected.txt"
       (
         cd native/shared
