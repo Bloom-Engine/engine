@@ -28,7 +28,8 @@ webgpu-backend = ["web"]
 # features that work on wgpu imply it, so that they stay on wgpu where the default is Bloom's own.
 wgpu-backend = []
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
-frame-buffer-check = ["wgpu-backend"]
+# On any backend (src/gpu/frame_buffer.rs, `check`).
+frame-buffer-check = []
 # Tests only: compares what each graph step declares with what wgpu's usage tracking saw (renderer/graph/check.rs).
 # Needs the patched wgpu-core.
 graph-check = ["wgpu-backend", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]

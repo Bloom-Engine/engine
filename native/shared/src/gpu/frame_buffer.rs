@@ -27,7 +27,7 @@ impl Device {
         });
         FrameBuffer {
             #[cfg(feature = "frame-buffer-check")]
-            check: self.1.register(&buffer, label),
+            check: check::register(self, &buffer, label),
             buffer,
             value: PhantomData,
         }
@@ -54,18 +54,17 @@ impl<T: Pod> FrameBuffer<T> {
 #[inline(always)]
 pub fn frame_ended(_device: &Device, _queue: &Queue) {
     #[cfg(feature = "frame-buffer-check")]
-    _device.1.frame_ended(_queue);
+    check::frame_ended(_device, _queue);
     #[cfg(bloom_hybrid)]
     super::hybrid::frame_ended();
 }
 
+/// Overwrites every frame buffer after each frame, on every backend: each backend's `frame_ended`
+/// calls `check::frame_ended`. A picture that changes with the feature on reads a buffer its frame
+/// did not write.
 #[cfg(feature = "frame-buffer-check")]
-pub(super) use check::Check;
-
-/// Overwrites every frame buffer after each frame. A picture that changes
-/// with the feature on reads a buffer its frame did not write.
-#[cfg(feature = "frame-buffer-check")]
-mod check {
+pub(super) mod check {
+    use super::super::{Buffer, Device, Queue};
     use std::panic::Location;
     use std::sync::{Arc, Mutex, Weak};
 
@@ -74,15 +73,9 @@ mod check {
         last: Mutex<Option<&'static Location<'static>>>,
     }
 
-    /// The frame buffers of one device. Kept in it: ids repeat between instances.
-    #[derive(Default)]
-    pub struct Check(Mutex<Vec<(::wgpu::Buffer, Weak<State>)>>);
-
-    impl std::fmt::Debug for Check {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("Check")
-        }
-    }
+    /// Every frame buffer, with its device: a process may have more than one, and a buffer is
+    /// written only through its own device's queue.
+    static ALL: Mutex<Vec<(Device, Buffer, Weak<State>)>> = Mutex::new(Vec::new());
 
     impl State {
         /// Two writes in a frame are wrong if a submit between them reads the first.
@@ -98,28 +91,30 @@ mod check {
         }
     }
 
-    impl Check {
-        pub fn register(&self, buffer: &::wgpu::Buffer, label: &str) -> Arc<State> {
-            let state = Arc::new(State {
-                label: label.into(),
-                last: Mutex::new(None),
-            });
-            let entry = (buffer.clone(), Arc::downgrade(&state));
-            self.0.lock().unwrap().push(entry);
-            state
-        }
+    pub fn register(device: &Device, buffer: &Buffer, label: &str) -> Arc<State> {
+        let state = Arc::new(State {
+            label: label.into(),
+            last: Mutex::new(None),
+        });
+        let entry = (device.clone(), buffer.clone(), Arc::downgrade(&state));
+        ALL.lock().unwrap().push(entry);
+        state
+    }
 
-        pub fn frame_ended(&self, queue: &::wgpu::Queue) {
-            self.0.lock().unwrap().retain(|(buffer, state)| {
-                let Some(state) = state.upgrade() else {
-                    return false;
-                };
-                *state.last.lock().unwrap() = None;
-                // About zero as a float, small as a loop count.
-                let junk = vec![7u32; buffer.size() as usize / 4];
-                queue.write_buffer(buffer, 0, bytemuck::cast_slice(&junk));
-                true
-            });
-        }
+    /// After the last submit of a frame of `device`.
+    pub fn frame_ended(device: &Device, queue: &Queue) {
+        ALL.lock().unwrap().retain(|(owner, buffer, state)| {
+            let Some(state) = state.upgrade() else {
+                return false;
+            };
+            if !owner.same(device) {
+                return true;
+            }
+            *state.last.lock().unwrap() = None;
+            // About zero as a float, small as a loop count.
+            let junk = vec![7u32; buffer.size() as usize / 4];
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&junk));
+            true
+        });
     }
 }

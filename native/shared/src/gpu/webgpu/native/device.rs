@@ -137,4 +137,14 @@ impl Queue {
     }
 }
 
-pub fn frame_ended(_device: &Device, _queue: &Queue) {}
+pub fn frame_ended(_device: &Device, _queue: &Queue) {
+    #[cfg(feature = "frame-buffer-check")]
+    crate::gpu::frame_buffer::check::frame_ended(_device, _queue);
+}
+
+impl Device {
+    /// Whether two handles are one device.
+    pub fn same(&self, other: &Device) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
