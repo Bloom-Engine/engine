@@ -305,6 +305,11 @@ jobs:
           - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
           - { crate: android, target: armv7-linux-androideabi, runner: ubuntu-22.04, features: "models3d,image-extras" }
           - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
+          # Bloom's own Vulkan by name on every Android target, so it keeps compiling where it is
+          # not the target's default yet (native/shared/build.rs, `default_backend`).
+          - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
+          - { crate: android, target: armv7-linux-androideabi, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
+          - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
           - { crate: ios, target: aarch64-apple-ios, runner: macos-15, features: "models3d,image-extras" }
           - { crate: ios, target: aarch64-apple-ios-sim, runner: macos-15, features: "models3d,image-extras" }
           - { crate: ios, target: x86_64-apple-ios, runner: macos-15, features: "models3d,image-extras" }

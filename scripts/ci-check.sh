@@ -255,6 +255,23 @@ run_component() {
           --no-default-features \
           --features web
       )
+      # Bloom's own WebGPU backend by name, in the shared crate and in the web crate, so it keeps
+      # compiling while wgpu is the web's default.
+      hr "bloom-shared: cargo check (wasm32, web and webgpu-backend)"
+      (
+        cd native/shared
+        cargo check \
+          --target wasm32-unknown-unknown \
+          --no-default-features \
+          --features web,webgpu-backend
+      )
+      hr "bloom-web: cargo check (wasm32, webgpu-backend)"
+      (
+        cd native/web
+        cargo check \
+          --target wasm32-unknown-unknown \
+          --features webgpu-backend
+      )
       ;;
     quality-contract)
       hr "quality orchestration syntax and governance tests"
@@ -304,6 +321,13 @@ run_component() {
       fi
       hr "bloom-$host_crate: cargo build --release"
       ( cd "native/$host_crate" && cargo build --release )
+      # Bloom's own Vulkan by name where it is not the default yet, so it keeps compiling there.
+      case "$host_crate" in
+        linux|windows)
+          hr "bloom-$host_crate: cargo check --release --features vulkan-backend"
+          ( cd "native/$host_crate" && cargo check --release --features vulkan-backend )
+          ;;
+      esac
       ;;
     wasm-build)
       if ! command -v wasm-pack >/dev/null 2>&1; then
