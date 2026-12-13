@@ -487,6 +487,49 @@ That is about 4,000 instructions per draw against 1,400. The engine's draws bind
   the path tracer's, which index an array of textures. Both already need a higher capability tier.
 - Not tested there: render pipelines other than RCAS, and speed.
 
+## 5f. Test kits: every target ready to be proven elsewhere
+
+A target's support is done on our side when (1) it compiles on our backend in CI, (2) a kit runs the library suite and
+the golden suite on our backend there with one command, and on `wgpu-backend` for comparison while wgpu exists, and
+(3) its row in 5d says built, kit, and run on what (or "not yet run"). The run can then happen anywhere, by anyone; the
+default row for a target follows its run.
+
+**Every kit says by itself when it proved nothing**, in one line that every kit prints the same way, and exits 2:
+`KIT PROVED NOTHING: <why>`: no GPU adapter, golden tests skipped for want of one, the wrong backend built, no golden
+test passed, no frames captured. Exit 0: everything ran and passed; 1: everything ran and tests failed (the run counts).
+
+**Macs** (`tools/gpu_kit_apple.sh <metal|wgpu> <folder>`). Needs macOS 13 or later, Xcode's command line tools
+(`xcode-select --install`), CMake (the Jolt shim), Rust stable, the repository cloned with `--recurse-submodules`, and
+about 15 GB. It writes `kit.log` (the system; every Metal device with its argument-buffer tier, unified memory and
+power; the one Metal gives a process, which on a Mac with two GPUs may be either; the build; both suites), `frames/`
+(every captured frame), `differs/` (the goldens that differ from the repository's, with pictures) and `result.txt`.
+`metal` names `metal-native`, so it runs where Bloom's Metal is not the default yet. On one Mac:
+
+```
+git clone --recurse-submodules https://github.com/Bloom-Engine/engine.git && cd engine
+tools/gpu_kit_apple.sh metal kit/metal && tools/gpu_kit_apple.sh wgpu kit/wgpu
+tools/compare_frames.py kit/wgpu/frames kit/metal/frames
+```
+
+The golden baselines are an M1 Max's, so another GPU may differ from them on both backends; the comparison of the two
+kits on the same GPU is what tells our backend's differences from the GPU's.
+
+**iPhones and iPads** (`tools/device_goldens.py`): the golden suite as an app on an attached device, built for each
+backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with `run <name> <UDID>
+<folder>`, then `tools/compare_frames.py`. Needs an Apple Development identity and a development profile that lists
+the device (`SIGN`, `PROFILE`, `TEAM`). It is for iOS today; tvOS and visionOS devices need its target triple made an
+argument. **Simulators**: the library and golden suites run on the Mac with `--target aarch64-apple-ios-sim` under
+`xcrun simctl spawn`; their kit follows the simulator path (`shader::FEW_SLOTS`).
+
+**Compiling in CI**: the `mobile-targets` job checks bloom-shared with `metal-native` on every Apple target where Bloom's
+Metal is not the default (x86_64 macOS, the iOS, tvOS and visionOS simulators and devices, Mac Catalyst on both
+architectures). What fails there is the work list.
+
+**Known speed question, Intel Macs.** Bloom's Metal keeps argument buffers in shared storage (`group.rs`), which on a
+discrete GPU is read over PCIe at each draw; wgpu keeps them in GPU memory. Correct on every GPU (only shared and private
+storage are used, textures always private), but it may be slower there. To be measured with the game on an Intel Mac,
+not changed before.
+
 ## 6. What the graph hands over
 
 ```rust

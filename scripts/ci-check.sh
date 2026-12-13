@@ -350,7 +350,7 @@ run_component() {
         return 2
       fi
       case "$cross_crate" in
-        android|ios|tvos|visionos|watchos) ;;
+        android|ios|tvos|visionos|watchos|shared) ;;
         *)
           echo "unsupported cross-target crate: $cross_crate" >&2
           return 2
