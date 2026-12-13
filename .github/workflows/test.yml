@@ -156,6 +156,8 @@ jobs:
             Write-Host "kit $backend exit ${code}: $result"
             if ($code -ne 2 -or -not ($result -like "KIT PROVED NOTHING: *")) { exit 1 }
           }
+          # The runner's PowerShell exits with the last program's code, which is the kit's expected 2.
+          exit 0
 
       - name: full / shared-tests-backend
         shell: bash
