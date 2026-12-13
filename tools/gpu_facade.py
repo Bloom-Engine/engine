@@ -257,6 +257,19 @@ def rust_files():
     return sorted(f for f in out.splitlines() if not f.startswith(EXCLUDE) and (ROOT / f).exists())
 
 
+def own_modules(src):
+    """The `pub mod x;` lines of gpu/mod.rs that no `cfg` hides: modules of Bloom's own (`memory`), compiled with
+    every backend, so their names are the same everywhere. A module behind a `cfg` is not counted: it may be missing
+    with some backend, and a use of it is reported like any other name the list lacks. What is inside a counted
+    module is not checked here: the builds of the other backends in CI compile every use of it."""
+    found = re.findall(r"^((?:[ \t]*#\[[^\n]*\][ \t]*\n)*)pub mod (\w+);", src, re.M)
+    return [name for attrs, name in found if "cfg" not in attrs]
+
+
+assert own_modules("pub mod a;\n#[cfg(bloom_metal)]\npub mod b;\n#[cfg(x)]\n#[allow(y)]\npub mod c;\nmod d;\n") == ["a"], \
+    "own_modules counts a module that a cfg hides"
+
+
 def exported():
     src = re.sub(r"//[^\n]*", "", EXPORTS.read_text())
     groups = re.findall(r"^pub use (?:::wgpu|super::\w+)::\{([^}]*)\}", src, re.M)
@@ -264,8 +277,7 @@ def exported():
     own = re.sub(r"//[^\n]*", "", "".join((EXPORTS.parent / f).read_text() for f in ("mod.rs", "types.rs", "targets.rs", "frame_buffer.rs", "descriptors.rs", "vocab.rs")) + "".join(f.read_text() for f in sorted((EXPORTS.parent / "vocab").glob("*.rs"))))
     groups += re.findall(r"^pub (?:struct|enum|type|trait|const|fn) (\w+)", own, re.M) + re.findall(r"^flags! \{\s*(\w+):", own, re.M)
     groups += re.findall(r"^pub use [\w:]+ as (\w+);", own, re.M)  # a crate under Bloom's name (`rwh`)
-    # A module of Bloom's own in gpu/mod.rs, the same with every backend (`memory`).
-    groups += re.findall(r"^pub mod (\w+);", (EXPORTS.parent / "mod.rs").read_text(), re.M)
+    groups += own_modules((EXPORTS.parent / "mod.rs").read_text())
     groups += re.findall(r"^macro_rules! (\w+)", (EXPORTS.parent / "vocab.rs").read_text(), re.M)
     return {n for group in groups for n in re.findall(r"\w+", group)} - {"Label"}
 
