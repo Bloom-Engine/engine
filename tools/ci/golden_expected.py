@@ -6,7 +6,10 @@
 
 For a computer whose pictures are known to differ (a software rasterizer in CI). A line of the list:
 
-    <test's name> | <reason> | <numbers of its failure message, if the reason is a measurement>
+    <test's name> | <reason> | <numbers of its failure message, if the reason is a measurement> | <text>
+
+<text>, if there is one, must be in the log: how a test that fails without numbers must fail (a crash's own
+words, printed by a child process), so it cannot start failing another way unseen.
 
 A test that fails and is not listed, or is listed and passes, fails the check: a fix takes its line out in the
 same change. A listed test with numbers must fail with those numbers within MARGIN, so a real regression cannot
@@ -40,14 +43,20 @@ def main():
                 else:
                     out.write(f"{name} | {got[name].strip() or reason}\n")
         return
-    wanted = {}
+    wanted, texts = {}, {}
     for line in open(path, encoding="utf-8"):
         if line.strip() and not line.startswith("#"):
             parts = [part.strip() for part in line.split("|")]
             wanted[parts[0]] = [float(n) for n in parts[2].split()] if len(parts) > 2 else []
+            if len(parts) > 3 and parts[3]:
+                texts[parts[0]] = parts[3]
+    text = open(log, encoding="utf-8", errors="replace").read()
     wrong = [f"fails and is not on the list: {name}: {got[name][:160]}" for name in sorted(set(got) - set(wanted))]
     wrong += [f"is on the list and passes (take its line out): {name}" for name in sorted(set(wanted) - set(got))]
     for name in sorted(set(got) & set(wanted)):
+        if name in texts and texts[name] not in text:
+            wrong.append(f"fails without the recorded words in the log ({texts[name]!r}): {name}: {got[name][:160]}")
+            continue
         now = [float(n) for n in NUMBER.findall(got[name])][:len(wanted[name])]
         if len(now) < len(wanted[name]):
             wrong.append(f"fails with another message than recorded: {name}: {got[name][:160]}")

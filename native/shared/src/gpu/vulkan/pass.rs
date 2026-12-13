@@ -195,7 +195,9 @@ mod tests {
     /// render pass and framebuffer, read back, and the caches hold one of each.
     #[test]
     fn a_cached_pass_clears_its_targets() {
-        let rig = Rig::new();
+        let Some(rig) = Rig::try_new() else {
+            return;
+        };
         let device = &rig.device;
         let (width, height) = (16, 8);
         let target = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC;

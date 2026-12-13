@@ -302,7 +302,29 @@ pub(super) struct LightingUniforms {
     pub(super) probe_origin: [f32; 4], // xyz, enabled
     pub(super) probe_step: [f32; 4], // inverse grid spacing, high-quality AO
     pub(super) probe_sh: [[[f32; 4]; 4]; 48], // RGB and sky transfer, L0/L1 in each row
+    /// Light bounced off sunlit ground and walls (`set_bounce_light`): rgb
+    /// irradiance colour, w = strength; 0 = off. Per frame (begin_frame
+    /// resets it), so a scene that never sets it renders as before.
+    /// Appended last so existing field offsets stay stable.
+    pub(super) bounce: [f32; 4],
+    /// The bounce's two terms for this frame (`set_bounce_terms`, reset with
+    /// `bounce`): x = the ground's weight, y = the walls' weight. Used only
+    /// with a bounce grid; zw reserved.
+    pub(super) bounce_terms: [f32; 4],
+    /// The bounce grid (`set_bounce_grid`): x, z of its first cell's corner,
+    /// 1 / cell size (m), w = cells a side (0 = no grid: the old one-colour
+    /// bounce). Kept until set again.
+    pub(super) bounce_origin: [f32; 4],
+    /// Per cell, row by row (z, then x), two words of four 8-bit unorm
+    /// numbers: what the ground gives back (rgb albedo) and the share of it
+    /// the sun reaches (a), then the walls' albedo (rgb) and how much of the
+    /// view they fill (a). Packed (2 KB, not 8) so the renderer stays small.
+    pub(super) bounce_cells: [[u32; 4]; BOUNCE_CELLS / 2],
 }
+
+/// Cells in the bounce grid (16 a side).
+pub(crate) const BOUNCE_SIDE: usize = 16;
+pub(crate) const BOUNCE_CELLS: usize = BOUNCE_SIDE * BOUNCE_SIDE;
 
 impl LightingUniforms {
     pub(super) fn defaults() -> Self {
@@ -341,6 +363,10 @@ impl LightingUniforms {
             probe_origin: [0.; 4],
             probe_step: [0.; 4],
             probe_sh: [[[0.; 4]; 4]; 48],
+            bounce: [0.0; 4],
+            bounce_terms: [0.0; 4],
+            bounce_origin: [0.0; 4],
+            bounce_cells: [[0; 4]; BOUNCE_CELLS / 2],
         }
     }
 }

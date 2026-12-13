@@ -38,6 +38,39 @@ impl Renderer {
         }
     }
 
+    /// Opt-in diffuse light bounced up off sunlit ground and across from
+    /// sunlit walls, for this frame (begin_frame resets it to off): rgb in
+    /// 0..1, intensity >= 0. Surfaces facing down and sideways get the most.
+    pub fn set_bounce_light(&mut self, r: f64, g: f64, b: f64, intensity: f64) {
+        let ok = |v: f64| if v.is_finite() { v.max(0.0) as f32 } else { 0.0 };
+        self.lighting_uniforms.bounce = [ok(r), ok(g), ok(b), ok(intensity)];
+    }
+
+    /// Opt-in, with a bounce grid only, for this frame: the weight of the
+    /// light given back by the sunlit ground (from below) and by the sunlit
+    /// walls (from the sides). The grid's cells give each its colour.
+    pub fn set_bounce_terms(&mut self, ground: f64, wall: f64) {
+        let ok = |v: f64| if v.is_finite() { v.max(0.0) as f32 } else { 0.0 };
+        self.lighting_uniforms.bounce_terms = [ok(ground), ok(wall), 0.0, 0.0];
+    }
+
+    /// The bounce grid: "x0 z0 cell n" then n*n cells (z rows of x), each
+    /// eight numbers: the ground's albedo rgb and sunlit share, the walls'
+    /// albedo rgb and view share. n must be the engine's BOUNCE_SIDE. Kept
+    /// until set again; an empty string removes it (the bounce is then one
+    /// colour, as set_bounce_light gives it). False if malformed (nothing
+    /// changes).
+    pub fn set_bounce_grid(&mut self, data: &str) -> bool {
+        if data.trim().is_empty() {
+            self.lighting_uniforms.bounce_origin = [0.0; 4];
+            return true;
+        }
+        let Some(grid) = parse_bounce_grid(data) else { return false };
+        self.lighting_uniforms.bounce_origin = grid.origin;
+        self.lighting_uniforms.bounce_cells = grid.cells;
+        true
+    }
+
     pub fn set_ambient_light(&mut self, r: f64, g: f64, b: f64, intensity: f64) {
         self.lighting_uniforms.ambient = [
             (r / 255.0) as f32,
@@ -292,5 +325,79 @@ impl Renderer {
         self.lighting_uniforms.spot_light_count = [0.0; 4];
         self.shadow_map.virtual_map.clear_local_requests();
         self.shadow_map.local_lights.clear_requests();
+    }
+}
+
+/// A parsed bounce grid (`set_bounce_grid`).
+pub(super) struct BounceGrid {
+    pub(super) origin: [f32; 4],
+    /// Two words a cell (ground, walls), four 8-bit unorm numbers each (r in the low byte).
+    pub(super) cells: [[u32; 4]; super::types::BOUNCE_CELLS / 2],
+}
+
+fn pack_unorm4(v: [f32; 4]) -> u32 {
+    v.iter().enumerate().fold(0u32, |acc, (k, x)| acc | (((x.clamp(0.0, 1.0) * 255.0).round() as u32) << (8 * k)))
+}
+
+/// "x0 z0 cell n" then n*n cells of eight numbers (ground rgb + sunlit share, walls rgb + view share), each clamped to 0..1.
+/// None if a number is missing, not finite or left over, the cell is not positive, or n is not BOUNCE_SIDE.
+pub(super) fn parse_bounce_grid(data: &str) -> Option<BounceGrid> {
+    use super::types::{BOUNCE_CELLS, BOUNCE_SIDE};
+    let mut words = data.split_ascii_whitespace();
+    let mut next = || -> Option<f32> {
+        let v = words.next()?.parse::<f32>().ok()?;
+        if v.is_finite() { Some(v) } else { None }
+    };
+    let (x0, z0, cell, n) = (next()?, next()?, next()?, next()?);
+    if cell <= 0.0 || n.fract() != 0.0 || n as usize != BOUNCE_SIDE { return None; }
+    let mut cells = [[0u32; 4]; BOUNCE_CELLS / 2];
+    for i in 0..BOUNCE_CELLS {
+        let mut ground = [0f32; 4];
+        let mut wall = [0f32; 4];
+        for c in 0..4 { ground[c] = next()?; }
+        for c in 0..4 { wall[c] = next()?; }
+        let w = 2 * i;
+        cells[w / 4][w % 4] = pack_unorm4(ground);
+        cells[(w + 1) / 4][(w + 1) % 4] = pack_unorm4(wall);
+    }
+    if next().is_some() { return None; }
+    Some(BounceGrid { origin: [x0, z0, 1.0 / cell, n], cells })
+}
+
+#[cfg(test)]
+mod bounce_grid_tests {
+    use super::parse_bounce_grid;
+    use super::super::types::BOUNCE_CELLS;
+
+    fn grid_text(n: usize, cells: usize, extra: &str) -> String {
+        let mut s = format!("-336 -128 11 {}", n);
+        for i in 0..cells {
+            let v = (i % 7) as f32 / 10.0;
+            s.push_str(&format!(" {} 0.4 0.3 0.5 0.6 0.55 0.5 {}", v, if i == 3 { 2.0 } else { 0.25 }));
+        }
+        s.push_str(extra);
+        s
+    }
+
+    #[test]
+    fn parses_a_full_grid_and_clamps() {
+        let g = parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, "")).expect("valid grid");
+        assert_eq!(g.origin, [-336.0, -128.0, 1.0 / 11.0, 16.0]);
+        let un = |w: u32| [0, 1, 2, 3].map(|k| ((w >> (8 * k)) & 255) as f32 / 255.0);
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.5 / 255.0 + 1e-6);
+        // cell 1: words 2 and 3 of the first row
+        assert!(close(un(g.cells[0][2]), [0.1, 0.4, 0.3, 0.5]), "{:?}", un(g.cells[0][2]));
+        assert!(close(un(g.cells[0][3]), [0.6, 0.55, 0.5, 0.25]));
+        // cell 3: its walls' word is word 7 (the second row's last); the view share is clamped to 1
+        assert_eq!(un(g.cells[1][3])[3], 1.0, "view share clamped to 1");
+    }
+
+    #[test]
+    fn rejects_malformed_grids() {
+        assert!(parse_bounce_grid(&grid_text(16, BOUNCE_CELLS - 1, "")).is_none(), "a cell short");
+        assert!(parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, " 1")).is_none(), "a number over");
+        assert!(parse_bounce_grid(&grid_text(8, 64, "")).is_none(), "wrong side");
+        assert!(parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, "").replacen(" 11 ", " 0 ", 1)).is_none(), "zero cell");
+        assert!(parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, "").replacen("0.4", "NaN", 1)).is_none(), "not finite");
     }
 }
