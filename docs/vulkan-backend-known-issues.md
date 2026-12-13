@@ -283,7 +283,8 @@ and `src/gpu/vulkan/cooked.rs` (Vulkan's part). How to make and use a pack:
    so one pack serves every Vulkan device; `spirv-val` judges every module; a refused module fails the step.
    The text of `BLOOM_COOK_ABOUT` ships with the game: no names of people, computers or folders in it.
 3. Use: `BLOOM_COOKED_SHADERS=<file>` for tests, or `gpu::use_cooked_shaders(path)` from an app before its
-   first pipeline. A request that is not in the pack is named on stderr and cooked in the process;
+   first pipeline (it returns the number of modules, or `None` with no file there). A pack that cannot be read,
+   or whose section was made by another cooker or lacks the device's variant, is said once and not used. A request that is not in the pack is named on stderr and cooked in the process;
    `BLOOM_COOK_STRICT=1` makes it an error instead. The instance says at its end how many modules came from the
    pack and how many were cooked in the process.
 

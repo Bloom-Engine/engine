@@ -91,11 +91,18 @@ fn cooker() -> cooked::Key {
     *COOKER.get_or_init(|| cooked::hash(include_bytes!("cooked.rs")))
 }
 
-fn variant(system: System, language: (u8, u8)) -> Vec<u8> {
-    let mut bytes = vec![system as u8, language.0, language.1, EXTRA];
+/// The cooker's version as a pack holds it: `EXTRA` and `cooker`.
+fn cooker_bytes() -> Vec<u8> {
+    let mut bytes = vec![EXTRA];
     for half in cooker() {
         bytes.extend(half.to_le_bytes());
     }
+    bytes
+}
+
+fn variant(system: System, language: (u8, u8)) -> Vec<u8> {
+    let mut bytes = vec![system as u8, language.0, language.1];
+    bytes.extend(cooker_bytes());
     bytes
 }
 
@@ -135,16 +142,24 @@ pub fn library(
     let asked = request(source, function, stage, language);
     let text = cooked::hash(source.as_bytes());
     let name = variant_name(system, language);
-    match cooked::find(&asked, text, &variant(system, language), &name) {
+    match cooked::find(
+        &asked,
+        text,
+        &variant(system, language),
+        &name,
+        &cooker_bytes(),
+    ) {
         Ok(Some((_, bytes))) => {
             let data = dispatch2::DispatchData::from_bytes(&bytes);
             match device.newLibraryWithData_error(&data) {
                 Ok(library) => return Ok(library),
-                // A metallib for another system or a newer one: compiled as without a pack.
-                Err(error) => eprintln!(
-                    "gpu shaders: the cooked library of {function} ({name}) does not load: {}; compiled now",
+                // A metallib for another system or a newer one: compiled as without a pack,
+                // and counted so.
+                Err(error) => cooked::not_loaded(format!(
+                    "the cooked library of {function} ({name}) does not load: {}",
                     error.localizedDescription()
-                ),
+                ))
+                .map_err(BuildError::Shader)?,
             }
         }
         Ok(None) => {}
@@ -245,8 +260,9 @@ mod tests {
         assert_ne!(a.key(text, &[]), b.key(text, &[]));
     }
 
-    /// Compiles the Metal requests of a folder (`BLOOM_COOK_RECORD` of a metal-native run wrote
-    /// it) for each system asked, with Apple's `metal` and `metallib` (Xcode's Metal toolchain),
+    /// Compiles the Metal requests of one folder or several, comma-separated (`BLOOM_COOK_RECORD`
+    /// of metal-native runs wrote them, on any devices: a request's file is named by its key, so
+    /// the folders simply add up) for each system asked, with Apple's `metal` and `metallib` (Xcode's Metal toolchain),
     /// and writes the pack:
     ///
     /// `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked: no names of people, computers or folders, it ships>" [BLOOM_COOK_SYSTEMS=macos,ios,tvos,visionos]
@@ -258,8 +274,7 @@ mod tests {
     #[test]
     #[ignore = "needs BLOOM_COOK_REQUESTS, BLOOM_COOK_PACK and Xcode's Metal toolchain"]
     fn pack_requests() {
-        let from =
-            PathBuf::from(std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS"));
+        let from = std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS");
         let to = PathBuf::from(std::env::var("BLOOM_COOK_PACK").expect("BLOOM_COOK_PACK"));
         let wanted = std::env::var("BLOOM_COOK_SYSTEMS").unwrap_or_else(|_| "macos".into());
         let systems: Vec<System> = wanted
@@ -269,15 +284,19 @@ mod tests {
         // Measurements only: a comment at the top of every compiled text (not of its key) makes
         // the system's shader cache see new libraries, as a first start after an install does.
         let salt = std::env::var("BLOOM_MTL_COOK_SALT").ok();
-        let mut files: Vec<_> = std::fs::read_dir(&from)
-            .unwrap()
+        // The same request recorded on two devices is one file name: compiled once.
+        let mut files: Vec<_> = from
+            .split(',')
+            .flat_map(|folder| std::fs::read_dir(folder).unwrap())
             .map(|file| file.unwrap().path())
             .filter(|file| file.extension().is_some_and(|e| e == "request"))
             .collect();
-        files.sort();
+        files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        files.dedup_by(|a, b| a.file_name() == b.file_name());
         let scratch = std::env::temp_dir().join(format!("bloom-metal-pack-{}", std::process::id()));
         std::fs::create_dir_all(&scratch).unwrap();
         let (mut modules, mut refused, mut bytes, mut asked) = (Vec::new(), Vec::new(), 0usize, 0);
+        let mut names = std::collections::BTreeSet::new();
         for file in &files {
             let written = std::fs::read(file).unwrap();
             let read = cooked::read(&written)
@@ -299,6 +318,7 @@ mod tests {
                         bytes += lib.len();
                         let key = read.key(text, &variant(*system, language));
                         modules.push((key, function.to_owned(), lib));
+                        names.insert(variant_name(*system, language));
                     }
                     Err(error) => refused.push(format!(
                         "{function} {}: {error}",
@@ -321,7 +341,9 @@ mod tests {
             .unwrap_or_else(|_| "?".into());
         let run = std::env::var("BLOOM_COOK_ABOUT").expect("BLOOM_COOK_ABOUT: which run asked");
         let about = format!("{run}; {asked} requests, systems {wanted}; {compiler}");
-        cooked::write_pack(&to, &about, TAG, &modules).unwrap();
+        let names: Vec<String> = names.into_iter().collect();
+        let about = format!("{about}; variants {}", names.join(", "));
+        cooked::write_pack(&to, &about, TAG, &cooker_bytes(), &names, &modules).unwrap();
         println!(
             "{asked} requests, systems {wanted}: {} libraries, {:.1} MB, {} refused; pack {}",
             modules.len(),

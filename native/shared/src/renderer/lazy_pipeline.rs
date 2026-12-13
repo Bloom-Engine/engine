@@ -518,26 +518,41 @@ pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
         .clamp(1, most)
         .min(queue.len());
     let queue = Arc::new(Mutex::new(queue));
+    // The threads still working: the last to end a batch that ran to its end says where the
+    // shaders came from (`gpu::say_cooked_counts`, a line only with a pack of cooked shaders).
+    let working = Arc::new(std::sync::atomic::AtomicUsize::new(workers));
+    let ended = |working: &std::sync::atomic::AtomicUsize, count: usize, stop: &AtomicBool| {
+        if working.fetch_sub(count, Ordering::AcqRel) == count && !stop.load(Ordering::Relaxed) {
+            gpu::say_cooked_counts();
+        }
+    };
     for _ in 0..workers {
         let queue = queue.clone();
         let stop = stop.clone();
+        let working = working.clone();
         let spawned = std::thread::Builder::new()
             .name("bloom-pipeline-warm".to_owned())
-            .spawn(move || loop {
-                if stop.load(Ordering::Relaxed) {
-                    break;
+            .spawn(move || {
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                    match next {
+                        Some(p) => p.build(),
+                        None => break,
+                    }
                 }
-                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                match next {
-                    Some(p) => p.build(),
-                    None => break,
-                }
+                ended(&working, 1, &stop);
             });
         // no thread: the pipelines build on first use instead
         match spawned {
             Ok(thread) => threads.push(thread),
             Err(_) => break,
         }
+    }
+    if threads.len() < workers {
+        ended(&working, workers - threads.len(), &stop);
     }
     owner.batches.push((stop, threads));
 }

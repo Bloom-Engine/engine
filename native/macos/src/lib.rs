@@ -424,6 +424,8 @@ pub extern "C" fn bloom_init_window(
             raw_window_handle: RawWindowHandle::AppKit(handle),
         }
     };
+    // Before the first pipeline: the app's cooked shaders, if it ships them.
+    gpu::use_bundled_cooked_shaders();
     let engine_state = if headless_pixel_exact {
         bloom_shared::attach::attach_headless_engine(
             gpu::Backends::METAL,
