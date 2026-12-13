@@ -184,6 +184,19 @@ fn binding_map(
     binding_map
 }
 
+/// Indices into binding arrays: unchecked, as wgpu has them, unless
+/// `BLOOM_COOK_ARRAY_CHECKS=checked` clamps them, to find whether a crash is an index past an
+/// array's end. Evidence only: for shaders cooked while the program runs (no pack), as the tests
+/// have them; a pack keeps what it was cooked with.
+fn array_checks() -> BoundsCheckPolicy {
+    if std::env::var("BLOOM_COOK_ARRAY_CHECKS").as_deref() != Ok("checked") {
+        return BoundsCheckPolicy::Unchecked;
+    }
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| eprintln!("bloom vulkan: binding-array indices clamped in shaders"));
+    BoundsCheckPolicy::Restrict
+}
+
 /// Whether `module` traces rays: SPIR-V 1.4 for it.
 fn traces(module: &naga::Module) -> bool {
     module.types.iter().any(|(_, ty)| {
@@ -212,7 +225,7 @@ fn options(
             index: BoundsCheckPolicy::Restrict,
             buffer: access,
             image_load: access,
-            binding_array: BoundsCheckPolicy::Unchecked,
+            binding_array: array_checks(),
         },
         zero_initialize_workgroup_memory: zeroing.mode(),
         force_loop_bounding: true,

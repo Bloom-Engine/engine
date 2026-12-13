@@ -414,6 +414,14 @@ run_component() {
         shade_child checked BLOOM_COOK_CHECKS=checked "$child" --exact visibility_shading_child_capture --nocapture \
           > vulkan-results/shading-child-checked.log 2>&1 || true
         grep -E "FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-checked.log | head -10 || true
+        hr "the shading child with binding-array indices clamped too (evidence only)"
+        shade_child arrays BLOOM_VULKAN_INFO=1 BLOOM_COOK_CHECKS=checked BLOOM_COOK_ARRAY_CHECKS=checked "$child" \
+          --exact visibility_shading_child_capture --nocapture \
+          > vulkan-results/shading-child-arrays.log 2>&1 || true
+        grep -E "FATAL|^test .* (ok|FAILED)$|binding-array indices clamped|checks InShader" vulkan-results/shading-child-arrays.log | head -10 || true
+        if ! grep -q "bloom vulkan: binding-array indices clamped in shaders" vulkan-results/shading-child-arrays.log; then
+          echo "PROVED NOTHING (evidence): the array-clamped run of the shading child did not say its indices were clamped"
+        fi
       fi
       # Each of the three binaries ran and said how it went: a build failure or a crash of a whole
       # binary leaves fewer, and the list's check alone would not see a binary that never ran.
