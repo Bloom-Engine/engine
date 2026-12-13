@@ -11,7 +11,7 @@ const read = (relative) =>
 
 const expectedLanes = new Map([
   ["quick", ["contracts", "gpu-facade", "lint", "shared-tests", "wasm-check", "quality-contract", "example-inventory"]],
-  ["full", ["contracts", "gpu-facade", "lint", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-reference"]],
+  ["full", ["contracts", "gpu-facade", "lint", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-reference", "shared-tests-backend"]],
   ["web", ["wasm-check", "wasm-build", "browser-smoke"]],
   ["cross", ["target-check"]],
   ["hardware", ["example-compile", "quality-check", "quality-faults", "quality-run", "fractional-native-throughput", "virtual-geometry-stress"]],
@@ -53,6 +53,7 @@ const workflowCommands = [
   "./scripts/ci-check.sh --quick --component lint",
   "./scripts/ci-check.sh --full --component host-build",
   "./scripts/ci-check.sh --full --component shared-tests-reference",
+  "./scripts/ci-check.sh --full --component shared-tests-backend",
   "./scripts/ci-check.sh --web --component wasm-check",
   "./scripts/ci-check.sh --web --component wasm-build",
   "./scripts/ci-check.sh --web --component browser-smoke",
@@ -86,6 +87,44 @@ for (const [name, workflow] of [
   }
 }
 
+// A ci-check.sh step must not be able to go green without running the script (Windows' pwsh
+// returns 0 for `./scripts/ci-check.sh` and runs nothing). Each workflow runs in bash by
+// default, no ci-check.sh step names another shell, and each call is followed by
+// tools/ci-ran.js, which fails unless that call wrote a passing summary in this step.
+for (const [name, workflow] of [
+  ["test.yml", testWorkflow],
+  ["quality.yml", qualityWorkflow],
+]) {
+  if (!/^defaults:\n  run:\n    shell: bash\n/m.test(workflow)) {
+    console.error(`FAIL  ${name} must default every step to bash (defaults: run: shell: bash)`);
+    failures += 1;
+  }
+  const lines = workflow.split("\n");
+  lines.forEach((line, index) => {
+    const call = line.match(/^(\s*)(?:run: )?\.\/scripts\/ci-check\.sh --([a-z]+) --component ([a-z0-9-]+)\s*$/);
+    if (!call) return;
+    const [, indent, lane, component] = call;
+    const proof = `node tools/ci-ran.js --${lane} ${component}`;
+    if ((lines[index + 1] || "") !== `${indent}${proof}`) {
+      console.error(`FAIL  ${name}:${index + 1}: ci-check.sh --${lane} --component ${component} must be followed by: ${proof}`);
+      failures += 1;
+    }
+    // The step's own lines: back to its "- " and on to the next step.
+    let start = index;
+    while (start > 0 && !/^\s*- /.test(lines[start])) start -= 1;
+    const stepIndent = lines[start].indexOf("-");
+    let end = index + 1;
+    while (end < lines.length && !(lines[end].trim() !== "" && lines[end].search(/\S/) <= stepIndent)) end += 1;
+    for (const stepLine of lines.slice(start, end)) {
+      const shell = stepLine.match(/^\s*-?\s*shell:\s*(\S+)/);
+      if (shell && shell[1] !== "bash") {
+        console.error(`FAIL  ${name}:${index + 1}: a ci-check.sh step runs in ${shell[1]}, not bash`);
+        failures += 1;
+      }
+    }
+  });
+}
+
 for (const evidencePath of [
   "target/ci",
   "native/shared/tests/golden/**/*.actual.png",
@@ -96,7 +135,7 @@ for (const evidencePath of [
     failures += 1;
   }
 }
-if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 13) {
+if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 15) {
   console.error("FAIL  every Tests job must upload failure evidence");
   failures += 1;
 }

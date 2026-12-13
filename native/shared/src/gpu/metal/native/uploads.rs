@@ -43,6 +43,14 @@ impl State {
     }
 }
 
+/// A staging block's bytes in or out of `gpu::memory`.
+fn staging_memory(block: &metal::Buffer, sign: i64) {
+    crate::gpu::memory::add(
+        crate::gpu::memory::Kind::Staging,
+        sign * block.length() as i64,
+    );
+}
+
 /// Memory for writes, in blocks that a submission takes along and gives back.
 #[derive(Default)]
 pub struct Staging {
@@ -69,9 +77,11 @@ impl Staging {
             let options = MTLResourceOptions::StorageModeShared
                 | MTLResourceOptions::CPUCacheModeWriteCombined;
             let block = device.newBufferWithLength_options(size, options);
-            metal::Buffer::from(
+            let block = metal::Buffer::from(
                 block.unwrap_or_else(|| panic!("gpu: no memory to write {size} bytes")),
-            )
+            );
+            staging_memory(&block, 1);
+            block
         };
         if size > BLOCK / 4 {
             let own = new(size);
@@ -94,6 +104,8 @@ impl Staging {
         for block in blocks.drain(..) {
             if block.length() == BLOCK && self.free.len() < FREE_BLOCKS {
                 self.free.push(block);
+            } else {
+                staging_memory(&block, -1);
             }
         }
     }
@@ -105,6 +117,16 @@ impl Staging {
             std::ptr::copy_nonoverlapping(data.as_ptr(), to, data.len());
         }
         (block, at)
+    }
+}
+
+impl Drop for Staging {
+    /// What the queue still holds (blocks a submission took along come back to it first).
+    fn drop(&mut self) {
+        let current = self.current.iter().map(|(block, _)| block);
+        for block in self.free.iter().chain(current).chain(self.full.iter()) {
+            staging_memory(block, -1);
+        }
     }
 }
 

@@ -2,4 +2,10 @@
 # tools/ci/golden_expected.py checks a run against it, as for golden_lavapipe_expected.txt: a test leaving or
 # joining this list fails the job, and a listed test must fail with the words in its last column in the log.
 # <test> | <reason> | <numbers, for a measurement> | <words the log must hold>
-visibility_shading_matches_forward_reference | SIGSEGV at 0x410c8 in JIT shader code in the visibility shading pass on lavapipe (Mesa 25.2.8); identical on wgpu, so not the backend; cause not known (lavapipe or the renderer's shader/bindings), 13 December 2026 |  | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8
+# What CI has ruled out for the 0x410c8 crash (runs 49127247648 and 49130122118, each check confirmed on by its
+# own log line; the job repeats all three every run while the crash is listed):
+#   1. Vulkan validation layer on ("bloom vulkan: validation layer on"): silent up to the crash.
+#   2. The shaders' own buffer and image bounds clamps ("checks InShader"): same crash.
+#   3. Binding-array indices clamped too ("binding-array indices clamped in shaders"): same crash.
+# wgpu crashes the same way. A real GPU (issue 329, task 5) is the next evidence.
+visibility_shading_matches_forward_reference | SIGSEGV at 0x410c8 in JIT shader code in the visibility shading pass on lavapipe (Mesa 25.2.8); identical on wgpu, so not the backend; cause not known; llvmpipe JIT suspected (CI ruled out the three checks above), 13 December 2026 |  | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8

@@ -873,7 +873,7 @@ impl CommandEncoder {
             .map(|(given, viewed)| {
                 let (given, viewed) = (given.as_ref()?, viewed.as_ref()?);
                 let clear = match given.load {
-                    LoadOp::Clear(c) => Some([c.r as f32, c.g as f32, c.b as f32, c.a as f32]),
+                    LoadOp::Clear(c) => Some(super::convert::clear_color(viewed.format, c)),
                     LoadOp::Load => None,
                 };
                 uses.push(viewed.used(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL));
@@ -886,7 +886,7 @@ impl CommandEncoder {
             .zip(depth.as_ref())
             .map(|(given, viewed)| {
                 let (clear, value) = match given.load {
-                    LoadOp::Clear(value) => (Some([0.0; 4]), value),
+                    LoadOp::Clear(value) => (Some(vk::ClearColorValue::default()), value),
                     LoadOp::Load => (None, 0.0),
                 };
                 uses.push(viewed.used(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL));

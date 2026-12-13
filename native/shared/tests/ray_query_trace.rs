@@ -1,6 +1,7 @@
 //! One ray against one known triangle, and one past it: acceleration structures built and a scene
 //! bound, on whichever backend the build has (Bloom's Vulkan in a `vulkan-backend` build, where
-//! `BLOOM_VULKAN_RAYS=1` offers ray queries; this test sets it).
+//! `BLOOM_VULKAN_RAYS=1` offers ray queries even on Android, where they are off by default; this
+//! test sets it).
 //!
 //! Without ray queries on the adapter the test says so and passes, unless
 //! `BLOOM_REQUIRE_RAY_QUERY=1`: then it fails, so a run that was meant to trace cannot pass
@@ -39,7 +40,8 @@ fn main() {
 
 #[test]
 fn a_ray_hits_a_known_triangle_and_another_misses() {
-    // Before the adapter is asked for its features; the only test of this binary.
+    // Before the adapter is asked for its features (Android has them off by default); the only
+    // test of this binary.
     std::env::set_var("BLOOM_VULKAN_RAYS", "1");
     let required = std::env::var("BLOOM_REQUIRE_RAY_QUERY").as_deref() == Ok("1");
     // WGPU_VALIDATION=1 turns the validation layer on, as in the golden suite.
@@ -73,6 +75,13 @@ fn a_ray_hits_a_known_triangle_and_another_misses() {
     eprintln!("ray query trace: {} ({:?})", info.name, info.backend);
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features: gpu::Features::EXPERIMENTAL_RAY_QUERY,
+        // wgpu refuses an experimental feature without this (ExperimentalFeaturesNotEnabled);
+        // Bloom's backends ignore it.
+        experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
+        // And the counts of acceleration structures, which it validates a build against (0 by
+        // default): the adapter's own.
+        required_limits:
+            gpu::Limits::default().using_acceleration_structure_values(adapter.limits()),
         ..Default::default()
     }))
     .expect("a device with ray queries");

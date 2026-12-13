@@ -184,6 +184,75 @@ fn binding_map(
     binding_map
 }
 
+/// Gives each binding array without a length the length the layout has for it, so a clamp of
+/// its indices has a bound: SPIR-V cannot ask an unsized binding array for its length (naga:
+/// "bad SPIR-V wrapper struct inference"). For the array checks only.
+fn size_binding_arrays(
+    module: &mut naga::Module,
+    array_size: &dyn Fn(u32, u32) -> Option<u32>,
+) -> Result<(), String> {
+    let mut lengths: Vec<(naga::Handle<naga::Type>, u32)> = Vec::new();
+    for (_, global) in module.global_variables.iter() {
+        let (
+            Some(binding),
+            naga::TypeInner::BindingArray {
+                size: naga::ArraySize::Dynamic,
+                ..
+            },
+        ) = (global.binding, &module.types[global.ty].inner)
+        else {
+            continue;
+        };
+        let length = array_size(binding.group, binding.binding).ok_or_else(|| {
+            format!(
+                "array checks: no length for the binding array at {}/{}",
+                binding.group, binding.binding
+            )
+        })?;
+        match lengths.iter().find(|(ty, _)| *ty == global.ty) {
+            Some((_, other)) if *other != length => {
+                return Err(format!(
+                    "array checks: one binding-array type with lengths {other} and {length}"
+                ));
+            }
+            Some(_) => {}
+            None => lengths.push((global.ty, length)),
+        }
+    }
+    for (ty, length) in lengths {
+        let naga::TypeInner::BindingArray { base, .. } = module.types[ty].inner else {
+            unreachable!("collected as a binding array");
+        };
+        let size =
+            std::num::NonZeroU32::new(length).ok_or("array checks: a binding array of length 0")?;
+        let sized = naga::Type {
+            name: module.types[ty].name.clone(),
+            inner: naga::TypeInner::BindingArray {
+                base,
+                size: naga::ArraySize::Constant(size),
+            },
+        };
+        if module.types.get(&sized).is_some() {
+            return Err(format!("array checks: the module already has a binding array of length {length} of that type"));
+        }
+        module.types.replace(ty, sized);
+    }
+    Ok(())
+}
+
+/// Indices into binding arrays: unchecked, as wgpu has them, unless
+/// `BLOOM_COOK_ARRAY_CHECKS=checked` clamps them, to find whether a crash is an index past an
+/// array's end. Evidence only: for shaders cooked while the program runs (no pack), as the tests
+/// have them; a pack keeps what it was cooked with.
+fn array_checks() -> BoundsCheckPolicy {
+    if std::env::var("BLOOM_COOK_ARRAY_CHECKS").as_deref() != Ok("checked") {
+        return BoundsCheckPolicy::Unchecked;
+    }
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| eprintln!("bloom vulkan: binding-array indices clamped in shaders"));
+    BoundsCheckPolicy::Restrict
+}
+
 /// Whether `module` traces rays: SPIR-V 1.4 for it.
 fn traces(module: &naga::Module) -> bool {
     module.types.iter().any(|(_, ty)| {
@@ -212,7 +281,7 @@ fn options(
             index: BoundsCheckPolicy::Restrict,
             buffer: access,
             image_load: access,
-            binding_array: BoundsCheckPolicy::Unchecked,
+            binding_array: array_checks(),
         },
         zero_initialize_workgroup_memory: zeroing.mode(),
         force_loop_bounding: true,
@@ -241,7 +310,11 @@ pub fn cook_entry(
     zeroing: Zeroing,
     array_size: &dyn Fn(u32, u32) -> Option<u32>,
 ) -> Result<(String, Vec<u32>), String> {
-    let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
+    let mut module =
+        naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
+    if array_checks() != BoundsCheckPolicy::Unchecked {
+        size_binding_arrays(&mut module, array_size)?;
+    }
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),

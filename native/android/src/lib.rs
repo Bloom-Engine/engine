@@ -1,6 +1,6 @@
-use bloom_shared::gpu;
 use bloom_shared::audio::{parse_mp3, parse_ogg, parse_wav};
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::renderer::Renderer;
 use bloom_shared::string_header::{alloc_perry_string, str_from_header};
 
@@ -211,7 +211,7 @@ fn backend_choice() -> gpu::Backends {
 
 /// What a phone needs for this build to draw on it.
 const MINIMUM: &str = if BLOOM_VULKAN {
-    "Vulkan 1.1 with a swapchain, within the renderer's limits"
+    bloom_shared::minimum::VULKAN
 } else {
     "Vulkan or OpenGL ES within the renderer's limits"
 };
@@ -220,7 +220,7 @@ const MINIMUM: &str = if BLOOM_VULKAN {
 /// reaches logcat through the panic logger, tag `BloomPanic`). A game that wants the store
 /// to keep such phones away declares the minimum in its manifest (docs/android-known-issues.md).
 fn below_minimum(found: impl std::fmt::Display) -> ! {
-    panic!("This device is below Bloom's minimum ({MINIMUM}): {found}")
+    panic!("{}", bloom_shared::minimum::below(MINIMUM, found))
 }
 
 #[no_mangle]
@@ -355,7 +355,12 @@ pub extern "C" fn bloom_init_window(
                 bloom_shared::renderer::low_tier::low_tier()
             ))
             .unwrap();
-            __android_log_print(3, b"BloomEngine\0".as_ptr(), b"%s\0".as_ptr(), tier.as_ptr());
+            __android_log_print(
+                3,
+                b"BloomEngine\0".as_ptr(),
+                b"%s\0".as_ptr(),
+                tier.as_ptr(),
+            );
         }
 
         let force_sw_gi = std::env::var("BLOOM_FORCE_SW_GI")

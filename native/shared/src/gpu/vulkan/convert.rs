@@ -6,6 +6,42 @@
 use crate::gpu::{AstcBlock, AstcChannel, TextureFormat};
 use ash::vk;
 
+/// A clear value for a target of `format`, in the member of Vulkan's union the format reads:
+/// `uint32` for unsigned integer formats, `int32` for signed, `float32` for the rest. The union's
+/// bits are taken as they are: `u32::MAX` given as `float32` reads as 0x4F800000 in an `Rg32Uint`
+/// target (issue 329, B5: the visibility IDs on a Radeon).
+pub fn clear_color(format: TextureFormat, c: crate::gpu::Color) -> vk::ClearColorValue {
+    use TextureFormat as T;
+    match format {
+        T::R8Uint
+        | T::R16Uint
+        | T::R32Uint
+        | T::Rg8Uint
+        | T::Rg16Uint
+        | T::Rg32Uint
+        | T::Rgba8Uint
+        | T::Rgba16Uint
+        | T::Rgba32Uint
+        | T::Rgb10a2Uint => vk::ClearColorValue {
+            uint32: [c.r as u32, c.g as u32, c.b as u32, c.a as u32],
+        },
+        T::R8Sint
+        | T::R16Sint
+        | T::R32Sint
+        | T::Rg8Sint
+        | T::Rg16Sint
+        | T::Rg32Sint
+        | T::Rgba8Sint
+        | T::Rgba16Sint
+        | T::Rgba32Sint => vk::ClearColorValue {
+            int32: [c.r as i32, c.g as i32, c.b as i32, c.a as i32],
+        },
+        _ => vk::ClearColorValue {
+            float32: [c.r as f32, c.g as f32, c.b as f32, c.a as f32],
+        },
+    }
+}
+
 pub fn format(format: TextureFormat) -> vk::Format {
     use vk::Format as F;
     use TextureFormat as T;
