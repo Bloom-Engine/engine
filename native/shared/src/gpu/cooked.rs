@@ -623,7 +623,9 @@ mod tests {
         std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
         let error = open(&path).err().unwrap();
         stop_if_strict(false, &path, &error);
-        let stopped = std::panic::catch_unwind(|| stop_if_strict(true, &path, &error));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stop_if_strict(true, &path, &error)
+        }));
         assert!(stopped.is_err());
         let _ = std::fs::remove_file(path);
     }
