@@ -227,6 +227,7 @@ impl Device {
     /// The record `render_pipeline_create` of bloom_gpu.js reads, in its order.
     pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
         let mut r: Vec<u32> = Vec::with_capacity(96);
+        push_text(&mut r, desc.label);
         r.push(desc.layout.map_or(0, PipelineLayout::handle));
         r.push(desc.vertex.module.handle());
         push_text(&mut r, desc.vertex.entry_point);
@@ -337,6 +338,7 @@ impl Device {
         let mut constants = Vec::new();
         push_constants(&mut constants, desc.compilation_options.constants);
         let entry = desc.entry_point.unwrap_or("");
+        let label = desc.label.unwrap_or("");
         let handle = unsafe {
             imports::compute_pipeline_create(
                 desc.layout.map_or(0, PipelineLayout::handle),
@@ -344,6 +346,8 @@ impl Device {
                 entry.as_ptr(),
                 entry.len(),
                 constants.as_ptr(),
+                label.as_ptr(),
+                label.len(),
             )
         };
         made(handle, ComputePipeline)

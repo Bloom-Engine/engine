@@ -63,6 +63,13 @@ impl Instance {
 }
 
 /// The families of the Macs, or an iPhone's from the given chip on.
+/// Whether arrays of textures and samplers in argument buffers are offered: tier 2, and not
+/// on a simulator, whose argument buffers are not known to hold them (`shader::FEW_SLOTS`).
+fn arrays(device: &metal::Device) -> bool {
+    !super::super::shader::FEW_SLOTS
+        && device.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2
+}
+
 fn family(device: &metal::Device, apple: MTLGPUFamily) -> bool {
     device.supportsFamily(apple)
 }
@@ -101,7 +108,7 @@ impl Adapter {
         out.set(
             Features::TEXTURE_BINDING_ARRAY
                 | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
-            device.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2,
+            arrays(device),
         );
         out.set(
             Features::EXPERIMENTAL_RAY_QUERY,
@@ -115,14 +122,17 @@ impl Adapter {
         let device = &self.0;
         let mac = cfg!(target_os = "macos");
         let from = |apple| family(device, apple);
-        let textures = if mac || from(MTLGPUFamily::Apple6) {
+        // A simulator: 31 slots a stage, and tier 1's 31 textures a stage from argument buffers.
+        let textures = if super::super::shader::FEW_SLOTS {
+            31
+        } else if mac || from(MTLGPUFamily::Apple6) {
             128
         } else if from(MTLGPUFamily::Apple4) {
             96
         } else {
             31
         };
-        let tier2 = device.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2;
+        let tier2 = arrays(device);
         let threads = if mac || from(MTLGPUFamily::Apple4) {
             1024
         } else {

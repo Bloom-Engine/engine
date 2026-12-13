@@ -106,6 +106,15 @@ fn load(flags: InstanceFlags) -> Option<Loaded> {
             .enabled_extension_names(&names)
             .flags(create);
         let raw = entry.create_instance(&info, None).ok()?;
+        // Once per process, so a run that asked for validation shows whether it got it: zero
+        // messages mean nothing when the layer is not there (tools/vulkan_run.py reads the line).
+        if flags.contains(InstanceFlags::VALIDATION) {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| match validate {
+                true => eprintln!("bloom vulkan: validation layer on"),
+                false => eprintln!("bloom vulkan: validation layer asked for and not found"),
+            });
+        }
         let debug = debug.then(|| {
             let debug = ash::ext::debug_utils::Instance::new(&entry, &raw);
             let info = vk::DebugUtilsMessengerCreateInfoEXT::default()

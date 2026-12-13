@@ -336,11 +336,15 @@ Where a build gets which backend with no feature set:
 | macOS, Apple's chips | Bloom's Metal | The pictures, cost and the game, below. |
 | macOS, Intel | wgpu | Never run on an Intel Mac's GPU (AMD or Intel, other argument buffer tiers). |
 | iOS, iPadOS devices | Bloom's Metal | The golden suite on an iPad Pro (A12Z), below. An iPhone run is wanted before it ships. |
-| iOS, tvOS, visionOS simulators | wgpu | Their Metal has 31 texture slots; the direct groups use up to 78. On an iPhone 17 Pro simulator (iOS 26.5), golden_render: 20 passed, 80 failed, "texture binding has argument index 42 that is greater than 30". |
+| iOS simulators | wgpu | Their Metal has 31 texture slots a stage, and the direct groups' textures are at 30 to 95: on an iPhone 17 Pro simulator (iOS 26.5), golden_render with direct groups was 20 passed, 80 failed ("texture binding has argument index 42 that is greater than 30"). With `metal-native` named, `shader::FEW_SLOTS` makes no group direct there, so only writable textures have slots (0 to 29), and the limits say 31 textures a stage and no texture arrays. **Not yet run**; the row moves after the simulator golden run. |
+| tvOS, visionOS simulators | wgpu | Follow their devices. |
 | tvOS devices | wgpu | Run with the game on an Apple TV 4K (A12): the title, a five-minute soak, a correct picture, less processor time, the first frame twice as fast, and two faults on wgpu that Metal did not show. Not run: the golden suite on the device, and the surface fixes of #300 there. It moves with its own change after that run. |
 | visionOS devices | wgpu | Never compiled or run there. |
 | Mac Catalyst | wgpu | Never run. |
 | watchOS | none | The watchOS crate does not use bloom-shared's renderer. |
+| Android, 64-bit ARM | Bloom's Vulkan | Since 13 December 2026. A game on a Pixel 4a (Adreno 618): start, a level, home and back, a change of the surface's size, screen off and unlock, equal to wgpu in frame times (`android-known-issues.md`, section 5). The golden suite ran on that phone on 11 December, not with this commit. No Mali GPU, no second phone. |
+| Android emulators (x86), 32-bit ARM | wgpu | Never run with Bloom's Vulkan. |
+| Windows, Linux, the web | wgpu | Not moved. |
 
 **What a game meets on Bloom's Metal that it did not on wgpu** (12 December 2026; the details are in this section and in `known-issues-macos-window.md`):
 
@@ -482,6 +486,49 @@ That is about 4,000 instructions per draw against 1,400. The engine's draws bind
 - All 149 modules compile, both ways. Compute pipelines were also built: 71 of 94. The other 23 fail the same way with direct bindings: 5 need hardware ray tracing, 18 are
   the path tracer's, which index an array of textures. Both already need a higher capability tier.
 - Not tested there: render pipelines other than RCAS, and speed.
+
+## 5f. Test kits: every target ready to be proven elsewhere
+
+A target's support is done on our side when (1) it compiles on our backend in CI, (2) a kit runs the library suite and
+the golden suite on our backend there with one command, and on `wgpu-backend` for comparison while wgpu exists, and
+(3) its row in 5d says built, kit, and run on what (or "not yet run"). The run can then happen anywhere, by anyone; the
+default row for a target follows its run.
+
+**Every kit says by itself when it proved nothing**, in one line that every kit prints the same way, and exits 2:
+`KIT PROVED NOTHING: <why>`: no GPU adapter, golden tests skipped for want of one, the wrong backend built, no golden
+test passed, no frames captured. Exit 0: everything ran and passed; 1: everything ran and tests failed (the run counts).
+
+**Macs** (`tools/gpu_kit_apple.sh <metal|wgpu> <folder>`). Needs macOS 13 or later, Xcode's command line tools
+(`xcode-select --install`), CMake (the Jolt shim), Rust stable, the repository cloned with `--recurse-submodules`, and
+about 15 GB. It writes `kit.log` (the system; every Metal device with its argument-buffer tier, unified memory and
+power; the one Metal gives a process, which on a Mac with two GPUs may be either; the build; both suites), `frames/`
+(every captured frame), `differs/` (the goldens that differ from the repository's, with pictures) and `result.txt`.
+`metal` names `metal-native`, so it runs where Bloom's Metal is not the default yet. On one Mac:
+
+```
+git clone --recurse-submodules https://github.com/Bloom-Engine/engine.git && cd engine
+tools/gpu_kit_apple.sh metal kit/metal && tools/gpu_kit_apple.sh wgpu kit/wgpu
+tools/compare_frames.py kit/wgpu/frames kit/metal/frames
+```
+
+The golden baselines are an M1 Max's, so another GPU may differ from them on both backends; the comparison of the two
+kits on the same GPU is what tells our backend's differences from the GPU's.
+
+**iPhones and iPads** (`tools/device_goldens.py`): the golden suite as an app on an attached device, built for each
+backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with `run <name> <UDID>
+<folder>`, then `tools/compare_frames.py`. Needs an Apple Development identity and a development profile that lists
+the device (`SIGN`, `PROFILE`, `TEAM`). It is for iOS today; tvOS and visionOS devices need its target triple made an
+argument. **Simulators**: the library and golden suites run on the Mac with `--target aarch64-apple-ios-sim` under
+`xcrun simctl spawn`; their kit follows the simulator path (`shader::FEW_SLOTS`).
+
+**Compiling in CI**: the `mobile-targets` job checks bloom-shared with `metal-native` on every Apple target where Bloom's
+Metal is not the default (x86_64 macOS, the iOS, tvOS and visionOS simulators and devices, Mac Catalyst on both
+architectures). What fails there is the work list.
+
+**Known speed question, Intel Macs.** Bloom's Metal keeps argument buffers in shared storage (`group.rs`), which on a
+discrete GPU is read over PCIe at each draw; wgpu keeps them in GPU memory. Correct on every GPU (only shared and private
+storage are used, textures always private), but it may be slower there. To be measured with the game on an Intel Mac,
+not changed before.
 
 ## 6. What the graph hands over
 

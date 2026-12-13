@@ -7,6 +7,7 @@
 #   ./scripts/ci-check.sh --web
 #   ./scripts/ci-check.sh --cross
 #   ./scripts/ci-check.sh --hardware
+#   ./scripts/ci-check.sh --software --component vulkan-lavapipe
 #   ./scripts/ci-check.sh --quick --component lint
 #   ./scripts/ci-check.sh --list
 #
@@ -28,7 +29,7 @@ usage() {
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --quick|--full|--web|--cross|--hardware)
+    --quick|--full|--web|--cross|--hardware|--software)
       if [ -n "$LANE" ]; then
         echo "choose exactly one lane" >&2
         exit 2
@@ -81,6 +82,7 @@ lane_components() {
     full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
+    software) printf '%s\n' "vulkan-lavapipe" ;;
     hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress" ;;
     *)
       echo "unknown lane: $1" >&2
@@ -94,6 +96,7 @@ if [ "$LIST_ONLY" -eq 1 ]; then
   printf 'full\t%s\n' "$(lane_components full)"
   printf 'web\t%s\n' "$(lane_components web)"
   printf 'cross\t%s\n' "$(lane_components cross)"
+  printf 'software\t%s\n' "$(lane_components software)"
   printf 'hardware\t%s\n' "$(lane_components hardware)"
   exit 0
 fi
@@ -255,6 +258,23 @@ run_component() {
           --no-default-features \
           --features web
       )
+      # Bloom's own WebGPU backend by name, in the shared crate and in the web crate, so it keeps
+      # compiling while wgpu is the web's default.
+      hr "bloom-shared: cargo check (wasm32, web and webgpu-backend)"
+      (
+        cd native/shared
+        cargo check \
+          --target wasm32-unknown-unknown \
+          --no-default-features \
+          --features web,webgpu-backend
+      )
+      hr "bloom-web: cargo check (wasm32, webgpu-backend)"
+      (
+        cd native/web
+        cargo check \
+          --target wasm32-unknown-unknown \
+          --features webgpu-backend
+      )
       ;;
     quality-contract)
       hr "quality orchestration syntax and governance tests"
@@ -304,6 +324,13 @@ run_component() {
       fi
       hr "bloom-$host_crate: cargo build --release"
       ( cd "native/$host_crate" && cargo build --release )
+      # Bloom's own Vulkan by name where it is not the default yet, so it keeps compiling there.
+      case "$host_crate" in
+        linux|windows)
+          hr "bloom-$host_crate: cargo check --release --features vulkan-backend"
+          ( cd "native/$host_crate" && cargo check --release --features vulkan-backend )
+          ;;
+      esac
       ;;
     wasm-build)
       if ! command -v wasm-pack >/dev/null 2>&1; then
@@ -317,6 +344,29 @@ run_component() {
       hr "Bloom WebGPU real-browser known-frame smoke"
       python3 tools/ci/web_smoke.py
       ;;
+    vulkan-lavapipe)
+      # Bloom's Vulkan on a software Vulkan (Mesa's lavapipe) with the validation layer: the only
+      # place in CI where that backend draws. BLOOM_GOLDEN_CPU makes the golden suite draw on a
+      # software rasterizer and fail without an adapter, where it otherwise skips and passes.
+      hr "Bloom's Vulkan and wgpu's on lavapipe: tools/vulkan_run.py --quick"
+      BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan python3 tools/vulkan_run.py --quick
+      hr "the whole golden suite on Bloom's Vulkan against tests/golden_lavapipe_expected.txt"
+      (
+        cd native/shared
+        BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
+          --test golden_render -- --test-threads=2 > ../../vulkan-results/golden-native-all.log 2>&1 || true
+      )
+      python3 tools/ci/golden_expected.py vulkan-results/golden-native-all.log \
+        native/shared/tests/golden_lavapipe_expected.txt
+      hr "the same on wgpu, for comparison while it exists (does not gate)"
+      (
+        cd native/shared
+        BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+          --test golden_render -- --test-threads=2 > ../../vulkan-results/golden-wgpu-all.log 2>&1 || true
+      )
+      python3 tools/ci/golden_expected.py vulkan-results/golden-wgpu-all.log \
+        native/shared/tests/golden_lavapipe_expected.txt || echo "wgpu differs from the list (not gating)"
+      ;;
     target-check)
       cross_crate="${BLOOM_CROSS_CRATE:-}"
       cross_target="${BLOOM_CROSS_TARGET:-}"
@@ -326,7 +376,7 @@ run_component() {
         return 2
       fi
       case "$cross_crate" in
-        android|ios|tvos|visionos|watchos) ;;
+        android|ios|tvos|visionos|watchos|shared) ;;
         *)
           echo "unsupported cross-target crate: $cross_crate" >&2
           return 2

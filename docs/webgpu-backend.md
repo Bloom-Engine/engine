@@ -9,7 +9,15 @@ Bloom's own since the vocabulary slices (pull requests 303 to 306), and `borrowe
 took them from wgpu, is gone. No file of the backend names wgpu; `tools/gpu_facade.py --check` fails
 if one does. wgpu is still a dependency of the crate, for the reference backend.
 
-Before it is the default: Safari and Firefox run; an error scope's answer reaches the caller.
+Before it is the default: Safari and Firefox run.
+
+**Errors.** The page keeps what the device reports in a queue of at most 64 (`bloom_gpu.js`): an error nobody
+caught, what an error scope caught ("error scope: ..."), and a pipeline that failed to compile, as
+"pipeline <label>: <message>" (each pipeline is made inside a validation scope of the page's own, and carries its
+label there). Each kept error is also written to the console at once. At the end of a frame `gpu::frame_ended`
+hands the queue to the handler given to `Device::on_uncaptured_error`; a frame without errors costs one call into
+the page. Errors beyond 64 are counted and the count is said with the next one kept. Not built yet: the renderer
+acting on a failed pipeline (skipping its draws). Not run yet: any of this in a browser.
 
 - `js/bloom_gpu.js`: the table of the browser's objects and the imports, one call per command,
   descriptors assembled there from words. `js/smoke` checks it by itself from a wasm module without the
@@ -51,7 +59,7 @@ Before it is the default: Safari and Firefox run; an error scope's answer reache
   against 3.8 at 1279x721, and 2.8 against 3.7 with the order of the two runs reversed. No validation
   error. At the phone's whole screen (1080x2340) Android ends Chrome for memory during warm-up on either
   backend. Calls a frame were not counted there; the golden suite has not run on a phone.
-- Not done: Safari; a game that runs; an error scope's answer goes to the console, not to the caller.
+- Not done: Safari. (A game runs since pull request 310; errors reach the device's handler, see above.)
 
 ## Scope
 

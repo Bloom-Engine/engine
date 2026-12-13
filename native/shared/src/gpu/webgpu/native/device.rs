@@ -4,8 +4,14 @@ use super::super::imports;
 use super::commands::CommandBuffer;
 use super::core;
 use super::{AdapterInfo, ErrorFilter, Features, Limits, PollType};
+use std::cell::RefCell;
 use std::future::{ready, Ready};
 use std::sync::Arc;
+
+thread_local! {
+    /// Who hears the device's errors (`Device::on_uncaptured_error`). A page has one thread.
+    static HANDLER: RefCell<Option<Arc<dyn super::UncapturedErrorHandler>>> = const { RefCell::new(None) };
+}
 
 #[derive(Debug)]
 pub struct Shared {
@@ -25,7 +31,8 @@ pub struct Queue(pub(super) Device);
 pub struct SubmissionIndex(());
 
 /// An error scope of the browser's device. What it caught is known only later, so `pop` says
-/// "nothing" and the browser's answer goes to the console (`bloom_gpu.js`).
+/// "nothing" and the browser's answer goes to the device's handler at the end of a frame
+/// (`frame_ended`), as "error scope: <message>".
 #[derive(Debug)]
 pub struct ErrorScope(bool);
 
@@ -114,8 +121,13 @@ impl Device {
         ErrorScope(false)
     }
 
-    /// The browser reports an error nobody caught to the console by itself.
-    pub fn on_uncaptured_error(&self, _handler: Arc<dyn super::UncapturedErrorHandler>) {}
+    /// The handler hears, at the end of a frame (`frame_ended`): an error nobody caught, what an
+    /// error scope caught, and a pipeline that failed to compile, as "pipeline <label>:
+    /// <message>". Errors from before the handler was set wait for it in the page's queue
+    /// (`bloom_gpu.js`, 64 at most).
+    pub fn on_uncaptured_error(&self, handler: Arc<dyn super::UncapturedErrorHandler>) {
+        HANDLER.with(|slot| *slot.borrow_mut() = Some(handler));
+    }
 }
 
 impl Queue {
@@ -137,9 +149,42 @@ impl Queue {
     }
 }
 
+/// Hands the errors the page has queued to the device's handler. A frame without errors is one
+/// call into the page and nothing else; without a handler the errors stay queued.
 pub fn frame_ended(_device: &Device, _queue: &Queue) {
     #[cfg(feature = "frame-buffer-check")]
     crate::gpu::frame_buffer::check::frame_ended(_device, _queue);
+    if unsafe { imports::error_next() } != 0 {
+        deliver();
+    }
+}
+
+#[cold]
+fn deliver() {
+    let Some(handler) = HANDLER.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    loop {
+        let len = unsafe { imports::error_next() } as usize;
+        if len == 0 {
+            return;
+        }
+        let mut text = vec![0u8; len];
+        let kind = unsafe { imports::error_take(text.as_mut_ptr()) };
+        let description = String::from_utf8_lossy(&text).into_owned();
+        let source: crate::gpu::ErrorSource = description.clone().into();
+        handler(match kind {
+            1 => super::Error::OutOfMemory { source },
+            2 => super::Error::Internal {
+                source,
+                description,
+            },
+            _ => super::Error::Validation {
+                source,
+                description,
+            },
+        });
+    }
 }
 
 impl Device {
