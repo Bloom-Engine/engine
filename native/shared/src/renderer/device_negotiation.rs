@@ -165,7 +165,20 @@ pub async fn request_device_with_fallback_and_trace(
             };
             match adapter.request_device(&fallback.descriptor(trace)).await {
                 Ok((device, queue)) => Ok(NegotiatedDevice {
-                    device,
+                    device: {
+                        // Loud: a game on the lesser device looks like it works, only worse.
+                        let lost = preferred.required_features - fallback.required_features;
+                        let cause = preferred_error.to_string();
+                        let short: String = cause.chars().take(200).collect();
+                        eprintln!(
+                            "bloom: WARNING: the {} device request failed, so the renderer runs on {} ({:?} tier) without {lost:?}; cause: {short}{}",
+                            preferred.label,
+                            fallback.label,
+                            fallback.tier,
+                            if short.len() < cause.len() { "... (all of it in the negotiation report)" } else { "" },
+                        );
+                        device
+                    },
                     queue,
                     report: report_for(
                         fallback,

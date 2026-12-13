@@ -16,6 +16,9 @@ pub mod app_services;
 /// Pads 1..=3 from GameController (local multiplayer); pad 0 stays per platform.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pads;
+// Built on macOS too, where nothing calls it, so that its tests run there.
+#[cfg(target_vendor = "apple")]
+pub mod apple_keyboard_mouse;
 pub mod audio;
 pub mod capture_files;
 pub mod compressed_texture;
