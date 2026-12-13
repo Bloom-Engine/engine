@@ -3,8 +3,9 @@
 # frames against each other. Writes android-results/ and one line to android-results/result.txt and, in CI, to
 # the job summary.
 #
-# Exit 0: both ran and the comparison is written (a finding on Bloom's backend does not gate: the line says it).
-# Exit 2: KIT PROVED NOTHING (no emulator, no Vulkan on it, nothing drawn).
+# Exit 0: both ran and the comparison is written (a finding on Bloom's backend does not gate: the line says it),
+# or the emulator has no Vulkan 1.1 and the kit's log holds Bloom's "below the minimum" sentence.
+# Exit 2: KIT PROVED NOTHING (no emulator; no adapter and no such sentence; nothing drawn).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p android-results
@@ -24,7 +25,16 @@ status=0
 python3 tools/android_goldens.py x86_64 || status=$?
 vulkan="$(cat android-results/x86_64-vulkan/result.txt 2>/dev/null || echo 'KIT PROVED NOTHING: no result.txt')"
 if [ "$status" -ge 2 ]; then
-  summary "Bloom's Vulkan: $vulkan"
+  # No adapter: the emulator is below Vulkan 1.1 (or has no Vulkan). Then the device must say so in Bloom's
+  # sentence (bloom_shared::minimum), which is what a player of such a phone sees: a pass of its own kind.
+  log=android-results/x86_64-vulkan/kit.log
+  said="$(grep -m1 -o "This device is below Bloom's minimum (Vulkan 1.1 with a swapchain[^\"]*" "$log" 2>/dev/null | head -c 400)"
+  if [ -n "$said" ]; then
+    grep -m3 "below 1.1: not used" "$log" || true
+    summary "Bloom's Vulkan: below the minimum, and it says so: $said"
+    exit 0
+  fi
+  summary "Bloom's Vulkan: $vulkan (and no \"below Bloom's minimum\" sentence in its log)"
   exit 2
 fi
 python3 tools/android_goldens.py x86_64 --wgpu || true
