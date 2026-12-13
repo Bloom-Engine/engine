@@ -100,7 +100,10 @@ impl Renderer {
     /// left out of the ray scene. Writes new windows to the megabuffers.
     /// Returns `None` (the caller lays the windows out the old way) when a
     /// draw needs the secondary-UV stream, which the pool does not keep.
-    pub(super) fn pool_assign(&mut self, draws: &[PtDynamicDraw]) -> Option<Vec<Option<(usize, bool)>>> {
+    pub(super) fn pool_assign(
+        &mut self,
+        draws: &[PtDynamicDraw],
+    ) -> Option<Vec<Option<(usize, bool)>>> {
         let uv1 = self.pt_texture_arrays_enabled
             && draws.iter().any(|d| {
                 matches!(self.model_gpu_cache.get(&d.cache_handle),
@@ -121,9 +124,15 @@ impl Renderer {
         // (draw, key, vertex count, index count, where)
         let mut pending: Vec<(usize, (u64, usize, usize), u32, u32, [f32; 3])> = Vec::new();
         for (k, d) in draws.iter().enumerate() {
-            let Some(Some(meshes)) = self.model_gpu_cache.get(&d.cache_handle) else { continue };
-            let Some(mesh) = meshes.get(d.mesh_idx) else { continue };
-            let (Some(cv), Some(ci)) = (&mesh.cpu_vertices, &mesh.cpu_indices) else { continue };
+            let Some(Some(meshes)) = self.model_gpu_cache.get(&d.cache_handle) else {
+                continue;
+            };
+            let Some(mesh) = meshes.get(d.mesh_idx) else {
+                continue;
+            };
+            let (Some(cv), Some(ci)) = (&mesh.cpu_vertices, &mesh.cpu_indices) else {
+                continue;
+            };
             if cv.is_empty() || ci.is_empty() {
                 continue;
             }
@@ -135,7 +144,10 @@ impl Renderer {
                 if let Some(list) = pool.by_key.get(&key) {
                     for &w in list {
                         let win = &pool.wins[w];
-                        if win.used != frame && win.v_count as usize == cv.len() && win.i_count as usize == ci.len() {
+                        if win.used != frame
+                            && win.v_count as usize == cv.len()
+                            && win.i_count as usize == ci.len()
+                        {
                             let dd = dist_sq(win.at, at);
                             if dd < best_d {
                                 best_d = dd;
@@ -160,8 +172,14 @@ impl Renderer {
         let budget = self.pt_geometry_budget(false);
         let need_v: u64 = pending.iter().map(|p| u64::from(p.2)).sum();
         let need_i: u64 = pending.iter().map(|p| u64::from(p.3)).sum();
-        let cap_v = self.pt_geo_vertex_buffer.as_ref().map_or(0, |b| b.size() / 96);
-        let cap_i = self.pt_geo_index_buffer.as_ref().map_or(0, |b| b.size() / 4);
+        let cap_v = self
+            .pt_geo_vertex_buffer
+            .as_ref()
+            .map_or(0, |b| b.size() / 96);
+        let cap_i = self
+            .pt_geo_index_buffer
+            .as_ref()
+            .map_or(0, |b| b.size() / 4);
         let pool = &mut self.pt_dyn_pool;
         let fits = pool.valid
             && u64::from(pool.v_end) + need_v <= cap_v
@@ -203,18 +221,28 @@ impl Renderer {
         let mut wins: Vec<PoolWin> = Vec::with_capacity(old.len() + pending.len());
         let (mut v_end, mut i_end) = (0u32, 0u32);
         for (o, win) in old.into_iter().enumerate() {
-            if win.used != frame || !budget.admits(v_end, i_end, win.v_count as usize, win.i_count as usize) {
+            if win.used != frame
+                || !budget.admits(v_end, i_end, win.v_count as usize, win.i_count as usize)
+            {
                 continue;
             }
             remap[o] = wins.len();
             let (vc, ic) = (win.v_count, win.i_count);
-            wins.push(PoolWin { v_base: v_end, i_base: i_end, ..win });
+            wins.push(PoolWin {
+                v_base: v_end,
+                i_base: i_end,
+                ..win
+            });
             v_end += vc;
             i_end += ic;
         }
         for slot in out.iter_mut() {
             if let Some((w, fresh)) = *slot {
-                *slot = if remap[w] == NO_POOL { None } else { Some((remap[w], fresh)) };
+                *slot = if remap[w] == NO_POOL {
+                    None
+                } else {
+                    Some((remap[w], fresh))
+                };
             }
         }
         let mut left_out = 0;
@@ -241,7 +269,10 @@ impl Renderer {
         }
         pt_geometry::report_pt_geometry_overflow(left_out, &budget);
         for (w, win) in wins.iter().enumerate() {
-            pool.by_key.entry((win.handle, win.mesh, win.ptr)).or_default().push(w);
+            pool.by_key
+                .entry((win.handle, win.mesh, win.ptr))
+                .or_default()
+                .push(w);
         }
         pool.wins = wins;
         pool.v_end = v_end;
@@ -251,7 +282,12 @@ impl Renderer {
         let want_v = (u64::from(v_end) * 96 * 3 / 2).max(16);
         let want_i = (u64::from(i_end) * 4 * 3 / 2).max(16);
         let maximum = budget.buffer_bytes;
-        let alloc = |want: u64, need: u64| want.checked_next_power_of_two().unwrap_or(want).min(maximum).max(need);
+        let alloc = |want: u64, need: u64| {
+            want.checked_next_power_of_two()
+                .unwrap_or(want)
+                .min(maximum)
+                .max(need)
+        };
         let usage = if self.hw_rt_enabled {
             gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST | gpu::BufferUsages::BLAS_INPUT
         } else {
@@ -260,7 +296,11 @@ impl Renderer {
         let need_vb = (u64::from(v_end) * 96).max(16);
         let need_ib = (u64::from(i_end) * 4).max(16);
         let mut recreated = false;
-        if self.pt_geo_vertex_buffer.as_ref().is_none_or(|b| b.size() < need_vb || b.size() > maximum) {
+        if self
+            .pt_geo_vertex_buffer
+            .as_ref()
+            .is_none_or(|b| b.size() < need_vb || b.size() > maximum)
+        {
             self.pt_geo_vertex_buffer = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("pt_geo_vertices"),
                 size: alloc(want_v, need_vb),
@@ -269,7 +309,11 @@ impl Renderer {
             }));
             recreated = true;
         }
-        if self.pt_geo_index_buffer.as_ref().is_none_or(|b| b.size() < need_ib || b.size() > maximum) {
+        if self
+            .pt_geo_index_buffer
+            .as_ref()
+            .is_none_or(|b| b.size() < need_ib || b.size() > maximum)
+        {
             self.pt_geo_index_buffer = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("pt_geo_indices"),
                 size: alloc(want_i, need_ib),
@@ -291,14 +335,24 @@ impl Renderer {
     /// Write window `w`'s bind-pose vertices and its indices to the megabuffers.
     fn pool_write(&mut self, w: usize) {
         let win = &self.pt_dyn_pool.wins[w];
-        let Some(Some(meshes)) = self.model_gpu_cache.get(&win.handle) else { return };
-        let Some(mesh) = meshes.get(win.mesh) else { return };
-        let (Some(cv), Some(ci)) = (&mesh.cpu_vertices, &mesh.cpu_indices) else { return };
+        let Some(Some(meshes)) = self.model_gpu_cache.get(&win.handle) else {
+            return;
+        };
+        let Some(mesh) = meshes.get(win.mesh) else {
+            return;
+        };
+        let (Some(cv), Some(ci)) = (&mesh.cpu_vertices, &mesh.cpu_indices) else {
+            return;
+        };
         if cv.len() != win.v_count as usize || ci.len() != win.i_count as usize {
             return;
         }
-        let (Some(vb), Some(ib)) = (&self.pt_geo_vertex_buffer, &self.pt_geo_index_buffer) else { return };
-        self.queue.write_buffer(vb, u64::from(win.v_base) * 96, bytemuck::cast_slice(cv));
-        self.queue.write_buffer(ib, u64::from(win.i_base) * 4, bytemuck::cast_slice(ci));
+        let (Some(vb), Some(ib)) = (&self.pt_geo_vertex_buffer, &self.pt_geo_index_buffer) else {
+            return;
+        };
+        self.queue
+            .write_buffer(vb, u64::from(win.v_base) * 96, bytemuck::cast_slice(cv));
+        self.queue
+            .write_buffer(ib, u64::from(win.i_base) * 4, bytemuck::cast_slice(ci));
     }
 }

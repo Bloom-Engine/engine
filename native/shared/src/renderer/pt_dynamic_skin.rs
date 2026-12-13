@@ -43,7 +43,11 @@ pub(super) fn dyn_blas<'a>(
 ) -> &'a gpu::Blas {
     let p = windows[i].pool;
     if p != super::pt_dyn_pool::NO_POOL {
-        &pool.wins[p].blas.as_ref().expect("pool window BLAS made in encode_dynamic_skin").blas
+        &pool.wins[p]
+            .blas
+            .as_ref()
+            .expect("pool window BLAS made in encode_dynamic_skin")
+            .blas
     } else {
         &slots[i].blas
     }
@@ -187,7 +191,8 @@ impl Renderer {
             let pooled = w.pool != super::pt_dyn_pool::NO_POOL;
             let stagger = if pooled { w.pool } else { i };
             let stale = DYN_BLAS_REFIT
-                && (self.pt_dyn_blas_frame.wrapping_add(stagger as u32 * 37)) % DYN_BLAS_REBUILD_INTERVAL
+                && (self.pt_dyn_blas_frame.wrapping_add(stagger as u32 * 37))
+                    % DYN_BLAS_REBUILD_INTERVAL
                     == 0;
             let current = if pooled {
                 self.pt_dyn_pool.wins[w.pool].blas.as_ref()

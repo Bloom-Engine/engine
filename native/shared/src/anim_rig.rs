@@ -769,7 +769,14 @@ impl crate::models::ModelManager {
 
     /// Bind blend partner `slot` to the base clip `of` (see `BlendSlot::of`)
     /// and set its phase offset and its cycles per base cycle. `of < 0` unbinds it. Kept across `anim_set_blend`.
-    pub fn anim_set_blend_sync(&mut self, handle: f64, slot: usize, of: i32, phase: f32, cycles: f32) {
+    pub fn anim_set_blend_sync(
+        &mut self,
+        handle: f64,
+        slot: usize,
+        of: i32,
+        phase: f32,
+        cycles: f32,
+    ) {
         if let Some(ma) = self.animations.get_mut(handle) {
             if slot < BLEND_SLOTS {
                 let b = &mut ma.mixer.rig.blends[slot];
@@ -779,7 +786,11 @@ impl crate::models::ModelManager {
                     -1
                 };
                 b.phase = if phase.is_finite() { phase } else { 0.0 };
-                b.cycles = if cycles.is_finite() && cycles > 0.0 { cycles } else { 1.0 };
+                b.cycles = if cycles.is_finite() && cycles > 0.0 {
+                    cycles
+                } else {
+                    1.0
+                };
             }
         }
     }
@@ -800,7 +811,14 @@ impl crate::models::ModelManager {
     /// Where the model stands this frame, for the foot locks: what the next
     /// `animUpdate` is handed, and the frame's real dt. Restate every frame
     /// the locks should hold.
-    pub fn anim_set_foot_place(&mut self, handle: f64, dt: f32, scale: f32, pos: [f32; 3], yaw: f32) {
+    pub fn anim_set_foot_place(
+        &mut self,
+        handle: f64,
+        dt: f32,
+        scale: f32,
+        pos: [f32; 3],
+        yaw: f32,
+    ) {
         if let Some(ma) = self.animations.get_mut(handle) {
             ma.mixer.rig.place = FootPlace {
                 fresh: true,
@@ -875,7 +893,8 @@ impl crate::models::ModelManager {
             }
             2 => {
                 let f = ma.mixer.rig.feet.get(joint.max(0) as usize);
-                f.map(|f| (f.end >= 0 && f.locked) as i32 as f32).unwrap_or(0.0)
+                f.map(|f| (f.end >= 0 && f.locked) as i32 as f32)
+                    .unwrap_or(0.0)
             }
             _ => -1.0,
         }
@@ -1195,11 +1214,18 @@ mod tests {
             let mut last = first;
             for i in 1..=6 {
                 let f = i as f32 / 6.0;
-                last = step(&mut rig, at(2.0 + 0.07 * f, 3.0 + 0.1 * f, 0.4 + 0.2 * f, scale));
+                last = step(
+                    &mut rig,
+                    at(2.0 + 0.07 * f, 3.0 + 0.1 * f, 0.4 + 0.2 * f, scale),
+                );
             }
             assert!(rig.feet[0].locked);
-            assert!((last[0] - first[0]).abs() < 2e-3 && (last[2] - first[2]).abs() < 2e-3,
-                "foot went from {:?} to {:?}", first, last);
+            assert!(
+                (last[0] - first[0]).abs() < 2e-3 && (last[2] - first[2]).abs() < 2e-3,
+                "foot went from {:?} to {:?}",
+                first,
+                last
+            );
             // the height is the clip's own
             assert!((last[1] - first[1]).abs() < 1e-4);
         }
@@ -1245,7 +1271,10 @@ mod tests {
             top = top.max(p[1]);
         }
         assert!(top > first[1] + 0.03, "the step lifts the foot");
-        assert!((p[2] - (first[2] + 0.15)).abs() < 2e-3, "ends where the clip has it");
+        assert!(
+            (p[2] - (first[2] + 0.15)).abs() < 2e-3,
+            "ends where the clip has it"
+        );
         assert!(rig.feet[0].locked, "and stands again");
     }
 
@@ -1292,7 +1321,10 @@ mod tests {
             if pivot > 0.0 {
                 assert!(!gave, "a pivoting foot holds");
                 let f = &rig.feet[0];
-                assert!(wrap_pi(f.lock_yaw - 1.6).abs() <= pivot + 1e-4, "and turns with the body");
+                assert!(
+                    wrap_pi(f.lock_yaw - 1.6).abs() <= pivot + 1e-4,
+                    "and turns with the body"
+                );
                 // (the ankle stays where it stood, give or take the turn of the foot about it)
                 let d = ((last[0] - first[0]).powi(2) + (last[2] - first[2]).powi(2)).sqrt();
                 assert!(d < 2e-3, "on its spot: moved {}", d);
