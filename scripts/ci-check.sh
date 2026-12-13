@@ -370,7 +370,31 @@ run_component() {
           --test visibility_buffer_runtime --test visibility_buffer_parity \
           --test visibility_buffer_shading_runtime -- --nocapture \
           > ../../vulkan-results/visibility-native.log 2>&1 \
-          || { tail -60 ../../vulkan-results/visibility-native.log; exit 1; }
+          || {
+            tail -60 ../../vulkan-results/visibility-native.log
+            # Evidence for whoever reads the failure: where the shading child stops (a crash
+            # in it prints no stack of its own), and what wgpu does with the same tests on this
+            # driver. Neither changes the verdict.
+            child="$(find target/release -type f -name 'visibility_buffer_parity-*' -perm -u+x ! -name '*.d' | head -1)"
+            mkdir -p ../../vulkan-results/shading-child
+            if [ -n "$child" ] && command -v gdb >/dev/null 2>&1; then
+              BLOOM_VISIBILITY_PARITY_CHILD_OUTPUT="$PWD/../../vulkan-results/shading-child/frame.bin" \
+              BLOOM_VISIBILITY_PARITY_CHILD_MRT_DIR="$PWD/../../vulkan-results/shading-child" \
+              BLOOM_VISIBILITY_BUFFER=shade BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan \
+                gdb -batch -ex run -ex "bt 48" -ex "info registers rip" \
+                --args "$child" --exact visibility_shading_child_capture --nocapture \
+                > ../../vulkan-results/visibility-native-backtrace.log 2>&1 || true
+              hr "where the shading child stopped (gdb)"
+              grep -E "^#|SIGSEGV|signal|panicked" ../../vulkan-results/visibility-native-backtrace.log | head -60
+            fi
+            hr "the same three tests on wgpu's Vulkan (evidence only)"
+            BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+              --test visibility_buffer_runtime --test visibility_buffer_parity \
+              --test visibility_buffer_shading_runtime -- --nocapture \
+              > ../../vulkan-results/visibility-wgpu.log 2>&1 || true
+            grep -E "^test .* (ok|FAILED)$|^test result|^skip:|FATAL|panicked" ../../vulkan-results/visibility-wgpu.log | head -30
+            exit 1
+          }
       )
       grep -E "^test result|^skip:" vulkan-results/visibility-native.log
       grep -m1 "bloom vulkan: the driver has" vulkan-results/visibility-native.log || true
