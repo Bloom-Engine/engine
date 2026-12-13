@@ -24,8 +24,8 @@ const MAX_OFFSETS: usize = 8;
 pub struct Target {
     pub view: vk::ImageView,
     pub format: vk::Format,
-    /// `None` loads what the target holds.
-    pub clear: Option<[f32; 4]>,
+    /// `None` loads what the target holds. In the member the format reads (`convert::clear_color`).
+    pub clear: Option<vk::ClearColorValue>,
     pub store: bool,
 }
 
@@ -125,7 +125,7 @@ impl<'a> RenderPass<'a> {
             if let Some(target) = target {
                 shape.colors[slot] = Some(attachment(target));
                 views[slot] = target.view;
-                clears[attachments].color.float32 = target.clear.unwrap_or_default();
+                clears[attachments].color = target.clear.unwrap_or_default();
                 attachments += 1;
             }
         }

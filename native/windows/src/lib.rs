@@ -635,6 +635,30 @@ mod win32 {
     }
 }
 
+/// The pack of cooked shaders a game ships for Bloom's Direct3D 12: `shaders/d3d12.pack`
+/// beside the executable (docs/d3d12-backend-known-issues.md, "Cooked shaders"). Says in one
+/// line whether one is used. A run with `BLOOM_COOKED_SHADERS`, which names its own, and
+/// a build without the backend: nothing.
+fn use_shipped_cooked_shaders() {
+    if !cfg!(feature = "d3d12-backend") || std::env::var_os("BLOOM_COOKED_SHADERS").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(folder) = exe.parent() else {
+        return;
+    };
+    let pack = folder.join("shaders").join("d3d12.pack");
+    gpu::use_cooked_shaders(&pack);
+    // A pack that is there but not used has said why already.
+    if !pack.is_file() {
+        eprintln!(
+            "gpu shaders: no shaders/d3d12.pack beside the game; they are cooked in the process"
+        );
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn bloom_init_window(
     width: f64,
@@ -752,7 +776,10 @@ unsafe fn init_engine_for_hwnd(
         dxc_path: String::from("dxcompiler.dll"),
     };
 
-    let backends = configured_backends();
+    // Before the device: the game's cooked shaders, if it ships them. Making the device makes
+    // a pipeline already (the first-instance fix-up below shader model 6.8).
+    use_shipped_cooked_shaders();
+        let backends = configured_backends();
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends,
         backend_options,
@@ -848,7 +875,9 @@ unsafe fn init_engine_for_hwnd(
         // shader, so every draw reads record 0: roads, car bodies, wheels
         // and most props vanish or land in the wrong place. Use the classic
         // path there unless BLOOM_GPU_DRIVEN is set explicitly. #162 is the
-        // fuller fix (bounded multi-draw fallback on DX12).
+        // fuller fix (bounded multi-draw fallback on DX12). Bloom's own
+        // Direct3D 12 backend passes first_instance (#269): not there.
+        #[cfg(not(feature = "d3d12-backend"))]
         if info.backend == gpu::Backend::Dx12 && std::env::var_os("BLOOM_GPU_DRIVEN").is_none() {
             std::env::set_var("BLOOM_GPU_DRIVEN", "0");
             eprintln!("bloom: DX12: GPU-driven submission off (first_instance does not reach the shader)");
@@ -970,6 +999,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
                 raw_window_handle: raw_window_handle::RawWindowHandle::Win32(h),
             }
         };
+        use_shipped_cooked_shaders();
         match unsafe {
             bloom_shared::attach::attach_engine(
                 target,
