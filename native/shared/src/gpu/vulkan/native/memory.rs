@@ -46,6 +46,8 @@ pub struct Allocator {
     /// Bytes in blocks, and bytes handed out.
     pub reserved: u64,
     pub used: u64,
+    /// Memory that buffers in it may be known by their address (ray queries' builds).
+    pub addresses: bool,
 }
 
 impl Allocator {
@@ -57,6 +59,7 @@ impl Allocator {
             types,
             reserved: 0,
             used: 0,
+            addresses: false,
         }
     }
 
@@ -110,9 +113,14 @@ impl Allocator {
             } else {
                 needs.size
             };
-            let info = vk::MemoryAllocateInfo::default()
+            let mut flags = vk::MemoryAllocateFlagsInfo::default()
+                .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+            let mut info = vk::MemoryAllocateInfo::default()
                 .allocation_size(size)
                 .memory_type_index(memory_type);
+            if self.addresses {
+                info = info.push_next(&mut flags);
+            }
             let memory = unsafe { device.allocate_memory(&info, None) }
                 .unwrap_or_else(|e| panic!("gpu: {size} bytes of device memory: {e}"));
             let mapped = match host {

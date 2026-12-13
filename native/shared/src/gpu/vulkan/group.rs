@@ -181,6 +181,8 @@ pub enum Resource {
     /// A view and the layout its image is in whenever a pass uses the group.
     Texture(vk::ImageView, vk::ImageLayout),
     Sampler(vk::Sampler),
+    /// A scene for ray queries (`native/rays.rs`).
+    AccelerationStructure(vk::AccelerationStructureKHR),
 }
 
 pub struct BindGroup {
@@ -197,6 +199,7 @@ impl BindGroup {
         // The infos must stay where they are until the update: sized first, then filled.
         let mut buffers = Vec::with_capacity(entries.len());
         let mut images = Vec::with_capacity(entries.len());
+        let mut structures = Vec::with_capacity(entries.len());
         for (_, resource) in entries {
             match *resource {
                 Resource::Buffer {
@@ -217,8 +220,32 @@ impl BindGroup {
                 Resource::Sampler(sampler) => {
                     images.push(vk::DescriptorImageInfo::default().sampler(sampler))
                 }
+                Resource::AccelerationStructure(raw) => structures.push(raw),
             }
         }
+        // One chained info for each binding's run of structures, filled before the writes
+        // point at them.
+        let mut structure_infos = Vec::with_capacity(entries.len());
+        {
+            let mut at = 0;
+            let mut structure_at = 0;
+            while at < entries.len() {
+                let binding = entries[at].0;
+                let run = entries[at..]
+                    .iter()
+                    .take_while(|(b, _)| *b == binding)
+                    .count();
+                if matches!(entries[at].1, Resource::AccelerationStructure(_)) {
+                    structure_infos.push(
+                        vk::WriteDescriptorSetAccelerationStructureKHR::default()
+                            .acceleration_structures(&structures[structure_at..structure_at + run]),
+                    );
+                    structure_at += run;
+                }
+                at += run;
+            }
+        }
+        let mut structure_infos = structure_infos.iter_mut();
         let (mut buffer_at, mut image_at) = (0, 0);
         let mut writes = Vec::with_capacity(entries.len());
         let mut at = 0;
@@ -243,6 +270,10 @@ impl BindGroup {
                 Resource::Texture(..) | Resource::Sampler(_) => {
                     image_at += run;
                     write.image_info(&images[image_at - run..image_at])
+                }
+                Resource::AccelerationStructure(_) => {
+                    let info = structure_infos.next().expect("gpu: an info for each run");
+                    write.descriptor_count(run as u32).push_next(info)
                 }
             });
         }

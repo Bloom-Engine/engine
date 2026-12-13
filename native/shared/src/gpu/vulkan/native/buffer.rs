@@ -94,6 +94,12 @@ fn usage(usage: BufferUsages) -> vk::BufferUsageFlags {
             BufferUsages::INDIRECT,
             vk::BufferUsageFlags::INDIRECT_BUFFER,
         ),
+        // Read by a build, by its address: only on a device with ray queries (`rays.rs`).
+        (
+            BufferUsages::BLAS_INPUT,
+            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
+                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+        ),
     ] {
         if usage.contains(ours) {
             out |= theirs;
