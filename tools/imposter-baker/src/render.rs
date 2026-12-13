@@ -1,11 +1,14 @@
-//! Headless wgpu renderer: bake N×N octahedral views of a model into
-//! one or more atlas textures, then read back to PNGs.
+//! Headless renderer on Bloom's GPU interface (`bloom_shared::gpu`: the
+//! platform's own backend, Metal on macOS and Vulkan where that is the
+//! default, wgpu elsewhere): bake N×N octahedral views of a model into one
+//! or more atlas textures, then read back to PNGs.
 //!
 //! V1 shading: Lambert with a fixed sun. Optional normal-encoded and
 //! linear-depth atlases share the same camera setup and grid layout.
 
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
+use bloom_shared::gpu;
+use bloom_shared::gpu::util::DeviceExt;
 
 use crate::gltf_load::MeshData;
 use crate::octahedral::cell_direction;
@@ -45,34 +48,37 @@ pub struct BakedAtlas {
     pub depth: Option<Vec<u8>>,   // R8 (linear normalized depth)
 }
 
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH_VIS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const COLOR_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
+const NORMAL_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
+const DEPTH_VIS_FORMAT: gpu::TextureFormat = gpu::TextureFormat::R8Unorm;
+const DEPTH_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 
 pub fn bake(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
     pollster::block_on(bake_async(opts))
 }
 
 async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    // WGPU_VALIDATION=1 turns the backend's validation on, as in the golden suite.
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
     });
     let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+        .request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
         })
         .await
         .map_err(|e| format!("no adapter: {e}"))?;
+    let info = adapter.get_info();
+    eprintln!("imposter-baker: {} ({:?})", info.name, info.backend);
 
     let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
+        .request_device(&gpu::DeviceDescriptor {
             label: Some("imposter-baker"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_features: gpu::Features::empty(),
+            required_limits: gpu::Limits::downlevel_defaults(),
             ..Default::default()
         })
         .await
@@ -91,46 +97,46 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
         .zip(opts.mesh.normals.iter())
         .map(|(p, n)| Vertex { pos: *p, _pad0: 0.0, nrm: *n, _pad1: 0.0 })
         .collect();
-    let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let vbuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
         label: Some("imposter-vb"),
         contents: bytemuck::cast_slice(&verts),
-        usage: wgpu::BufferUsages::VERTEX,
+        usage: gpu::BufferUsages::VERTEX,
     });
-    let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let ibuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
         label: Some("imposter-ib"),
         contents: bytemuck::cast_slice(&opts.mesh.indices),
-        usage: wgpu::BufferUsages::INDEX,
+        usage: gpu::BufferUsages::INDEX,
     });
     let index_count = opts.mesh.indices.len() as u32;
 
     // ── Uniform buffer (re-uploaded per view) ───────────────────────
-    let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+    let ubuf = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("imposter-ubo"),
         size: std::mem::size_of::<Uniforms>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
 
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    let bgl = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("imposter-bgl"),
-        entries: &[wgpu::BindGroupLayoutEntry {
+        entries: &[gpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
+            visibility: gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
             count: None,
         }],
     });
-    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("imposter-bg"),
         layout: &bgl,
-        entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
+        entries: &[gpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
     });
 
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("imposter-pl"),
         bind_group_layouts: &[Some(&bgl)],
         immediate_size: 0,
@@ -138,48 +144,48 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
 
     // Three pipelines (one per output kind), all sharing the same
     // vertex stage. Built lazily (only what we need).
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("imposter-shader"),
-        source: wgpu::ShaderSource::Wgsl(SHADER_SRC.into()),
+        source: gpu::ShaderSource::Wgsl(SHADER_SRC.into()),
     });
 
-    let make_pipeline = |fs_entry: &str, target_fmt: wgpu::TextureFormat| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let make_pipeline = |fs_entry: &str, target_fmt: gpu::TextureFormat| {
+        device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some(fs_entry),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[gpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
+                    step_mode: gpu::VertexStepMode::Vertex,
                     attributes: &[
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 16, shader_location: 1 },
+                        gpu::VertexAttribute { format: gpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                        gpu::VertexAttribute { format: gpu::VertexFormat::Float32x3, offset: 16, shader_location: 1 },
                     ],
                 }],
                 compilation_options: Default::default(),
             },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleList,
                 cull_mode: None,   // many GLBs have inconsistent winding; bake both sides.
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(gpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_compare: Some(gpu::CompareFunction::Less),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: &shader,
                 entry_point: Some(fs_entry),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(gpu::ColorTargetState {
                     format: target_fmt,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
@@ -193,15 +199,15 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
     let depth_pipeline = opts.bake_depth.then(|| make_pipeline("fs_depth_vis", DEPTH_VIS_FORMAT));
 
     // ── Atlases (one per output) ────────────────────────────────────
-    let mk_atlas = |label: &str, fmt: wgpu::TextureFormat| {
-        device.create_texture(&wgpu::TextureDescriptor {
+    let mk_atlas = |label: &str, fmt: gpu::TextureFormat| {
+        device.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width: atlas_w, height: atlas_h, depth_or_array_layers: 1 },
+            size: gpu::Extent3d { width: atlas_w, height: atlas_h, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: fmt,
-            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu::TextureUsages::COPY_SRC | gpu::TextureUsages::COPY_DST | gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         })
     };
@@ -210,17 +216,17 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
     let depth_atlas = depth_pipeline.as_ref().map(|_| mk_atlas("depth-atlas", DEPTH_VIS_FORMAT));
 
     // ── Per-cell render targets (reused across views) ───────────────
-    let mk_cell = |label: &str, fmt: wgpu::TextureFormat, attach_only: bool| {
-        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let mk_cell = |label: &str, fmt: gpu::TextureFormat, attach_only: bool| {
+        let mut usage = gpu::TextureUsages::RENDER_ATTACHMENT;
         if !attach_only {
-            usage |= wgpu::TextureUsages::COPY_SRC;
+            usage |= gpu::TextureUsages::COPY_SRC;
         }
-        device.create_texture(&wgpu::TextureDescriptor {
+        device.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width: cell, height: cell, depth_or_array_layers: 1 },
+            size: gpu::Extent3d { width: cell, height: cell, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: gpu::TextureDimension::D2,
             format: fmt,
             usage,
             view_formats: &[],
@@ -272,7 +278,7 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
             };
             queue.write_buffer(&ubuf, 0, bytemuck::bytes_of(&u));
 
-            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            let mut enc = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("imposter-cell"),
             });
 
@@ -315,111 +321,100 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
 }
 
 fn render_one(
-    enc: &mut wgpu::CommandEncoder,
-    pipe: &wgpu::RenderPipeline,
-    color_view: &wgpu::TextureView,
-    depth_view: &wgpu::TextureView,
-    bg: &wgpu::BindGroup,
-    vbuf: &wgpu::Buffer,
-    ibuf: &wgpu::Buffer,
+    enc: &mut gpu::CommandEncoder,
+    pipe: &gpu::RenderPipeline,
+    color_view: &gpu::TextureView,
+    depth_view: &gpu::TextureView,
+    bg: &gpu::BindGroup,
+    vbuf: &gpu::Buffer,
+    ibuf: &gpu::Buffer,
     index_count: u32,
     clear: bool,
 ) {
     let load = if clear {
-        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
     } else {
-        wgpu::LoadOp::Load
+        gpu::LoadOp::Load
     };
-    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut rp = enc.begin_render(&gpu::RenderTargets {
         label: Some("imposter-pass"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: color_view,
-            resolve_target: None,
-            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth_view,
-            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-            stencil_ops: None,
-        }),
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
+        color: &[Some(gpu::ColorTarget::new(color_view, load, gpu::StoreOp::Store))],
+        depth: Some(gpu::DepthTarget::new(depth_view, gpu::LoadOp::Clear(1.0), gpu::StoreOp::Store)),
+        timestamps: None,
     });
     rp.set_pipeline(pipe);
     rp.set_bind_group(0, bg, &[]);
     rp.set_vertex_buffer(0, vbuf.slice(..));
-    rp.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+    rp.set_index_buffer(ibuf.slice(..), gpu::IndexFormat::Uint32);
     rp.draw_indexed(0..index_count, 0, 0..1);
 }
 
 fn blit_into_atlas(
-    enc: &mut wgpu::CommandEncoder,
-    cell: &wgpu::Texture,
-    atlas: &wgpu::Texture,
+    enc: &mut gpu::CommandEncoder,
+    cell: &gpu::Texture,
+    atlas: &gpu::Texture,
     i: u32,
     j: u32,
     cell_px: u32,
 ) {
     enc.copy_texture_to_texture(
-        wgpu::TexelCopyTextureInfo {
+        gpu::TexelCopyTextureInfo {
             texture: cell,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
         },
-        wgpu::TexelCopyTextureInfo {
+        gpu::TexelCopyTextureInfo {
             texture: atlas,
             mip_level: 0,
-            origin: wgpu::Origin3d { x: i * cell_px, y: j * cell_px, z: 0 },
-            aspect: wgpu::TextureAspect::All,
+            origin: gpu::Origin3d { x: i * cell_px, y: j * cell_px, z: 0 },
+            aspect: gpu::TextureAspect::All,
         },
-        wgpu::Extent3d { width: cell_px, height: cell_px, depth_or_array_layers: 1 },
+        gpu::Extent3d { width: cell_px, height: cell_px, depth_or_array_layers: 1 },
     );
 }
 
-/// Copy texture to a CPU-mappable buffer, handling wgpu's 256-byte
+/// Copy texture to a CPU-mappable buffer, handling the 256-byte
 /// row-pitch alignment, and return the unpadded pixel bytes.
 async fn read_atlas(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    tex: &wgpu::Texture,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    tex: &gpu::Texture,
     width: u32,
     height: u32,
     bytes_per_pixel: u32,
 ) -> Result<Vec<u8>, String> {
     let unpadded_bpr = width * bytes_per_pixel;
-    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let align = gpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let padded_bpr = ((unpadded_bpr + align - 1) / align) * align;
     let buf_size = (padded_bpr * height) as u64;
 
-    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+    let buf = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("readback"),
         size: buf_size,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
 
-    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback-enc") });
+    let mut enc = device.create_command_encoder(&gpu::CommandEncoderDescriptor { label: Some("readback-enc") });
     enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        wgpu::TexelCopyBufferInfo {
+        gpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: gpu::Origin3d::ZERO, aspect: gpu::TextureAspect::All },
+        gpu::TexelCopyBufferInfo {
             buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout {
+            layout: gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(padded_bpr),
                 rows_per_image: Some(height),
             },
         },
-        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        gpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
     queue.submit(Some(enc.finish()));
 
     let slice = buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
-    let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+    slice.map_async(gpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+    let _ = device.poll(gpu::PollType::Wait { submission_index: None, timeout: None });
     rx.recv()
         .map_err(|e| format!("map_async send: {e}"))?
         .map_err(|e| format!("map_async: {e}"))?;
@@ -464,7 +459,7 @@ fn look_at_rh(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [[f32; 4]; 4] {
 }
 
 fn ortho_rh(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> [[f32; 4]; 4] {
-    // wgpu clip-space Z = [0, 1].
+    // Clip-space Z = [0, 1].
     let rcp_w = 1.0 / (r - l);
     let rcp_h = 1.0 / (t - b);
     let rcp_d = 1.0 / (f - n);

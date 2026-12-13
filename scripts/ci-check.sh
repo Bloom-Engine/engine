@@ -440,6 +440,33 @@ run_component() {
       )
       python3 tools/ci/golden_expected.py vulkan-results/golden-native-all.log \
         native/shared/tests/golden_lavapipe_expected.txt
+      # The imposter baker, a tool on the GPU interface: a small model baked on Bloom's Vulkan with
+      # the validation layer (gates), and on wgpu, with the two atlases compared (evidence).
+      hr "imposter-baker on Bloom's Vulkan, and its atlases against wgpu's"
+      mkdir -p vulkan-results/imposter/vulkan vulkan-results/imposter/wgpu
+      for backend in vulkan wgpu; do
+        WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan cargo run --release \
+          --manifest-path tools/imposter-baker/Cargo.toml --features "$backend-backend" -- \
+          examples/test-gltf-watch/assets/Fox.glb --grid 4 --cell 64 \
+          --output "vulkan-results/imposter/$backend/color.png" \
+          --normal "vulkan-results/imposter/$backend/normal.png" \
+          --depth "vulkan-results/imposter/$backend/depth.png" \
+          > "vulkan-results/imposter-$backend.log" 2>&1 \
+          || { tail -40 "vulkan-results/imposter-$backend.log"; echo "imposter-baker failed on $backend" >&2; return 1; }
+        grep -m1 "^imposter-baker: " "vulkan-results/imposter-$backend.log"
+      done
+      grep -q "bloom vulkan: validation layer on" vulkan-results/imposter-vulkan.log \
+        || { echo "KIT PROVED NOTHING: imposter-baker ran without the validation layer" >&2; return 2; }
+      if grep -q "gpu validation:" vulkan-results/imposter-vulkan.log; then
+        grep -m5 "gpu validation:" vulkan-results/imposter-vulkan.log
+        echo "imposter-baker: the validation layer spoke on Bloom's Vulkan" >&2
+        return 1
+      fi
+      for atlas in color normal depth; do
+        [ -s "vulkan-results/imposter/vulkan/$atlas.png" ] \
+          || { echo "imposter-baker wrote no $atlas atlas on Bloom's Vulkan" >&2; return 1; }
+      done
+      python3 tools/compare_frames.py vulkan-results/imposter/wgpu vulkan-results/imposter/vulkan || true
       # The visibility buffer's own tests (the primitive index in a fragment shader, draws counted
       # by the GPU): they say "skip:" and pass where the device lacks what they need, so a skip
       # here is a failure of the job, not a pass.
