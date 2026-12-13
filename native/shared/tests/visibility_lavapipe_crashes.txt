@@ -2,4 +2,10 @@
 # theirs can be listed in visibility_lavapipe_expected.txt. scripts/ci-check.sh checks each: it must die with the
 # words in the last column and print no result, on Bloom's Vulkan and on wgpu's alike, or the job fails.
 # <binary> | <reason> | <words the log must hold>
-visibility_buffer_shading_runtime | SIGSEGV at 0x410c8 in the visibility shading pass on lavapipe (Mesa 25.2.8), the same fault as the shade child of visibility_shading_matches_forward_reference; the job runs it on wgpu each time and fails unless wgpu crashes the same way; cause not known (lavapipe or the renderer's shader/bindings), 13 December 2026 | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8
+# What CI has ruled out for the 0x410c8 crash (runs 49127247648 and 49130122118, each check confirmed on by its
+# own log line; the job repeats all three every run while the crash is listed):
+#   1. Vulkan validation layer on ("bloom vulkan: validation layer on"): silent up to the crash.
+#   2. The shaders' own buffer and image bounds clamps ("checks InShader"): same crash.
+#   3. Binding-array indices clamped too ("binding-array indices clamped in shaders"): same crash.
+# wgpu crashes the same way. A real GPU (issue 329, task 5) is the next evidence.
+visibility_buffer_shading_runtime | SIGSEGV at 0x410c8 in the visibility shading pass on lavapipe (Mesa 25.2.8), the same fault as the shade child of visibility_shading_matches_forward_reference; the job runs it on wgpu each time and fails unless wgpu crashes the same way; cause not known; llvmpipe JIT suspected (CI ruled out the three checks above), 13 December 2026 | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8
