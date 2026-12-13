@@ -388,7 +388,9 @@ impl Adapter {
             | Features::TEXTURE_COMPRESSION_BC
             | Features::TIMESTAMP_QUERY
             | Features::INDIRECT_FIRST_INSTANCE
-            | Features::MULTI_DRAW_INDIRECT_COUNT;
+            | Features::MULTI_DRAW_INDIRECT_COUNT
+            // `SV_PrimitiveID` in a pixel shader: every device of feature level 11 has it.
+            | Features::PRIMITIVE_INDEX;
         let arrays = Features::TEXTURE_BINDING_ARRAY
             | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         // BLOOM_D3D12_NO_ARRAYS=1 is a device without them, to run that path.

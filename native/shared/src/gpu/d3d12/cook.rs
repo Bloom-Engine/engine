@@ -360,7 +360,34 @@ pub fn hlsl_of(
     if stage == naga::ShaderStage::Vertex && own.shader_model.has_start_locations() {
         source = start_locations(&source, &entry).map_err(|error| format!("{name}: {error}"))?;
     }
+    if stage == naga::ShaderStage::Fragment {
+        source = primitive_id_last(&source, &entry);
+    }
     Ok((entry, source))
+}
+
+/// `SV_PrimitiveID` as the last input of a fragment entry point. naga sorts it first, for FXC,
+/// which gives it no register; DXC gives it one, and everything after it, `SV_Position` among
+/// them, then sits a register later than the vertex stage wrote it: the pipeline is refused
+/// (debug layer: "Signatures between stages are incompatible"). Last, it moves nothing.
+pub fn primitive_id_last(source: &str, entry: &str) -> String {
+    let start = format!("struct FragmentInput_{entry} {{\n");
+    let Some(open) = source.find(&start).map(|at| at + start.len()) else {
+        return source.to_owned();
+    };
+    let Some(close) = source[open..].find("};").map(|at| open + at) else {
+        return source.to_owned();
+    };
+    let members = &source[open..close];
+    let Some(line) = members
+        .lines()
+        .find(|l| l.trim_end().ends_with(": SV_PrimitiveID;"))
+    else {
+        return source.to_owned();
+    };
+    let line = format!("{line}\n");
+    let rest = members.replacen(&line, "", 1);
+    format!("{}{rest}{line}{}", &source[..open], &source[close..])
 }
 
 /// naga's first vertex and instance (`_NagaConstants.first_vertex`, `.first_instance`) as the
@@ -755,6 +782,46 @@ mod compiled {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `SV_PrimitiveID` goes after `SV_Position` in a fragment's inputs, and nothing else moves.
+    #[test]
+    fn the_primitive_id_is_the_last_input() {
+        let wgsl = "enable primitive_index;
+struct V { @builtin(position) p: vec4<f32>, @location(0) @interpolate(flat) d: u32 }
+@vertex fn vs() -> V { return V(vec4<f32>(0.0), 1u); }
+@fragment fn fs(v: V, @builtin(primitive_index) i: u32, @builtin(front_facing) f: bool)
+    -> @location(0) vec2<u32> { return vec2<u32>(v.d, i + u32(f)); }";
+        let own = Own {
+            fragment_inputs: None,
+            dynamic_uniforms: Vec::new(),
+            shader_model: ShaderModel::HIGHEST,
+        };
+        let (_, hlsl) = hlsl(
+            wgsl,
+            naga::ShaderStage::Fragment,
+            Some("fs"),
+            &[],
+            &[],
+            &own,
+        )
+        .unwrap();
+        let open = hlsl.find("struct FragmentInput_fs {").unwrap();
+        let members: Vec<&str> = hlsl[open..]
+            .lines()
+            .skip(1)
+            .take_while(|l| !l.starts_with("};"))
+            .map(|l| l.rsplit(':').next().unwrap().trim())
+            .collect();
+        assert_eq!(
+            members,
+            [
+                "LOC0;",
+                "SV_Position;",
+                "SV_IsFrontFace;",
+                "SV_PrimitiveID;"
+            ]
+        );
+    }
 
     #[test]
     fn registers_move_up_by_the_arrays_before_them() {
