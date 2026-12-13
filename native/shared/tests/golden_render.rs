@@ -440,7 +440,7 @@ fn try_engine() -> Option<EngineState> {
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default())).ok();
     // BLOOM_GOLDEN_CPU=1: a software rasterizer is drawn on too, and no adapter at all is a
     // failure. For the CI job that runs Bloom's Vulkan on Mesa's lavapipe, where the suite must
-    // not pass by skipping (.github/workflows/vulkan-lavapipe.yml).
+    // not pass by skipping (scripts/ci-check.sh, `vulkan-lavapipe`).
     let software = std::env::var("BLOOM_GOLDEN_CPU").is_ok_and(|value| value == "1");
     // A backend asked for by name and not found is a failure: a skip would pass with nothing run.
     if adapter.is_none() {
