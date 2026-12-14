@@ -11,11 +11,11 @@
 #   main is formatted since #356.
 # shared-tests-windows (cargo test --release on windows-latest): "FAILED <test>" must fail; "crash <code>"
 #   must end the run; "ok" must have at least <ceiling> tests passing before it does.
-file-ratchet | src/core/index.ts | 2132 | over its limit, 13 December 2026
+file-ratchet | src/core/index.ts | 2153 | over its limit, 13 December 2026; +21 for the opt-in room light and vertex occlusion setters, PR 365
 file-ratchet | native/shared/src/models.rs | 2057 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/models_gltf.rs | 2122 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/renderer/material_system.rs | 2372 | over its limit, 13 December 2026
-file-ratchet | native/shared/src/renderer/mod.rs | 14698 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/renderer/mod.rs | 14716 | over its limit, 13 December 2026; +18 for the opt-in sheet transmission and vertex occlusion state, PR 365
 file-ratchet | native/shared/src/renderer/shaders/post.rs | 2005 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/scene.rs | 3225 | over its limit, 13 December 2026
 file-ratchet | native/shared/tests/golden_render.rs | 2256 | over its limit, 13 December 2026
