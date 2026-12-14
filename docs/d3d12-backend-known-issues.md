@@ -32,9 +32,13 @@ administrator rights (Graphics Tools, for the debug layer, were installed by the
   - Indirect draws with a count buffer (`MULTI_DRAW_INDIRECT_COUNT`) are offered, with the
     first instance kept, on both shader models: the renderer takes the same counted path as
     on wgpu, where #269 drops it.
-- **Ray queries (DXR 1.1, inline): with `BLOOM_D3D12_RAYS=1`** (issue 329, A3), as Bloom's
-  Vulkan has them with `BLOOM_VULKAN_RAYS=1`, until the renderer's ray paths have run in a game
-  on this backend. Offered where the device has raytracing tier 1.1 and shaders are cooked for
+- **Ray queries (DXR 1.1, inline): on by default, off with `BLOOM_D3D12_RAYS=0`** (issue 329,
+  A3), as on Bloom's Vulkan. The renderer's ray paths ran in a game on this backend on
+  14 December 2026: `examples/pbr-spheres` (`--path-tracing 2`, and Lumen with hardware GI),
+  headless on a Radeon 760M, gave frames bit-identical to the same game on wgpu's DX12 (0 of
+  531,152 pixels differ in each). On Windows the platform crate still asks for a device with
+  ray queries only when the game opts into hardware GI (`BLOOM_HW_GI=1`, `BLOOM_PT`, `--pt`),
+  on either backend. Offered where the device has raytracing tier 1.1 and shaders are cooked for
   6.8 (not in the 6.0 variant: `RayQuery` needs 6.5). `native/rays.rs`: structures in buffers
   made in their lifelong state, builds of meshes then a barrier then the scene then a barrier,
   instances packed in their order as on Vulkan and Metal. On a Radeon 760M:

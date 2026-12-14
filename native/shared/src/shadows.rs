@@ -14,6 +14,8 @@ use crate::renderer::IDENTITY_MAT4;
 
 /// Number of shadow cascades.
 pub const NUM_CASCADES: usize = 3;
+/// Default `ShadowMap::light_hold_degrees` (issue 375).
+pub const DEFAULT_LIGHT_HOLD_DEGREES: f32 = 0.02;
 /// Per-cascade shadow map resolution. Back to 2048 for desktop targets:
 /// the 1024 cut was made chasing 60 fps on the Sponza benchmark machine
 /// (integrated GPU); discrete desktop GPUs have shadow-pass headroom, and
@@ -373,6 +375,13 @@ pub struct ShadowMap {
     /// With `stagger`: a cascade beyond the first is redrawn once in this many
     /// frames, each on a frame of its own (2: alternate frames, the default).
     pub stagger_period: u32,
+    /// Without `stagger`: the angle the light may turn from the direction the
+    /// cascades were last drawn from before they are redrawn, in degrees
+    /// (default 0.02; 0 redraws on any change, as before). Measured from the
+    /// drawn direction, not the last frame's, so small steps add up and redraw
+    /// once past it. A shadow is at most that angle off: 0.35 mm per metre of
+    /// its length at 0.02 degrees.
+    pub light_hold_degrees: f32,
     /// Shadow level of detail (default off: `lod_from` is NUM_CASCADES). In
     /// the cascades from `lod_from` on, a node with levels of detail casts
     /// with its level `lod_level` (an index into its levels; the coarsest it
@@ -977,6 +986,7 @@ impl ShadowMap {
             always_fresh: false,
             distance: 80.0,
             stagger: false,
+            light_hold_degrees: DEFAULT_LIGHT_HOLD_DEGREES,
             stagger_period: 2,
             lod_from: NUM_CASCADES,
             lod_level: 1,
