@@ -98,7 +98,9 @@ def on(device, name, folder, triple, tests):
         variables["BLOOM_FRAME_DUMP_DIR"] = str(frames)
         # simctl hands the app the variables named SIMCTL_CHILD_*.
         environment = dict(os.environ, **{f"SIMCTL_CHILD_{k}": v for k, v in variables.items()})
-        launch = ["xcrun", "simctl", "launch", "--console-pty", "--terminate-running-process", device, BUNDLE, "--"]
+        # simctl passes every word after the bundle id to the app, a "--" too, which the test harness would take
+        # as the end of its options (and --test-threads, --exact as names to match).
+        launch = ["xcrun", "simctl", "launch", "--console-pty", "--terminate-running-process", device, BUNDLE]
     else:
         control = ["xcrun", "devicectl", "device"]
         run(*control, "install", "app", "--device", device, bundle)
