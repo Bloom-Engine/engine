@@ -203,6 +203,14 @@ impl Adapter {
         &self,
         desc: &super::DeviceDescriptor<'_>,
     ) -> impl Future<Output = Result<(Device, Queue), ::wgpu::RequestDeviceError>> {
+        #[cfg(test)]
+        {
+            let info = self.0.get_info();
+            if info.backend == ::wgpu::Backend::Dx12 && info.device_type == ::wgpu::DeviceType::Cpu
+            {
+                crate::test_device::warp_turn();
+            }
+        }
         let device = self.0.request_device(&super::wgpu_vocab::device(desc));
         async move {
             device.await.map(|(device, queue)| {

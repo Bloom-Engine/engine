@@ -413,6 +413,9 @@ fn try_virtual_pbr_renderer_or_none() -> Option<Renderer> {
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
+    if crate::test_device::virtual_geometry_skips(&adapter) {
+        return None;
+    }
     let required = gpu::Features::PRIMITIVE_INDEX
         | gpu::Features::INDIRECT_FIRST_INSTANCE
         | crate::renderer::material_indirection::TIER_A_FEATURES;
