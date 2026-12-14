@@ -315,9 +315,9 @@ run_component() {
       ( cd native/shared && cargo test --release --features wgpu-backend )
       ;;
     shared-tests-backend)
-      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan, and
-      # D3D12 once it is on main). Without a GPU the golden tests and the Vulkan test rig skip and say
-      # so; the build and the rest of the library suite still run on that backend.
+      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan and
+      # Direct3D 12). Without a GPU the golden tests and the Vulkan test rig skip and say so; the build
+      # and the rest of the library suite still run on that backend.
       if [ -z "${BLOOM_BACKEND_FEATURE:-}" ]; then
         hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
       else
