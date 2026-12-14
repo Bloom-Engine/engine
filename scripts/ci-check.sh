@@ -883,7 +883,6 @@ run_component() {
           android_api="${BLOOM_ANDROID_API:-24}"
           case "$cross_target" in
             aarch64-linux-android) android_clang="aarch64-linux-android${android_api}-clang" ;;
-            armv7-linux-androideabi) android_clang="armv7a-linux-androideabi${android_api}-clang" ;;
             x86_64-linux-android) android_clang="x86_64-linux-android${android_api}-clang" ;;
             *)
               echo "unsupported Android Rust target: $cross_target" >&2

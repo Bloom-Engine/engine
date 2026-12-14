@@ -177,10 +177,11 @@ objc2-foundation = "0.3"
 objc2-quartz-core = "0.3"
 raw-window-metal = "1.1"
 
-# Bloom's Vulkan is the backend of Android on 64-bit ARM: build.rs, `default_backend`, says the same targets. The
+# Bloom's Vulkan is the backend of Android on 64-bit ARM and x86_64 (emulators): build.rs, `default_backend`, says
+# the same targets. The
 # crates of the `vulkan-backend` feature, without it: ash, and naga with the two halves the shader
 # cooker needs (a second entry for one crate adds its features for this target).
-[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
+[target.'cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
 ash = "0.38"
 naga = { version = "29", features = ["wgsl-in", "spv-out"] }
 
