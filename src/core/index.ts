@@ -106,6 +106,15 @@ declare function bloom_set_room_box(index: number, cx: number, cy: number, cz: n
 export function setRoomBox(index: number, cx: number, cy: number, cz: number, yaw: number, hx: number, hy: number, hz: number): boolean {
   return bloom_set_room_box(index, cx, cy, cz, yaw, hx, hy, hz) !== 0;
 }
+declare function bloom_set_room_occluder(index: number, slot: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, radius: number): number;
+/** Opt-in, for this frame: occluder `slot` (0 .. 15) of room light `index` is a capsule from (ax, ay, az) to (bx, by, bz)
+ *  of `radius` (a sphere when its ends are one point), standing for a thing in the room (a jar, a bin, an open leaf). The
+ *  room light is shaded by it: the patch's light where it stands between a surface and the patch, and the room's fill
+ *  close round it, so the floor darkens toward its foot. Stand a capsule a radius above the floor it rests on; a surface
+ *  inside a capsule is the thing itself and is not shaded by it. False past the limits or for a radius not above 0. */
+export function setRoomOccluder(index: number, slot: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, radius: number): boolean {
+  return bloom_set_room_occluder(index, slot, ax, ay, az, bx, by, bz, radius) !== 0;
+}
 declare function bloom_set_room_patch(index: number, px: number, py: number, pz: number, radius: number, nx: number, ny: number, nz: number, r: number, g: number, b: number, fill: number): number;
 /** Opt-in, for this frame: the sun's patch in room `index` (setRoomBox first): a disc of `radius` about (px, py, pz) facing
  *  (nx, ny, nz), sending its reflected flux (r, g, b: the sun's irradiance on the opening x its area x the patch's albedo)

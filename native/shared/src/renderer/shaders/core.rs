@@ -71,6 +71,8 @@ struct Lighting {
     bounce_cells: array<vec4<u32>, 128>, // two unorm8x4 words a cell: ground albedo rgb + sunlit share, walls rgb + view share
     room_count: vec4<f32>, // x = room lights in use this frame (set_room_box; 0 = off)
     room_lights: array<vec4<f32>, 60>, // five words a room: box centre + cos yaw, half extents + sin yaw, patch + r2, patch normal, flux + fill
+    room_occ_count: array<vec4<f32>, 3>, // occluders a room (set_room_occluder): room i in word i / 4, lane i % 4
+    room_occ: array<vec4<f32>, 384>, // 16 a room, two words each: capsule end + radius, other end
 };
 
 override BLOOM_DETAILED_SURFACE: bool = true;

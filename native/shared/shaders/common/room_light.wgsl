@@ -26,6 +26,50 @@ fn room_patch_vis(p: vec3<f32>, pn: vec3<f32>) -> f32 {
     return 1.0;
 }
 
+// The things standing in room light i (set_room_occluder: capsules, or spheres) shading its light at p: x, the share
+// of the patch (centre pc, radius rp) a surface at p still sees past them; y, the share of the room's fill that still
+// reaches it (each one's occlusion as a sphere's, at the capsule's nearest point: (n . d) (r / |d|)^2, so the floor
+// darkens to a jar's foot). A point inside a capsule is on the thing itself and is not shaded by it.
+fn room_occlusion(i: i32, p: vec3<f32>, n: vec3<f32>, pc: vec3<f32>, rp: f32) -> vec2<f32> {
+    let count = min(i32(lighting.room_occ_count[i / 4][i % 4]), 16);
+    var vis = vec2<f32>(1.0);
+    if (count <= 0) { return vis; }
+    let q = pc - p;
+    let dist = length(q);
+    let l = q / max(dist, 1e-4);
+    let al = atan(rp / max(dist, 1e-3));
+    for (var k = 0; k < count; k++) {
+        let w = (i * 16 + k) * 2;
+        let a = lighting.room_occ[w];
+        let b = lighting.room_occ[w + 1].xyz;
+        let r = a.w;
+        let u = b - a.xyz;
+        let uu = dot(u, u);
+        // the fill: the capsule's nearest point to p as a sphere
+        let s0 = select(0.0, clamp(dot(p - a.xyz, u) / uu, 0.0, 1.0), uu > 1e-8);
+        let d0 = a.xyz + u * s0 - p;
+        let l0 = length(d0);
+        if (l0 <= r) { continue; }
+        let rl = r / l0;
+        vis.y *= 1.0 - saturate(dot(n, d0) / l0) * rl * rl;
+        // the patch: the capsule's point nearest the line from p to the patch, if it stands between them
+        let ub = dot(u, l);
+        let w0 = a.xyz - p;
+        let den = uu - ub * ub;
+        let s1 = select(0.0, clamp((ub * dot(l, w0) - dot(u, w0)) / den, 0.0, 1.0), den > 1e-8);
+        let c = w0 + u * s1;
+        let t = dot(c, l);
+        if (t <= 0.0 || t >= dist) { continue; }
+        let h = length(c - l * t);
+        let ao = atan(r / t);
+        let th = atan(h / t);
+        let lap = saturate((ao + al - th) / (2.0 * min(ao, al) + 1e-4));
+        let cover = min(1.0, (ao * ao) / max(al * al, 1e-6));
+        vis.x *= 1.0 - smoothstep(0.0, 1.0, lap) * cover;
+    }
+    return vis;
+}
+
 fn room_light_irradiance(p: vec3<f32>, n: vec3<f32>, frag_xy: vec2<f32>) -> vec3<f32> {
     let count = min(i32(lighting.room_count.x), 12);
     var e = vec3<f32>(0.0);
@@ -64,7 +108,8 @@ fn room_light_irradiance(p: vec3<f32>, n: vec3<f32>, frag_xy: vec2<f32>) -> vec3
         // half of it in the far corner of a room as long again. Opt-in with the rest of the room light.)
         let rr2 = b1.x * b1.x + b1.z * b1.z;
         let fall = 2.0 * rr2 / (d2 + rr2);
-        e += fl.rgb * (vis * (cos_x * cos_s / (PI * (d2 + pc.w)) + abs(fl.w) * fall));
+        let occ = room_occlusion(i, p, n, pc.xyz, sqrt(pc.w));
+        e += fl.rgb * (vis * (occ.x * cos_x * cos_s / (PI * (d2 + pc.w)) + occ.y * abs(fl.w) * fall));
     }
     return e;
 }

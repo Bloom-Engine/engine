@@ -437,6 +437,14 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_room_occluder(index: f64, slot: f64, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, radius: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_room_occluder", move || {
+                if !(index >= 0.0) || !(slot >= 0.0) { return 0.0; }
+                engine().renderer.set_room_occluder(index as usize, slot as usize, [ax, ay, az], [bx, by, bz], radius) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_vertex_occlusion(on: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_vertex_occlusion", move || {
                 engine().renderer.set_vertex_occlusion(on != 0.0);

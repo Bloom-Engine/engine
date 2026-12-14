@@ -2371,6 +2371,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_room_occluder",
+          "params": ["f64","f64","f64","f64","f64","f64","f64","f64","f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_scene_set_indirect_occlusion",
           "params": ["f64","f64"],
           "returns": "f64"
