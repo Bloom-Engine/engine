@@ -265,7 +265,10 @@ fn promote(pending: &mut Vec<f64>, reshow: &Reshow, budget: u64) -> usize {
     n
 }
 
+static PREPARES: AtomicU64 = AtomicU64::new(0);
+
 pub(super) fn finish_frame(pending: &mut Vec<f64>, state: &mut State, reshow: Reshow) {
+    PREPARES.fetch_add(1, Relaxed);
     // (diagnostic, with BLOOM_RESHOW_PROBE: what each frame builds ahead, and any visible re-shown
     // node whose BLAS is not queued by itself: shared with a holder whose build is still pending)
     let unqueued = reshow
@@ -278,7 +281,8 @@ pub(super) fn finish_frame(pending: &mut Vec<f64>, state: &mut State, reshow: Re
         && std::env::var_os("BLOOM_RESHOW_PROBE").is_some()
     {
         eprintln!(
-            "RESHOW frame: visible waiting {} (not queued by themselves {unqueued}), warm pending {} (BLAS {}), built ahead {}, uploaded {}",
+            "RESHOW frame {}: visible waiting {} (not queued by themselves {unqueued}), warm pending {} (BLAS {}), built ahead {}, uploaded {}",
+            PREPARES.load(Relaxed),
             reshow.urgent.len(),
             reshow.warm_pending,
             reshow.warm.len(),
