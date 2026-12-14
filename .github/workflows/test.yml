@@ -366,7 +366,12 @@ jobs:
             "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA_VERSION/mesa3d-$MESA_VERSION-release-msvc.7z"
           echo "$MESA_SHA256 *mesa.7z" | sha256sum -c -
           7z.exe e mesa.7z -omesa x64/vulkan_lvp.dll x64/lvp_icd.x86_64.json
-          echo "VK_DRIVER_FILES=$(cygpath --windows "$PWD/mesa/lvp_icd.x86_64.json")" >> "$GITHUB_ENV"
+          icd="$(cygpath --windows "$PWD/mesa/lvp_icd.x86_64.json")"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+          # The runner's processes are elevated, and an elevated Vulkan loader ignores VK_DRIVER_FILES
+          # (the loader's elevated-privilege rule) and reads drivers from the registry alone: without
+          # this, vulkaninfo said "Found no drivers!" (run 49158829703).
+          MSYS_NO_PATHCONV=1 reg.exe add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$icd" /t REG_DWORD /d 0 /f
           curl.exe -L --fail --retry 5 --retry-all-errors -o vulkan-sdk.exe \
             "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$VULKAN_SDK_VERSION.exe"
           echo "$VULKAN_SDK_SHA256 *vulkan-sdk.exe" | sha256sum -c -
