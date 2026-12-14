@@ -317,14 +317,25 @@ run_component() {
       ( cd native/shared && cargo test --release --features wgpu-backend )
       ;;
     shared-tests-backend)
-      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan, and
-      # D3D12 once it is on main). Without a GPU the golden tests and the Vulkan test rig skip and say
-      # so; the build and the rest of the library suite still run on that backend.
+      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan and
+      # Direct3D 12). Without a GPU the golden tests and the Vulkan test rig skip and say so; the build
+      # and the rest of the library suite still run on that backend.
       if [ -z "${BLOOM_BACKEND_FEATURE:-}" ]; then
         hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
       else
         hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
-        ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+        if [ "$BLOOM_BACKEND_FEATURE" = d3d12-backend ]; then
+          # Bloom's Direct3D 12 on the runner's software adapter: red as tools/ci/known_red.txt lists it
+          # (check shared-tests-windows-d3d12), so the backend's compile is gated. The integer clears
+          # first, alone and uncaptured, as in shared-tests: the crash ends the full run before the
+          # harness prints a failed test's output. Evidence only.
+          hr "bloom-shared: integer clears on Bloom's Direct3D 12, this runner's adapter (evidence)"
+          ( cd native/shared && cargo test --release --features d3d12-backend --lib gpu::clear_tests -- --nocapture ) ||
+            echo "integer clears: failed on this runner, listed in tools/ci/known_red.txt"
+          ( cd native/shared && known_red shared-tests-windows-d3d12 cargo test --release --features d3d12-backend )
+        else
+          ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+        fi
       fi
       ;;
     wasm-check)
@@ -336,22 +347,22 @@ run_component() {
           --no-default-features \
           --features web
       )
-      # Bloom's own WebGPU backend by name, in the shared crate and in the web crate, so it keeps
-      # compiling while wgpu is the web's default.
-      hr "bloom-shared: cargo check (wasm32, web and webgpu-backend)"
+      # The web's default is Bloom's own WebGPU (build.rs, default_backend); wgpu, the reference,
+      # by name in the shared crate and in the web crate, so it keeps compiling while it is kept.
+      hr "bloom-shared: cargo check (wasm32, web and wgpu-backend: the reference)"
       (
         cd native/shared
         cargo check \
           --target wasm32-unknown-unknown \
           --no-default-features \
-          --features web,webgpu-backend
+          --features web,wgpu-backend
       )
-      hr "bloom-web: cargo check (wasm32, webgpu-backend)"
+      hr "bloom-web: cargo check (wasm32, wgpu-backend: the reference)"
       (
         cd native/web
         cargo check \
           --target wasm32-unknown-unknown \
-          --features webgpu-backend
+          --features wgpu-backend
       )
       ;;
     quality-contract)
@@ -426,6 +437,11 @@ run_component() {
       else
         hr "bloom-web: wasm-pack build --release --target web"
         ( cd native/web && wasm-pack build --release --target web )
+        # The default is Bloom's WebGPU, which takes its calls from bloom_gpu.js, made by the page: the
+        # package is marked so.
+        python3 native/web/use_bloom_gpu.py native/web/pkg
+        grep -q "bloomOwnGpu" native/web/pkg/bloom_web.js \
+          || { echo "the web package is not Bloom's WebGPU (no bloomOwnGpu mark)" >&2; return 1; }
       fi
       ;;
     browser-smoke)

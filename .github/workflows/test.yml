@@ -132,7 +132,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [vulkan-backend]
+        feature: [vulkan-backend, d3d12-backend]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
