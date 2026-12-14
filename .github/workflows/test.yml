@@ -223,7 +223,9 @@ jobs:
         run: |
           ./scripts/ci-check.sh --quick --component contracts
           node tools/ci-ran.js --quick contracts
+      # Runs even when contracts fails: a failed step must not leave the next one unproven.
       - name: quick / example-inventory
+        if: ${{ !cancelled() }}
         run: |
           ./scripts/ci-check.sh --quick --component example-inventory
           node tools/ci-ran.js --quick example-inventory
@@ -233,6 +235,25 @@ jobs:
         uses: ./.github/actions/upload-ci-failure
         with:
           name: ffi-contracts
+
+  # ---------------------------------------------------------------------------
+  # The file-size ratchet (tools/check-file-lines.js), a job of its own: while files
+  # are over the limit it is red, and it must not hide the contracts beside it.
+  # ---------------------------------------------------------------------------
+  file-size-ratchet:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: quick / file-ratchet
+        run: |
+          ./scripts/ci-check.sh --quick --component file-ratchet
+          node tools/ci-ran.js --quick file-ratchet
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: file-size-ratchet
 
   # ---------------------------------------------------------------------------
   # The render backend layer's rule (tools/gpu_facade.py): no direct wgpu use
@@ -328,10 +349,17 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: quick / lint
+      - name: quick / fmt
         run: |
-          ./scripts/ci-check.sh --quick --component lint
-          node tools/ci-ran.js --quick lint
+          ./scripts/ci-check.sh --quick --component fmt
+          node tools/ci-ran.js --quick fmt
+
+      # Runs even when fmt fails, so a formatting debt cannot keep clippy from running.
+      - name: quick / clippy
+        if: ${{ !cancelled() }}
+        run: |
+          ./scripts/ci-check.sh --quick --component clippy
+          node tools/ci-ran.js --quick clippy
 
       - name: Upload failure evidence
         if: failure()
@@ -545,6 +573,8 @@ jobs:
               ios x86_64-apple-ios-macabi models3d,image-extras
               watchos aarch64-apple-watchos
               watchos aarch64-apple-watchos-sim
+          # The visionOS crate also on Bloom's Metal, named (not the default until a run on the device or
+          # the simulator: tools/device_goldens.py --target ...; docs/gpu-interface.md, 5d).
           - group: tvos-visionos
             targets: aarch64-apple-tvos,aarch64-apple-tvos-sim,aarch64-apple-visionos,aarch64-apple-visionos-sim
             rows: |
@@ -552,6 +582,8 @@ jobs:
               tvos aarch64-apple-tvos-sim models3d,image-extras
               visionos aarch64-apple-visionos models3d,image-extras
               visionos aarch64-apple-visionos-sim models3d,image-extras
+              visionos aarch64-apple-visionos metal-native,models3d,image-extras
+              visionos aarch64-apple-visionos-sim metal-native,models3d,image-extras
           # The frame-buffer check compiles on Bloom's Metal and on wgpu.
           - group: shared-macos
             targets: aarch64-apple-darwin
@@ -637,6 +669,61 @@ jobs:
   # target_arch=wasm32, and web physics is bridged to JoltPhysics.js at
   # runtime rather than a native Jolt static lib.
   # ---------------------------------------------------------------------------
+  # The Android golden kit on an x86_64 emulator (KVM), Bloom's Vulkan against wgpu's
+  # (tools/ci/android_emulator_kit.sh). Not gating: its line goes to the job summary. On pushes to
+  # main and on pull requests that touch Android or Bloom's Vulkan.
+  android-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: paths
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+              | grep -qE '^(native/android/|native/shared/src/gpu/vulkan/|tools/android_goldens\.py|tools/ci/android_emulator_kit\.sh)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Android emulator kit: not run, this pull request touches neither Android nor Bloom's Vulkan." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: KVM for the emulator
+        if: steps.paths.outputs.run == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install Rust toolchain (x86_64 Android)
+        if: steps.paths.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - name: Python packages for the frame comparison
+        if: steps.paths.outputs.run == 'true'
+        run: python3 -m pip install --break-system-packages numpy pillow
+      - name: android / golden kit on an x86_64 emulator
+        if: steps.paths.outputs.run == 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: tools/ci/android_emulator_kit.sh
+      - name: Upload the kit's logs and frames
+        if: always() && steps.paths.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: android-results
+          if-no-files-found: error
+          retention-days: 14
+
   build-web:
     runs-on: ubuntu-22.04
     steps:
@@ -667,6 +754,7 @@ jobs:
           node tools/ci-ran.js --web wasm-check
 
       - name: web / wasm-build
+        if: ${{ !cancelled() }}
         run: |
           ./scripts/ci-check.sh --web --component wasm-build
           node tools/ci-ran.js --web wasm-build
@@ -684,6 +772,113 @@ jobs:
         uses: ./.github/actions/upload-ci-failure
         with:
           name: build-web
+
+  # Whether this run touches the web: the macOS browser jobs below are slow and macOS runners are
+  # few, so they run on pushes to main and on pull requests that change the web's paths.
+  web-paths:
+    runs-on: ubuntu-22.04
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          echo "$files"
+          if echo "$files" | grep -qE '^(native/web/|native/shared/src/gpu/webgpu/|native/shared/src/web_goldens\.rs|tools/web_goldens|tools/ci/web_smoke\.py)'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The web package with Bloom's own WebGPU backend (--features webgpu-backend), for the browser
+  # smoke below.
+  build-web-own:
+    needs: web-paths
+    if: needs.web-paths.outputs.changed == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/web/target
+          key: ${{ runner.os }}-web-own-${{ hashFiles('native/web/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-web-own-
+      - name: web / wasm-build with Bloom's WebGPU backend
+        env:
+          BLOOM_WEB_OWN_GPU: "1"
+        run: |
+          ./scripts/ci-check.sh --web --component wasm-build
+          node tools/ci-ran.js --web wasm-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloom-web-package-own-${{ github.run_id }}
+          path: native/web/pkg-own
+          if-no-files-found: error
+          retention-days: 1
+
+  # The browser smoke on Bloom's own WebGPU backend, in Chrome and in Firefox (WebDriver BiDi).
+  # A finding does not gate while the web default is wgpu; each browser's line goes to the job
+  # summary. A run that proved nothing (no browser, no result) fails.
+  browser-smoke-own:
+    needs: build-web-own
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloom-web-package-own-${{ github.run_id }}
+          path: native/web/pkg-own
+      - name: web / browser smoke on Bloom's backend, Chrome and Firefox
+        run: |
+          broken=0
+          echo "### Browser smoke on Bloom's own WebGPU backend" >> "$GITHUB_STEP_SUMMARY"
+          for browser in chrome firefox; do
+            case "$browser" in
+              chrome) path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+              firefox) path="/Applications/Firefox.app/Contents/MacOS/firefox" ;;
+            esac
+            out="target/ci/web-smoke-own-$browser"
+            if [ ! -x "$path" ]; then
+              line="KIT PROVED NOTHING: $browser is not on this runner ($path)"; broken=1
+            else
+              "$path" --version || true
+              status=0
+              python3 tools/ci/web_smoke.py --browser "$path" --package native/web/pkg-own --out "$out" --timeout 120 || status=$?
+              failures="$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("; ".join(r.get("failures") or [])[:600])' "$out/result.json" 2>/dev/null || echo "no result.json")"
+              case "$status" in
+                0) line="PASSED" ;;
+                1) line="FAILED (not gating): $failures" ;;
+                *) line="KIT PROVED NOTHING: exit $status, $failures"; broken=1 ;;
+              esac
+            fi
+            echo "- $browser: $line" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit $broken
+      - name: Upload the smoke's evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloom-browser-smoke-own-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ci/web-smoke-own-*
+          if-no-files-found: error
+          retention-days: 14
 
   # Linux remains the required WASM build host. Its GPU-less Chrome image can
   # expose a SwiftShader adapter but cannot allocate a WebGPU swap-chain shared

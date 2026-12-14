@@ -387,7 +387,7 @@ mod tests {
         assert!(TAA_SHADER_WGSL.contains("reprojection_motion < 0.00025"));
         assert!(TAA_SHADER_WGSL.contains("current_weight >= 0.095"));
         assert!(TAA_SHADER_WGSL.contains("let settled_static_phase_candidate = select("));
-        assert!(TAA_SHADER_WGSL.contains("depth < 0.9999"));
+        assert!(TAA_SHADER_WGSL.contains("depth < TAA_SKY_DEPTH &&"));
         assert!(TAA_SHADER_WGSL.contains("let settled_static_phase_lock ="));
         assert!(TAA_SHADER_WGSL.contains(
             "let static_current_cap = mix(0.041666667, 0.015625, settled_static_phase_lock);"
