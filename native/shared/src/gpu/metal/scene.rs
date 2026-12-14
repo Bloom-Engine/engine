@@ -42,6 +42,7 @@ impl Scene {
             let pointer: *const AccelerationStructure = &**mesh;
             if before != Some(pointer) {
                 encoder.useResource_usage(ProtocolObject::from_ref(&***mesh), reads);
+                crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
             }
             before = Some(pointer);
         }

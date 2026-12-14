@@ -277,6 +277,10 @@ impl CommandEncoder {
     }
 
     fn private(&self, size: usize) -> metal::Buffer {
+        crate::gpu::totals::count_builds(|b| {
+            b.buffers_made += 1;
+            b.bytes_made += size.max(16) as u64;
+        });
         let options = MTLResourceOptions::StorageModePrivate;
         let buffer = self
             .shared()
@@ -321,6 +325,13 @@ impl CommandEncoder {
             } else {
                 sizes.buildScratchBufferSize
             };
+            crate::gpu::totals::count_builds(|b| {
+                if refit {
+                    b.meshes_refitted += 1;
+                } else {
+                    b.meshes_built += 1;
+                }
+            });
             builds.push((mesh, descriptor, refit, scratch_size));
             scratch_size += size.next_multiple_of(256);
         }
@@ -359,6 +370,12 @@ impl CommandEncoder {
         let instances = all.instances();
         let descriptors: Vec<_> = instances.iter().flatten().map(|i| i.descriptor()).collect();
         let size = std::mem::size_of_val(descriptors.as_slice());
+        crate::gpu::totals::count_builds(|b| {
+            b.scenes_built += 1;
+            b.instances += descriptors.len() as u64;
+            b.buffers_made += 1;
+            b.bytes_made += size.max(16) as u64;
+        });
         let options = MTLResourceOptions::StorageModeShared;
         let buffer = self
             .shared()
@@ -383,6 +400,7 @@ impl CommandEncoder {
             if before != Some(pointer) {
                 let mesh = ProtocolObject::from_ref(&**instance.blas.0.raw);
                 encoder.useResource_usage(mesh, MTLResourceUsage::Read);
+                crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
             }
             before = Some(pointer);
         }
