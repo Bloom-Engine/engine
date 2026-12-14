@@ -298,6 +298,12 @@ run_component() {
     shared-tests)
       hr "bloom-shared: cargo test --release"
       if [ "$host_crate" = windows ]; then
+        # The integer-clear test first, alone and uncaptured: in the full run the crash below ends the
+        # process before the harness prints a failed test's output, so its values and adapter would not
+        # be seen. Evidence only; the full run holds it to tools/ci/known_red.txt.
+        hr "bloom-shared: integer clears on this runner's adapter (evidence)"
+        ( cd native/shared && cargo test --release --lib gpu::clear_tests -- --nocapture ) ||
+          echo "integer clears: failed on this runner, listed in tools/ci/known_red.txt"
         ( cd native/shared && known_red shared-tests-windows cargo test --release )
       else
         ( cd native/shared && cargo test --release )
