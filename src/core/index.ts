@@ -89,6 +89,12 @@ declare function bloom_set_bounce_terms(ground: number, wall: number): number;
 export function setBounceTerms(ground: number, wall: number): void {
   bloom_set_bounce_terms(ground, wall);
 }
+declare function bloom_set_vertex_occlusion(on: number): number;
+/** Opt-in, kept until changed: an opaque material's vertex colour alpha occludes its indirect light (ambient, sky, probes,
+ *  bounce, IBL) as a glTF occlusion map would; direct light is untouched. Off by default (vertex alpha ignored as before). */
+export function setVertexOcclusion(on: boolean): void {
+  bloom_set_vertex_occlusion(on ? 1 : 0);
+}
 declare function bloom_set_bounce_grid(data: string): number;
 /** The bounce grid (kept until set again): "x0 z0 cell 16" then 16x16 cells, z rows of x, eight numbers each: the ground's
  *  albedo r g b and the share of it the sun reaches, the walls' albedo r g b and the share of the view they fill. Empty

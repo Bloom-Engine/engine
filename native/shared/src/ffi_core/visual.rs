@@ -382,6 +382,13 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_vertex_occlusion(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_vertex_occlusion", move || {
+                engine().renderer.set_vertex_occlusion(on != 0.0);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_bounce_grid(data: *const u8) -> f64 {
             $crate::ffi::guard("bloom_set_bounce_grid", move || {
                 engine().renderer.set_bounce_grid($crate::string_header::str_from_header(data)) as u8 as f64

@@ -66,7 +66,7 @@ struct Lighting {
     probe_step: vec4<f32>,
     probe_sh: array<mat4x4<f32>, 48>,
     bounce: vec4<f32>, // rgb + strength (set_bounce_light; 0 = off)
-    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid)
+    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid), z = 1: opaque vertex alpha occludes indirect light
     bounce_origin: vec4<f32>, // x0, z0, 1/cell, cells a side (0 = no grid)
     bounce_cells: array<vec4<u32>, 128>, // two unorm8x4 words a cell: ground albedo rgb + sunlit share, walls rgb + view share
 };
@@ -1552,7 +1552,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // unchanged per spec. Default texture is white (idx 0) so the
     // sample is 1.0 for materials without an occlusion map.
     let sampled_occlusion = textureSample(occ_tex, occ_samp, occlusion_uv).r;
-    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w);
+    // (set_vertex_occlusion: an opaque draw's vertex alpha is an occlusion of its indirect light, a room's dark baked per vertex)
+    let vertex_occlusion = select(1.0, clamp(in.color.a, 0.0, 1.0), lighting.bounce_terms.z > 0.5 && material.metal_rough.w == 0.0);
+    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion;
 
     // --- PBR direct lighting ---
     let v = normalize(lighting.camera_pos.xyz - in.world_pos);
@@ -1832,7 +1834,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // behind it and make output depend on submission order. BLEND uses a
     // negative sentinel and keeps fractional alpha for forward compositing.
     let non_opaque_alpha = select(base_alpha, 1.0, alpha_cutoff > 0.0);
-    var out_alpha = select(in.color.a, non_opaque_alpha, alpha_cutoff != 0.0);
+    var out_alpha = select(select(in.color.a, 1.0, lighting.bounce_terms.z > 0.5), non_opaque_alpha, alpha_cutoff != 0.0);
     if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0 && alpha_cutoff < 0.0) {
         out_alpha *= ribbon_coverage(in.uv, fwidth(in.uv.x));
     }
