@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 const TRANSITION_FRAMES: usize = 4;
 const RECOVERY_FRAMES: usize = 8;

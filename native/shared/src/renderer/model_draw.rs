@@ -81,7 +81,7 @@ impl Renderer {
         self.morph.reset_history();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) fn cached_model_motion_stats(&self) -> (usize, usize) {
         let history = &self.cached_model_motion;
         let bytes = (history.previous.capacity() + history.current.capacity())
@@ -89,7 +89,7 @@ impl Renderer {
         (history.current.len(), bytes)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pub(super) fn unkeyed_skin_motion_stats(&self) -> (usize, usize) {
         let palettes = [&self.skin_unkeyed_previous, &self.skin_unkeyed_current];
         let outer = palettes
@@ -288,7 +288,11 @@ impl Renderer {
         };
         // Foliage wind amount for this model (0 = not a plant). Rides in misc.z.
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
-        let sheet = self.sheet_transmission.get(&handle_bits).copied().unwrap_or(0.0);
+        let sheet = self
+            .sheet_transmission
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or(0.0);
         let model_matrix = mat4_multiply(
             mat4_translate(IDENTITY_MAT4, position),
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
@@ -519,7 +523,11 @@ impl Renderer {
         self.has_refractive_model_draws |=
             self.imported_refraction_enabled && self.model_refractive.contains(&handle_bits);
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
-        let sheet = self.sheet_transmission.get(&handle_bits).copied().unwrap_or(0.0);
+        let sheet = self
+            .sheet_transmission
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or(0.0);
         let previous_model = self.track_cached_model_motion(handle_bits, model_matrix);
 
         for mesh_idx in mesh_indices {
@@ -588,7 +596,11 @@ impl Renderer {
         };
 
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
-        let sheet = self.sheet_transmission.get(&handle_bits).copied().unwrap_or(0.0);
+        let sheet = self
+            .sheet_transmission
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or(0.0);
         let (s, c) = rot_y.sin_cos();
         // Column-major rotY (matches mat4_translate / mat4_scale layout).
         let rot: [[f32; 4]; 4] = [
@@ -668,7 +680,11 @@ impl Renderer {
         };
 
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
-        let sheet = self.sheet_transmission.get(&handle_bits).copied().unwrap_or(0.0);
+        let sheet = self
+            .sheet_transmission
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or(0.0);
         let previous_model = self.track_cached_model_motion(handle_bits, model_matrix);
 
         for mesh_idx in 0..mesh_count {

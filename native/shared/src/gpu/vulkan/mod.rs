@@ -4,9 +4,9 @@
 //! how it is brought up: one pass recorded with Vulkan inside a frame wgpu owns.
 
 pub mod convert;
-#[cfg(feature = "shader-cook")]
+#[cfg(any(feature = "shader-cook", bloom_vulkan))]
 pub mod cook;
-#[cfg(feature = "shader-cook")]
+#[cfg(any(feature = "shader-cook", bloom_vulkan))]
 pub mod cooked;
 pub mod group;
 #[cfg(feature = "vulkan-hybrid")]
@@ -15,7 +15,7 @@ pub mod halves;
 pub mod hybrid;
 #[cfg(all(test, feature = "graph-check"))]
 mod hybrid_probe;
-#[cfg(feature = "vulkan-backend")]
+#[cfg(bloom_vulkan)]
 pub mod native;
 pub mod pass;
 pub mod pipeline;

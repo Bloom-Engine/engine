@@ -1,14 +1,16 @@
 //! Recording: the encoder and its passes.
 
-use super::copies::{TexelCopyBufferInfo, TexelCopyTextureInfo};
 use super::device::{Open, Shared};
 use super::objects::Group;
 use super::recorder::{Recorded, Recorder};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::targets::{LoadOp, RenderTargets, StoreOp};
 use crate::gpu::vulkan::{convert, record};
-use crate::gpu::Label;
-use ::wgpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
+use crate::gpu::ComputePassDescriptor;
+use crate::gpu::Extent3d;
+use crate::gpu::TexelCopyBufferInfo;
+use crate::gpu::TexelCopyTextureInfo;
+use crate::gpu::{CommandEncoderDescriptor, IndexFormat, QuerySetDescriptor};
 use ash::vk;
 use std::mem::ManuallyDrop;
 use std::ops::Range;
@@ -134,26 +136,6 @@ fn stamp(core: &super::core::Core, commands: vk::CommandBuffer, pool: vk::QueryP
     unsafe { core.raw.cmd_write_timestamp(commands, stage, pool, index) };
 }
 
-#[derive(Clone, Debug)]
-pub struct RenderPassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ComputePassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ComputePassDescriptor<'a> {
-    pub label: Label<'a>,
-    pub timestamp_writes: Option<ComputePassTimestampWrites<'a>>,
-}
-
 impl Device {
     pub fn create_command_encoder(&self, _: &CommandEncoderDescriptor<'_>) -> CommandEncoder {
         CommandEncoder {
@@ -165,7 +147,7 @@ impl Device {
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
         assert!(
-            matches!(desc.ty, ::wgpu::QueryType::Timestamp),
+            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
             "gpu: only timestamp queries on Vulkan, not {:?}",
             desc.ty
         );
@@ -238,7 +220,7 @@ impl CommandEncoder {
         for (slot, color) in colors.iter_mut().zip(targets.color) {
             *slot = color.as_ref().map(|color| {
                 let clear = match color.load {
-                    LoadOp::Clear(c) => Some([c.r as f32, c.g as f32, c.b as f32, c.a as f32]),
+                    LoadOp::Clear(c) => Some(convert::clear_color(color.view.raw().format, c)),
                     LoadOp::Load => None,
                 };
                 let layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -247,7 +229,7 @@ impl CommandEncoder {
         }
         let depth = targets.depth.as_ref().map(|depth| {
             let (clear, value) = match depth.load {
-                LoadOp::Clear(value) => (Some([0.0; 4]), value),
+                LoadOp::Clear(value) => (Some(vk::ClearColorValue::default()), value),
                 LoadOp::Load => (None, 0.0),
             };
             let layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -519,19 +501,57 @@ impl RenderPass<'_> {
             .draw_indexed_indirect(arguments.raw().raw, at, count, 20);
     }
 
-    pub fn multi_draw_indirect_count(&mut self, _: &Buffer, _: u64, _: &Buffer, _: u64, _: u32) {
-        panic!("gpu: no draw count from the GPU on Vulkan yet")
+    /// `max` draws at most from `arguments`; how many is the number at `counter_at` in
+    /// `counter`. The device must have been made with `MULTI_DRAW_INDIRECT_COUNT`.
+    #[inline(always)]
+    pub fn multi_draw_indirect_count(
+        &mut self,
+        arguments: &Buffer,
+        at: u64,
+        counter: &Buffer,
+        counter_at: u64,
+        max: u32,
+    ) {
+        self.counted(false, arguments, at, counter, counter_at, max);
     }
 
+    #[inline(always)]
     pub fn multi_draw_indexed_indirect_count(
         &mut self,
-        _: &Buffer,
-        _: u64,
-        _: &Buffer,
-        _: u64,
-        _: u32,
+        arguments: &Buffer,
+        at: u64,
+        counter: &Buffer,
+        counter_at: u64,
+        max: u32,
     ) {
-        panic!("gpu: no draw count from the GPU on Vulkan yet")
+        self.counted(true, arguments, at, counter, counter_at, max);
+    }
+
+    #[inline(always)]
+    fn counted(
+        &mut self,
+        indexed: bool,
+        arguments: &Buffer,
+        at: u64,
+        counter: &Buffer,
+        counter_at: u64,
+        max: u32,
+    ) {
+        let calls = arguments
+            .raw()
+            .core()
+            .draw_count
+            .as_ref()
+            .expect("gpu: a draw count from a buffer needs MULTI_DRAW_INDIRECT_COUNT");
+        self.pass.draw_indirect_count(
+            calls,
+            indexed,
+            arguments.raw().raw,
+            at,
+            counter.raw().raw,
+            counter_at,
+            max,
+        );
     }
 }
 

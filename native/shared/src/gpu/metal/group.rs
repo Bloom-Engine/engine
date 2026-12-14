@@ -2,13 +2,13 @@
 
 use super::shader::{DIRECT_BUFFERS, DIRECT_SAMPLERS, DIRECT_TEXTURES, GROUPS};
 use super::{convert, Buffer, Device, Sampler, Scene, Texture};
+use crate::gpu::{BindGroupLayoutEntry, BindingType, BufferBindingType, ShaderStages};
 use objc2::{rc::Retained, runtime::ProtocolObject, AnyThread};
 use objc2_foundation::NSArray;
 use objc2_metal::*;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
-use wgpu::{BindGroupLayoutEntry, BindingType, BufferBindingType, ShaderStages};
 
 #[derive(Debug)]
 pub struct GroupLayout {
@@ -74,7 +74,7 @@ fn writes(entry: &BindGroupLayoutEntry) -> bool {
             ..
         } => !read_only,
         BindingType::StorageTexture { access, .. } => {
-            access != wgpu::StorageTextureAccess::ReadOnly
+            access != crate::gpu::StorageTextureAccess::ReadOnly
         }
         _ => false,
     }
@@ -90,6 +90,10 @@ fn writes(entry: &BindGroupLayoutEntry) -> bool {
 /// A12Z Metal then compiles the scene's shaders to code that rounds differently from
 /// wgpu's. `tier1` are the GPUs of its kind, and there such a group is direct too.
 fn direct(entries: &[BindGroupLayoutEntry], index: usize, tier1: bool) -> bool {
+    // A simulator has no slots for a direct group's textures (`shader::FEW_SLOTS`).
+    if super::shader::FEW_SLOTS {
+        return false;
+    }
     let count = |is: fn(&BindingType) -> bool| {
         let members = entries.iter().filter(|e| place(e) == Place::Member);
         members.filter(|e| is(&e.ty)).count()

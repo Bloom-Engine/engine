@@ -1,7 +1,7 @@
-use crate::gpu;
 use super::core::SCENE_SHADER;
 use super::core_refractive::scene_refractive_shader_source;
 use super::legacy::SHADER_2D;
+use crate::gpu;
 
 #[test]
 fn extracted_batched_2d_shader_parses() {
@@ -14,7 +14,9 @@ fn scene_vertex_shader_preserves_the_missing_tangent_sentinel() {
     assert!(SCENE_SHADER.contains("fn safe_scene_tangent("));
     // Check both vertex paths. Fragment shading also uses this helper for fibers.
     assert!(SCENE_SHADER.contains("safe_scene_tangent(tan4.xyz)"));
-    assert!(SCENE_SHADER.contains("safe_scene_tangent((u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz)"));
+    assert!(
+        SCENE_SHADER.contains("safe_scene_tangent((u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz)")
+    );
     assert!(SCENE_SHADER.contains("length_squared > 1e-8"));
     assert!(!SCENE_SHADER.contains("normalize(tan4.xyz)"));
     assert!(!SCENE_SHADER.contains("normalize((u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz)"));

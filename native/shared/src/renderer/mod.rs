@@ -1,7 +1,7 @@
 use crate::gpu;
+use crate::gpu::util::DeviceExt;
 use crate::models::MaterialAlphaMode;
 use std::collections::HashMap;
-use crate::gpu::util::DeviceExt;
 
 /// Tangent-space +Z with zero authored normal variance.
 ///
@@ -81,9 +81,6 @@ mod layered_pbr;
 mod layered_pbr_pt;
 mod layered_pbr_refraction;
 pub(crate) mod layered_pbr_scene;
-mod surface_profile;
-mod skin_profile;
-mod skin_boundary;
 pub(crate) mod layered_pbr_ssr;
 pub(crate) mod lazy_pipeline;
 mod light_api;
@@ -106,29 +103,32 @@ mod pt_dyn_pool;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod pt_temporal_diagnostics;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod quality_capture;
-mod recent_bind_groups;
 mod quality_preset;
 mod quality_readback;
 mod queries;
+mod recent_bind_groups;
 mod refractive_reflections;
 mod scene_pass;
 mod sdf_clipmap_prep;
 mod shaders;
 mod shadow_pass;
 pub(crate) mod shared_textures;
+mod skin_boundary;
+mod skin_profile;
 mod sorted_transparency;
 pub mod split_views;
 mod ssgi_pass;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod ssgi_temporal_diagnostics;
 mod ssr_pass;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod ssr_temporal_diagnostics;
-#[cfg(not(target_arch = "wasm32"))]
+mod surface_profile;
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod temporal_diagnostics;
 mod temporal_history;
 mod temporal_reactive;
@@ -202,7 +202,7 @@ use atmosphere_lut::{
 
 mod formats;
 pub(crate) use formats::DEPTH_FORMAT;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 use formats::PROBE_OCT_SIZE;
 use formats::{
     create_albedo_rt, create_bloom_chain, create_composed_rt, create_depth_texture, create_dof_rt,
@@ -855,7 +855,7 @@ pub struct Renderer {
     pub taa_layout: gpu::BindGroupLayout,
     taa_uniform_buffer: gpu::FrameBuffer<TaaParams>,
     taa_bind_group_cache: [Option<gpu::BindGroup>; 2],
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     temporal_diagnostics: Option<temporal_diagnostics::TaaDiagnosticResources>,
     /// Lazy TAA variant that consumes imported-transparency coverage.
     /// Opaque and TAA-disabled frames never compile or bind it.
@@ -996,7 +996,7 @@ pub struct Renderer {
     pub ssr_temporal_layout: gpu::BindGroupLayout,
     ssr_temporal_uniform_buffer: gpu::FrameBuffer<SsrTemporalParams>,
     ssr_temporal_bind_group_cache: [Option<gpu::BindGroup>; 2],
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     ssr_temporal_diagnostics: Option<ssr_temporal_diagnostics::SsrTemporalDiagnosticResources>,
 
     /// Half-res HDR SSGI indirect diffuse output. Ticket 007a: written by probe
@@ -1055,7 +1055,7 @@ pub struct Renderer {
     /// Static scene/light signature owned by the persistent hardware SSGI
     /// world cache. A change clears only the cache tail of the probe buffer.
     probe_world_cache_signature: u32,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     ssgi_temporal_diagnostics: Option<ssgi_temporal_diagnostics::SsgiTemporalDiagnosticResources>,
 
     /// Ticket 007b — true when the adapter granted
@@ -1138,7 +1138,7 @@ pub struct Renderer {
     pt_frame_index: u32,
     /// Global sample scramble; zero preserves checked-in golden sequences.
     pt_rng_seed: u32,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     pt_temporal_diagnostics: Option<pt_temporal_diagnostics::PtTemporalDiagnosticResources>,
     /// BLOOM_PT_RESTIR=1 — PT-4 experimental ReSTIR DI (kernel ext.w).
     pt_restir: bool,
@@ -2470,8 +2470,8 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        let atmosphere_multi_scattering_view = atmosphere_multi_scattering_texture
-            .create_view(&gpu::TextureViewDescriptor::default());
+        let atmosphere_multi_scattering_view =
+            atmosphere_multi_scattering_texture.create_view(&gpu::TextureViewDescriptor::default());
 
         // Linear, clamp-to-edge sampler shared between both LUTs —
         // same shape as the BRDF LUT sampler since both are pre-
@@ -3140,58 +3140,57 @@ impl Renderer {
         });
         let procedural_sun_uniform_buffer =
             device.create_frame_buffer::<SunUniforms>("procedural_sun_uniform_buffer");
-        let procedural_sky_bgl =
-            device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-                label: Some("procedural_sky_bgl"),
-                entries: &[
-                    gpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Buffer {
-                            ty: gpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+        let procedural_sky_bgl = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("procedural_sky_bgl"),
+            entries: &[
+                gpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Buffer {
-                            ty: gpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 4,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                ],
-            });
+                    count: None,
+                },
+            ],
+        });
         let procedural_sky_pl_layout =
             device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("procedural_sky_pl"),
@@ -3373,38 +3372,37 @@ impl Renderer {
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let procedural_ibl_bgl =
-            device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-                label: Some("procedural_ibl_bgl"),
-                entries: &[
-                    gpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Buffer {
-                            ty: gpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+        let procedural_ibl_bgl = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("procedural_ibl_bgl"),
+            entries: &[
+                gpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
         let procedural_ibl_pl_layout =
             device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("procedural_ibl_pl"),
@@ -3699,27 +3697,24 @@ impl Renderer {
         // Same shape as the temporary panorama-path bind group built
         // inside `load_env_from_hdr`, but persistent so we don't
         // re-allocate on every sun move.
-        let procedural_prefilter_bind_group =
-            device.create_bind_group(&gpu::BindGroupDescriptor {
-                label: Some("procedural_prefilter_src_bg"),
-                layout: &prefilter_layout,
-                entries: &[
-                    gpu::BindGroupEntry {
-                        binding: 0,
-                        resource: prefilter_uniform_buffer.as_entire_binding(),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 1,
-                        resource: gpu::BindingResource::TextureView(
-                            &procedural_sky_equirect_mip0_view,
-                        ),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 2,
-                        resource: gpu::BindingResource::Sampler(&env_sampler),
-                    },
-                ],
-            });
+        let procedural_prefilter_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("procedural_prefilter_src_bg"),
+            layout: &prefilter_layout,
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: prefilter_uniform_buffer.as_entire_binding(),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::TextureView(&procedural_sky_equirect_mip0_view),
+                },
+                gpu::BindGroupEntry {
+                    binding: 2,
+                    resource: gpu::BindingResource::Sampler(&env_sampler),
+                },
+            ],
+        });
 
         // ============================================================
         // EN-005 V2 — aerial-perspective 3D LUT. Compute pipeline +
@@ -3859,17 +3854,16 @@ impl Renderer {
             ],
         });
 
-        let scene_pipeline_layout =
-            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-                label: Some("scene_pipeline_layout"),
-                bind_group_layouts: &[
-                    Some(&uniform_3d_layout),
-                    Some(&lighting_layout),
-                    Some(&scene_material_layout),
-                    Some(&joint_layout),
-                ],
-                immediate_size: 0,
-            });
+        let scene_pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            label: Some("scene_pipeline_layout"),
+            bind_group_layouts: &[
+                Some(&uniform_3d_layout),
+                Some(&lighting_layout),
+                Some(&scene_material_layout),
+                Some(&joint_layout),
+            ],
+            immediate_size: 0,
+        });
         let (scene_pipeline, scene_pipeline_full) = surface_profile::variants(
             &device,
             &gpu::RenderPipelineDescriptor {
@@ -4134,10 +4128,9 @@ impl Renderer {
             };
         let (scene_pipeline_prepassed, scene_pipeline_prepassed_full) =
             create_scene_pipeline_prepassed("scene_pipeline_prepassed", None);
-        let scene_node_pipeline_prepassed = create_scene_pipeline_prepassed(
-            "scene_node_pipeline_prepassed",
-            Some(gpu::Face::Back),
-        ).1;
+        let scene_node_pipeline_prepassed =
+            create_scene_pipeline_prepassed("scene_node_pipeline_prepassed", Some(gpu::Face::Back))
+                .1;
 
         // Default flat-normal 1×1 texture for meshes that have tangents
         // but no normal map. RGB encodes tangent-space (0, 0, 1), while
@@ -5358,54 +5351,52 @@ impl Renderer {
         let probe_resolve_shader = probe_shader("probe_resolve_shader", SSGI_PROBE_RESOLVE_WGSL);
 
         // --- Probe placement ---
-        let probe_place_layout =
-            device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-                label: Some("probe_place_layout"),
-                entries: &[
-                    gpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Buffer {
-                            ty: gpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+        let probe_place_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("probe_place_layout"),
+            entries: &[
+                gpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::NonFiltering),
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Buffer {
-                            ty: gpu::BufferBindingType::Storage { read_only: false },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
-            });
-        let probe_place_pl_layout =
-            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-                label: Some("probe_place_pl_layout"),
-                bind_group_layouts: &[Some(&probe_place_layout)],
-                immediate_size: 0,
-            });
+                    count: None,
+                },
+            ],
+        });
+        let probe_place_pl_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            label: Some("probe_place_pl_layout"),
+            bind_group_layouts: &[Some(&probe_place_layout)],
+            immediate_size: 0,
+        });
         let probe_place_pipeline = LazyComputePipeline::new(
             &device,
             &gpu::ComputePipelineDescriptor {
@@ -5421,135 +5412,133 @@ impl Renderer {
             device.create_frame_buffer::<ProbePlaceParams>("probe_place_uniform");
 
         // --- Probe trace (SW Hi-Z) ---
-        let probe_trace_layout =
-            device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-                label: Some("probe_trace_layout"),
-                entries: &[
-                    gpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Buffer {
-                            ty: gpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+        let probe_trace_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("probe_trace_layout"),
+            entries: &[
+                gpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Buffer {
-                            ty: gpu::BufferBindingType::Storage { read_only: true },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    // Hi-Z pyramid (5 mips, separate views)
-                    gpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                // Hi-Z pyramid (5 mips, separate views)
+                gpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 4,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 5,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 6,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 7,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::NonFiltering),
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 8,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::StorageTexture {
+                        access: gpu::StorageTextureAccess::WriteOnly,
+                        format: HDR_FORMAT,
+                        view_dimension: gpu::TextureViewDimension::D3,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 9,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
-                        count: None,
+                    count: None,
+                },
+                // V3 — prev-frame probe history (textureLoad, no
+                // sampler). Non-filterable so the layout matches
+                // the storage-binding constraint on adapters that
+                // don't advertise FLOAT32_FILTERABLE.
+                gpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: gpu::ShaderStages::COMPUTE,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D3,
+                        multisampled: false,
                     },
-                    gpu::BindGroupLayoutEntry {
-                        binding: 10,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::StorageTexture {
-                            access: gpu::StorageTextureAccess::WriteOnly,
-                            format: HDR_FORMAT,
-                            view_dimension: gpu::TextureViewDimension::D3,
-                        },
-                        count: None,
-                    },
-                    // V3 — prev-frame probe history (textureLoad, no
-                    // sampler). Non-filterable so the layout matches
-                    // the storage-binding constraint on adapters that
-                    // don't advertise FLOAT32_FILTERABLE.
-                    gpu::BindGroupLayoutEntry {
-                        binding: 11,
-                        visibility: gpu::ShaderStages::COMPUTE,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: gpu::TextureViewDimension::D3,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                ],
-            });
-        let probe_trace_pl_layout =
-            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-                label: Some("probe_trace_pl_layout"),
-                bind_group_layouts: &[Some(&probe_trace_layout)],
-                immediate_size: 0,
-            });
+                    count: None,
+                },
+            ],
+        });
+        let probe_trace_pl_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            label: Some("probe_trace_pl_layout"),
+            bind_group_layouts: &[Some(&probe_trace_layout)],
+            immediate_size: 0,
+        });
         let probe_trace_pipeline = LazyComputePipeline::new(
             &device,
             &gpu::ComputePipelineDescriptor {
@@ -7698,65 +7687,63 @@ impl Renderer {
             label: Some("motion_blur_shader"),
             source: gpu::ShaderSource::Wgsl(MOTION_BLUR_SHADER_WGSL.into()),
         });
-        let motion_blur_layout =
-            device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-                label: Some("motion_blur_layout"),
-                entries: &[
-                    // binding 0: MotionBlurParams uniform
-                    gpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Buffer {
-                            ty: gpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+        let motion_blur_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("motion_blur_layout"),
+            entries: &[
+                // binding 0: MotionBlurParams uniform
+                gpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    // binding 1: color input (upstream HDR)
-                    gpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                // binding 1: color input (upstream HDR)
+                gpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    // binding 2: color sampler
-                    gpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
-                        count: None,
+                    count: None,
+                },
+                // binding 2: color sampler
+                gpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                // binding 3: velocity texture
+                gpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    // binding 3: velocity texture
-                    gpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Texture {
-                            sample_type: gpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: gpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    // binding 4: velocity sampler
-                    gpu::BindGroupLayoutEntry {
-                        binding: 4,
-                        visibility: gpu::ShaderStages::FRAGMENT,
-                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-        let motion_blur_pl_layout =
-            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-                label: Some("motion_blur_pl_layout"),
-                bind_group_layouts: &[Some(&motion_blur_layout)],
-                immediate_size: 0,
-            });
+                    count: None,
+                },
+                // binding 4: velocity sampler
+                gpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let motion_blur_pl_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            label: Some("motion_blur_pl_layout"),
+            bind_group_layouts: &[Some(&motion_blur_layout)],
+            immediate_size: 0,
+        });
         let motion_blur_pipeline = LazyRenderPipeline::new(
             &device,
             &gpu::RenderPipelineDescriptor {
@@ -8257,7 +8244,7 @@ impl Renderer {
             taa_layout,
             taa_uniform_buffer,
             taa_bind_group_cache: [None, None],
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             temporal_diagnostics: None,
             taa_reactive_pipeline: None,
             taa_reactive_layout: None,
@@ -8309,7 +8296,7 @@ impl Renderer {
             ssr_temporal_layout,
             ssr_temporal_uniform_buffer,
             ssr_temporal_bind_group_cache: [None, None],
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             ssr_temporal_diagnostics: None,
             ssgi_rt_textures,
             ssgi_rt_views,
@@ -8347,7 +8334,7 @@ impl Renderer {
             probe_frame_index: 0,
             probe_history_valid: false,
             probe_world_cache_signature: 0,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             ssgi_temporal_diagnostics: None,
             hw_rt_enabled,
             tlas: None,
@@ -8383,7 +8370,7 @@ impl Renderer {
             pt_debug,
             pt_frame_index: 0,
             pt_rng_seed: 0,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             pt_temporal_diagnostics: None,
             pt_restir,
             pt_resv_buffers: [None, None],
@@ -9874,9 +9861,7 @@ impl Renderer {
                         },
                         gpu::BindGroupEntry {
                             binding: 1,
-                            resource: gpu::BindingResource::TextureView(
-                                &self.mesh_card_atlas_view,
-                            ),
+                            resource: gpu::BindingResource::TextureView(&self.mesh_card_atlas_view),
                         },
                         gpu::BindGroupEntry {
                             binding: 2,
@@ -9900,7 +9885,9 @@ impl Renderer {
                         },
                         gpu::BindGroupEntry {
                             binding: 6,
-                            resource: gpu::BindingResource::AccelerationStructure(self.tlas.as_ref().unwrap()),
+                            resource: gpu::BindingResource::AccelerationStructure(
+                                self.tlas.as_ref().unwrap(),
+                            ),
                         },
                         gpu::BindGroupEntry {
                             binding: 7,
@@ -9925,9 +9912,7 @@ impl Renderer {
                         },
                         gpu::BindGroupEntry {
                             binding: 1,
-                            resource: gpu::BindingResource::TextureView(
-                                &self.mesh_card_atlas_view,
-                            ),
+                            resource: gpu::BindingResource::TextureView(&self.mesh_card_atlas_view),
                         },
                         gpu::BindGroupEntry {
                             binding: 2,
@@ -10237,7 +10222,10 @@ impl Renderer {
         let mut dyn_vertex_cursor = (geo_vertices.len() / 24) as u32;
         let mut dyn_index_cursor = geo_indices.len() as u32;
         let mut dyn_left_out = 0;
-        for d in dyn_draws.iter().take(if pooled.is_some() { 0 } else { dyn_draws.len() }) {
+        for d in dyn_draws
+            .iter()
+            .take(if pooled.is_some() { 0 } else { dyn_draws.len() })
+        {
             if let Some(Some(meshes)) = self.model_gpu_cache.get(&d.cache_handle) {
                 if let Some(mesh) = meshes.get(d.mesh_idx) {
                     if let (Some(v), Some(i)) = (&mesh.cpu_vertices, &mesh.cpu_indices) {
@@ -10264,10 +10252,10 @@ impl Renderer {
         }
         let reuse_dyn_geometry = pooled.is_some()
             || !build_static_pt_geometry
-            && !dyn_layout.is_empty()
-            && dyn_layout == self.pt_dyn_uploaded_layout
-            && self.pt_geo_vertex_buffer.is_some()
-            && self.pt_geo_index_buffer.is_some();
+                && !dyn_layout.is_empty()
+                && dyn_layout == self.pt_dyn_uploaded_layout
+                && self.pt_geo_vertex_buffer.is_some()
+                && self.pt_geo_index_buffer.is_some();
         pt_geometry::report_pt_geometry_overflow(dyn_left_out, &geo_budget);
         dyn_vertex_cursor = (geo_vertices.len() / 24) as u32;
         dyn_index_cursor = geo_indices.len() as u32;
@@ -10291,7 +10279,10 @@ impl Renderer {
                 _ => continue,
             };
             let (vb, ib) = match pool_win {
-                Some((w, _)) => (self.pt_dyn_pool.wins[w].v_base, self.pt_dyn_pool.wins[w].i_base),
+                Some((w, _)) => (
+                    self.pt_dyn_pool.wins[w].v_base,
+                    self.pt_dyn_pool.wins[w].i_base,
+                ),
                 None => {
                     let (vb, ib) = (dyn_vertex_cursor, dyn_index_cursor);
                     if !geo_budget.admits(vb, ib, cv.len(), ci.len()) {
@@ -10687,7 +10678,12 @@ impl Renderer {
             // output is already world-space).
             for i in 0..dyn_count {
                 let slot = node_count + i;
-                let blas = pt_dynamic_skin::dyn_blas(&self.pt_dyn_windows, &self.pt_dyn_pool, &self.pt_dyn_blas, i);
+                let blas = pt_dynamic_skin::dyn_blas(
+                    &self.pt_dyn_windows,
+                    &self.pt_dyn_pool,
+                    &self.pt_dyn_blas,
+                    i,
+                );
                 let instance = gpu::TlasInstance::new(
                     blas,
                     [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
@@ -10776,7 +10772,12 @@ impl Renderer {
             let mega_ib = self.pt_geo_index_buffer.as_ref().unwrap();
             for (i, w) in self.pt_dyn_windows.iter().take(dyn_count).enumerate() {
                 build_entries.push(gpu::BlasBuildEntry {
-                    blas: pt_dynamic_skin::dyn_blas(&self.pt_dyn_windows, &self.pt_dyn_pool, &self.pt_dyn_blas, i),
+                    blas: pt_dynamic_skin::dyn_blas(
+                        &self.pt_dyn_windows,
+                        &self.pt_dyn_pool,
+                        &self.pt_dyn_blas,
+                        i,
+                    ),
                     geometry: gpu::BlasGeometries::TriangleGeometries(vec![
                         gpu::BlasTriangleGeometry {
                             size: &dyn_size_descs[i],
@@ -11757,7 +11758,8 @@ impl Renderer {
                 0.0,
             ],
         };
-        self.aerial_perspective_uniform_buffer.write(&self.queue, &params);
+        self.aerial_perspective_uniform_buffer
+            .write(&self.queue, &params);
 
         let mut encoder = self
             .device
@@ -13220,7 +13222,7 @@ impl Renderer {
         let (surf_w, surf_h) = self.render_extent();
         let exposure_src_idx = self.exposure_current_idx;
         let exposure_dst_idx = 1 - self.exposure_current_idx;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
         let mut frame_readback: Option<quality_capture::FrameReadback> = None;
 
         // The immutable topology owns resource contracts, optional-pass
@@ -13238,7 +13240,7 @@ impl Renderer {
                     panic!("render graph compilation failed: {error}");
                 }
             };
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             let capture_pass_present = compiled_plan.pass("capture_readback").is_some();
 
             struct FrameCtx2<'a> {
@@ -13249,9 +13251,9 @@ impl Renderer {
                 surf: (u32, u32),
                 exposure_idx: (usize, usize),
                 output_view: &'a gpu::TextureView,
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 output_target: Option<&'a draw2d::FrameTarget>,
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 frame_readback: &'a mut Option<quality_capture::FrameReadback>,
             }
             impl graph::GraphDebugMarkerContext for FrameCtx2<'_> {
@@ -13451,7 +13453,7 @@ impl Renderer {
                 }
                 c.r.record_overlay_2d_pass(c.encoder, c.profiler, c.output_view);
             });
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             if capture_pass_present {
                 bind_pass!("capture_readback", |c: &mut FrameCtx2| {
                     let Some(target) = c.output_target else {
@@ -13474,9 +13476,9 @@ impl Renderer {
                 surf: (surf_w, surf_h),
                 exposure_idx: (exposure_src_idx, exposure_dst_idx),
                 output_view: &view,
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 output_target: output.as_ref(),
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 frame_readback: &mut frame_readback,
             };
             #[cfg(feature = "graph-check")]
@@ -13518,22 +13520,38 @@ impl Renderer {
             // (opt-in, setGpuFrameSampling: one frame in N drains the GPU first and times its own submission)
             let sample = crate::app_services::device_info::gpu_sample_this_frame();
             if sample && crate::app_services::device_info::gpu_sample_drains() {
-                let _ = self.device.poll(gpu::PollType::Wait { submission_index: None, timeout: None });
+                let _ = self.device.poll(gpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                });
             }
-            let sample_start = std::time::Instant::now();
+            let sample_start = crate::Instant::now();
             let gpu_clock = formats::gpu_frame_clock();
             self.submit_frame_commands(encoder.finish());
             profiler.end("queue_submit");
             perf_ab::frame_submitted();
             if sample {
-                let _ = self.device.poll(gpu::PollType::Wait { submission_index: None, timeout: None });
-                crate::app_services::device_info::record_gpu_frame_ms(sample_start.elapsed().as_secs_f64() * 1000.0);
+                let _ = self.device.poll(gpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                });
+                crate::app_services::device_info::record_gpu_frame_ms(
+                    sample_start.elapsed().as_secs_f64() * 1000.0,
+                );
             }
             formats::finish_gpu_frame_clock(gpu_clock, &self.device);
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "web-goldens")))]
         {
             self.queue.submit(std::iter::once(encoder.finish()));
+        }
+        // The golden tests in a browser: the capture as above, without the native frame clocks.
+        #[cfg(all(target_arch = "wasm32", feature = "web-goldens"))]
+        {
+            self.queue.submit(std::iter::once(encoder.finish()));
+            if let Some(readback) = frame_readback.take() {
+                self.finish_frame_readback(readback);
+            }
         }
 
         gpu::frame_ended(&self.device, &self.queue);
@@ -14527,10 +14545,19 @@ impl Renderer {
                 };
                 let skin_candidate = skin_profile::candidate(mesh, is_skinned);
                 let skin_mask = self.skin_profiles.bind(
-                    &self.device, &self.queue, skin_candidate.as_deref(), &material_uniform,
-                    &whole, &mesh.indices, None,
+                    &self.device,
+                    &self.queue,
+                    skin_candidate.as_deref(),
+                    &material_uniform,
+                    &whole,
+                    &mesh.indices,
+                    None,
                 );
-                let profile_name = if is_skinned { mesh.material_name.clone() } else { None };
+                let profile_name = if is_skinned {
+                    mesh.material_name.clone()
+                } else {
+                    None
+                };
                 if let Some(name) = profile_name.as_deref() {
                     for (row, profile) in self.surface_profiles.iter().enumerate() {
                         profile.write(&self.queue, &material_uniform, name, row, false);

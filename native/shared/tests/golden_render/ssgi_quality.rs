@@ -1,5 +1,7 @@
 use super::super::*;
 use bloom_shared::gpu;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 #[test]
 fn two_sided_mesh_cards_do_not_light_the_hidden_face_with_the_front_normal() {
@@ -558,8 +560,8 @@ fn ssgi_hiz_immediate_scene_produces_finite_indirect_radiance() {
         .collect::<Vec<_>>();
     let probe_total_gpu_us = probe_gpu_us.iter().map(|(_, gpu)| gpu).sum::<f64>();
     eng.profiler.set_enabled(false);
-    let directory = std::env::temp_dir().join(format!("bloom-ssgi-hiz-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    let directory = files::temp_dir().join(format!("bloom-ssgi-hiz-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     capture(&mut eng);
 
@@ -571,22 +573,22 @@ fn ssgi_hiz_immediate_scene_produces_finite_indirect_radiance() {
     // Directional history is never retained, so this cannot reproduce the old
     // bug where a previous lane was reinterpreted as a different direction.
     let next_directory =
-        std::env::temp_dir().join(format!("bloom-ssgi-hiz-next-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&next_directory);
+        files::temp_dir().join(format!("bloom-ssgi-hiz-next-{}", files::process_id()));
+    let _ = files::remove_dir_all(&next_directory);
     eng.renderer.pending_quality_capture_dir = Some(next_directory.to_string_lossy().into_owned());
     capture(&mut eng);
-    let current_radiance = std::fs::read(directory.join("ssgi-current-radiance.png"))
+    let current_radiance = files::read(directory.join("ssgi-current-radiance.png"))
         .expect("Hi-Z SSGI capture did not emit current radiance");
-    let next_current_radiance = std::fs::read(next_directory.join("ssgi-current-radiance.png"))
+    let next_current_radiance = files::read(next_directory.join("ssgi-current-radiance.png"))
         .expect("next Hi-Z SSGI capture did not emit current radiance");
     assert_ne!(
         current_radiance, next_current_radiance,
         "SSGI angular sequence did not advance the current ray realization"
     );
-    let settled_ssgi = image::open(directory.join("ssgi.png"))
+    let settled_ssgi = files::open_image(directory.join("ssgi.png"))
         .expect("Hi-Z SSGI capture did not emit settled resolved radiance")
         .to_rgba8();
-    let next_settled_ssgi = image::open(next_directory.join("ssgi.png"))
+    let next_settled_ssgi = files::open_image(next_directory.join("ssgi.png"))
         .expect("next Hi-Z SSGI capture did not emit settled resolved radiance")
         .to_rgba8();
     let settled_metrics = calculate_diff_metrics(
@@ -600,13 +602,13 @@ fn ssgi_hiz_immediate_scene_produces_finite_indirect_radiance() {
         "temporally rotated rays destabilized settled SSGI: {settled_metrics:?}"
     );
 
-    let confidence = image::open(directory.join("ssgi-temporal-confidence.png"))
+    let confidence = files::open_image(directory.join("ssgi-temporal-confidence.png"))
         .expect("Hi-Z SSGI capture did not emit temporal confidence")
         .to_rgb8();
     let current = confidence.pixels().filter(|pixel| pixel[1] > 0).count();
     let retained = confidence.pixels().filter(|pixel| pixel[2] > 16).count();
     let metrics: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(directory.join("ssgi.metrics.json"))
+        &files::read(directory.join("ssgi.metrics.json"))
             .expect("Hi-Z SSGI capture did not emit resolved HDR metrics"),
     )
     .unwrap();
@@ -639,20 +641,20 @@ fn ssgi_hiz_immediate_scene_produces_finite_indirect_radiance() {
         capture(&mut eng);
     }
     let taa_directory =
-        std::env::temp_dir().join(format!("bloom-ssgi-hiz-taa-{}", std::process::id()));
+        files::temp_dir().join(format!("bloom-ssgi-hiz-taa-{}", files::process_id()));
     let taa_next_directory =
-        std::env::temp_dir().join(format!("bloom-ssgi-hiz-taa-next-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&taa_directory);
-    let _ = std::fs::remove_dir_all(&taa_next_directory);
+        files::temp_dir().join(format!("bloom-ssgi-hiz-taa-next-{}", files::process_id()));
+    let _ = files::remove_dir_all(&taa_directory);
+    let _ = files::remove_dir_all(&taa_next_directory);
     eng.renderer.pending_quality_capture_dir = Some(taa_directory.to_string_lossy().into_owned());
     capture(&mut eng);
     eng.renderer.pending_quality_capture_dir =
         Some(taa_next_directory.to_string_lossy().into_owned());
     capture(&mut eng);
-    let taa_ssgi = image::open(taa_directory.join("ssgi.png"))
+    let taa_ssgi = files::open_image(taa_directory.join("ssgi.png"))
         .expect("TAA SSGI capture did not emit resolved radiance")
         .to_rgba8();
-    let taa_next_ssgi = image::open(taa_next_directory.join("ssgi.png"))
+    let taa_next_ssgi = files::open_image(taa_next_directory.join("ssgi.png"))
         .expect("next TAA SSGI capture did not emit resolved radiance")
         .to_rgba8();
     let taa_metrics = calculate_diff_metrics(
@@ -684,10 +686,10 @@ fn ssgi_hiz_immediate_scene_produces_finite_indirect_radiance() {
              {taa_directory:?}, and {taa_next_directory:?}"
         );
     } else {
-        let _ = std::fs::remove_dir_all(directory);
-        let _ = std::fs::remove_dir_all(next_directory);
-        let _ = std::fs::remove_dir_all(taa_directory);
-        let _ = std::fs::remove_dir_all(taa_next_directory);
+        let _ = files::remove_dir_all(directory);
+        let _ = files::remove_dir_all(next_directory);
+        let _ = files::remove_dir_all(taa_directory);
+        let _ = files::remove_dir_all(taa_next_directory);
     }
 }
 
@@ -744,12 +746,12 @@ fn ssgi_capture_exposes_probe_history_without_normal_frame_resources() {
         capture(&mut eng, 4.0);
     }
     let directory =
-        std::env::temp_dir().join(format!("bloom-ssgi-diagnostics-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+        files::temp_dir().join(format!("bloom-ssgi-diagnostics-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     capture(&mut eng, 4.0);
 
-    let reasons = image::open(directory.join("ssgi-rejection-reason.png"))
+    let reasons = files::open_image(directory.join("ssgi-rejection-reason.png"))
         .expect("SSGI capture did not emit probe-domain temporal reasons")
         .to_rgb8();
     let accepted = reasons
@@ -760,28 +762,28 @@ fn ssgi_capture_exposes_probe_history_without_normal_frame_resources() {
         .pixels()
         .filter(|pixel| pixel[0] > 220 && pixel[1] < 40 && pixel[2] > 160)
         .count();
-    let confidence = image::open(directory.join("ssgi-temporal-confidence.png"))
+    let confidence = files::open_image(directory.join("ssgi-temporal-confidence.png"))
         .expect("SSGI capture did not emit probe-domain temporal confidence")
         .to_rgb8();
     let retained = confidence.pixels().filter(|pixel| pixel[2] > 16).count();
     let current = confidence.pixels().filter(|pixel| pixel[1] > 0).count();
-    let resolved = image::open(directory.join("ssgi.png"))
+    let resolved = files::open_image(directory.join("ssgi.png"))
         .expect("SSGI capture did not emit resolved indirect radiance")
         .to_rgb8();
-    let resolve_support = image::open(directory.join("ssgi-resolve-support.png"))
+    let resolve_support = files::open_image(directory.join("ssgi-resolve-support.png"))
         .expect("SSGI capture did not emit screen-space resolve support")
         .to_rgb8();
-    let resolve_geometry = image::open(directory.join("ssgi-resolve-geometry.png"))
+    let resolve_geometry = files::open_image(directory.join("ssgi-resolve-geometry.png"))
         .expect("SSGI capture did not emit screen-space resolve geometry")
         .to_rgb8();
-    let resolve_plane_ratios = image::open(directory.join("ssgi-resolve-plane-ratios.png"))
+    let resolve_plane_ratios = files::open_image(directory.join("ssgi-resolve-plane-ratios.png"))
         .expect("SSGI capture did not emit screen-space resolve plane ratios")
         .to_rgb8();
-    let resolve_plane_ratio_w = image::open(directory.join("ssgi-resolve-plane-ratio-w.png"))
+    let resolve_plane_ratio_w = files::open_image(directory.join("ssgi-resolve-plane-ratio-w.png"))
         .expect("SSGI capture did not emit the fourth screen-space resolve plane ratio")
         .to_rgb8();
     let metrics: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(directory.join("ssgi.metrics.json"))
+        &files::read(directory.join("ssgi.metrics.json"))
             .expect("SSGI capture did not emit resolved HDR metrics"),
     )
     .unwrap();
@@ -847,12 +849,12 @@ fn ssgi_capture_exposes_probe_history_without_normal_frame_resources() {
     // path, grazing floor rows remain fixed to the display even though a
     // stationary image is smooth.
     let motion_directory =
-        std::env::temp_dir().join(format!("bloom-ssgi-resolve-motion-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&motion_directory);
+        files::temp_dir().join(format!("bloom-ssgi-resolve-motion-{}", files::process_id()));
+    let _ = files::remove_dir_all(&motion_directory);
     eng.renderer.pending_quality_capture_dir =
         Some(motion_directory.to_string_lossy().into_owned());
     capture(&mut eng, 4.02);
-    let resolve_motion = image::open(motion_directory.join("ssgi-resolve-plane-ratio-w.png"))
+    let resolve_motion = files::open_image(motion_directory.join("ssgi-resolve-plane-ratio-w.png"))
         .expect("moving SSGI capture did not emit resolve-history validation")
         .to_rgb8();
     let resolve_history_accepted = resolve_motion
@@ -873,8 +875,8 @@ fn ssgi_capture_exposes_probe_history_without_normal_frame_resources() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept SSGI diagnostics at {directory:?} and {motion_directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
-        let _ = std::fs::remove_dir_all(motion_directory);
+        let _ = files::remove_dir_all(directory);
+        let _ = files::remove_dir_all(motion_directory);
     }
 }
 
@@ -914,12 +916,12 @@ fn ssgi_rotation_refreshes_changed_and_reprojected_probe_surfaces() {
         capture(&mut eng, 4.0, 0.0);
     }
 
-    let directory = std::env::temp_dir().join(format!("bloom-ssgi-motion-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    let directory = files::temp_dir().join(format!("bloom-ssgi-motion-{}", files::process_id()));
+    let _ = files::remove_dir_all(&directory);
     eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
     capture(&mut eng, 4.0, 4.0);
 
-    let reasons = image::open(directory.join("ssgi-rejection-reason.png"))
+    let reasons = files::open_image(directory.join("ssgi-rejection-reason.png"))
         .expect("moving SSGI capture did not emit probe-domain temporal reasons")
         .to_rgb8();
     let changed_surface = reasons
@@ -957,12 +959,12 @@ fn ssgi_rotation_refreshes_changed_and_reprojected_probe_surfaces() {
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
         eprintln!("kept moving SSGI diagnostics at {directory:?}");
     } else {
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = files::remove_dir_all(directory);
     }
 }
 
 fn attach_model_placements(eng: &mut EngineState, source_path: &Path) {
-    let data = std::fs::read(source_path).expect("read detailed Bistro glTF");
+    let data = files::read(source_path).expect("read detailed Bistro glTF");
     let model_handle =
         eng.models
             .load_model_with_textures_from_source_path(&data, source_path, &mut eng.renderer);
@@ -1209,13 +1211,13 @@ fn detailed_bistro_ssgi_is_camera_path_stable_at_same_endpoint() {
         }
 
         let directory =
-            std::env::temp_dir().join(format!("bloom-bistro-ssgi-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
+            files::temp_dir().join(format!("bloom-bistro-ssgi-{label}-{}", files::process_id()));
+        let _ = files::remove_dir_all(&directory);
         eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
         let (output_w, output_h, output) =
             render(&mut eng, 1, |eng| draw(eng, START_X, START_Z, BISTRO_YAW));
         if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
-            image::save_buffer(
+            files::save_buffer(
                 directory.join("final-output.png"),
                 &output,
                 output_w,
@@ -1262,7 +1264,7 @@ fn detailed_bistro_ssgi_is_camera_path_stable_at_same_endpoint() {
                 .expect("endpoint probe map");
             let header_data = slice.get_mapped_range().to_vec();
             staging.unmap();
-            std::fs::write(directory.join("probe-headers.bin"), header_data)
+            files::write(directory.join("probe-headers.bin"), header_data)
                 .expect("write endpoint probe headers");
 
             // Preserve all current-sample scratch layers and every retained
@@ -1316,12 +1318,12 @@ fn detailed_bistro_ssgi_is_camera_path_stable_at_same_endpoint() {
                 .expect("endpoint history map");
             let history_data = history_slice.get_mapped_range().to_vec();
             history_staging.unmap();
-            std::fs::write(
+            files::write(
                 directory.join("probe-history-rgba16f-padded.bin"),
                 history_data,
             )
             .expect("write endpoint probe history");
-            std::fs::write(
+            files::write(
                 directory.join("probe-history-layout.txt"),
                 format!(
                     "width={probe_grid_w}\nheight={probe_grid_h}\nlayers=64\nbytes_per_row={bytes_per_row}\nbytes_per_texel=8\nlatest_index={latest_history}\n"
@@ -1329,14 +1331,14 @@ fn detailed_bistro_ssgi_is_camera_path_stable_at_same_endpoint() {
             )
             .expect("write endpoint probe history layout");
         }
-        let ssgi = image::open(directory.join("ssgi.png"))
+        let ssgi = files::open_image(directory.join("ssgi.png"))
             .expect("Bistro capture did not emit raw SSGI")
             .to_rgba8();
         let paths = eng.renderer.quality_runtime_paths_json();
         if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
             eprintln!("kept detailed Bistro SSGI diagnostics at {directory:?}");
         } else {
-            let _ = std::fs::remove_dir_all(directory);
+            let _ = files::remove_dir_all(directory);
         }
         (output, ssgi, paths)
     }
@@ -1412,7 +1414,7 @@ fn dump_detailed_bistro_probe_state() {
         }
         Err(error) => panic!("hardware context failed: {error}"),
     };
-    let _ = std::fs::create_dir_all(&dump_dir);
+    let _ = files::create_dir_all(&dump_dir);
 
     // Higher-than-golden resolution so the probe grid resolves the façade.
     // Match an interactive reproduction exactly when requested: screen-probe
@@ -1533,7 +1535,7 @@ fn dump_detailed_bistro_probe_state() {
     }
     let (shot_w, shot_h, screenshot) =
         render(&mut eng, 1, |eng| draw(eng, start_x, start_z, cam_yaw));
-    image::save_buffer(
+    files::save_buffer(
         dump_dir.join("final-output.png"),
         &screenshot,
         shot_w,
@@ -1571,7 +1573,7 @@ fn dump_detailed_bistro_probe_state() {
             (parts.len() == 3).then(|| (parts[0], parts[1], parts[2]))
         });
     if sequence_frames > 0 {
-        image::save_buffer(
+        files::save_buffer(
             dump_dir.join("sequence-000.png"),
             &screenshot,
             shot_w,
@@ -1602,7 +1604,7 @@ fn dump_detailed_bistro_probe_state() {
             let (sequence_w, sequence_h, sequence) = render(&mut eng, 1, |eng| {
                 draw(eng, sequence_x, sequence_z, sequence_yaw)
             });
-            image::save_buffer(
+            files::save_buffer(
                 dump_dir.join(format!("sequence-{sequence_index:03}.png")),
                 &sequence,
                 sequence_w,
@@ -1684,8 +1686,8 @@ fn dump_detailed_bistro_probe_state() {
     };
     let header_data = read_buffer(&header_staging);
     let trace_data = read_buffer(&trace_staging);
-    std::fs::write(dump_dir.join("probe-headers.bin"), &header_data).expect("write probe headers");
-    std::fs::write(dump_dir.join("probe-trace.bin"), &trace_data).expect("write probe trace");
+    files::write(dump_dir.join("probe-headers.bin"), &header_data).expect("write probe headers");
+    files::write(dump_dir.join("probe-trace.bin"), &trace_data).expect("write probe trace");
     let meta = format!(
         "{{\"grid_w\":{gw},\"grid_h\":{gh},\"render_w\":{dump_w},\"render_h\":{dump_h},\
          \"probe_frame_index\":{},\"probe_header_bytes\":{PROBE_HEADER_BYTES},\
@@ -1695,6 +1697,6 @@ fn dump_detailed_bistro_probe_state() {
          \"warmup_frames\":{warmup_frames}}}",
         eng.renderer.probe_frame_index, eng.renderer.ssgi_radius, eng.renderer.ssgi_intensity,
     );
-    std::fs::write(dump_dir.join("meta.json"), meta).expect("write dump meta");
+    files::write(dump_dir.join("meta.json"), meta).expect("write dump meta");
     eprintln!("probe dump written to {dump_dir:?} (grid {gw}x{gh})");
 }

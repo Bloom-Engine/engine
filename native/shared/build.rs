@@ -17,6 +17,67 @@ fn write_brdf_lut() {
     std::fs::write(&out, bytes).expect("write brdf_lut.bin");
 }
 
+/// Which backend of Bloom's own this build has, if any. In this order:
+///
+/// 1. A backend feature that is named wins (`metal-native`, `vulkan-backend`,
+///    `d3d12-backend`, `webgpu-backend`): that is how a test or a tool takes a backend on a target whose default
+///    is another.
+/// 2. `wgpu-backend` means wgpu, the reference, on every target. The test features that work on
+///    wgpu imply it (Cargo.toml).
+/// 3. Otherwise the target decides (`default_backend`).
+///
+/// Two named backends, or one with `wgpu-backend`, are refused in `src/gpu/mod.rs`, which can say
+/// so better than a panic here; this then answers none.
+fn backend() -> Option<&'static str> {
+    let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
+    let named: Vec<&str> = [
+        ("METAL_NATIVE", "bloom_metal"),
+        ("VULKAN_BACKEND", "bloom_vulkan"),
+        ("D3D12_BACKEND", "bloom_d3d12"),
+        ("WEBGPU_BACKEND", "bloom_webgpu"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| feature(name))
+    .map(|(_, cfg)| cfg)
+    .collect();
+    let wgpu = feature("WGPU_BACKEND");
+    match named[..] {
+        [one] if !wgpu => Some(one),
+        [] if !wgpu => default_backend(),
+        _ => None,
+    }
+}
+
+/// The backend a target gets when no feature says. Every target answers wgpu today: a platform
+/// moves to Bloom's own backend by getting a row here (and, in Cargo.toml, the backend's
+/// dependencies for that target without a feature), in a change of its own with its gate.
+fn default_backend() -> Option<&'static str> {
+    let target = |key: &str| std::env::var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
+    // A simulator or Mac Catalyst says so in `env` on today's Rust and in `abi` on some older
+    // releases: both must be empty.
+    let device = target("ENV").is_empty() && target("ABI").is_empty();
+    match (target("OS").as_str(), target("ARCH").as_str(), device) {
+        // Macs with Apple's chips, and iPhones and iPads: Bloom's Metal (docs/gpu-interface.md,
+        // 5d). Not Intel Macs, whose GPUs nothing has run it on; not the simulators (`env` "sim"),
+        // which have their path in Bloom's Metal (`shader::FEW_SLOTS`: 31 textures a stage, every
+        // group an argument buffer, no texture or sampler arrays) but which nothing has run; not
+        // Mac Catalyst ("macabi"), which takes the device paths on the Mac's GPU (Apple silicon,
+        // or Intel for x86_64) and which nothing has run; tvOS and visionOS wait for a golden run
+        // on the device.
+        // The dependencies come without a feature for the same targets (Cargo.toml,
+        // `[target.'cfg(...)'.dependencies]`); the two lists must agree.
+        ("macos" | "ios", "aarch64", true) => Some("bloom_metal"),
+        // Android phones and tablets with 64-bit ARM: Bloom's Vulkan
+        // (docs/android-known-issues.md, section 5). A phone below its minimum (Vulkan 1.1 and
+        // the engine's limits) is told so at start. Not the emulators (x86) nor 32-bit ARM, where
+        // nothing has run it: they stay on wgpu, with its Vulkan and its GL ES. ash and naga's two
+        // halves come without a feature for the same targets (Cargo.toml), and the Android crate
+        // asks the same question in its own words (`BLOOM_VULKAN` in its lib.rs).
+        ("android", "aarch64", _) => Some("bloom_vulkan"),
+        _ => None,
+    }
+}
+
 fn main() {
     // Always re-run when these change.
     println!("cargo:rerun-if-changed=build.rs");
@@ -31,14 +92,20 @@ fn main() {
         println!("cargo:rustc-cfg=bloom_hybrid");
     }
 
-    // `bloom_native`: a backend of Bloom's own is the backend of the build, and wgpu's is not
-    // compiled (src/gpu/metal/native, src/gpu/vulkan/native).
-    println!("cargo:rustc-check-cfg=cfg(bloom_native)");
-    let native = ["METAL_NATIVE", "VULKAN_BACKEND"]
-        .iter()
-        .any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some());
-    if native {
+    // The backend of the build: `bloom_metal`, `bloom_vulkan`, `bloom_d3d12` or `bloom_webgpu`, and with any of
+    // them `bloom_native` (a backend of Bloom's own, wgpu's not compiled). None of them: wgpu.
+    for cfg in [
+        "bloom_native",
+        "bloom_metal",
+        "bloom_vulkan",
+        "bloom_d3d12",
+        "bloom_webgpu",
+    ] {
+        println!("cargo:rustc-check-cfg=cfg({cfg})");
+    }
+    if let Some(backend) = backend() {
         println!("cargo:rustc-cfg=bloom_native");
+        println!("cargo:rustc-cfg={backend}");
     }
 
     // SH-055 — `fold_scene_inputs` cfg. GPUs that cap `maxBindGroups` at 4 —
@@ -141,7 +208,9 @@ fn build_jolt() {
     // when prebuilts are present, useful for hacking on the C++ shim.
     let from_source = std::env::var_os("BLOOM_JOLT_FROM_SOURCE").is_some();
     if !from_source {
-        if let Some(prebuilt_dir) = find_prebuilt_dir(&manifest_dir, &target_os, &target_arch) {
+        if let Some(prebuilt_dir) = find_prebuilt_dir(&manifest_dir, &target_os, &target_arch)
+            .filter(|dir| prebuilt_has_the_shim(dir, &shim_dir, &target_os))
+        {
             link_prebuilt(&prebuilt_dir, &target_os);
             emit_cxx_runtime_link(&target_os);
             return;
@@ -286,19 +355,21 @@ fn find_prebuilt_dir(
     } else {
         ""
     };
-    let target_token = format!("{}-{}{}", target_os, arch_token, sim_suffix);
+    // The package names Windows as Node does (`win32-x64`, release.yml's matrix); Rust's
+    // `windows-x64` is still taken, after it, for archives staged by hand.
+    let mut tokens = vec![format!("{}-{}{}", target_os, arch_token, sim_suffix)];
+    if target_os == "windows" {
+        tokens.insert(0, format!("win32-{}{}", arch_token, sim_suffix));
+    }
 
-    let candidates = std::iter::empty::<std::path::PathBuf>()
+    let roots = std::env::var_os("BLOOM_JOLT_PREBUILT_DIR")
+        .map(std::path::PathBuf::from)
+        .into_iter()
         .chain(
-            std::env::var_os("BLOOM_JOLT_PREBUILT_DIR")
-                .map(|v| std::path::PathBuf::from(v).join(&target_token)),
-        )
-        .chain(walk_up_for_node_modules(manifest_dir).map(|nm| {
-            nm.join("@bloomengine")
-                .join("jolt-prebuilt")
-                .join("lib")
-                .join(&target_token)
-        }));
+            walk_up_for_node_modules(manifest_dir)
+                .map(|nm| nm.join("@bloomengine").join("jolt-prebuilt").join("lib")),
+        );
+    let candidates = roots.flat_map(|root| tokens.iter().map(move |token| root.join(token)));
 
     let (lib_prefix, lib_ext) = if target_os == "windows" {
         ("", "lib")
@@ -335,6 +406,68 @@ fn walk_up_for_node_modules(
         }
         None
     })
+}
+
+/// Whether the prebuilt shim archive exports every function the shim's header declares. A
+/// prebuilt package older than the shim (0.4.1 lacks `bj_bodies_set_linked_group` and
+/// `bj_constraint_swing_twist`) would otherwise link the engine into undefined symbols; this
+/// says which are missing and the build falls back to the source.
+#[cfg(feature = "jolt")]
+fn prebuilt_has_the_shim(
+    dir: &std::path::Path,
+    shim_dir: &std::path::Path,
+    target_os: &str,
+) -> bool {
+    let header = shim_dir.join("include").join("bloom_jolt.h");
+    println!("cargo:rerun-if-changed={}", header.display());
+    let Ok(header) = std::fs::read_to_string(&header) else {
+        // No shim source to compare with (nor to build from): take the prebuilt.
+        return true;
+    };
+    let archive = if target_os == "windows" {
+        "bloom_jolt.lib"
+    } else {
+        "libbloom_jolt.a"
+    };
+    let Ok(archive) = std::fs::read(dir.join(archive)) else {
+        return false;
+    };
+    let identifier = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    // `bj_name(` in the header; in the archive's symbol table the name ends at a byte that
+    // cannot continue it (Mach-O puts `_` before it, which the search allows).
+    let mut declared: Vec<&str> = header
+        .match_indices("bj_")
+        .filter(|&(at, _)| at == 0 || !identifier(header.as_bytes()[at - 1]))
+        .filter_map(|(at, _)| {
+            let name = &header[at..];
+            let end = name.bytes().position(|b| !identifier(b))?;
+            name[end..]
+                .trim_start()
+                .starts_with('(')
+                .then(|| &name[..end])
+        })
+        .collect();
+    declared.sort_unstable();
+    declared.dedup();
+    let exported = |name: &str| {
+        let name = name.as_bytes();
+        archive
+            .windows(name.len() + 1)
+            .any(|w| w[..name.len()] == *name && !identifier(w[name.len()]))
+    };
+    let missing: Vec<&str> = declared
+        .iter()
+        .copied()
+        .filter(|name| !exported(name))
+        .collect();
+    if !missing.is_empty() {
+        println!(
+            "cargo:warning=the prebuilt Jolt in {} is older than the shim (it lacks {}): building Jolt from source",
+            dir.display(),
+            missing.join(", ")
+        );
+    }
+    missing.is_empty()
 }
 
 #[cfg(feature = "jolt")]

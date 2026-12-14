@@ -3,15 +3,16 @@
 use super::copies::{copy_extent, Image};
 use super::fresh::{First, FirstUses};
 use super::queue::{Open, Shared};
-use super::{
-    BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, TexelCopyBufferInfo,
-    TexelCopyTextureInfo,
-};
+use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
 use crate::gpu::targets::MAX_COLOR_TARGETS;
 use crate::gpu::totals::Drawn;
-use crate::gpu::{Label, RenderTargets};
-use ::wgpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
+use crate::gpu::ComputePassDescriptor;
+use crate::gpu::Extent3d;
+use crate::gpu::RenderTargets;
+use crate::gpu::TexelCopyBufferInfo;
+use crate::gpu::TexelCopyTextureInfo;
+use crate::gpu::{CommandEncoderDescriptor, IndexFormat, QuerySetDescriptor};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{ns_string, NSRange, NSString};
@@ -67,26 +68,6 @@ struct Samples(Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>);
 unsafe impl Send for Samples {}
 unsafe impl Sync for Samples {}
 
-#[derive(Clone, Debug)]
-pub struct RenderPassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ComputePassTimestampWrites<'a> {
-    pub query_set: &'a QuerySet,
-    pub beginning_of_pass_write_index: Option<u32>,
-    pub end_of_pass_write_index: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ComputePassDescriptor<'a> {
-    pub label: Label<'a>,
-    pub timestamp_writes: Option<ComputePassTimestampWrites<'a>>,
-}
-
 impl Device {
     pub fn create_command_encoder(&self, desc: &CommandEncoderDescriptor<'_>) -> CommandEncoder {
         CommandEncoder {
@@ -100,7 +81,7 @@ impl Device {
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
         assert!(
-            matches!(desc.ty, ::wgpu::QueryType::Timestamp),
+            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
             "gpu: only timestamps"
         );
         let out = MTLCounterSampleBufferDescriptor::new();
@@ -123,7 +104,7 @@ impl Device {
 
 pub(super) fn first_of_copy(to: &TexelCopyTextureInfo<'_>, size: Extent3d) -> First {
     let all = to.texture.is_one_image()
-        && to.origin == ::wgpu::Origin3d::ZERO
+        && to.origin == crate::gpu::Origin3d::ZERO
         && size == to.texture.size();
     if all {
         First::WriteAll

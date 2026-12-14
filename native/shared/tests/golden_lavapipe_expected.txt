@@ -1,0 +1,9 @@
+# The golden tests that fail on Mesa's lavapipe (the CI job vulkan-lavapipe), and why.
+# tools/ci/golden_expected.py checks a run against it: a test leaving or joining this list fails the job,
+# and a measured test must fail with the numbers recorded here, within a margin.
+# <test> | <reason> | <the numbers of its message, for a measurement>
+fractional_dynamic::fractional_refractive_motion_tracks_native_and_fresh_recovery | software rasterizer: the same numbers on wgpu, 13 December 2026 | 0.533965 0.018661 0.23309707641601563 0.3107961018880208
+quality_presets::fractional_glossy_slow_pan_tracks_supersampled_motion | software rasterizer: the same numbers on wgpu, 13 December 2026 | 1.109586 0.978863 0.974396
+quality_presets::half_scale_glossy_slow_pan_tracks_supersampled_motion | software rasterizer: the same numbers on wgpu, 13 December 2026 | 2.077119 0.920730 0.911027
+quality_presets::half_scale_glossy_temporal_reconstruction_tracks_supersampled_reference | software rasterizer: the same numbers on wgpu, 13 December 2026 | 1.5599517822265625 2.0799357096354165 0.025134743758242692 0.008047457519164188
+temporal_history::ssr_quality::ssgi_quality::ssgi_hiz_immediate_scene_produces_finite_indirect_radiance | software rasterizer: the same numbers on wgpu, 13 December 2026 | 0.30426025390625 0.4056803385416667 0.004849024390103478 0.002211219541926659

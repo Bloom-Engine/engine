@@ -378,12 +378,14 @@ dependencies = [
 name = "bloom-shared"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "astc-decode",
  "block2",
  "bloom-geometry-format",
  "bloom-scene-format",
  "bytemuck",
  "cmake",
+ "dispatch2",
  "earcutr",
  "fontdue",
  "gltf",

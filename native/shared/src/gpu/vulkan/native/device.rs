@@ -7,8 +7,9 @@
 use super::core::{lock, Core, Dropped};
 use super::recorder::{Pool, Recorded, Recorder};
 use super::uploads::{Staging, Zero};
-use ::wgpu::wgt::AdapterInfo;
-use ::wgpu::{Features, Limits};
+use crate::gpu::AdapterInfo;
+use crate::gpu::PollType;
+use crate::gpu::{Features, Limits};
 use ash::vk;
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering::SeqCst;
@@ -63,8 +64,6 @@ struct Submission {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubmissionIndex(u64);
-
-pub type PollType = ::wgpu::wgt::PollType<SubmissionIndex>;
 
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]
@@ -235,6 +234,18 @@ impl Shared {
             callback();
         }
         drop((done, unused));
+        // What those held lands on the list in turn (a bind group's views, their textures):
+        // with nothing running and nothing recorded, free that too, until nothing new lands, as
+        // `Core::close` does. Freed one level a poll, a dropped renderer's textures outlived it.
+        if idle {
+            loop {
+                let more = self.unused_now(&self.state());
+                if more.is_empty() {
+                    break;
+                }
+                drop(more);
+            }
+        }
         idle
     }
 
@@ -330,8 +341,8 @@ impl Device {
         self.0.limits.clone()
     }
 
-    pub fn poll(&self, until: PollType) -> Result<::wgpu::wgt::PollStatus, ::wgpu::wgt::PollError> {
-        use ::wgpu::wgt::{PollError, PollStatus};
+    pub fn poll(&self, until: PollType) -> Result<crate::gpu::PollStatus, crate::gpu::PollError> {
+        use crate::gpu::{PollError, PollStatus};
         let waited = match until {
             PollType::Poll => false,
             PollType::Wait {
@@ -390,4 +401,13 @@ impl Queue {
 #[inline(always)]
 pub fn frame_ended(device: &Device, _queue: &Queue) {
     device.0.collect();
+    #[cfg(feature = "frame-buffer-check")]
+    crate::gpu::frame_buffer::check::frame_ended(device, _queue);
+}
+
+impl Device {
+    /// Whether two handles are one device.
+    pub fn same(&self, other: &Device) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }

@@ -251,9 +251,63 @@ one pipeline-overridable constant (`BLOOM_DETAILED_SURFACE`, 3 modules); no imme
 | Argument buffers | naga writes direct bindings only. A pass over its output gathers each group's arguments into a struct. **Tested, see 5c** |
 | Includes, substitutions | resolved by the same Rust code at cook time; each variant is one module, named by the hash of its final text |
 | Overridable constants | resolved by naga at cook time, one module per value. Two values exist, so this stays small |
-| Cache | `metallib` per module and platform (macOS, iOS, tvOS, visionOS have separate ones), keyed by text hash and compiler version. Compiling offline needs Apple's Metal Toolchain (a separate Xcode download, not installed on the Mac used here) |
-| Shipping | one archive beside the assets, loaded by `ShaderId`; a pipeline archive (`MTLBinaryArchive`) can follow |
+| Cache | `metallib` per module and platform (macOS, iOS, tvOS, visionOS have separate ones). **Done for the Mac, see 5e**: keyed by the translated MSL, the language version and the system; compiled offline with Apple's Metal Toolchain (a separate Xcode download) |
+| Shipping | one pack beside the assets (`gpu/cooked.rs`, section `MTL1`); a pipeline archive (`MTLBinaryArchive`) can follow (5e) |
 | Game materials | cooked with the game; hot reload in development translates at run time with the same code |
+
+## 5e. Cooked Metal libraries (`MTL1`)
+
+`gpu/metal/cooked.rs`, metal-native only. A pipeline's stages are still translated in the process (`shader.rs`: the translation needs the
+pipeline's layouts); what is cooked is Metal's compile of the result. A request's text is the translated MSL; the variant is the system, the language
+version and the hash of `metal/cooked.rs`. With a pack (`BLOOM_COOKED_SHADERS`, or `use_pack`) a library is loaded with `newLibraryWithData`. A miss, or
+a metallib that does not load, is compiled in the process as before, with a line on stderr naming the request; `BLOOM_COOK_STRICT=1` makes a miss an
+error. The pack is made by `metal::cooked::tests::pack_requests`, run by hand on a `BLOOM_COOK_RECORD` folder (`xcrun metal` / `metallib`,
+`-std=metal3.x`, the lowest system version with that language, `-fpreserve-invariance`; fast math is the default of both compilers).
+
+Measured on an M1 Max (12 December 2026):
+
+- golden_render with a pack of its 159 requests (3.5 MB), strict: every frame identical to the run without a pack, except the frames that also differ
+  between two runs without one.
+- Instructions per frame on render-perf's three scenes: unchanged, with and without a pack.
+- First frame with Metal's library cache missing: static-ultra 1.41-2.75 s compiling in the process, 0.14-0.49 s from a pack; material-draws
+  1.54-2.67 s against 0.13-0.20 s. Warm starts are the same.
+
+**What a pack does not remove.** It removes the MSL compile, about 1.3 s of wall time at a cold start of render-perf. The compile of AIR to the GPU's
+code when a pipeline state is made stays: Metal caches it by the AIR, and on a first install it is paid with or without a pack (2.2-3.1 s summed over
+threads where it was cold). Only a binary archive per GPU family would remove it.
+
+Rulings and planned work:
+
+- **Language versions.** A pack carries every language version that the game's lowest supported system can ask for (3.2 from macOS 15 / iOS 18, 3.1
+  from 14 / 17, 3.0 before). A miss is slower, never broken. tvOS is not built until an Apple TV is available; simulators compile in the process
+  (the variant does not tell them from devices, so their library fails to load and is compiled).
+- **In the apps.** The macOS and iOS crates call `gpu::use_bundled_cooked_shaders()` before the renderer makes its first pipeline: it uses
+  `shaders/metal.pack` in a Mac app's `Contents/Resources`, or beside an iOS app's executable, and says in one line on stderr whether it found one
+  and how many modules it has. A program outside an app, or a run with `BLOOM_COOKED_SHADERS`, does not look. The game's release step copies the
+  pack into the base app (it is needed at the first start, before any download pack); that is the game's change.
+- **A pack never stops a start.** Format `BLPACK02` ends with a hash of all before it, and each backend's section names its cooker's version and its
+  variants. A file that is cut short or changed is not used; a section made by another cooker, or without this device's variant (another system or
+  language version), is not used for that backend. Either is said in one line on stderr and the shaders are compiled in the process as without a
+  pack; with `BLOOM_COOK_STRICT=1` either is an error. Older `BLPACK01` packs are refused the same way.
+- **What a recording covers.** A pack answers only the translations it has seen, and which ones a device asks for depends on more than its
+  system: (1) the argument-buffer tier, which changes how groups are bound in the MSL (tier 1: the A12Z and Apple5 GPUs and older; tier 2: A13 and
+  later, Macs); (2) the adapter's features and limits, which choose pipelines and shaders (texture binding arrays pick the renderer's HighEnd tier;
+  `PRIMITIVE_INDEX`, Apple7 and Macs, the visibility buffer; ray queries; the sampled-texture, storage-buffer and binding-array limits of each GPU
+  family); (3) iOS's compile-time choices (no volumetric fog grid, no local-light shadows, smaller atmosphere tables); (4) the game's own choices by
+  platform. **A Mac recording does not cover iPhones or iPads**: each GPU family is recorded on a device of it. Packs from several devices add up
+  (`pack_requests` takes several request folders; a request is named by its key, so the same one from two devices is cooked once, and different
+  MSL for the same system and language version simply sits beside it). A family nobody recorded misses and compiles in the process as without a
+  pack, so shipping with partial coverage is safe, only slower there. Order: the Mac first; then record, cook, run strictly and measure the cold
+  start on the iPad in one session; then an iPhone.
+- **Counts for proof runs.** With a pack in use, each prewarm that runs to its end prints `gpu shaders: <n> from the pack, <m> cooked in the
+  process` (`gpu::say_cooked_counts`), so a run shows a pack's coverage without being strict.
+- **Planned, its own step with its own decision: naga out of shipping metal-native builds** (about 760 KB of code on iOS, 2026-12-12). The key would come
+  from the WGSL request, as Vulkan's does (text, entry, constants, arrays, and the layouts' places in `own`), and the payload would carry the metallib
+  and `Translated`'s metadata, so a hit needs no naga. The in-process path would go behind a feature (`metal-compile`) that shipping builds leave off,
+  and a miss there is an error naming the request. It turns a slow path into a failing one, so it waits until the shipping wiring has run in the real
+  game with a strict check and the recording is proven complete.
+- **Later candidate: `MTLBinaryArchive`** for the GPU-code step. Per GPU family (Apple GPUs of each generation, and each Mac family), so it is built on a
+  device of that family or in CI on one, and shipped per family or built on the player's device at first start (which only moves the cost). No work yet.
 
 ## 5b. Bringing Metal up
 
@@ -271,8 +325,47 @@ What it taught:
 
 ## 5d. The native Metal backend
 
-Feature `metal-native`, `src/gpu/metal/native/`. No wgpu device is made. The `wgpu` crate is still linked: it lends plain data (formats, limits, descriptors without
-objects) and naga. It cannot be combined with `vulkan-hybrid`, `graph-check` or `frame-buffer-check`.
+`src/gpu/metal/native/`. No wgpu device is made. **The default on Macs with Apple's chips and on iPhones and iPads** (since 12 December 2026, `build.rs`, `default_backend`):
+a game gets it with no feature set, and wgpu stays the reference with the feature `wgpu-backend`. Feature `metal-native` still names it, on any Apple target.
+The `wgpu` crate is still linked for naga. `vulkan-hybrid` and `graph-check` imply `wgpu-backend`, so they run on wgpu; `frame-buffer-check` runs on any backend.
+
+Where a build gets which backend with no feature set:
+
+| Target | Backend | Why |
+|---|---|---|
+| macOS, Apple's chips | Bloom's Metal | The pictures, cost and the game, below. |
+| macOS, Intel | wgpu | Compiles with `metal-native` (CI, `apple-targets`, since 13 December 2026). Never run on an Intel Mac's GPU (AMD or Intel, other argument buffer tiers): the Mac kit (5f) is the run. |
+| iOS, iPadOS devices | Bloom's Metal | The golden suite on an iPad Pro (A12Z), below. An iPhone run is wanted before it ships. |
+| iOS simulators | wgpu | Their Metal has 31 texture slots a stage, and the direct groups' textures are at 30 to 95: on an iPhone 17 Pro simulator (iOS 26.5), golden_render with direct groups was 20 passed, 80 failed ("texture binding has argument index 42 that is greater than 30"). With `metal-native` named, `shader::FEW_SLOTS` makes no group direct there, so only writable textures have slots (0 to 29), and the limits say 31 textures a stage and no texture arrays. **Not yet run**; the row moves after the simulator golden run. |
+| tvOS, visionOS simulators | wgpu | Follow their devices. bloom-shared compiles with `metal-native` for both (CI), and so does the visionOS crate for its simulator. Their Metal gets `shader::FEW_SLOTS`, as the iOS simulators' does (`target_env = "sim"`), not yet run. `tools/device_goldens.py --target aarch64-apple-visionos-sim` (or `-tvos-sim`) runs the golden suite there. |
+| tvOS devices | wgpu | Run with the game on an Apple TV 4K (A12): the title, a five-minute soak, a correct picture, less processor time, the first frame twice as fast, and two faults on wgpu that Metal did not show. Not run: the golden suite on the device, and the surface fixes of #300 there. It moves with its own change after that run. |
+| visionOS devices | wgpu | The visionOS crate compiles with `metal-native` for the device and the simulator (CI, `apple-targets`, group tvos-visionos). It's a flat window in the Shared Space: its UIKit view's `CAMetalLayer`, which Bloom's Metal takes on every UIKit target. Like the iOS crate, it now follows the view's size and display scale each frame (the window can be resized), pauses the game thread in the background (`app_state`), takes an sRGB surface format (it was non-sRGB) and allows screenshots (`COPY_SRC`). **Not built:** an immersive space (Compositor Services, stereo), which is a separate piece. **Not run:** any of it. The colour with the sRGB format is unverified until a frame exists. The kit is `tools/device_goldens.py --target aarch64-apple-visionos` on a Vision Pro. |
+| Mac Catalyst | wgpu | Apple's chips: the iOS crate compiles for `aarch64-apple-ios-macabi` with `metal-native` (CI, `apple-targets`). Its surface is the iOS one (a UIKit view's `CAMetalLayer`, which Bloom's Metal takes on every UIKit target), and it follows a resized window, since the drawable is sized from the view each frame. A hardware keyboard and the mouse's other buttons come from GameController (`apple_keyboard_mouse`, also for iPads), and the pointer between clicks from a hover gesture. Not built: the wheel, and the pointer's movement while it is locked. The Mac kit runs the golden suite as a Catalyst build on the Mac itself, with no device (`tools/gpu_kit_apple.sh metal <folder> --target aarch64-apple-ios-macabi`, 5f). **Not run**: the kit, and any app. **No game can be built for it yet**: Perry has no Catalyst target. Intel: the iOS crate compiles for `x86_64-apple-ios-macabi` on wgpu, and Bloom's Metal is not a target there. Intel Macs' GPUs (AMD or Intel) have other argument buffer tiers and feature sets, and nothing has run Bloom's Metal on them. The Intel Mac kit run (the row above) covers that hardware natively. |
+| watchOS | none | The watchOS crate does not use bloom-shared's renderer. |
+| Android, 64-bit ARM | Bloom's Vulkan | Since 13 December 2026. A game on a Pixel 4a (Adreno 618): start, a level, home and back, a change of the surface's size, screen off and unlock, equal to wgpu in frame times (`android-known-issues.md`, section 5). The golden suite ran on that phone on 11 December, not with this commit. No Mali GPU, no second phone. |
+| Android emulators (x86), 32-bit ARM | wgpu | Never run with Bloom's Vulkan. |
+| Windows | wgpu | Not moved. The Windows kits (5f), 13 December 2026, on an AMD Radeon 760M (integrated, driver 32.0.12033.1030; Vulkan driver 24.12.1), Windows 11 build 26300: `d3d12` (PR 284), `vulkan` and `wgpu` (on Vulkan) each ran the golden suite to 99 passed and 1 failed (`ssgi_hiz_immediate_scene_produces_finite_indirect_radiance`, red on main on every backend). Each of Bloom's backends gave the frames of wgpu on the same API, but for the 5 foliage frames that never repeat (D3D12 against wgpu's DX12 with DXC; Bloom's Vulkan against wgpu's Vulkan); DX12 and Vulkan differ in 1401 of 1816 frames on wgpu itself. `d3d12 -Validation`: 0 messages (Graphics Tools). `vulkan -Validation` proved nothing (no Vulkan SDK there); `wgpu -Validation` said 0 messages without a layer, which the kit now refuses. What the runs found (an integer target cleared with float bits and dropped objects freed a level a poll on Bloom's Vulkan, the same poll fault on Bloom's D3D12, the kit's golden line) is fixed with them (issue 329). |
+| Linux | wgpu | Not moved. |
+| The web | wgpu | Not moved. The checks asked for are in (below: Chrome goldens, Safari and Firefox by hand); the move waits for the flip PR and the owner's word. Bloom's WebGPU in headless Chrome on a macOS runner (macos-15), the golden suite in the browser (`tools/web_goldens_kit.sh`, run 49132050899): 99 tests pass on Bloom's backend against 97 on wgpu, none that passes on wgpu fails on ours, and 1659 of 1660 frames are bit-identical to wgpu's. The one remaining frame is within wgpu's own run-to-run noise. The two tests that fail on ours fail on wgpu too; the extra one on ours is the deliberately bad pipeline test, which exists only on Bloom's backend. Safari 27.2 on an Apple silicon Mac, by hand: the smoke page presents the known blue frame; not run: the golden suite, the 3D scene, a game. Firefox, by hand on an Apple silicon Mac: the smoke page presents the known blue frame; headless on the macOS runner it offers no WebGPU, cause not known. Not run: a phone's browser, a real game in a browser, the not-supported page in a browser without WebGPU. |
+
+**What a game meets on Bloom's Metal that it did not on wgpu** (12 December 2026; the details are in this section and in `known-issues-macos-window.md`):
+
+- Memory: less. render-perf's static scene, peak footprint over 120+300 frames, five runs each: 324 MB on Metal, 514 on wgpu (textures are zeroed at first use,
+  so one that is never used gets no memory). The game's `journey`, before that: 175 MB more in one pair of runs, 114 MB less in another, not explained, and not measured again yet.
+- Textures bound before their first write read zero; the engine relies on it (the table below).
+- With hardware ray queries the ray scene is built beside the depth and main passes, not before them: the same pictures, other overlap.
+- The game's own profiler reports a higher GPU time on Metal (9.2 ms against 8.6), where the measurement with the GPU's clock held reports 2 to 7% less. Not explained.
+- The window state in which macOS reports "not visible" at start-up is handled (`Surface::hidden`); a wgpu build can still meet it.
+- In the simulators the game runs on wgpu, on the device on Metal.
+- Shaders are compiled at the first start as with wgpu, until the cooked pack ships with the apps (5e). It is not slower than wgpu's today: render-perf from one build (682af979),
+  both backends' MSL salted so that Metal's library cache misses alike (a local patch, the vendored wgpu-hal included), five launches each in turns:
+
+  | First frame, cold | wgpu, median [range] | Bloom's Metal |
+  |---|---|---|
+  | static-ultra | 2,758 ms [1,753-3,225] | 1,961 ms [1,532-2,982] |
+  | material-draws | 1,907 ms [1,729-2,060] | 1,740 ms [1,671-1,830] |
+
+  The whole process, static-ultra: 3.25 s against 2.29 s. Warm, the first frame takes 39-51 M instructions on wgpu and 19-30 M on Metal. Metal's compile of AIR to the GPU's code was not salted; both share its cache.
 
 - **Lifetimes.** A dropped object goes on its device's list. A submission takes the list and frees it when its command buffers are done. Command buffers do not count references.
   While an encoder is open the list waits. When the GPU is idle and no encoder is open, what was dropped is freed at once.
@@ -358,7 +451,7 @@ builds and a second run of wgpu in turns, other work on the Mac at the same time
 | `morph_prev_displacement` | every pass with the joints, without morphs |
 | `wsrc_atlas`, `mesh_card_radiance_atlas` | `probe_trace_hw_pass` |
 
-**Not verified:** iPhone, Apple TV, tier 2 phones, `sdf_bake`, which no test runs.
+**Not verified:** iPhones; on an Apple TV the golden suite (the game ran there, see the table above); tier 2 phones (A13 and later); `sdf_bake`, which no test runs.
 
 ## 5c. The Metal prototype
 
@@ -395,6 +488,77 @@ That is about 4,000 instructions per draw against 1,400. The engine's draws bind
 - All 149 modules compile, both ways. Compute pipelines were also built: 71 of 94. The other 23 fail the same way with direct bindings: 5 need hardware ray tracing, 18 are
   the path tracer's, which index an array of textures. Both already need a higher capability tier.
 - Not tested there: render pipelines other than RCAS, and speed.
+
+## 5f. Test kits: every target ready to be proven elsewhere
+
+A target's support is done on our side when (1) it compiles on our backend in CI, (2) a kit runs the library suite and
+the golden suite on our backend there with one command, and on `wgpu-backend` for comparison while wgpu exists, and
+(3) its row in 5d says built, kit, and run on what (or "not yet run"). The run can then happen anywhere, by anyone; the
+default row for a target follows its run.
+
+**Every kit says by itself when it proved nothing**, in one line that every kit prints the same way, and exits 2:
+`KIT PROVED NOTHING: <why>`: no GPU adapter, golden tests skipped for want of one, the wrong backend built, no golden
+test passed, no frames captured. Exit 0: everything ran and passed; 1: everything ran and tests failed (the run counts).
+
+**Macs** (`tools/gpu_kit_apple.sh <metal|wgpu> <folder> [--target <triple>]`). Needs macOS 13 or later, Xcode's command line tools
+(`xcode-select --install`), CMake (the Jolt shim), Rust stable, the repository cloned with `--recurse-submodules`, and
+about 15 GB. It writes `kit.log` (the system; every Metal device with its argument-buffer tier, unified memory and
+power; the one Metal gives a process, which on a Mac with two GPUs may be either; the build; both suites), `frames/`
+(every captured frame), `differs/` (the goldens that differ from the repository's, with pictures) and `result.txt`.
+`metal` names `metal-native`, so it runs where Bloom's Metal is not the default yet. `--target aarch64-apple-ios-macabi`
+(or `x86_64-apple-ios-macabi`) builds both suites for Mac Catalyst and runs them on the Mac itself; the kit says it proved
+nothing when the target is not installed (`rustup target add`) or does not run on that Mac. On one Mac:
+
+```
+git clone --recurse-submodules https://github.com/Bloom-Engine/engine.git && cd engine
+tools/gpu_kit_apple.sh metal kit/metal && tools/gpu_kit_apple.sh wgpu kit/wgpu
+tools/compare_frames.py kit/wgpu/frames kit/metal/frames
+```
+
+The golden baselines are an M1 Max's, so another GPU may differ from them on both backends; the comparison of the two
+kits on the same GPU is what tells our backend's differences from the GPU's.
+
+**Windows** (`tools\gpu_kit_windows.ps1 <d3d12|vulkan|wgpu> <folder> [-Validation]`). The same folder, line and exit
+codes as the Mac kit. Needs Windows 10 or 11, Visual Studio 2022 Build Tools with "Desktop development with C++",
+CMake, Rust stable, Git and about 15 GB; run from a "Developer PowerShell for VS 2022". `kit.log` lists every display
+adapter with its driver (the golden suite's `golden adapter:` line says which one the backend took). `vulkan` needs a
+Vulkan 1.1 driver; `wgpu` picks DX12 or Vulkan unless `WGPU_BACKEND` says which. `d3d12` needs a checkout with the
+`d3d12-backend` feature (PR 284 and later); without it the kit says it proved nothing. `-Validation` asks for the
+backend's validation layer; for D3D12's GPU-based validation, "Graphics Tools" must be installed once (Optional
+features, as an administrator); a run that asked for the layer and did not get it proved nothing. On one PC:
+
+```
+git clone --recurse-submodules https://github.com/Bloom-Engine/engine.git; cd engine
+powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 vulkan kit\vulkan
+powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 wgpu kit\wgpu
+python tools\compare_frames.py kit\wgpu\frames kit\vulkan\frames
+```
+
+CI (`gpu-kit-windows`) runs the kit for all three backends on a runner, where it must stop with `KIT PROVED NOTHING`
+(the runner has only Microsoft's software adapters): that checks the script on Windows, not a GPU. The library suite
+on Bloom's backends by name runs in `shared-tests-windows-backends`: the build and the library suite with Bloom's Vulkan
+(D3D12 joins once it is on main); the golden tests and the Vulkan test rig skip there for want of a GPU and say so.
+
+**iPhones, iPads, Apple TVs, Vision Pros and their simulators** (`tools/device_goldens.py`): the golden suite as an
+app, built for each backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with
+`run <name> <UDID> <folder>`, then `tools/compare_frames.py`. `--target <triple>`, given alike to both, picks the
+platform: `aarch64-apple-ios` (the default), `aarch64-apple-tvos`, `aarch64-apple-visionos`, or a simulator's
+(`aarch64-apple-ios-sim`, `-tvos-sim`, `-visionos-sim`). A device is reached with `xcrun devicectl` and needs an
+Apple Development identity and a development profile that lists it (`SIGN`, `PROFILE`, `TEAM`). A simulator is
+reached with `xcrun simctl`, and the app is signed ad hoc; the simulators get `shader::FEW_SLOTS`. `run` ends with one
+line and exits 0 when every test passed, 1 when some failed, and 2 with `KIT PROVED NOTHING: <why>` when no test ran or
+no frame came back. Only the iOS device path has run (the iPad Pro, above); tvOS, visionOS and every simulator path
+have not.
+
+**Compiling in CI**: the `apple-targets` job checks bloom-shared with `metal-native` on every Apple target where Bloom's
+Metal is not the default (x86_64 macOS, the iOS, tvOS and visionOS simulators and devices, Mac Catalyst on both
+architectures). All nine rows passed on their first run (#314): bloom-shared itself has no compile gap left on Apple's
+targets; what is left is the platform crates and runs.
+
+**Known speed question, Intel Macs.** Bloom's Metal keeps argument buffers in shared storage (`group.rs`), which on a
+discrete GPU is read over PCIe at each draw; wgpu keeps them in GPU memory. Correct on every GPU (only shared and private
+storage are used, textures always private), but it may be slower there. To be measured with the game on an Intel Mac,
+not changed before.
 
 ## 6. What the graph hands over
 
@@ -443,6 +607,91 @@ From the general shape of such APIs, **not from an SDK**; no console documentati
 barriers with stages (6.1 to 6.4), memory placed by the application (1), descriptor memory written by the application (3),
 shaders compiled offline (5), a fixed number of frames in flight with application-owned fences (1, 2), and command memory per thread and frame (4).
 Open: how tile or compression metadata is tied to load and store ops.
+
+## 8. The vocabulary: Bloom's own names for what is not an object
+
+The objects (devices, buffers, pipelines, passes) are each backend's own. The plain data they are made from and
+answer with (formats, limits, descriptors, enums) was still wgpu's, lent to every backend by `pub use ::wgpu::{…}`:
+in `wgpu_backend.rs`, in each native backend's `mod.rs`, and in the browser backend's `borrowed.rs`, which may not
+pass its gate while it names wgpu. The vocabulary replaced those names with Bloom's own, slice by slice, in
+`src/gpu/vocab.rs` and `src/gpu/vocab/`, one set of files for every backend, with no `::wgpu` name in them.
+
+- **Same names, same shapes.** A call site does not change when a name becomes Bloom's: the renderer and the
+  platform crates compile as they were. Where a definition's text follows wgpu's, it is used under wgpu's licence
+  (attribution at the top of `vocab.rs`).
+- **The wgpu backend converts at its boundary**, in `wgpu_vocab.rs`, where a call hands a value to wgpu: on the
+  stack, one `match` per enum, flags by their bits (Bloom's bit for a name is wgpu's), no allocation on a per-frame
+  path (WGSL stays a borrowed `Cow`; a pipeline's vertex layouts, colour targets and depth-stencil state, a
+  layout's entries, a texture's view formats, a surface's configuration and a structure's geometry sizes are
+  copied when it is made, configured or built; a view's descriptor, a copy's size and place and a texture's
+  size and format convert by value on every call). Where the renderer reached wgpu through `Deref` (`push_error_scope`, `BufferSlice::map_async`,
+  `create_surface_unsafe`, `adapter_info`, `get_info`, `create_query_set`, `Queue::write_texture`), the wrapper
+  now has the method itself. A wgpu object whose methods take vocabulary (`Texture`, `TextureView`, `Surface`,
+  `SurfaceTexture`) is the backend's own `#[repr(transparent)]` newtype over wgpu's, without `Deref`
+  (`wgpu_textures.rs`); a surface texture hands its texture out and takes it back when presented or dropped. The cost is part of what "ours against wgpu" measures (the table under "Done").
+- **The backends of Bloom's own use the names as they are**: no conversion.
+
+Slices:
+
+1. **What wgpu itself defined** (done, branch `vocab-slice1`): `ShaderSource` (WGSL only: nothing hands over
+   another kind), `ShaderModuleDescriptor`, `BindGroupLayoutDescriptor`, `PipelineCompilationOptions`, `MapMode`,
+   `ErrorFilter`, `BufferAsyncError`, `SurfaceTarget` (the web canvas), `SurfaceTargetUnsafe` (raw handles; a
+   `CAMetalLayer` on Apple's systems), `vertex_attr_array!`, `util::DrawIndexedIndirectArgs`,
+   `util::TextureDataOrder`. `PipelineCache` is each backend's (wgpu's own on wgpu, empty elsewhere; none is made).
+2. **Instance, adapter, vertices, primitives, copies, queries, ray geometry** (done, branch `vocab-slice2`):
+   `Backend`, `Backends`, `InstanceFlags`, `Dx12Compiler`, `BackendOptions` (the Direct3D 12 shader compiler, the
+   one option Bloom sets), `InstanceDescriptor`, `PowerPreference`, `RequestAdapterOptions`, `DeviceType`,
+   `AdapterInfo`; `VertexFormat`, `VertexStepMode`, `VertexAttribute`, `VertexBufferLayout`, `PrimitiveState`,
+   `PrimitiveTopology`, `IndexFormat`, `FrontFace`, `Face`, `PolygonMode`, `MultisampleState`, `Color`;
+   `BufferAddress`, `TexelCopyBufferLayout`, `TexelCopyBufferInfo`, `CommandEncoderDescriptor`; `QueryType`,
+   `QuerySetDescriptor`; the acceleration structure flags and descriptors, `BlasGeometrySizeDescriptors`, and
+   `BlasGeometries`/`BlasTriangleGeometry`, which the three native backends each defined alike. The `WGPU_*`
+   environment variables read as before. `RequestAdapterError` keeps wgpu's `Backends` until slice 4.
+3. **The `TextureFormat` group** (done, branch `vocab-slice3`), what contains a format: `TextureFormat` (its
+   variants, ASTC's `AstcBlock` and `AstcChannel`, `TextureChannel`, and the methods except the three that need
+   `Features`; `is_bcn` and `is_astc` match the variants), `TextureAspect`, `TextureSampleType`; `Extent3d`,
+   `Origin3d`, `TextureDimension`, `TextureViewDimension`, `TextureUsages`, `TextureDescriptor`,
+   `TextureViewDescriptor`, `TexelCopyTextureInfo` (the three native backends each defined it alike);
+   `SurfaceConfiguration`, `SurfaceCapabilities`, `PresentMode`, `CompositeAlphaMode`; `ColorTargetState`,
+   `BlendState`, `BlendComponent`, `BlendFactor`, `BlendOperation`, `ColorWrites`, `DepthStencilState`,
+   `StencilState`, `StencilFaceState`, `StencilOperation`, `DepthBiasState`, `CompareFunction`;
+   `BindGroupLayoutEntry`, `BindingType`, `BufferBindingType`, `BufferSize`, `SamplerBindingType`,
+   `StorageTextureAccess`, `ShaderStages`; `SamplerDescriptor`, `AddressMode`, `FilterMode`, `MipmapFilterMode`,
+   `SamplerBorderColor`. A test in the wgpu backend holds every flag type's bits to wgpu's, name for name, and
+   every format's conversion and block answers to wgpu's. `borrowed.rs` keeps 16 names, all slice 4's.
+4. **The device group and the answers** (done, branch `vocab-slice4`): `Features` (the 18 Bloom asks for or
+   reads, converted by name: Bloom's bits are its own, and what an adapter reports beyond them is dropped),
+   `Limits` (wgpu-types 29's struct, defaults and methods, converted field by field over a complete list:
+   wgpu's own `with_limits!` leaves out two fields), `DeviceDescriptor`, `ExperimentalFeatures`, `MemoryHints`,
+   `Trace` (`Directory` and `Memory` only with the crate's `trace` feature, which render-perf turns on), `Error`
+   and `UncapturedErrorHandler`, `PollType`, `PollStatus`, `PollError`, `InternalCounters` (`HalCounters`,
+   `InternalCounter`), `RequestAdapterError` (now with Bloom's `Backends`), `RenderPassTimestampWrites`,
+   `ComputePassTimestampWrites`, `ComputePassDescriptor` (the three native backends each defined them alike),
+   `COPY_BUFFER_ALIGNMENT`, `COPY_BYTES_PER_ROW_ALIGNMENT`, and `rwh` (the raw-window-handle crate, which wgpu
+   uses too). The wgpu backend's `QuerySet` and `SubmissionIndex` are its own newtypes; its `Adapter` and
+   `Device` have their own `features`, `limits`, `request_device`, `get_internal_counters`,
+   `on_uncaptured_error` and an `ErrorScope` whose `pop` answers in Bloom's `Error`. No backend's list names
+   wgpu, and `borrowed.rs` is empty. The device plan's report writes the requested features as
+   `Features(A | B)`, not in wgpu's debug form; `tools/quality` checks only that it is a string.
+5. **The rule** (done, branch `vocab-slice5`): `tools/gpu_facade.py --check` fails when a backend's list
+   (`wgpu_backend.rs`, each native backend's `mod.rs`) hands out a name of wgpu's, and when a backend of Bloom's own
+   (`metal/native`, `vulkan/native`, `webgpu/native`) names wgpu anywhere in its code. The browser backend's
+   exemption for `borrowed.rs` is gone; the file, emptied by slice 4, is its owner's to delete. Every run first tries
+   the rule on text that breaks it, so a change that makes it stop seeing fails the check.
+
+What each slice kept callable when it made a name Bloom's (from the backends that use them):
+`Features`' set operations; `Limits`: a plain struct with readable fields, `Clone`, struct update from
+`downlevel_defaults()` (the browser backend compares 30 fields one by one); `InternalCounters`;
+`PollStatus`/`PollError`; `RequestAdapterError`; `UncapturedErrorHandler`. `TextureFormat::guaranteed_format_features`,
+`required_features` and `sample_type`, which slice 3 left out because they answer in `Features`, have no caller
+and stay out.
+
+Each slice's gate compares the golden frames by hash. Four tests vary between two runs of the same build (M1 Max,
+wgpu): gltf_transmission_uses_physical_retained_and_cached_paths (frames 1-3),
+motion_producer_audit-procedural_foliage_wind_reconstructs_previous_deformation_velocity (0-4),
+physical_texcoord_1_matches_between_retained_cached_shadow_and_reactive_paths (2) and
+physical_transmission_casts_a_bounded_colored_directional_shadow (1; also in the browser). They pass, within their
+tolerance; a comparison between builds subtracts them.
 
 ## Costs that must not come in
 
@@ -504,6 +753,10 @@ when the Mac is busy), 0.5% for retained nodes, 1.5% for 600 material draws.
 | `FrameBuffer` for uniform buffers (34 then, 33 now) | `end_frame` static +0.5%, retained nodes 0.0%, 600 draws -0.1%: within noise |
 | Own types for pipelines, layouts, bind groups, buffers | `end_frame` static +0.5%, retained nodes -0.1%, 600 draws -0.1%: within noise |
 | Own types for queue, command buffer, sampler, bindings | `end_frame` static -0.1%, retained nodes 0.0%, 600 draws -0.2%: within noise |
+| Vocabulary slice 1 (section 8), 5 rounds against main ca6582cc | `end_frame` static +0.14%, layered overdraw -0.07%, 600 draws -0.11%; `draw` +0.05 to +0.13%: within noise (spread 0.1 to 1.7%) |
+| Vocabulary slice 2 (section 8), 9 rounds against main 9d1e3d57 | `end_frame` static -0.12%, layered overdraw -0.16%, 600 draws -0.01%; `draw` -0.08 to +0.05%: within noise (spread 0.1 to 1.9%). Goldens 100/0/6 both sides; 8 of 1,816 frames differ, all from the four tests above |
+| Vocabulary slice 3 (section 8), 15 rounds against main 2472bb0f | `end_frame` static +0.25%, layered overdraw +0.17%, 600 draws +0.01%; `draw` +0.03 to +0.21%: within noise (spread 0.2 to 1.6%); the wrappers alone (first commit) +0.24%, +0.05%, -0.01%. One `create_view`: +23 instructions with the default descriptor (1,728 to 1,751), a known cost of the wgpu reference backend only, which copies the view descriptor into wgpu's (not `repr(C)`, so it cannot be passed by pointer; moving the enums by layout instead of `match` did not remove it); the native backends take the descriptor as it is and do not pay it. All three workloads make one view per frame: 23 of 2.66M `end_frame` instructions in the static scene. With a full descriptor -1.5% (22,607 to 22,274), not explained, not chased. Cold first frame and peak memory on static-ultra within noise. Goldens 100/0/6 both sides; 10 of 1,816 frames differ, all from the four tests above |
+| Vocabulary slice 4 (section 8), 15 rounds against main 682af979 | `end_frame` static +0.24%, layered overdraw +0.06%, 600 draws +0.13%; `draw` -0.08 to +0.01%: within noise (spread 0.1 to 4.1%); the wrappers alone (first commit) +0.18%, +0.04%, +0.16%. Nothing converts per frame but a pass's descriptor and a poll's answer. One `begin_compute_pass`: 2,852 instructions on main in 5 of 5 launches, 2,959 with the wrappers in 5 of 5, 2,859 or 2,959 with the swap (3 and 2 of 5): at most +107, a cost of the wgpu reference backend only (it copies the descriptor into wgpu's; the native backends take it as it is), cause not established, as with the 23 of slice 3; 8 to 11 passes a frame, at most 0.04% of `end_frame`; a `poll` 2,374 to 2,485 on all three. `create_view` with the default descriptor reads 3,227 or 3,327 on main too: a step of 100 that comes with the build, not the code. Cold first frame and peak memory on static-ultra within noise. Goldens 100/0/6 both sides; 10 of 1,816 frames differ, all from the four tests above |
 
 ## How the audit was made, and its limits
 

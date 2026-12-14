@@ -385,7 +385,7 @@ impl Renderer {
             );
             pass.draw(0..3, 0..1);
             drop(pass);
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             if self.pending_quality_capture_dir.is_some() {
                 let diagnostic_bg = self.ssr_temporal_bind_group_cache[prev_idx]
                     .as_ref()

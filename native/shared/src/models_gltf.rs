@@ -1944,7 +1944,10 @@ fn cooked_coverage_reference(extras: Option<&str>) -> Option<f32> {
     let end = rest
         .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
         .unwrap_or(rest.len());
-    rest[..end].parse::<f32>().ok().filter(|value| value.is_finite() && *value > 0.0)
+    rest[..end]
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite() && *value > 0.0)
 }
 
 fn target_mask_texture_coverage_references(

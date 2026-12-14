@@ -10,6 +10,9 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
+
 #[test]
 fn bloom_spreads_a_bright_surface_over_the_dark_beside_it() {
     let Some(mut eng) = try_engine() else {

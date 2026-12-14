@@ -128,7 +128,9 @@ macro_rules! __bloom_ffi_app_services {
         #[no_mangle]
         pub extern "C" fn bloom_get_device_model() -> *const u8 {
             $crate::ffi::guard("bloom_get_device_model", move || {
-                $crate::string_header::alloc_perry_string(&$crate::app_services::device_info::device_model())
+                $crate::string_header::alloc_perry_string(
+                    &$crate::app_services::device_info::device_model(),
+                )
             })
         }
 
@@ -152,7 +154,7 @@ macro_rules! __bloom_ffi_app_services {
             })
         }
 
-        // bloom_set_surface_scale — the drawable's linear share of the display's pixels (iOS, iPadOS; 1 the default).
+        // bloom_set_surface_scale — the drawable's linear share of the display's pixels (iOS, iPadOS, tvOS; 1 the default).
         #[no_mangle]
         pub extern "C" fn bloom_set_surface_scale(scale: f64) {
             $crate::ffi::guard("bloom_set_surface_scale", move || {

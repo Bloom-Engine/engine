@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 const NORMAL_MAP_SIZE: u32 = 64;
 const MOTION_FRAMES: usize = 16;

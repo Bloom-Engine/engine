@@ -74,7 +74,7 @@ impl Renderer {
                 feature_mask |= bit;
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
         if !render_target_output
             && (self.screenshot_requested
                 || self.pending_quality_capture_dir.is_some()

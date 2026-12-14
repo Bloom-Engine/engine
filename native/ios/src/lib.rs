@@ -292,6 +292,22 @@ unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
     }
 }
 
+/// The pointer without a click (Mac Catalyst, an iPad with a trackpad or a mouse): a hover gesture on
+/// the view. A click and a drag come as touch 0 (`handle_touches`), which this leaves alone.
+unsafe extern "C" fn bloom_hover(_this: *mut c_void, _sel: Sel, recognizer: *const AnyObject) {
+    if recognizer.is_null() || !TOUCH_MAP[0].is_null() {
+        return;
+    }
+    let view_ptr: *const AnyObject = match UI_VIEW.as_ref() {
+        Some(v) => Retained::as_ptr(v),
+        None => return,
+    };
+    let loc: CGPoint = msg_send![&*recognizer, locationInView: view_ptr];
+    if let Some(eng) = ENGINE.get_mut() {
+        eng.input.set_mouse_position(loc.x * PIXEL_SCALE, loc.y * PIXEL_SCALE);
+    }
+}
+
 fn register_metal_view_class() {
     if AnyClass::get(c"BloomMetalView").is_some() {
         return;
@@ -344,6 +360,12 @@ fn register_metal_view_class() {
             sel!(touchesCancelled:withEvent:),
             bloom_touches_cancelled as *const c_void,
             touch_types,
+        );
+        class_addMethod(
+            cls,
+            sel!(bloomHover:),
+            bloom_hover as *const c_void,
+            b"v24@0:8@16\0".as_ptr(),
         );
 
         objc_registerClassPair(cls);
@@ -541,6 +563,13 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     // Enable touches
     let _: () = msg_send![&*view, setUserInteractionEnabled: Bool::YES];
     let _: () = msg_send![&*view, setMultipleTouchEnabled: Bool::YES];
+    // The pointer between clicks (UIHoverGestureRecognizer: iOS 13 and later, Mac Catalyst).
+    if let Some(hover_cls) = AnyClass::get(c"UIHoverGestureRecognizer") {
+        let hover: Allocated<AnyObject> = msg_send![hover_cls, alloc];
+        let hover: Retained<AnyObject> =
+            msg_send![hover, initWithTarget: &*view, action: sel!(bloomHover:)];
+        let _: () = msg_send![&*view, addGestureRecognizer: &*hover];
+    }
 
     // Set up window hierarchy
     let _: () = msg_send![&*vc, setView: &*view];
@@ -605,6 +634,8 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     };
     surface.configure(&device, &surface_config);
 
+    // Before the first pipeline: the app's cooked shaders, if it ships them.
+    gpu::use_bundled_cooked_shaders();
     let mut renderer = Renderer::new(
         device,
         queue,
@@ -1018,6 +1049,8 @@ pub extern "C" fn bloom_begin_drawing() {
 
     // Poll a connected controller before either begin_frame path below.
     poll_game_controllers();
+    // A hardware keyboard and the mouse's other buttons (Mac Catalyst, iPads).
+    bloom_shared::apple_keyboard_mouse::poll(&mut engine().input);
     // pads 1..=3 (local multiplayer); pad 0 above is untouched
     bloom_shared::apple_pads::poll_extra_pads(
         &mut engine().input,

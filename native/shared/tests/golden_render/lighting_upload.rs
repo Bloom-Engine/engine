@@ -1,5 +1,7 @@
 use super::*;
 use bloom_shared::gpu;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 #[derive(Debug, Eq, PartialEq)]
 struct LiveGpuObjects {

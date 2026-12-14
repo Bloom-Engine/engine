@@ -1,6 +1,6 @@
-use bloom_shared::gpu;
 use bloom_shared::audio::{parse_mp3, parse_ogg, parse_wav};
 use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
 use bloom_shared::renderer::Renderer;
 use bloom_shared::string_header::{alloc_perry_string, str_from_header};
 
@@ -626,7 +626,7 @@ pub extern "C" fn bloom_init_window(
         let (phys_w, phys_h) = x11_impl::create_window(width, height, title, headless);
 
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-            backends: gpu::Backends::VULKAN | gpu::Backends::GL,
+            backends: backends(),
             ..gpu::InstanceDescriptor::new_without_display_handle()
         });
 
@@ -645,14 +645,14 @@ pub extern "C" fn bloom_init_window(
                     raw_display_handle: Some(raw_display),
                     raw_window_handle: raw_window,
                 })
-                .expect("Failed to create surface")
+                .unwrap_or_else(|error| below_minimum(format_args!("no surface: {error:?}")))
         };
 
         let adapter = pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             ..Default::default()
         }))
-        .expect("No adapter found");
+        .unwrap_or_else(|error| below_minimum(format_args!("no GPU adapter: {error:?}")));
 
         let force_sw_gi = std::env::var("BLOOM_FORCE_SW_GI")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -667,7 +667,7 @@ pub extern "C" fn bloom_init_window(
                 },
             ),
         )
-        .unwrap_or_else(|error| panic!("Failed to create renderer device: {error}"));
+        .unwrap_or_else(|error| below_minimum(format_args!("no renderer device: {error}")));
         eprintln!(
             "bloom: renderer device negotiation = {}",
             negotiated.report.report_json()
@@ -710,7 +710,6 @@ pub extern "C" fn bloom_init_window(
             let _ = ENGINE.set(EngineState::new(renderer));
         }
         // At the end of the process: docs/vulkan-backend-known-issues.md, "exits without dropping".
-        #[cfg(feature = "vulkan-backend")]
         unsafe {
             engine().renderer.stop_prewarm_at_exit();
         }
@@ -1066,7 +1065,9 @@ pub extern "C" fn bloom_restart_app() -> f64 {
     };
     // exec() replaces this process image in place (same pid, same terminal),
     // and only returns if it failed.
-    let _err = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
+    let _err = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .exec();
     0.0
 }
 
@@ -1128,6 +1129,35 @@ pub extern "C" fn bloom_get_language() -> f64 {
 // ============================================================
 // Thread-safe staging (for async asset loading via Perry threads)
 // ============================================================
+
+/// Whether this build draws with Bloom's own Vulkan backend: the same answer as `default_backend`
+/// and `backend` in bloom-shared's build.rs give, in this crate's words (that script's cfgs are not
+/// visible here). Named only, until Linux's default changes there; then this follows it, as the
+/// Android crate's `BLOOM_VULKAN` does.
+const BLOOM_VULKAN: bool = cfg!(feature = "vulkan-backend");
+
+/// Which graphics APIs the instance may use. Bloom's own backend is Vulkan and nothing else: no
+/// OpenGL fallback (a machine without Vulkan 1.1 is told so, `below_minimum`). wgpu may use
+/// either, as before.
+fn backends() -> gpu::Backends {
+    if BLOOM_VULKAN {
+        gpu::Backends::VULKAN
+    } else {
+        gpu::Backends::VULKAN | gpu::Backends::GL
+    }
+}
+
+/// What a machine needs for this build to draw on it.
+const MINIMUM: &str = if BLOOM_VULKAN {
+    bloom_shared::minimum::VULKAN
+} else {
+    "Vulkan or OpenGL within the renderer's limits"
+};
+
+/// Stops on a machine the engine cannot draw on, with one sentence that says so and why.
+fn below_minimum(found: impl std::fmt::Display) -> ! {
+    panic!("{}", bloom_shared::minimum::below(MINIMUM, found))
+}
 
 fn pollster_block_on<F: std::future::Future>(future: F) -> F::Output {
     use std::pin::Pin;

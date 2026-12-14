@@ -208,7 +208,11 @@ impl Renderer {
     /// shadow keeps moving with its light between redraws. The 4-tap filter
     /// (`set_shadow_filter_4tap`) is unchanged by this.
     pub fn set_sun_angular_diameter(&mut self, degrees: f32) {
-        let degrees = if degrees.is_finite() { degrees.clamp(0.0, 10.0) } else { 0.0 };
+        let degrees = if degrees.is_finite() {
+            degrees.clamp(0.0, 10.0)
+        } else {
+            0.0
+        };
         self.shadow_map.sun_penumbra = 2.0 * (0.5 * degrees).to_radians().tan();
     }
 
@@ -241,21 +245,65 @@ impl Renderer {
     /// False for an unknown key.
     pub fn light_config(&mut self, key: u32, value: f32) -> bool {
         match key {
-            4 => self.night_vision[0] = if value.is_finite() { value.clamp(0.0, 1.0e9) } else { 0.0 },
-            5 => self.night_vision[1] = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 },
-            6 => self.night_vision[2] = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 },
+            4 => {
+                self.night_vision[0] = if value.is_finite() {
+                    value.clamp(0.0, 1.0e9)
+                } else {
+                    0.0
+                }
+            }
+            5 => {
+                self.night_vision[1] = if value.is_finite() {
+                    value.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
+            6 => {
+                self.night_vision[2] = if value.is_finite() {
+                    value.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
             1 => self.set_sun_angular_diameter(value),
-            2 => self.shadow_map.local_lights.source_radius = if value.is_finite() { value.clamp(0.0, 2.0) } else { 0.0 },
+            2 => {
+                self.shadow_map.local_lights.source_radius = if value.is_finite() {
+                    value.clamp(0.0, 2.0)
+                } else {
+                    0.0
+                }
+            }
             3 => self.shadow_map.local_lights.moving = value > 0.5,
             8 => {
-                let from = if value.is_finite() && value >= 1.0 { (value as usize).min(crate::shadows::NUM_CASCADES) } else { crate::shadows::NUM_CASCADES };
-                if from != self.shadow_map.lod_from { self.shadow_map.lod_from = from; self.shadow_map.invalidate(); }
+                let from = if value.is_finite() && value >= 1.0 {
+                    (value as usize).min(crate::shadows::NUM_CASCADES)
+                } else {
+                    crate::shadows::NUM_CASCADES
+                };
+                if from != self.shadow_map.lod_from {
+                    self.shadow_map.lod_from = from;
+                    self.shadow_map.invalidate();
+                }
             }
             9 => {
-                let level = if value.is_finite() && value >= 0.0 { (value as usize).min(7) } else { 1 };
-                if level != self.shadow_map.lod_level { self.shadow_map.lod_level = level; self.shadow_map.invalidate(); }
+                let level = if value.is_finite() && value >= 0.0 {
+                    (value as usize).min(7)
+                } else {
+                    1
+                };
+                if level != self.shadow_map.lod_level {
+                    self.shadow_map.lod_level = level;
+                    self.shadow_map.invalidate();
+                }
             }
-            7 => self.shadow_map.local_lights.penumbra_limit = if value.is_finite() { value.clamp(12.0, 64.0) as u32 } else { 12 },
+            7 => {
+                self.shadow_map.local_lights.penumbra_limit = if value.is_finite() {
+                    value.clamp(12.0, 64.0) as u32
+                } else {
+                    12
+                }
+            }
             _ => return false,
         }
         true

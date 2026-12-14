@@ -10,6 +10,9 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
+
 fn placed(sx: f32, sy: f32, sz: f32, x: f32, y: f32, z: f32) -> [[f32; 4]; 4] {
     let mut m = [[0.0f32; 4]; 4];
     m[0][0] = sx;
@@ -21,6 +24,10 @@ fn placed(sx: f32, sy: f32, sz: f32, x: f32, y: f32, z: f32) -> [[f32; 4]; 4] {
 
 #[test]
 fn the_lit_fog_scatters_light_into_the_composed_image() {
+    if !bloom_shared::renderer::Renderer::lit_fog_supported() {
+        eprintln!("skip: no lit fog on this platform");
+        return;
+    }
     let Some(mut eng) = try_engine() else {
         eprintln!("skip: no GPU adapter");
         return;

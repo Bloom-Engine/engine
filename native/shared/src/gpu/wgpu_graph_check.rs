@@ -111,7 +111,7 @@ pub fn take() -> Vec<Event> {
 }
 
 pub fn texture_id(texture: &Texture) -> usize {
-    let hal = unsafe { texture.as_hal::<Api>() }.expect("graph-check: the backend's texture");
+    let hal = unsafe { texture.0.as_hal::<Api>() }.expect("graph-check: the backend's texture");
     &*hal as *const _ as *const () as usize
 }
 

@@ -5,7 +5,7 @@ use super::device::Shared;
 use super::memory::Allocation;
 use crate::gpu::descriptors::{BindingResource, BufferBinding};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
-use ::wgpu::MapMode;
+use crate::gpu::MapMode;
 use ash::vk;
 use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -93,6 +93,12 @@ fn usage(usage: BufferUsages) -> vk::BufferUsageFlags {
         (
             BufferUsages::INDIRECT,
             vk::BufferUsageFlags::INDIRECT_BUFFER,
+        ),
+        // Read by a build, by its address: only on a device with ray queries (`rays.rs`).
+        (
+            BufferUsages::BLAS_INPUT,
+            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
+                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
         ),
     ] {
         if usage.contains(ours) {
@@ -200,11 +206,11 @@ impl<'a> BufferSlice<'a> {
     pub fn map_async(
         &self,
         _mode: MapMode,
-        callback: impl FnOnce(Result<(), ::wgpu::BufferAsyncError>) + Send + 'static,
+        callback: impl FnOnce(Result<(), crate::gpu::BufferAsyncError>) + Send + 'static,
     ) {
         match self.buffer.1.shared.upgrade() {
             Some(shared) => shared.when_done(Box::new(move || callback(Ok(())))),
-            None => callback(Err(::wgpu::BufferAsyncError)),
+            None => callback(Err(crate::gpu::BufferAsyncError)),
         }
     }
 

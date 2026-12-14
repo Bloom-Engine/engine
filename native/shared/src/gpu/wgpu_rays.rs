@@ -1,12 +1,13 @@
 //! Acceleration structures for ray queries. Each is wgpu's and nothing else;
 //! with `vulkan-hybrid` a Vulkan half beside it.
 
-use super::Device;
 #[cfg(bloom_hybrid)]
 use super::{
     hybrid,
     metal::{self, Kept},
 };
+use super::{wgpu_vocab, BlasGeometries, Device};
+use super::{BlasGeometrySizeDescriptors, CreateBlasDescriptor, CreateTlasDescriptor};
 
 /// The triangles of one mesh.
 #[derive(Clone, Debug)]
@@ -55,14 +56,41 @@ impl Tlas {
 /// What a mesh is built from.
 pub struct BlasBuildEntry<'a> {
     pub blas: &'a Blas,
-    pub geometry: ::wgpu::BlasGeometries<'a>,
+    pub geometry: BlasGeometries<'a>,
 }
 
 impl<'a> BlasBuildEntry<'a> {
-    pub(super) fn wgpu(self) -> ::wgpu::BlasBuildEntry<'a> {
+    /// The sizes of the geometries in wgpu's terms, which wgpu's entry borrows.
+    pub(super) fn wgpu_sizes(&self) -> Vec<::wgpu::BlasTriangleGeometrySizeDescriptor> {
+        let BlasGeometries::TriangleGeometries(geometries) = &self.geometry;
+        geometries
+            .iter()
+            .map(|geometry| wgpu_vocab::geometry_size(geometry.size))
+            .collect()
+    }
+
+    pub(super) fn wgpu<'b>(
+        &'b self,
+        sizes: &'b [::wgpu::BlasTriangleGeometrySizeDescriptor],
+    ) -> ::wgpu::BlasBuildEntry<'b> {
+        let BlasGeometries::TriangleGeometries(geometries) = &self.geometry;
+        let geometries = geometries.iter().zip(sizes);
         ::wgpu::BlasBuildEntry {
             blas: &self.blas.0,
-            geometry: self.geometry,
+            geometry: ::wgpu::BlasGeometries::TriangleGeometries(
+                geometries
+                    .map(|(geometry, size)| ::wgpu::BlasTriangleGeometry {
+                        size,
+                        vertex_buffer: geometry.vertex_buffer,
+                        first_vertex: geometry.first_vertex,
+                        vertex_stride: geometry.vertex_stride,
+                        index_buffer: geometry.index_buffer.map(|buffer| &**buffer),
+                        first_index: geometry.first_index,
+                        transform_buffer: geometry.transform_buffer.map(|buffer| &**buffer),
+                        transform_buffer_offset: geometry.transform_buffer_offset,
+                    })
+                    .collect(),
+            ),
         }
     }
 }
@@ -70,10 +98,12 @@ impl<'a> BlasBuildEntry<'a> {
 impl Device {
     pub fn create_blas(
         &self,
-        desc: &::wgpu::CreateBlasDescriptor<'_>,
-        sizes: ::wgpu::BlasGeometrySizeDescriptors,
+        desc: &CreateBlasDescriptor<'_>,
+        sizes: BlasGeometrySizeDescriptors,
     ) -> Blas {
-        let blas = self.wgpu().create_blas(desc, sizes);
+        let blas = self
+            .wgpu()
+            .create_blas(&wgpu_vocab::blas(desc), wgpu_vocab::geometry_sizes(sizes));
         #[cfg(bloom_hybrid)]
         let metal = hybrid::blas(&blas);
         Blas(
@@ -83,8 +113,8 @@ impl Device {
         )
     }
 
-    pub fn create_tlas(&self, desc: &::wgpu::CreateTlasDescriptor<'_>) -> Tlas {
-        let tlas = self.wgpu().create_tlas(desc);
+    pub fn create_tlas(&self, desc: &CreateTlasDescriptor<'_>) -> Tlas {
+        let tlas = self.wgpu().create_tlas(&wgpu_vocab::tlas(desc));
         #[cfg(bloom_hybrid)]
         let metal = hybrid::tlas(&tlas);
         Tlas(

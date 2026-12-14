@@ -24,8 +24,8 @@ const MAX_OFFSETS: usize = 8;
 pub struct Target {
     pub view: vk::ImageView,
     pub format: vk::Format,
-    /// `None` loads what the target holds.
-    pub clear: Option<[f32; 4]>,
+    /// `None` loads what the target holds. In the member the format reads (`convert::clear_color`).
+    pub clear: Option<vk::ClearColorValue>,
     pub store: bool,
 }
 
@@ -125,7 +125,7 @@ impl<'a> RenderPass<'a> {
             if let Some(target) = target {
                 shape.colors[slot] = Some(attachment(target));
                 views[slot] = target.view;
-                clears[attachments].color.float32 = target.clear.unwrap_or_default();
+                clears[attachments].color = target.clear.unwrap_or_default();
                 attachments += 1;
             }
         }
@@ -280,6 +280,33 @@ impl<'a> RenderPass<'a> {
         unsafe {
             self.device
                 .cmd_draw_indexed_indirect(self.commands, arguments, at, count, stride)
+        };
+    }
+
+    /// As many draws from `arguments` as the number at `counter_at` in `counter` says, `max`
+    /// at most (`VK_KHR_draw_indirect_count`, whose calls are `calls`).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_indirect_count(
+        &mut self,
+        calls: &ash::khr::draw_indirect_count::Device,
+        indexed: bool,
+        arguments: vk::Buffer,
+        at: u64,
+        counter: vk::Buffer,
+        counter_at: u64,
+        max: u32,
+    ) {
+        self.groups.flush(self.device, self.commands);
+        let commands = self.commands;
+        unsafe {
+            match indexed {
+                true => calls.cmd_draw_indexed_indirect_count(
+                    commands, arguments, at, counter, counter_at, max, 20,
+                ),
+                false => calls
+                    .cmd_draw_indirect_count(commands, arguments, at, counter, counter_at, max, 16),
+            }
         };
     }
 }

@@ -7,7 +7,8 @@
 use super::fresh::{FirstUses, Zero};
 use super::uploads::{Staging, Uploads};
 use crate::gpu::metal::{self, Dropped, List};
-use ::wgpu::{Features, Limits};
+use crate::gpu::PollType;
+use crate::gpu::{Features, Limits};
 use objc2_metal::*;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -28,7 +29,7 @@ pub struct Shared {
     pub limits: Limits,
     /// Dropped, and not yet given to a submission.
     pub list: Arc<List>,
-    pub counters: Arc<::wgpu::wgt::InternalCounters>,
+    pub counters: Arc<crate::gpu::InternalCounters>,
     pub zeros: metal::Buffer,
     pub samplers: Mutex<Vec<(super::objects::SamplerKey, metal::Sampler)>>,
     /// Encoders and command buffers not submitted. They may name what is on the list.
@@ -76,8 +77,6 @@ impl Submission {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubmissionIndex(u64);
-
-pub type PollType = ::wgpu::wgt::PollType<SubmissionIndex>;
 
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]
@@ -229,6 +228,10 @@ impl Shared {
             callback();
         }
         drop((done, unused));
+        // What those held lands on the list in turn (a scene's meshes, what a submission kept
+        // last): free that too, until nothing new lands. Freed one level a poll, it outlived the
+        // poll that freed its holder, and what landed after the device's last poll stayed.
+        self.sweep();
         idle
     }
 
@@ -247,10 +250,16 @@ impl Shared {
     }
 
     /// Frees what it can without calling anyone.
+    /// Also what freeing that puts on the list, until nothing new lands.
     pub fn sweep(&self) {
-        let unused = self.unused(&self.state());
-        // Not under the lock.
-        drop(unused);
+        loop {
+            let unused = self.unused(&self.state());
+            if unused.is_empty() {
+                return;
+            }
+            // Not under the lock.
+            drop(unused);
+        }
     }
 
     /// Calls `callback` in the first poll or submit after all that is submitted now is done.
@@ -307,8 +316,8 @@ impl Device {
         self.0.limits.clone()
     }
 
-    pub fn poll(&self, until: PollType) -> Result<::wgpu::wgt::PollStatus, ::wgpu::wgt::PollError> {
-        use ::wgpu::wgt::{PollError, PollStatus};
+    pub fn poll(&self, until: PollType) -> Result<crate::gpu::PollStatus, crate::gpu::PollError> {
+        use crate::gpu::{PollError, PollStatus};
         let waited = match until {
             PollType::Poll => false,
             PollType::Wait {
@@ -367,4 +376,92 @@ impl Queue {
 #[inline(always)]
 pub fn frame_ended(device: &Device, _queue: &Queue) {
     device.0.collect();
+    #[cfg(feature = "frame-buffer-check")]
+    crate::gpu::frame_buffer::check::frame_ended(device, _queue);
+}
+
+impl Device {
+    /// Whether two handles are one device.
+    pub fn same(&self, other: &Device) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::metal::Kept;
+
+    fn device() -> Option<(Device, Queue)> {
+        let instance = crate::gpu::Instance::new(crate::gpu::InstanceDescriptor {
+            backends: crate::gpu::Backends::all(),
+            ..crate::gpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(
+            instance.request_adapter(&crate::gpu::RequestAdapterOptions::default()),
+        )
+        .ok()?;
+        pollster::block_on(adapter.request_device(&Default::default())).ok()
+    }
+
+    /// A macOS CI runner has a Metal device: there, finding none fails rather than passes.
+    fn no_device() {
+        assert!(
+            std::env::var_os("CI").is_none() || !cfg!(target_os = "macos"),
+            "PROVED NOTHING: no Metal device on a macOS CI runner"
+        );
+        eprintln!("PROVED NOTHING: no Metal device");
+    }
+
+    /// Three levels, as a scene holds its meshes: each is put on the list only when the one
+    /// holding it is freed from there.
+    fn nested(list: &Arc<List>) -> Kept<Kept<Kept<u32>>> {
+        Kept::new(list, Kept::new(list, Kept::new(list, 7)))
+    }
+
+    fn left(list: &List) -> usize {
+        let dropped = list.take();
+        let n = dropped.len();
+        list.put_back(dropped);
+        n
+    }
+
+    #[test]
+    fn a_dropped_object_and_all_it_held_are_freed_by_one_poll() {
+        let Some((device, _queue)) = device() else {
+            no_device();
+            return;
+        };
+        drop(nested(&device.0.list));
+        assert!(
+            left(&device.0.list) >= 1,
+            "the outer object waits on the list"
+        );
+        let wait = PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        };
+        device.poll(wait).expect("poll");
+        assert_eq!(
+            left(&device.0.list),
+            0,
+            "what it held is freed by the same poll"
+        );
+    }
+
+    #[test]
+    fn a_dropped_device_leaves_nothing_on_its_list() {
+        let Some((device, queue)) = device() else {
+            no_device();
+            return;
+        };
+        let list = device.0.list.clone();
+        let shared = Arc::downgrade(&device.0);
+        drop(nested(&list));
+        drop((device, queue));
+        assert!(shared.upgrade().is_none(), "the device was freed");
+        assert_eq!(left(&list), 0, "nothing is left on the list");
+        // A held object left there would hold the list itself: a cycle that is never freed.
+        assert_eq!(Arc::strong_count(&list), 1, "only this test holds the list");
+    }
 }

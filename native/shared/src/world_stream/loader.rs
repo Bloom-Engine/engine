@@ -132,7 +132,7 @@ pub(crate) fn read_instances(bytes: &[u8]) -> Option<Vec<f32>> {
 
 /// Everything of `job` that can be done without the renderer.
 pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
-    let started = std::time::Instant::now();
+    let started = crate::Instant::now();
     let mut done = Done {
         tile: job.tile,
         level: job.level,
@@ -270,7 +270,10 @@ mod tests {
         let floats = read_instances(&bytes).unwrap();
         assert_eq!(floats.len(), 18);
         assert_eq!(floats[17], 8.5);
-        assert!(read_instances(&bytes[..bytes.len() - 1]).is_none(), "cut short");
+        assert!(
+            read_instances(&bytes[..bytes.len() - 1]).is_none(),
+            "cut short"
+        );
         bytes[4] = 2;
         assert!(read_instances(&bytes).is_none(), "another version");
         assert!(read_instances(b"BIN").is_none());

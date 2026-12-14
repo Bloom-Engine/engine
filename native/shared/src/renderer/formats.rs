@@ -34,9 +34,9 @@ mod taa_history_format_tests {
     #[test]
     fn depth_reactive_and_confidence_fit_the_original_webgpu_memory_contract() {
         assert_eq!(TAA_DEPTH_HISTORY_FORMAT.block_copy_size(None), Some(4));
-        let features = TAA_DEPTH_HISTORY_FORMAT.guaranteed_format_features(gpu::Features::empty());
-        let required = gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING;
-        assert!(features.allowed_usages.contains(required));
+        // Rg16Float is guaranteed renderable and sampleable without features: the wgpu backend's
+        // `rg16float_renders_and_samples_without_features` holds wgpu to it.
+        assert_eq!(TAA_DEPTH_HISTORY_FORMAT, gpu::TextureFormat::Rg16Float);
     }
 
     #[test]
@@ -1078,16 +1078,16 @@ pub(super) fn create_bloom_chain(
 /// to the display, so the time from submit to completion is the only number
 /// that isolates GPU cost. Measuring it serialises CPU and GPU: never leave it
 /// on when judging frame rate.
-pub(super) fn gpu_frame_clock() -> Option<std::time::Instant> {
+pub(super) fn gpu_frame_clock() -> Option<crate::Instant> {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ENABLED
         .get_or_init(|| std::env::var("BLOOM_GPU_TIME").is_ok_and(|value| value == "1"))
-        .then(std::time::Instant::now)
+        .then(crate::Instant::now)
 }
 
 /// Block until the GPU has finished the submitted frame, accumulate its time
 /// and print the mean every 120 frames.
-pub(super) fn finish_gpu_frame_clock(start: Option<std::time::Instant>, device: &gpu::Device) {
+pub(super) fn finish_gpu_frame_clock(start: Option<crate::Instant>, device: &gpu::Device) {
     let Some(start) = start else {
         return;
     };

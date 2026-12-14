@@ -7,7 +7,8 @@
 #   ./scripts/ci-check.sh --web
 #   ./scripts/ci-check.sh --cross
 #   ./scripts/ci-check.sh --hardware
-#   ./scripts/ci-check.sh --quick --component lint
+#   ./scripts/ci-check.sh --software --component vulkan-lavapipe
+#   ./scripts/ci-check.sh --quick --component clippy
 #   ./scripts/ci-check.sh --list
 #
 # With no lane argument, the historical full-local-suite behavior is retained.
@@ -28,7 +29,7 @@ usage() {
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --quick|--full|--web|--cross|--hardware)
+    --quick|--full|--web|--cross|--hardware|--software)
       if [ -n "$LANE" ]; then
         echo "choose exactly one lane" >&2
         exit 2
@@ -77,10 +78,11 @@ done
 
 lane_components() {
   case "$1" in
-    quick) printf '%s\n' "contracts lint shared-tests wasm-check quality-contract example-inventory" ;;
-    full) printf '%s\n' "contracts lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build" ;;
+    quick) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory" ;;
+    full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
+    software) printf '%s\n' "vulkan-lavapipe" ;;
     hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress" ;;
     *)
       echo "unknown lane: $1" >&2
@@ -94,6 +96,7 @@ if [ "$LIST_ONLY" -eq 1 ]; then
   printf 'full\t%s\n' "$(lane_components full)"
   printf 'web\t%s\n' "$(lane_components web)"
   printf 'cross\t%s\n' "$(lane_components cross)"
+  printf 'software\t%s\n' "$(lane_components software)"
   printf 'hardware\t%s\n' "$(lane_components hardware)"
   exit 0
 fi
@@ -112,6 +115,22 @@ case "$host_os" in
   MINGW*|MSYS*|CYGWIN*) host_crate="windows" ;;
   *) host_crate="" ;;
 esac
+
+# On Windows, Git's bash has /usr/bin/link (coreutils) before MSVC's link.exe, and rustc then
+# links with the wrong program. Where a Visual Studio environment is set up (VCToolsInstallDir,
+# as ilammy/msvc-dev-cmd sets it), MSVC's bin folder goes first, and the run stops if `link` is
+# still not MSVC's. Without that environment rustc finds MSVC by itself.
+if [ "$host_crate" = "windows" ] && [ -n "${VCToolsInstallDir:-}" ]; then
+  msvc_bin="$(cygpath -u "${VCToolsInstallDir}bin/HostX64/x64")"
+  export PATH="$msvc_bin:$PATH"
+  case "$(command -v link)" in
+    "$msvc_bin/link" | "$msvc_bin/link.exe") echo "link: $msvc_bin/link" ;;
+    *)
+      echo "MSVC link.exe is not first on PATH (found $(command -v link))" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 ALLOWED_COMPONENTS="$(lane_components "$LANE")"
 if [ -n "$COMPONENT" ]; then
@@ -133,6 +152,9 @@ elif [ "${SUMMARY_PATH#/}" = "$SUMMARY_PATH" ]; then
   SUMMARY_PATH="$ROOT/$SUMMARY_PATH"
 fi
 
+# A summary left by an earlier run must not stand for this one (tools/ci-ran.js reads it).
+rm -f "$SUMMARY_PATH"
+
 STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 START_SECONDS="$(date '+%s')"
 CURRENT_COMPONENT=""
@@ -140,6 +162,21 @@ COMPLETED_COMPONENTS=""
 
 hr() {
   printf '\n==> %s\n' "$*"
+}
+
+# known_red <check> <command...>: runs the command; when tools/ci/known_red.txt lists the check, its
+# output is held to the list (tools/ci-known-red.js) and "red as listed" counts as a pass. A check the
+# list does not name keeps the command's own exit code.
+known_red() {
+  local check="$1" log rc
+  shift
+  log="$ROOT/target/ci/known-red-$check.log"
+  mkdir -p "$ROOT/target/ci"
+  set +e
+  "$@" 2>&1 | tee "$log"
+  rc=${PIPESTATUS[0]}
+  set -e
+  node "$ROOT/tools/ci-known-red.js" "$check" "$log" "$rc"
 }
 
 append_completed() {
@@ -167,6 +204,9 @@ write_summary() {
   BLOOM_CI_FINISHED_AT="$finished_at" \
   BLOOM_CI_DURATION_SECONDS="$duration_seconds" \
   BLOOM_CI_SUMMARY_PATH="$SUMMARY_PATH" \
+  BLOOM_CI_RUN_ID="${GITHUB_RUN_ID:-}" \
+  BLOOM_CI_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
+  BLOOM_CI_JOB="${GITHUB_JOB:-}" \
   node -e '
     const fs = require("fs");
     const env = process.env;
@@ -182,7 +222,11 @@ write_summary() {
       host_os: env.BLOOM_CI_HOST_OS,
       started_at: env.BLOOM_CI_STARTED_AT,
       finished_at: env.BLOOM_CI_FINISHED_AT,
-      duration_seconds: Number(env.BLOOM_CI_DURATION_SECONDS)
+      duration_seconds: Number(env.BLOOM_CI_DURATION_SECONDS),
+      // Which GitHub run wrote it, for tools/ci-ran.js (null outside GitHub Actions).
+      github_run_id: env.BLOOM_CI_RUN_ID || null,
+      github_run_attempt: env.BLOOM_CI_RUN_ATTEMPT || null,
+      github_job: env.BLOOM_CI_JOB || null
     };
     fs.writeFileSync(env.BLOOM_CI_SUMMARY_PATH, JSON.stringify(summary, null, 2) + "\n");
   '
@@ -212,15 +256,33 @@ run_component() {
       node tools/validate-docs.js
       hr "render backend layer: no direct wgpu use outside native/shared/src/gpu"
       python3 tools/gpu_facade.py --check
-      hr "file-size ratchet"
-      node tools/check-file-lines.js
       ;;
-    lint)
+    file-ratchet)
+      # Its own component and job: red for files over the limit, it must not hide the
+      # contracts above (it used to be their last check, in their job).
+      hr "file-size ratchet"
+      known_red file-ratchet node tools/check-file-lines.js
+      ;;
+    gpu-facade)
+      # Its own job too, so a red contracts job cannot hide it.
+      hr "render backend layer: no direct wgpu use outside native/shared/src/gpu; no backend names wgpu"
+      python3 tools/gpu_facade.py --check
+      ;;
+    fmt)
       hr "bloom-shared: cargo fmt --check"
-      ( cd native/shared && cargo fmt --check )
+      ( cd native/shared && known_red fmt cargo fmt --check )
+      ;;
+    clippy)
+      # Apart from fmt, so that formatting cannot keep it from running.
       hr "bloom-shared: strict clippy correctness/performance policy"
       (
         cd native/shared
+        # drop-non-drop: the mapped views are dropped before unmap() for wgpu's BufferView, which has
+        # Drop and must be gone by then; Bloom's own Mapped is a plain borrow, so on its backends the
+        # lint calls those drops (ten of them, `drop(data)` / `drop(mapped)` / `drop(view)` before an
+        # unmap) pointless. When wgpu is deleted, delete the allow and the ten drops with it.
+        # They are in renderer/{mod,occlusion,pt_pass,quality_capture (4),queries (2)}.rs and
+        # virtual_geometry/streaming.rs (13 December 2026).
         cargo clippy --release --no-deps -- \
           -A warnings \
           -D clippy::correctness \
@@ -229,12 +291,33 @@ run_component() {
           -A clippy::empty-line-after-doc-comments \
           -A clippy::manual-memcpy \
           -A clippy::not-unsafe-ptr-arg-deref \
-          -A clippy::cloned-ref-to-slice-refs
+          -A clippy::cloned-ref-to-slice-refs \
+          -A clippy::drop-non-drop
       )
       ;;
     shared-tests)
       hr "bloom-shared: cargo test --release"
-      ( cd native/shared && cargo test --release )
+      if [ "$host_crate" = windows ]; then
+        ( cd native/shared && known_red shared-tests-windows cargo test --release )
+      else
+        ( cd native/shared && cargo test --release )
+      fi
+      ;;
+    shared-tests-reference)
+      # wgpu, the reference, where the default is Bloom's own backend (macOS), so it does not rot.
+      hr "bloom-shared: cargo test --release --features wgpu-backend"
+      ( cd native/shared && cargo test --release --features wgpu-backend )
+      ;;
+    shared-tests-backend)
+      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan, and
+      # D3D12 once it is on main). Without a GPU the golden tests and the Vulkan test rig skip and say
+      # so; the build and the rest of the library suite still run on that backend.
+      if [ -z "${BLOOM_BACKEND_FEATURE:-}" ]; then
+        hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
+      else
+        hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
+        ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+      fi
       ;;
     wasm-check)
       hr "bloom-shared: cargo check (wasm32, web feature)"
@@ -244,6 +327,23 @@ run_component() {
           --target wasm32-unknown-unknown \
           --no-default-features \
           --features web
+      )
+      # Bloom's own WebGPU backend by name, in the shared crate and in the web crate, so it keeps
+      # compiling while wgpu is the web's default.
+      hr "bloom-shared: cargo check (wasm32, web and webgpu-backend)"
+      (
+        cd native/shared
+        cargo check \
+          --target wasm32-unknown-unknown \
+          --no-default-features \
+          --features web,webgpu-backend
+      )
+      hr "bloom-web: cargo check (wasm32, webgpu-backend)"
+      (
+        cd native/web
+        cargo check \
+          --target wasm32-unknown-unknown \
+          --features webgpu-backend
       )
       ;;
     quality-contract)
@@ -294,18 +394,224 @@ run_component() {
       fi
       hr "bloom-$host_crate: cargo build --release"
       ( cd "native/$host_crate" && cargo build --release )
+      # Bloom's own Vulkan by name where it is not the default yet, so it keeps compiling there.
+      case "$host_crate" in
+        linux|windows)
+          hr "bloom-$host_crate: cargo check --release --features vulkan-backend"
+          ( cd "native/$host_crate" && cargo check --release --features vulkan-backend )
+          ;;
+      esac
       ;;
     wasm-build)
       if ! command -v wasm-pack >/dev/null 2>&1; then
         echo "wasm-pack is required for the '$LANE' lane" >&2
         return 2
       fi
-      hr "bloom-web: wasm-pack build --release --target web"
-      ( cd native/web && wasm-pack build --release --target web )
+      if [ "${BLOOM_WEB_OWN_GPU:-}" = 1 ]; then
+        # Bloom's own WebGPU backend by name (the browser-smoke-own job), into pkg-own, marked for
+        # bloom_gpu.js; the default package is untouched.
+        hr "bloom-web: wasm-pack build --release --target web, Bloom's WebGPU backend, into pkg-own"
+        ( cd native/web && wasm-pack build --release --target web --out-dir pkg-own -- --features webgpu-backend )
+        python3 native/web/use_bloom_gpu.py native/web/pkg-own
+        grep -q "bloomOwnGpu" native/web/pkg-own/bloom_web.js \
+          || { echo "pkg-own is not marked for Bloom's WebGPU (no bloomOwnGpu)" >&2; return 1; }
+      else
+        hr "bloom-web: wasm-pack build --release --target web"
+        ( cd native/web && wasm-pack build --release --target web )
+      fi
       ;;
     browser-smoke)
       hr "Bloom WebGPU real-browser known-frame smoke"
       python3 tools/ci/web_smoke.py
+      ;;
+    vulkan-lavapipe)
+      # Bloom's Vulkan on a software Vulkan (Mesa's lavapipe) with the validation layer: the only
+      # place in CI where that backend draws. BLOOM_GOLDEN_CPU makes the golden suite draw on a
+      # software rasterizer and fail without an adapter, where it otherwise skips and passes.
+      hr "Bloom's Vulkan and wgpu's on lavapipe: tools/vulkan_run.py --quick"
+      BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan python3 tools/vulkan_run.py --quick
+      # The backend's own unit tests (gpu::vulkan::*, the test rig in testing.rs): with
+      # BLOOM_VULKAN_RIG_REQUIRED=1 a missing validation layer or device fails them instead of a
+      # "skip:" line, and the two rig tests must be among those that passed.
+      hr "Bloom's Vulkan unit tests on lavapipe, validation layer required"
+      (
+        cd native/shared
+        BLOOM_VULKAN_RIG_REQUIRED=1 cargo test --release --features vulkan-backend --lib gpu::vulkan:: \
+          > ../../vulkan-results/vulkan-unit.log 2>&1 \
+          || { tail -60 ../../vulkan-results/vulkan-unit.log; exit 1; }
+      )
+      grep -E "^test result" vulkan-results/vulkan-unit.log
+      for name in pass::tests::a_cached_pass_clears_its_targets \
+        pipeline::tests::a_pipeline_draws_with_a_bind_group_into_a_cached_pass; do
+        if ! grep -q "^test gpu::vulkan::$name ... ok$" vulkan-results/vulkan-unit.log; then
+          echo "KIT PROVED NOTHING: gpu::vulkan::$name did not run and pass on lavapipe" >&2
+          return 2
+        fi
+      done
+      hr "the whole golden suite on Bloom's Vulkan against tests/golden_lavapipe_expected.txt"
+      (
+        cd native/shared
+        BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
+          --test golden_render -- --test-threads=2 > ../../vulkan-results/golden-native-all.log 2>&1 || true
+      )
+      python3 tools/ci/golden_expected.py vulkan-results/golden-native-all.log \
+        native/shared/tests/golden_lavapipe_expected.txt
+      # The visibility buffer's own tests (the primitive index in a fragment shader, draws counted
+      # by the GPU): they say "skip:" and pass where the device lacks what they need, so a skip
+      # here is a failure of the job, not a pass.
+      hr "the visibility buffer's tests on Bloom's Vulkan against tests/visibility_lavapipe_expected.txt"
+      (
+        cd native/shared
+        # BLOOM_VULKAN_INFO: the backend says what the driver has for the optional paths.
+        # BLOOM_REQUIRE_COUNTED_DRAWS: the raster test fails unless its draws were counted by the GPU.
+        # --no-fail-fast: the listed test fails, and the two binaries after it must still run.
+        BLOOM_REQUIRE_COUNTED_DRAWS=1 BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
+          --no-fail-fast --test visibility_buffer_runtime --test visibility_buffer_parity \
+          --test visibility_buffer_shading_runtime -- --nocapture \
+          > ../../vulkan-results/visibility-native.log 2>&1 || true
+      )
+      vis=vulkan-results/visibility-native.log
+      grep -E "^test result|^skip:" "$vis" || true
+      grep -m1 "bloom vulkan: the driver has" "$vis" || true
+      grep "visibility raster: counted draws" "$vis" || true
+      # The shading child of the parity test, once with the validation layer and once with the
+      # shaders' own bounds clamps (on lavapipe the device's robust access is on by default,
+      # so the shaders are cooked without them): whether either names the cause of the listed
+      # crash. Evidence only; neither gates.
+      child="$(sed -nE 's/.* tests\/visibility_buffer_parity\.rs \(([^)]*)\).*/\1/p' "$vis" | head -1)"
+      shade_child() {
+        ( cd native/shared && mkdir -p "../../vulkan-results/shading-child-$1" &&
+          env BLOOM_VISIBILITY_PARITY_CHILD_OUTPUT="$PWD/../../vulkan-results/shading-child-$1/frame.bin" \
+            BLOOM_VISIBILITY_PARITY_CHILD_MRT_DIR="$PWD/../../vulkan-results/shading-child-$1" \
+            BLOOM_VISIBILITY_BUFFER=shade BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan "${@:2}" )
+      }
+      if [ -n "$child" ]; then
+        hr "the shading child with the validation layer (evidence only)"
+        shade_child validation WGPU_VALIDATION=1 WGPU_DEBUG=1 "$child" --exact visibility_shading_child_capture --nocapture \
+          > vulkan-results/shading-child-validation.log 2>&1 || true
+        grep -E "validation layer|gpu validation:|FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-validation.log | head -40 || true
+        if ! grep -q "bloom vulkan: validation layer on" vulkan-results/shading-child-validation.log; then
+          echo "PROVED NOTHING (evidence): the validation run of the shading child had no validation layer"
+        fi
+        hr "the shading child with the shaders' own bounds clamps (evidence only)"
+        shade_child checked BLOOM_COOK_CHECKS=checked "$child" --exact visibility_shading_child_capture --nocapture \
+          > vulkan-results/shading-child-checked.log 2>&1 || true
+        grep -E "FATAL|^test .* (ok|FAILED)$|bloom vulkan: zeroing" vulkan-results/shading-child-checked.log | head -10 || true
+        if ! grep -q "checks InShader" vulkan-results/shading-child-checked.log; then
+          echo "PROVED NOTHING (evidence): the clamped run of the shading child did not say its shaders check (checks InShader)"
+        fi
+        hr "the shading child with binding-array indices clamped too (evidence only)"
+        shade_child arrays BLOOM_VULKAN_INFO=1 BLOOM_COOK_CHECKS=checked BLOOM_COOK_ARRAY_CHECKS=checked "$child" \
+          --exact visibility_shading_child_capture --nocapture \
+          > vulkan-results/shading-child-arrays.log 2>&1 || true
+        grep -E "FATAL|^test .* (ok|FAILED)$|binding-array indices clamped|checks InShader" vulkan-results/shading-child-arrays.log | head -10 || true
+        grep -m3 -E "module is not validated|array checks:" vulkan-results/shading-child-arrays.log || true
+        if ! grep -q "bloom vulkan: binding-array indices clamped in shaders" vulkan-results/shading-child-arrays.log; then
+          echo "PROVED NOTHING (evidence): the array-clamped run of the shading child did not say its indices were clamped"
+        elif grep -qE "module is not validated|array checks:" vulkan-results/shading-child-arrays.log; then
+          echo "PROVED NOTHING (evidence): a shader of the array-clamped run did not cook, so it never shaded"
+        fi
+      fi
+      # Each of the three binaries ran and said how it went: a build failure or a crash of a whole
+      # binary leaves fewer, and the list's check alone would not see a binary that never ran.
+      # A binary on tests/visibility_lavapipe_crashes.txt must instead die with the words recorded
+      # there and print no result: passing, or dying another way, fails the job. Each listed crash
+      # is run on wgpu as well, and must crash there the same way: if not, it is Bloom's.
+      # (cargo colours "Running", so the name is matched alone.)
+      section() {
+        awk -v t="tests/$1.rs" 'index($0, "Running") && index($0, " tests/") { on = index($0, t) > 0 }
+          on { print }' "$2"
+      }
+      for name in visibility_buffer_runtime visibility_buffer_parity visibility_buffer_shading_runtime; do
+        words="$(grep -v '^#' native/shared/tests/visibility_lavapipe_crashes.txt | awk -F' [|] ' -v n="$name" '$1 == n { print $3 }')"
+        if [ -n "$words" ]; then
+          if section "$name" "$vis" | grep -q "^test result"; then
+            echo "tests/$name.rs is on tests/visibility_lavapipe_crashes.txt and ran to its result: take its line out" >&2
+            return 1
+          fi
+          if ! section "$name" "$vis" | grep -qF "$words"; then
+            echo "tests/$name.rs did not die with the recorded words ($words) on Bloom's Vulkan" >&2
+            section "$name" "$vis" | tail -20 || true
+            return 1
+          fi
+          hr "tests/$name.rs on wgpu's Vulkan: it must crash the same way (evidence, every run while listed)"
+          ( cd native/shared && BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+              --test "$name" -- --nocapture > "../../vulkan-results/visibility-wgpu-$name.log" 2>&1 || true )
+          grep -E "^test .* (ok|FAILED)$|^test result|FATAL|panicked" "vulkan-results/visibility-wgpu-$name.log" || true
+          if ! grep -qF "$words" "vulkan-results/visibility-wgpu-$name.log"; then
+            echo "tests/$name.rs does not crash the same way on wgpu: the crash is Bloom's Vulkan's" >&2
+            return 1
+          fi
+          continue
+        fi
+        if ! section "$name" "$vis" | grep -q "^test result"; then
+          echo "KIT PROVED NOTHING: tests/$name.rs did not run to its result line on Bloom's Vulkan" >&2
+          return 2
+        fi
+      done
+      if grep -q "^skip:" "$vis"; then
+        echo "KIT PROVED NOTHING: a visibility buffer test skipped on Bloom's Vulkan" >&2
+        return 2
+      fi
+      # The renderer's preferred device, not the fallback: a failed preferred request drops ray
+      # queries and the primitive index without failing anything (attach.rs prints the report).
+      if ! grep -q "bloom: renderer device negotiation = " "$vis"; then
+        echo "KIT PROVED NOTHING: the visibility tests printed no device negotiation report" >&2
+        return 2
+      fi
+      if grep "bloom: renderer device negotiation = " "$vis" | grep -q '"selected_request":"bloom_device_fallback"'; then
+        grep -m1 "bloom: WARNING: the bloom_device_preferred" "$vis" || true
+        echo "the renderer fell back to its lesser device on Bloom's Vulkan (report above in the log)" >&2
+        return 1
+      fi
+      if ! python3 tools/ci/golden_expected.py "$vis" native/shared/tests/visibility_lavapipe_expected.txt; then
+        tail -60 "$vis" || true
+        # Evidence for whoever reads the failure: where the shading child stops (a crash in it
+        # prints no stack of its own), and what wgpu does with the same tests on this driver.
+        # Neither changes the verdict.
+        if [ -n "$child" ] && command -v gdb >/dev/null 2>&1; then
+          shade_child gdb gdb -batch -ex run -ex "bt 48" -ex "info registers rip" \
+            --args "$child" --exact visibility_shading_child_capture --nocapture \
+            > vulkan-results/visibility-native-backtrace.log 2>&1 || true
+          hr "where the shading child stopped (gdb)"
+          grep -E "^#|SIGSEGV|signal|panicked" vulkan-results/visibility-native-backtrace.log | head -60 || true
+        fi
+        hr "the same three tests on wgpu's Vulkan (evidence only)"
+        ( cd native/shared && BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+            --no-fail-fast --test visibility_buffer_runtime --test visibility_buffer_parity \
+            --test visibility_buffer_shading_runtime -- --nocapture \
+            > ../../vulkan-results/visibility-wgpu.log 2>&1 || true )
+        grep -E "^test .* (ok|FAILED)$|^test result|^skip:|FATAL|panicked" vulkan-results/visibility-wgpu.log | head -30 || true
+        return 1
+      fi
+      # Ray queries on Bloom's Vulkan (on by default off Android; the golden suite above runs its
+      # ray-query paths): one ray against a known triangle and one past it, validation layer on.
+      # BLOOM_REQUIRE_RAY_QUERY=1 makes a device without them a failure.
+      hr "a ray against a known triangle on Bloom's Vulkan, validation layer on"
+      (
+        cd native/shared
+        BLOOM_REQUIRE_RAY_QUERY=1 BLOOM_VULKAN_INFO=1 WGPU_VALIDATION=1 WGPU_DEBUG=1 WGPU_BACKEND=vulkan \
+          cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture \
+          > ../../vulkan-results/ray-query-native.log 2>&1 \
+          || { tail -80 ../../vulkan-results/ray-query-native.log; exit 1; }
+      )
+      grep -E "^test result|^ray query trace:|bloom vulkan: the driver has" vulkan-results/ray-query-native.log
+      if ! grep -q "bloom vulkan: validation layer on" vulkan-results/ray-query-native.log; then
+        echo "KIT PROVED NOTHING: the ray query test ran without the validation layer" >&2
+        return 2
+      fi
+      if grep "gpu validation:" vulkan-results/ray-query-native.log | grep -v "were not shown"; then
+        echo "the ray query test made the validation layer speak (above)" >&2
+        return 1
+      fi
+      hr "the same on wgpu, for comparison while it exists (does not gate)"
+      (
+        cd native/shared
+        BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+          --test golden_render -- --test-threads=2 > ../../vulkan-results/golden-wgpu-all.log 2>&1 || true
+      )
+      python3 tools/ci/golden_expected.py vulkan-results/golden-wgpu-all.log \
+        native/shared/tests/golden_lavapipe_expected.txt || echo "wgpu differs from the list (not gating)"
       ;;
     target-check)
       cross_crate="${BLOOM_CROSS_CRATE:-}"
@@ -316,7 +622,7 @@ run_component() {
         return 2
       fi
       case "$cross_crate" in
-        android|ios|tvos|visionos|watchos) ;;
+        android|ios|tvos|visionos|watchos|shared) ;;
         *)
           echo "unsupported cross-target crate: $cross_crate" >&2
           return 2

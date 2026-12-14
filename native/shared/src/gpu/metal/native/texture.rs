@@ -3,7 +3,7 @@
 use super::queue::Shared;
 use crate::gpu::metal::{self, convert, Kept};
 use crate::gpu::Label;
-use ::wgpu::{
+use crate::gpu::{
     Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
     TextureViewDescriptor, TextureViewDimension,
 };
@@ -52,13 +52,15 @@ impl Texture {
         Self::of(shared, metal::new_texture(&shared.raw, desc), desc)
     }
 
-    pub(super) fn of<L, V>(
+    pub(super) fn of(
         shared: &Arc<Shared>,
         raw: metal::Texture,
-        desc: &::wgpu::wgt::TextureDescriptor<L, V>,
+        desc: &crate::gpu::TextureDescriptor<'_>,
     ) -> Self {
         let bytes = MTLAllocation::allocatedSize(&*raw);
-        let with = shared.count(|c| &c.textures, Some((|c| &c.texture_memory, bytes)));
+        let mut with = shared.count(|c| &c.textures, Some((|c| &c.texture_memory, bytes)));
+        let kind = crate::gpu::memory::Kind::Texture;
+        with.push(Box::new(crate::gpu::memory::Held::new(kind, bytes)));
         Self(
             Kept::with(&shared.list, raw, with),
             Arc::new(Info {
@@ -149,12 +151,12 @@ impl Texture {
         self.size().mip_level_size(level, self.dimension())
     }
 
-    pub fn as_image_copy(&self) -> super::TexelCopyTextureInfo<'_> {
-        super::TexelCopyTextureInfo {
+    pub fn as_image_copy(&self) -> crate::gpu::TexelCopyTextureInfo<'_> {
+        crate::gpu::TexelCopyTextureInfo {
             texture: self,
             mip_level: 0,
-            origin: ::wgpu::Origin3d::ZERO,
-            aspect: ::wgpu::TextureAspect::All,
+            origin: crate::gpu::Origin3d::ZERO,
+            aspect: crate::gpu::TextureAspect::All,
         }
     }
 

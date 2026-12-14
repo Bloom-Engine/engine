@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 
 #[test]
 fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {

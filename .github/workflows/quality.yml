@@ -28,6 +28,14 @@ env:
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: "13.0"
 
+# Bash on every OS. Under Windows' default pwsh, `./scripts/ci-check.sh` hands the file to
+# Windows and returns 0 without running anything: build-windows and shared-tests (windows) were
+# green that way from 5c2497ff (2026-07-28) on. Each ci-check.sh step also ends with
+# tools/ci-ran.js, which fails unless the script really ran and passed in that step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   contract:
     name: Quality contract
@@ -42,7 +50,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: quick / quality-contract
-        run: ./scripts/ci-check.sh --quick --component quality-contract
+        run: |
+          ./scripts/ci-check.sh --quick --component quality-contract
+          node tools/ci-ran.js --quick quality-contract
 
       - name: Upload failure evidence
         if: failure()
@@ -73,18 +83,24 @@ jobs:
 
       - name: Compile every canonical TypeScript example
         if: inputs.suite != 'virtual-geometry'
-        run: ./scripts/ci-check.sh --hardware --component example-compile
+        run: |
+          ./scripts/ci-check.sh --hardware --component example-compile
+          node tools/ci-ran.js --hardware example-compile
 
       - name: Validate manifest, assets, and approved baselines
         if: inputs.suite != 'virtual-geometry'
-        run: ./scripts/ci-check.sh --hardware --component quality-check
+        run: |
+          ./scripts/ci-check.sh --hardware --component quality-check
+          node tools/ci-ran.js --hardware quality-check
 
       - name: Prove seeded regressions are detected
         if: inputs.suite != 'virtual-geometry'
         env:
           BLOOM_QUALITY_FAULTS_OUT: tools/quality/out/ci-faults
           BLOOM_QUALITY_TIMEOUT: "900"
-        run: ./scripts/ci-check.sh --hardware --component quality-faults
+        run: |
+          ./scripts/ci-check.sh --hardware --component quality-faults
+          node tools/ci-ran.js --hardware quality-faults
 
       - name: Run selected high-end suite
         if: always() && inputs.suite != 'virtual-geometry'
@@ -93,13 +109,17 @@ jobs:
           BLOOM_QUALITY_MACHINE_CLASS: apple-m1-max-metal
           BLOOM_QUALITY_OUT: tools/quality/out/ci-metal
           BLOOM_QUALITY_TIMEOUT: "1800"
-        run: ./scripts/ci-check.sh --hardware --component quality-run
+        run: |
+          ./scripts/ci-check.sh --hardware --component quality-run
+          node tools/ci-ran.js --hardware quality-run
 
       - name: Prove fractional reconstruction preserves native performance advantage
         if: always() && inputs.suite != 'virtual-geometry'
         env:
           BLOOM_PROFILE_FRACTIONAL_TAA_OUT: tools/quality/out/ci-fractional-native-throughput
-        run: ./scripts/ci-check.sh --hardware --component fractional-native-throughput
+        run: |
+          ./scripts/ci-check.sh --hardware --component fractional-native-throughput
+          node tools/ci-ran.js --hardware fractional-native-throughput
 
       - name: Qualify 10M virtual geometry on Metal
         if: always()
@@ -108,7 +128,9 @@ jobs:
           BLOOM_VIRTUAL_STRESS_BACKEND: metal
           BLOOM_VIRTUAL_STRESS_OUT: tools/quality/out/ci-virtual-geometry-metal
           BLOOM_VIRTUAL_STRESS_WORK: ${{ runner.temp }}/bloom-virtual-geometry-stress-metal
-        run: ./scripts/ci-check.sh --hardware --component virtual-geometry-stress
+        run: |
+          ./scripts/ci-check.sh --hardware --component virtual-geometry-stress
+          node tools/ci-ran.js --hardware virtual-geometry-stress
 
       - name: Hard-gate the constrained tier
         if: always() && inputs.suite != 'virtual-geometry'
@@ -118,7 +140,9 @@ jobs:
           BLOOM_QUALITY_MACHINE_CLASS: apple-m1-metal-constrained
           BLOOM_QUALITY_OUT: tools/quality/out/ci-metal-constrained
           BLOOM_QUALITY_TIMEOUT: "1800"
-        run: ./scripts/ci-check.sh --hardware --component quality-run
+        run: |
+          ./scripts/ci-check.sh --hardware --component quality-run
+          node tools/ci-ran.js --hardware quality-run
 
       - name: Publish compact job summary
         if: always()
@@ -175,14 +199,18 @@ jobs:
 
       - name: Validate manifest, assets, and approved baselines
         if: inputs.suite != 'virtual-geometry'
-        run: ./scripts/ci-check.sh --hardware --component quality-check
+        run: |
+          ./scripts/ci-check.sh --hardware --component quality-check
+          node tools/ci-ran.js --hardware quality-check
 
       - name: Prove seeded regressions are detected
         if: inputs.suite != 'virtual-geometry'
         env:
           BLOOM_QUALITY_FAULTS_OUT: tools/quality/out/ci-faults
           BLOOM_QUALITY_TIMEOUT: "900"
-        run: ./scripts/ci-check.sh --hardware --component quality-faults
+        run: |
+          ./scripts/ci-check.sh --hardware --component quality-faults
+          node tools/ci-ran.js --hardware quality-faults
 
       - name: Run selected high-end suite
         if: always() && inputs.suite != 'virtual-geometry'
@@ -191,13 +219,17 @@ jobs:
           BLOOM_QUALITY_MACHINE_CLASS: nvidia-rtx4080-vulkan
           BLOOM_QUALITY_OUT: tools/quality/out/ci-vulkan
           BLOOM_QUALITY_TIMEOUT: "1800"
-        run: ./scripts/ci-check.sh --hardware --component quality-run
+        run: |
+          ./scripts/ci-check.sh --hardware --component quality-run
+          node tools/ci-ran.js --hardware quality-run
 
       - name: Prove fractional reconstruction preserves native performance advantage
         if: always() && inputs.suite != 'virtual-geometry'
         env:
           BLOOM_PROFILE_FRACTIONAL_TAA_OUT: tools/quality/out/ci-fractional-native-throughput
-        run: ./scripts/ci-check.sh --hardware --component fractional-native-throughput
+        run: |
+          ./scripts/ci-check.sh --hardware --component fractional-native-throughput
+          node tools/ci-ran.js --hardware fractional-native-throughput
 
       - name: Qualify 10M virtual geometry on Vulkan
         if: always()
@@ -206,7 +238,9 @@ jobs:
           BLOOM_VIRTUAL_STRESS_BACKEND: vulkan
           BLOOM_VIRTUAL_STRESS_OUT: tools/quality/out/ci-virtual-geometry-vulkan
           BLOOM_VIRTUAL_STRESS_WORK: ${{ runner.temp }}/bloom-virtual-geometry-stress-vulkan
-        run: ./scripts/ci-check.sh --hardware --component virtual-geometry-stress
+        run: |
+          ./scripts/ci-check.sh --hardware --component virtual-geometry-stress
+          node tools/ci-ran.js --hardware virtual-geometry-stress
 
       - name: Publish compact job summary
         if: always()

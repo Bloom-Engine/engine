@@ -3,7 +3,7 @@
 
 use super::core::Core;
 use super::Device;
-use ::wgpu::wgt::{HalCounters, InternalCounter, InternalCounters};
+use crate::gpu::{HalCounters, InternalCounter, InternalCounters};
 use std::ops::Deref;
 use std::sync::Arc;
 

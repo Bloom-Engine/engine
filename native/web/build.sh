@@ -80,8 +80,11 @@ echo ""
 # 1. Build Bloom WASM via wasm-pack
 echo "[1/4] Building bloom_web.wasm..."
 cd "$WEB_CRATE"
-wasm-pack build --target web --out-dir pkg --no-typescript 2>&1 | tail -3
+# BLOOM_WEB_FEATURES: extra cargo features for the engine, e.g. webgpu-backend (docs/webgpu-backend.md).
+wasm-pack build --target web --out-dir pkg --no-typescript ${BLOOM_WEB_FEATURES:+-- --features "$BLOOM_WEB_FEATURES"} 2>&1 | tail -3
 echo "  Output: $WEB_CRATE/pkg/"
+
+python3 "$WEB_CRATE/use_bloom_gpu.py" "$WEB_CRATE/pkg"
 
 # 2. Optimize WASM binary (if wasm-opt is available)
 if command -v wasm-opt &> /dev/null; then
@@ -147,13 +150,31 @@ else
   echo "  Copied engine-only index.html (no game compiled)"
 fi
 
-# Copy game assets (if game directory has an assets/ folder)
+# Copy the game's assets/ folder: the one beside the entry file, or beside the folder that file is
+# in (src/main.ts with assets/ at the project's top), or where the build was called from.
 if [ -n "$GAME_FILE" ]; then
   GAME_DIR="$(dirname "$(realpath "$GAME_FILE")")"
-  if [ -d "$GAME_DIR/assets" ]; then
-    cp -r "$GAME_DIR/assets" "$OUTPUT_DIR/assets"
-    echo "  Copied assets/ directory"
-  fi
+  for ASSETS in "$GAME_DIR/assets" "$GAME_DIR/../assets" "$CALLER_DIR/assets"; do
+    if [ -d "$ASSETS" ]; then
+      rm -rf "$OUTPUT_DIR/assets"
+      cp -r "$ASSETS" "$OUTPUT_DIR/assets"
+      echo "  Copied assets/ directory ($ASSETS)"
+      break
+    fi
+  done
+fi
+
+# The list of the asset files, which bloom_glue.js fetches before the game starts. Without it every
+# load falls back to a blocking request, which a browser refuses in a page: no asset would load.
+if [ -d "$OUTPUT_DIR/assets" ]; then
+  python3 - "$OUTPUT_DIR" <<'MANIFEST'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+files = sorted(p.relative_to(out).as_posix() for p in (out / "assets").rglob("*") if p.is_file() and not p.name.startswith("."))
+(out / "assets_manifest.json").write_text(json.dumps({"files": files}))
+print(f"  Wrote assets_manifest.json ({len(files)} files)")
+MANIFEST
 fi
 
 # Calculate total size

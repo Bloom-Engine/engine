@@ -4,6 +4,7 @@
 //! Systems update geometry and transforms; the renderer draws visible nodes automatically.
 
 use crate::gpu;
+use crate::gpu::util::DeviceExt;
 use crate::handles::HandleRegistry;
 use crate::models::{
     MaterialAlphaMode, MaterialLayeredPbr, MaterialTextureAffineTransform, MaterialTransmission,
@@ -19,7 +20,6 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-use crate::gpu::util::DeviceExt;
 
 // ============================================================
 // PBR Material
@@ -428,13 +428,30 @@ impl SceneNode {
     /// The level `level` (or the coarsest the node has, if it has fewer): its index into
     /// the levels, its GPU geometry as `active_lod_geometry` gives it, and its arena slice.
     /// None for a node with no levels or a level not uploaded (shadow level of detail).
-    pub(crate) fn lod_geometry_at(&self, level: usize) -> Option<(i32, &gpu::Buffer, &gpu::Buffer, u32, VertexLayout, Option<GeometrySlice>)> {
+    pub(crate) fn lod_geometry_at(
+        &self,
+        level: usize,
+    ) -> Option<(
+        i32,
+        &gpu::Buffer,
+        &gpu::Buffer,
+        u32,
+        VertexLayout,
+        Option<GeometrySlice>,
+    )> {
         if self.lods.is_empty() {
             return None;
         }
         let k = level.min(self.lods.len() - 1);
         let lod = &self.lods[k];
-        Some((k as i32, lod.gpu_vb.as_ref()?, lod.gpu_ib.as_ref()?, lod.gpu_index_count, lod.gpu_vb_layout, lod.gpu_geometry))
+        Some((
+            k as i32,
+            lod.gpu_vb.as_ref()?,
+            lod.gpu_ib.as_ref()?,
+            lod.gpu_index_count,
+            lod.gpu_vb_layout,
+            lod.gpu_geometry,
+        ))
     }
     /// The arena slice and index count of the geometry drawn this frame (the
     /// active level, or the base geometry), for the GPU-driven and batched
@@ -2052,20 +2069,18 @@ impl SceneGraph {
                     } else {
                         let layout = VertexLayout::for_vertices(&lod.vertices);
                         lod.gpu_vb_layout = layout;
-                        lod.gpu_vb = Some(device.create_buffer_init(
-                            &gpu::util::BufferInitDescriptor {
+                        lod.gpu_vb =
+                            Some(device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                                 label: Some("scene_node_lod_vb"),
                                 contents: &layout.encode(&lod.vertices),
                                 usage: gpu::BufferUsages::VERTEX,
-                            },
-                        ));
-                        lod.gpu_ib = Some(device.create_buffer_init(
-                            &gpu::util::BufferInitDescriptor {
+                            }));
+                        lod.gpu_ib =
+                            Some(device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                                 label: Some("scene_node_lod_ib"),
                                 contents: bytemuck::cast_slice(&lod.indices),
                                 usage: gpu::BufferUsages::INDEX,
-                            },
-                        ));
+                            }));
                         lod.gpu_index_count = lod.indices.len() as u32;
                     }
                     lod.dirty = false;
@@ -2198,7 +2213,7 @@ impl SceneGraph {
                     gpu::BufferUsages::INDEX | gpu::BufferUsages::STORAGE
                 };
                 if !reused_resources && resource_key.is_some() {
-                    let build_started = std::time::Instant::now();
+                    let build_started = crate::Instant::now();
                     let layout = node.vertex_layout();
                     node.gpu_vb_layout = layout;
                     let (vertex_buffer, vertex_bytes) = {
@@ -2214,13 +2229,12 @@ impl SceneGraph {
                         )
                     };
                     node.gpu_vb = Some(vertex_buffer);
-                    node.gpu_ib = Some(device.create_buffer_init(
-                        &gpu::util::BufferInitDescriptor {
+                    node.gpu_ib =
+                        Some(device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                             label: Some("scene_shared_ib"),
                             contents: bytemuck::cast_slice(node.indices()),
                             usage: ib_usage,
-                        },
-                    ));
+                        }));
                     use std::sync::atomic::Ordering::Relaxed;
                     PREPARE_DETAIL[0].fetch_add(1, Relaxed);
                     PREPARE_DETAIL[1]
@@ -2260,7 +2274,10 @@ impl SceneGraph {
                     // signed AABB axis and schedule the capture pass.
                     // Runs on both HW and SW paths so the SDF trace's
                     // broad-phase hit can sample textured radiance.
-                    if node.render_layer == 0 && !node.no_ray_scene && node.card_first_slot.is_none() {
+                    if node.render_layer == 0
+                        && !node.no_ray_scene
+                        && node.card_first_slot.is_none()
+                    {
                         let first = match free_card_blocks.pop() {
                             Some(reused) => reused,
                             None => {
@@ -2556,7 +2573,8 @@ impl SceneGraph {
         self.prepare_serial += 1;
         let serial = self.prepare_serial;
         if self.slot_written.len() < self.uniform_pool_capacity as usize {
-            self.slot_written.resize(self.uniform_pool_capacity as usize, 0);
+            self.slot_written
+                .resize(self.uniform_pool_capacity as usize, 0);
         }
 
         let Some(pool_buf) = self.uniform_pool.as_ref() else {
@@ -2715,16 +2733,76 @@ impl SceneGraph {
                     && layered_scene_available
                     && node.gpu_layered_material_bg.is_none())
             {
-              if node.batched && !needs_refractive && !needs_layered {
-                // One bind group for every batched node of this material.
-                let key = scene_material_key(&node.material);
-                let shared = batch_materials.entry(key).or_insert_with(|| {
+                if node.batched && !needs_refractive && !needs_layered {
+                    // One bind group for every batched node of this material.
+                    let key = scene_material_key(&node.material);
+                    let shared = batch_materials.entry(key).or_insert_with(|| {
+                        let uniform = renderer.create_scene_material_uniform(
+                            node.material.metalness,
+                            node.material.roughness,
+                            node.material.emissive,
+                            node.material.metallic_roughness_texture_idx != 0,
+                            node.material.specular_glossiness_factor,
+                            node.material
+                                .alpha_mode
+                                .shader_alpha_value(node.material.alpha_cutoff),
+                            node.material.alpha_coverage_mips,
+                            node.material.texture_transforms,
+                            node.material.normal_scale,
+                            node.material.occlusion_strength,
+                        );
+                        let bind_group = renderer.create_scene_material_bg(
+                            node.material.texture_idx,
+                            node.material.normal_texture_idx,
+                            node.material.metallic_roughness_texture_idx,
+                            node.material.emissive_texture_idx,
+                            node.material.occlusion_texture_idx,
+                            &uniform,
+                        );
+                        let shadow_cutout = (node.material.alpha_cutoff > 0.0).then(|| {
+                            renderer.create_shadow_cutout_bg(
+                                node.material.texture_idx,
+                                node.material.alpha_cutoff,
+                                node.material.alpha_coverage_mips,
+                                node.material.texture_transforms
+                                    [StandardMaterialTextureSlot::BaseColor.index()],
+                            )
+                        });
+                        *batch_material_serial += 1;
+                        BatchMaterial {
+                            bind_group,
+                            uniform,
+                            shadow_cutout,
+                            order: *batch_material_serial,
+                        }
+                    });
+                    node.gpu_material_bg = Some(shared.bind_group.clone());
+                    node.gpu_material_uniform_buf = Some(shared.uniform.clone());
+                    node.gpu_shadow_cutout_bg = shared.shadow_cutout.clone();
+                    node.gpu_refractive_uniform_buf = None;
+                    node.gpu_refractive_layered_uniform_buf = None;
+                    node.gpu_refractive_material_bg = None;
+                    node.gpu_layered_uniform_buf = None;
+                    node.gpu_layered_material_bg = None;
+                    if node.batch_order != shared.order {
+                        node.batch_order = shared.order;
+                        *batch_order_dirty = true;
+                    }
+                } else {
+                    // Allocate or reuse the per-material uniform buffer.
+                    // (Could be updated in place when factors change, but
+                    // the current path always rebuilds together with the
+                    // bind group — cheap and simpler.)
                     let uniform = renderer.create_scene_material_uniform(
                         node.material.metalness,
                         node.material.roughness,
                         node.material.emissive,
                         node.material.metallic_roughness_texture_idx != 0,
                         node.material.specular_glossiness_factor,
+                        // MASK cutoff from the node material (0 = opaque).
+                        // attach_model carries it over from the glTF mesh so
+                        // foliage cards keep their cutout + two-sided shading
+                        // + wind sway on the scene-graph path.
                         node.material
                             .alpha_mode
                             .shader_alpha_value(node.material.alpha_cutoff),
@@ -2733,7 +2811,7 @@ impl SceneGraph {
                         node.material.normal_scale,
                         node.material.occlusion_strength,
                     );
-                    let bind_group = renderer.create_scene_material_bg(
+                    let bg = renderer.create_scene_material_bg(
                         node.material.texture_idx,
                         node.material.normal_texture_idx,
                         node.material.metallic_roughness_texture_idx,
@@ -2741,79 +2819,7 @@ impl SceneGraph {
                         node.material.occlusion_texture_idx,
                         &uniform,
                     );
-                    let shadow_cutout = (node.material.alpha_cutoff > 0.0).then(|| {
-                        renderer.create_shadow_cutout_bg(
-                            node.material.texture_idx,
-                            node.material.alpha_cutoff,
-                            node.material.alpha_coverage_mips,
-                            node.material.texture_transforms
-                                [StandardMaterialTextureSlot::BaseColor.index()],
-                        )
-                    });
-                    *batch_material_serial += 1;
-                    BatchMaterial {
-                        bind_group,
-                        uniform,
-                        shadow_cutout,
-                        order: *batch_material_serial,
-                    }
-                });
-                node.gpu_material_bg = Some(shared.bind_group.clone());
-                node.gpu_material_uniform_buf = Some(shared.uniform.clone());
-                node.gpu_shadow_cutout_bg = shared.shadow_cutout.clone();
-                node.gpu_refractive_uniform_buf = None;
-                node.gpu_refractive_layered_uniform_buf = None;
-                node.gpu_refractive_material_bg = None;
-                node.gpu_layered_uniform_buf = None;
-                node.gpu_layered_material_bg = None;
-                if node.batch_order != shared.order {
-                    node.batch_order = shared.order;
-                    *batch_order_dirty = true;
-                }
-              } else {
-                // Allocate or reuse the per-material uniform buffer.
-                // (Could be updated in place when factors change, but
-                // the current path always rebuilds together with the
-                // bind group — cheap and simpler.)
-                let uniform = renderer.create_scene_material_uniform(
-                    node.material.metalness,
-                    node.material.roughness,
-                    node.material.emissive,
-                    node.material.metallic_roughness_texture_idx != 0,
-                    node.material.specular_glossiness_factor,
-                    // MASK cutoff from the node material (0 = opaque).
-                    // attach_model carries it over from the glTF mesh so
-                    // foliage cards keep their cutout + two-sided shading
-                    // + wind sway on the scene-graph path.
-                    node.material
-                        .alpha_mode
-                        .shader_alpha_value(node.material.alpha_cutoff),
-                    node.material.alpha_coverage_mips,
-                    node.material.texture_transforms,
-                    node.material.normal_scale,
-                    node.material.occlusion_strength,
-                );
-                let bg = renderer.create_scene_material_bg(
-                    node.material.texture_idx,
-                    node.material.normal_texture_idx,
-                    node.material.metallic_roughness_texture_idx,
-                    node.material.emissive_texture_idx,
-                    node.material.occlusion_texture_idx,
-                    &uniform,
-                );
-                let combined_refractive = renderer.create_scene_layered_refractive_material_bg(
-                    node.material.texture_idx,
-                    node.material.normal_texture_idx,
-                    node.material.metallic_roughness_texture_idx,
-                    node.material.emissive_texture_idx,
-                    node.material.occlusion_texture_idx,
-                    &uniform,
-                    node.material.transmission,
-                    node.material.layered_pbr,
-                    node.secondary_tex_coords().is_some(),
-                );
-                let refractive = combined_refractive.is_none().then(|| {
-                    renderer.create_scene_refractive_material_bg(
+                    let combined_refractive = renderer.create_scene_layered_refractive_material_bg(
                         node.material.texture_idx,
                         node.material.normal_texture_idx,
                         node.material.metallic_roughness_texture_idx,
@@ -2821,74 +2827,87 @@ impl SceneGraph {
                         node.material.occlusion_texture_idx,
                         &uniform,
                         node.material.transmission,
-                        node.secondary_tex_coords().is_some(),
-                    )
-                });
-                let layered = needs_layered_scene.then(|| {
-                    renderer.create_scene_layered_pbr_material_bg(
-                        node.material.texture_idx,
-                        node.material.normal_texture_idx,
-                        node.material.metallic_roughness_texture_idx,
-                        node.material.emissive_texture_idx,
-                        node.material.occlusion_texture_idx,
-                        &uniform,
                         node.material.layered_pbr,
                         node.secondary_tex_coords().is_some(),
-                    )
-                });
-                node.gpu_material_bg = Some(bg);
-                node.gpu_material_uniform_buf = Some(uniform);
-                let (
-                    physical_uniform,
-                    refractive_layered_uniform,
-                    physical_bg,
-                    refractive_uses_uv1,
-                    refractive_layered,
-                ) = if let Some((physical, layered, bind_group, uses_uv1)) = combined_refractive {
-                    (
-                        Some(physical),
-                        Some(layered),
-                        Some(bind_group),
-                        uses_uv1,
-                        true,
-                    )
-                } else {
-                    refractive
+                    );
+                    let refractive = combined_refractive.is_none().then(|| {
+                        renderer.create_scene_refractive_material_bg(
+                            node.material.texture_idx,
+                            node.material.normal_texture_idx,
+                            node.material.metallic_roughness_texture_idx,
+                            node.material.emissive_texture_idx,
+                            node.material.occlusion_texture_idx,
+                            &uniform,
+                            node.material.transmission,
+                            node.secondary_tex_coords().is_some(),
+                        )
+                    });
+                    let layered = needs_layered_scene.then(|| {
+                        renderer.create_scene_layered_pbr_material_bg(
+                            node.material.texture_idx,
+                            node.material.normal_texture_idx,
+                            node.material.metallic_roughness_texture_idx,
+                            node.material.emissive_texture_idx,
+                            node.material.occlusion_texture_idx,
+                            &uniform,
+                            node.material.layered_pbr,
+                            node.secondary_tex_coords().is_some(),
+                        )
+                    });
+                    node.gpu_material_bg = Some(bg);
+                    node.gpu_material_uniform_buf = Some(uniform);
+                    let (
+                        physical_uniform,
+                        refractive_layered_uniform,
+                        physical_bg,
+                        refractive_uses_uv1,
+                        refractive_layered,
+                    ) = if let Some((physical, layered, bind_group, uses_uv1)) = combined_refractive
+                    {
+                        (
+                            Some(physical),
+                            Some(layered),
+                            Some(bind_group),
+                            uses_uv1,
+                            true,
+                        )
+                    } else {
+                        refractive
+                            .flatten()
+                            .map(|(uniform, bind_group, uses_uv1)| {
+                                (Some(uniform), None, Some(bind_group), uses_uv1, false)
+                            })
+                            .unwrap_or((None, None, None, false, false))
+                    };
+                    node.gpu_refractive_uniform_buf = physical_uniform;
+                    node.gpu_refractive_layered_uniform_buf = refractive_layered_uniform;
+                    node.gpu_refractive_material_bg = physical_bg;
+                    node.gpu_refractive_uses_uv1 = refractive_uses_uv1;
+                    node.gpu_refractive_layered = refractive_layered;
+                    let (layered_uniform, layered_bg, layered_uses_uv1) = layered
                         .flatten()
                         .map(|(uniform, bind_group, uses_uv1)| {
-                            (Some(uniform), None, Some(bind_group), uses_uv1, false)
+                            (Some(uniform), Some(bind_group), uses_uv1)
                         })
-                        .unwrap_or((None, None, None, false, false))
-                };
-                node.gpu_refractive_uniform_buf = physical_uniform;
-                node.gpu_refractive_layered_uniform_buf = refractive_layered_uniform;
-                node.gpu_refractive_material_bg = physical_bg;
-                node.gpu_refractive_uses_uv1 = refractive_uses_uv1;
-                node.gpu_refractive_layered = refractive_layered;
-                let (layered_uniform, layered_bg, layered_uses_uv1) = layered
-                    .flatten()
-                    .map(|(uniform, bind_group, uses_uv1)| {
-                        (Some(uniform), Some(bind_group), uses_uv1)
-                    })
-                    .unwrap_or((None, None, false));
-                node.gpu_layered_uniform_buf = layered_uniform;
-                node.gpu_layered_material_bg = layered_bg;
-                node.gpu_layered_uses_uv1 = layered_uses_uv1;
-                // MASK materials also get an alpha-tested shadow-caster
-                // bind group so foliage casts dappled shadows on the
-                // scene-graph path (mirrors the cached-model path).
-                node.gpu_shadow_cutout_bg = if node.material.alpha_cutoff > 0.0 {
-                    Some(renderer.create_shadow_cutout_bg(
-                        node.material.texture_idx,
-                        node.material.alpha_cutoff,
-                        node.material.alpha_coverage_mips,
-                        node.material.texture_transforms
-                            [StandardMaterialTextureSlot::BaseColor.index()],
-                    ))
-                } else {
-                    None
-                };
-              }
+                        .unwrap_or((None, None, false));
+                    node.gpu_layered_uniform_buf = layered_uniform;
+                    node.gpu_layered_material_bg = layered_bg;
+                    node.gpu_layered_uses_uv1 = layered_uses_uv1;
+                    // MASK materials also get an alpha-tested shadow-caster
+                    // bind group so foliage casts dappled shadows on the
+                    // scene-graph path (mirrors the cached-model path).
+                    node.gpu_shadow_cutout_bg = if node.material.alpha_cutoff > 0.0 {
+                        Some(renderer.create_shadow_cutout_bg(
+                            node.material.texture_idx,
+                            node.material.alpha_cutoff,
+                            node.material.alpha_coverage_mips,
+                            node.material.texture_transforms
+                                [StandardMaterialTextureSlot::BaseColor.index()],
+                        ))
+                    } else {
+                        None
+                    };
+                }
             }
             if !self.gpu_driven_scene_active || needs_refractive || needs_layered {
                 if let Some(old_key) = node.gpu_material_key.take() {

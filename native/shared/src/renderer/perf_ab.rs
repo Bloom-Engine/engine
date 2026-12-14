@@ -87,7 +87,7 @@ pub(super) fn skip_window(tag: &str) -> bool {
 
 /// When this frame's recording began and what it took up to its submission
 /// (`BLOOM_GPU_TIME=1` only).
-static CPU_CLOCK: Mutex<(Option<std::time::Instant>, f64)> = Mutex::new((None, 0.0));
+static CPU_CLOCK: Mutex<(Option<crate::Instant>, f64)> = Mutex::new((None, 0.0));
 
 fn gpu_time_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -100,7 +100,7 @@ pub(super) fn begin_frame() {
         FRAME.fetch_add(1, Ordering::Relaxed);
     }
     if gpu_time_enabled() {
-        CPU_CLOCK.lock().unwrap().0 = Some(std::time::Instant::now());
+        CPU_CLOCK.lock().unwrap().0 = Some(crate::Instant::now());
     }
 }
 
@@ -147,7 +147,8 @@ pub(super) fn record_gpu_frame_ms(ms: f64) {
         state.2 += 1;
     }
     if frame % (WINDOW_FRAMES * REPORT_WINDOWS) == 0 && totals[0].2 > 0 && totals[1].2 > 0 {
-        let mean = |state: (f64, f64, u32)| (state.0 / f64::from(state.2), state.1 / f64::from(state.2));
+        let mean =
+            |state: (f64, f64, u32)| (state.0 / f64::from(state.2), state.1 / f64::from(state.2));
         let (on, on_cpu) = mean(totals[0]);
         let (off, off_cpu) = mean(totals[1]);
         eprintln!(

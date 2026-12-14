@@ -109,5 +109,17 @@ mod macro_expansion_compile_check {
         std::borrow::Cow::Borrowed(path)
     }
 
+    // Perry's runtime, which the platform crates link, makes the game's strings. The macro's
+    // `#[no_mangle]` functions reach it through `alloc_perry_string`. The linkers of macOS and
+    // Linux drop those unused exports from the test binary, but MSVC's keeps them and fails on
+    // the missing symbol (LNK2019), so the test binary carries this mock of it.
+    #[no_mangle]
+    extern "C" fn js_string_from_bytes(
+        _data: *const u8,
+        _len: u32,
+    ) -> *mut crate::string_header::StringHeader {
+        unreachable!("compile-coverage mock — never called")
+    }
+
     crate::define_core_ffi!();
 }

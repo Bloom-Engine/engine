@@ -841,7 +841,7 @@ impl Renderer {
             };
             self.probe_resolve_uniform
                 .write(&self.queue, &resolve_params);
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
             if self.pending_quality_capture_dir.is_some() {
                 self.record_ssgi_temporal_diagnostics(encoder, write_idx, gw, gh, half_w, half_h);
                 self.record_ssgi_resolve_support_diagnostic(encoder, prev_idx);

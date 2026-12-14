@@ -7,12 +7,12 @@
 //! `instance_count` for culled draws. Keeping command slots ordered avoids the
 //! alpha/cutout ordering changes caused by atomic append compaction.
 
-use crate::gpu;
 use super::lazy_pipeline::{LazyComputePipeline, LazyRenderPipeline};
 use super::{
     MeshDrawRef, Renderer, Uniforms3D, Vertex3D, DEPTH_FORMAT, HDR_FORMAT, MATERIAL_FORMAT,
     VELOCITY_FORMAT,
 };
+use crate::gpu;
 use std::sync::OnceLock;
 
 #[path = "geometry_arena.rs"]
@@ -936,7 +936,7 @@ impl Renderer {
         let vp = self.current_vp_matrix;
         let prev_vp = self.velocity_ref_vp;
         let occlusion = use_occlusion.then_some(&self.occlusion);
-        let started = std::time::Instant::now();
+        let started = crate::Instant::now();
         scene.prepare_with_refraction(
             &self.device,
             &self.queue,
@@ -947,13 +947,12 @@ impl Renderer {
             &mut self.gpu_driven,
             self.imported_refraction_enabled,
         );
-        let nodes_done = std::time::Instant::now();
+        let nodes_done = crate::Instant::now();
         scene.prepare_materials(self);
         use std::sync::atomic::Ordering::Relaxed;
         crate::scene::PREPARE_DETAIL[3]
             .fetch_add((nodes_done - started).as_micros() as u64, Relaxed);
-        crate::scene::PREPARE_DETAIL[4]
-            .fetch_add(nodes_done.elapsed().as_micros() as u64, Relaxed);
+        crate::scene::PREPARE_DETAIL[4].fetch_add(nodes_done.elapsed().as_micros() as u64, Relaxed);
     }
 
     pub(crate) fn gpu_driven_enabled(&self) -> bool {
@@ -1651,8 +1650,8 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn routed_cull_gpu_preserves_slots_and_excludes_cross_route_instances() {
-        use bytemuck::Zeroable as _;
         use crate::gpu::util::DeviceExt as _;
+        use bytemuck::Zeroable as _;
 
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),

@@ -1,0 +1,138 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloom boundary benchmark</title>
+<body style="font: 15px system-ui; margin: 16px">
+<h3>Bloom: WebGPU boundary benchmark</h3>
+<p id="status">Running, about half a minute. Keep this tab in front.</p>
+<table id="table" border="1" cellpadding="6" style="border-collapse: collapse"></table>
+<p>The line to send back (select it and copy):</p>
+<textarea id="line" rows="6" style="width: 100%" readonly></textarea><script type="module">
+const out = {};
+try {
+if (!navigator.gpu) throw new Error("this browser gives no WebGPU here (navigator.gpu is missing; it needs https or localhost)");
+const adapter = await navigator.gpu.requestAdapter();
+if (!adapter) throw new Error("no WebGPU adapter");
+const device = await adapter.requestDevice();
+out.adapter = adapter.info ? `${adapter.info.vendor} ${adapter.info.architecture}` : "";
+const targets = [0,1,2,3].map(() => device.createTexture({size:[256,256], format:"rgba8unorm", usage:GPUTextureUsage.RENDER_ATTACHMENT}).createView());
+const ubuf = () => device.createBuffer({size:256, usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+const buffers = [0,1,2,3,4,5,6,7].map(ubuf);
+const l0 = device.createBindGroupLayout({entries:[{binding:0, visibility:GPUShaderStage.VERTEX, buffer:{}}]});
+const l1 = device.createBindGroupLayout({entries:[{binding:0, visibility:GPUShaderStage.FRAGMENT, buffer:{}}]});
+const layout = device.createPipelineLayout({bindGroupLayouts:[l0,l1]});
+const shader = device.createShaderModule({code:`
+struct U { v: vec4<f32> }
+@group(0) @binding(0) var<uniform> a: U;
+@group(1) @binding(0) var<uniform> b: U;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  let p = array<vec2<f32>,3>(vec2(-0.01,-0.01), vec2(0.01,-0.01), vec2(0.0,0.01));
+  return vec4<f32>(p[i] + a.v.xy*0.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> { return b.v; }`});
+const pipelines = [0,1].map((i) => device.createRenderPipeline({layout, vertex:{module:shader, entryPoint:"vs"},
+  fragment:{module:shader, entryPoint:"fs", targets:[{format:"rgba8unorm"}]}, primitive:{topology: i ? "triangle-strip" : "triangle-list"}}));
+const g0 = [device.createBindGroup({layout:l0, entries:[{binding:0, resource:{buffer:buffers[0]}}]})];
+const g1 = [0,1,2,3].map((i) => device.createBindGroup({layout:l1, entries:[{binding:0, resource:{buffer:buffers[i+1]}}]}));
+const groups = [g0, g1];
+const cl = device.createBindGroupLayout({entries:[{binding:0, visibility:GPUShaderStage.COMPUTE, buffer:{type:"storage"}}]});
+const cshader = device.createShaderModule({code:`
+@group(0) @binding(0) var<storage, read_write> d: array<u32>;
+@compute @workgroup_size(1) fn a() { d[0] = d[0] + 1u; }
+@compute @workgroup_size(1) fn b() { d[1] = d[1] + 1u; }`});
+const cpl = device.createPipelineLayout({bindGroupLayouts:[cl]});
+const cpipelines = ["a","b"].map((e) => device.createComputePipeline({layout:cpl, compute:{module:cshader, entryPoint:e}}));
+const cgroups = [0,1,2,3].map(() => device.createBindGroup({layout:cl, entries:[{binding:0,
+  resource:{buffer:device.createBuffer({size:64, usage:GPUBufferUsage.STORAGE})}}]}));
+
+const heap = [], free = [], keys = ["view","loadOp","storeOp","r","g","b","a","clearValue","colorAttachments"], enums = ["clear","store"];
+let encoder = null, pass = null, memory = null, crossings = 0;
+const beginPass = (target, load, r, g, b, a) => { pass = encoder.beginRenderPass({colorAttachments:[{view:targets[target],
+  loadOp: load ? "clear" : "load", storeOp:"store", clearValue:{r,g,b,a}}]}); };
+const writeBuffer = (buffer, offset, ptr, len) => device.queue.writeBuffer(buffers[buffer], offset, new Uint8Array(memory.buffer, ptr, len));
+const count = (f) => (...a) => { crossings++; return f(...a); };
+const imports = { gpu: {
+  begin_pass: beginPass,
+  set_pipeline: (p) => pass.setPipeline(pipelines[p]),
+  set_bind_group: (i, g) => pass.setBindGroup(i, groups[i][g]),
+  draw: (v, n) => pass.draw(v, n),
+  end_pass: () => pass.end(),
+  begin_compute: () => { pass = encoder.beginComputePass(); },
+  set_compute_pipeline: (p) => pass.setPipeline(cpipelines[p]),
+  set_compute_bind_group: (i, g) => pass.setBindGroup(i, cgroups[g]),
+  dispatch: (x, y, z) => pass.dispatchWorkgroups(x, y, z),
+  end_compute: () => pass.end(),
+  write_buffer: writeBuffer,
+  obj_new: () => { const i = free.length ? free.pop() : heap.length; heap[i] = {}; return i; },
+  arr_new: () => { const i = free.length ? free.pop() : heap.length; heap[i] = []; return i; },
+  set_ref: (o, k, v) => { heap[o][keys[k]] = heap[v]; },
+  set_enum: (o, k, v) => { heap[o][keys[k]] = enums[v]; },
+  set_num: (o, k, v) => { heap[o][keys[k]] = v; },
+  set_target: (o, k, t) => { heap[o][keys[k]] = targets[t]; },
+  arr_push: (a, v) => { heap[a].push(heap[v]); },
+  begin_pass_with: (d) => { pass = encoder.beginRenderPass(heap[d]); },
+  drop_ref: (o) => { heap[o] = undefined; free.push(o); },
+  play: (ptr, words) => {
+    const m = new Uint32Array(memory.buffer, ptr, words), f = new Float32Array(memory.buffer, ptr, words);
+    let i = 0;
+    while (i < words) {
+      switch (m[i]) {
+        case 1: beginPass(m[i+1], m[i+2], f[i+3], f[i+4], f[i+5], f[i+6]); i += 7; break;
+        case 2: pass.setPipeline(pipelines[m[i+1]]); i += 2; break;
+        case 3: pass.setBindGroup(m[i+1], groups[m[i+1]][m[i+2]]); i += 3; break;
+        case 4: pass.draw(m[i+1], m[i+2]); i += 3; break;
+        case 5: pass.end(); i += 1; break;
+        case 6: pass = encoder.beginComputePass(); i += 1; break;
+        case 7: pass.setPipeline(cpipelines[m[i+1]]); i += 2; break;
+        case 8: pass.setBindGroup(m[i+1], cgroups[m[i+2]]); i += 3; break;
+        case 9: pass.dispatchWorkgroups(m[i+1], m[i+2], m[i+3]); i += 4; break;
+        case 10: pass.end(); i += 1; break;
+        case 11: writeBuffer(m[i+1], m[i+2], m[i+3], m[i+4]); i += 5; break;
+        default: throw new Error("bad word " + m[i] + " at " + i);
+      }
+    }
+  },
+}};
+const counted = { gpu: Object.fromEntries(Object.entries(imports.gpu).map(([k, f]) => [k, count(f)])) };
+const bytes = await (await fetch("./webgpu_boundary.wasm")).arrayBuffer();
+const plain = (await WebAssembly.instantiate(bytes, imports)).instance.exports;
+const tally = (await WebAssembly.instantiate(bytes, counted)).instance.exports;
+const frame = (x, fn, args) => { memory = x.memory; encoder = device.createCommandEncoder(); x[fn](...args); device.queue.submit([encoder.finish()]); };
+const scenes = { "smoke-like": [17, 1, 9, 34], "200 passes": [200, 1, 9, 34], "2,000 draws": [4, 500, 9, 34], "10,000 draws": [4, 2500, 9, 34] };
+device.pushErrorScope("validation");
+out.scenes = {};
+for (const [name, args] of Object.entries(scenes)) {
+  const row = { crossings: {}, ms: { by_calls: [], by_buffer: [], by_fields: [] } };
+  for (const fn of ["by_calls", "by_buffer", "by_fields"]) { crossings = 0; frame(tally, fn, args); row.crossings[fn] = crossings; }
+  for (let warm = 0; warm < 40; warm++) for (const fn of ["by_calls", "by_buffer", "by_fields"]) frame(plain, fn, args);
+  await device.queue.onSubmittedWorkDone();
+  const frames = name === "smoke-like" ? 200 : name === "200 passes" ? 40 : name === "2,000 draws" ? 40 : 10;
+  for (let block = 0; block < 30; block++) {
+    for (const fn of [["by_calls", "by_buffer", "by_fields"], ["by_fields", "by_calls", "by_buffer"], ["by_buffer", "by_fields", "by_calls"]][block % 3]) {
+      const t = performance.now();
+      for (let n = 0; n < frames; n++) frame(plain, fn, args);
+      row.ms[fn].push((performance.now() - t) / frames);
+      await device.queue.onSubmittedWorkDone();
+    }
+  }
+  out.scenes[name] = row;
+}
+const error = await device.popErrorScope();
+out.validation = error ? error.message : null;
+} catch (e) { out.error = String(e && e.stack || e); }
+globalThis.__result = out;
+const median = (v) => [...v].sort((a, b) => a - b)[v.length >> 1] * 1000;
+const status = document.getElementById("status");
+if (out.error) status.textContent = "Did not run: " + out.error;
+else {
+  status.textContent = "Done. Microseconds of CPU per frame, median of 30 blocks.";
+  const rows = [["frame", "one call per command", "fields one by one", "one buffer per frame"]];
+  const parts = [];
+  for (const [name, row] of Object.entries(out.scenes)) {
+    const v = ["by_calls", "by_fields", "by_buffer"].map((k) => median(row.ms[k]).toFixed(1));
+    rows.push([name, ...v]);
+    parts.push(`${name}: ${v.join(" / ")}`);
+  }
+  document.getElementById("table").innerHTML = rows.map((r) => "<tr>" + r.map((c) => `<td>${c}</td>`).join("") + "</tr>").join("");
+  document.getElementById("line").value = `bloom boundary benchmark | ${navigator.userAgent} | adapter ${out.adapter} | validation ${out.validation} | calls / fields / buffer in microseconds | ${parts.join(" | ")}`;
+}
+document.title = "done";
+</script>

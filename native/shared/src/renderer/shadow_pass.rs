@@ -3,8 +3,8 @@
 //! depth renders. Split from end_frame_with_scene (2000-line file policy
 //! + render-graph migration prep).
 
-use crate::gpu;
 use super::*;
+use crate::gpu;
 
 /// One shadow caster of this frame, shared by the cascade pass, the virtual
 /// shadow pages and the local-light shadow maps.
@@ -120,8 +120,12 @@ impl Renderer {
                 if let Some(held) = self.shadow_map.rendered_light_dir {
                     let (h, l) = (held.map(f64::from), light_dir.map(f64::from));
                     let dot = h[0] * l[0] + h[1] * l[1] + h[2] * l[2];
-                    let len2 = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]) * (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
-                    if len2 > 0.0 && dot > 0.0 && dot * dot > STAGGER_LIGHT_HOLD_COS * STAGGER_LIGHT_HOLD_COS * len2 {
+                    let len2 = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2])
+                        * (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+                    if len2 > 0.0
+                        && dot > 0.0
+                        && dot * dot > STAGGER_LIGHT_HOLD_COS * STAGGER_LIGHT_HOLD_COS * len2
+                    {
                         light_dir = held;
                     }
                 }
@@ -413,13 +417,16 @@ impl Renderer {
                     local_cast: node.local_cast_shadow,
                 });
                 if lod_from < crate::shadows::NUM_CASCADES && cutout_idx < 0 {
-                    if let Some((k, lvb, lib, lcount, llayout, lslice)) = node.lod_geometry_at(lod_level) {
+                    if let Some((k, lvb, lib, lcount, llayout, lslice)) =
+                        node.lod_geometry_at(lod_level)
+                    {
                         if k != node.active_lod() && lcount < index_count {
                             let base_idx = shadow_nodes.len() - 1;
                             let lvb_idx = shadow_vbs.len();
                             shadow_vbs.push(lvb);
                             shadow_ibs.push(lib);
-                            let lshared = lslice.map(|slice| (slice.first_index, slice.base_vertex));
+                            let lshared =
+                                lslice.map(|slice| (slice.first_index, slice.base_vertex));
                             shadow_nodes.push(ShadowDrawEntry {
                                 vb_idx: lvb_idx,
                                 layout: llayout,

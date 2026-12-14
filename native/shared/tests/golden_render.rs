@@ -20,10 +20,22 @@ use bloom_shared::models::{
 };
 use bloom_shared::renderer::capabilities::{RendererCapabilities, RendererCapabilityTier};
 use bloom_shared::renderer::{Renderer, Vertex3D};
+#[cfg(target_arch = "wasm32")]
+use bloom_web_test_macro::test;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+// In a browser (tools/web_goldens.py): a clock a page has, and a wait that lets the page run.
+#[cfg(target_arch = "wasm32")]
+use bloom_shared::web_goldens::Instant;
+#[cfg(target_arch = "wasm32")]
+mod pollster {
+    pub use bloom_shared::web_goldens::block_on;
+}
 
+#[path = "golden_render/files.rs"]
+mod files;
 #[path = "golden_render/metrics.rs"]
 mod metrics;
 #[path = "golden_render/skin_profile.rs"]
@@ -37,6 +49,8 @@ mod cloth_wind;
 mod fractional_dynamic;
 #[path = "golden_render/frame_objects.rs"]
 mod frame_objects;
+#[path = "golden_render/froxel_clustered.rs"]
+mod froxel_clustered;
 #[path = "golden_render/joint_pages.rs"]
 mod joint_pages;
 #[path = "golden_render/layered_pbr_motion.rs"]
@@ -144,8 +158,8 @@ fn write_failure_artifacts(
     run: Option<&GoldenRunMetadata>,
 ) -> PathBuf {
     let dir = golden_artifact_dir(name);
-    std::fs::create_dir_all(&dir).expect("create golden failure artifact directory");
-    image::save_buffer(
+    files::create_dir_all(&dir).expect("create golden failure artifact directory");
+    files::save_buffer(
         dir.join("expected.png"),
         expected,
         width,
@@ -153,7 +167,7 @@ fn write_failure_artifacts(
         image::ColorType::Rgba8,
     )
     .expect("write expected golden artifact");
-    image::save_buffer(
+    files::save_buffer(
         dir.join("actual.png"),
         actual,
         width,
@@ -179,7 +193,7 @@ fn write_failure_artifacts(
         heatmap[base + 1] = (((m - 0.33) * 3.0).clamp(0.0, 1.0) * 255.0) as u8;
         heatmap[base + 2] = (((m - 0.66) * 3.0).clamp(0.0, 1.0) * 255.0) as u8;
     }
-    image::save_buffer(
+    files::save_buffer(
         dir.join("absolute-diff.png"),
         &abs_diff,
         width,
@@ -187,7 +201,7 @@ fn write_failure_artifacts(
         image::ColorType::Rgba8,
     )
     .expect("write absolute-diff golden artifact");
-    image::save_buffer(
+    files::save_buffer(
         dir.join("heatmap.png"),
         &heatmap,
         width,
@@ -274,7 +288,7 @@ fn write_failure_artifacts(
         render_time_ms,
         adapter_json,
     );
-    std::fs::write(dir.join("metrics.json"), json).expect("write golden metrics artifact");
+    files::write(dir.join("metrics.json"), json).expect("write golden metrics artifact");
     dir
 }
 
@@ -307,8 +321,8 @@ fn pt_golden_repeat_count() -> u32 {
 
 fn write_diagnostic_capture(name: &str, stage: &str, width: u32, height: u32, rgba: &[u8]) {
     let dir = golden_artifact_dir(name).join("intermediates");
-    std::fs::create_dir_all(&dir).expect("create golden diagnostics directory");
-    image::save_buffer(
+    files::create_dir_all(&dir).expect("create golden diagnostics directory");
+    files::save_buffer(
         dir.join(format!("{stage}.png")),
         rgba,
         width,
@@ -420,14 +434,35 @@ fn try_engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         // WGPU_BACKEND=vulkan|dx12|metal|gl narrows the pick (Windows has two views of one GPU).
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        // WGPU_DX12_COMPILER=dxc: wgpu's Direct3D 12 with DXC, as a game on Windows has it and as
+        // Bloom's own Direct3D 12 backend cooks, for a comparison of the two.
+        backend_options: gpu::BackendOptions::from_env_or_default(),
         ..descriptor
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default())).ok();
+    // BLOOM_GOLDEN_CPU=1: a software rasterizer is drawn on too, and no adapter at all is a
+    // failure. For the CI job that runs Bloom's Vulkan on Mesa's lavapipe, where the suite must
+    // not pass by skipping (scripts/ci-check.sh, `vulkan-lavapipe`).
+    let software = std::env::var("BLOOM_GOLDEN_CPU").is_ok_and(|value| value == "1");
     // A backend asked for by name and not found is a failure: a skip would pass with nothing run.
     if adapter.is_none() {
+        // A phone or emulator without Vulkan 1.1 says so in the app's own sentence (bloom_shared::minimum;
+        // tools/ci/android_emulator_kit.sh requires it when the kit finds no adapter).
+        if cfg!(target_os = "android") {
+            panic!(
+                "{}",
+                bloom_shared::minimum::below(
+                    bloom_shared::minimum::VULKAN,
+                    "no Vulkan adapter was found"
+                )
+            );
+        }
         if let Ok(backend) = std::env::var("WGPU_BACKEND") {
             panic!("WGPU_BACKEND={backend}, and no adapter of that backend was found");
+        }
+        if software {
+            panic!("BLOOM_GOLDEN_CPU=1, and no adapter was found");
         }
     }
     let adapter = adapter?;
@@ -445,7 +480,7 @@ fn try_engine() -> Option<EngineState> {
     // surface-less path, and software fidelity differs from the real
     // GPUs the goldens were generated on. Real-GPU coverage comes from
     // the macos-14 runners.
-    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu && !software {
         return None;
     }
     let required_features = adapter.features() & gpu::Features::TIMESTAMP_QUERY;
@@ -494,46 +529,19 @@ fn render(
             px.swap(0, 2);
         }
     }
-    dump_frame(w, h, &data);
+    files::dump_frame(w, h, &data);
     (w, h, data)
 }
 
-/// Where `tests/` is. On a device (`tools/device_goldens.py`) in the app itself.
+/// Where `tests/` is. On a device (`tools/device_goldens.py`, `tools/android_goldens.py`) beside the program.
 fn root() -> std::path::PathBuf {
-    if cfg!(target_os = "ios") {
+    // On Android the test program is run from a folder it was pushed to with `tests/` beside it
+    // (`tools/android_goldens.py`).
+    if cfg!(any(target_os = "ios", target_os = "android")) {
         let app = std::env::current_exe().expect("the app");
         return app.parent().expect("its folder").to_owned();
     }
     env!("CARGO_MANIFEST_DIR").into()
-}
-
-/// With `BLOOM_FRAME_DUMP_DIR` set, every frame a golden test captures is also
-/// written there as `<test>-<n>.png`, so two builds can be compared byte for
-/// byte (`tools/compare_frames.py`); the goldens themselves have a tolerance.
-fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
-    thread_local!(static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-    let Some(dir) = std::env::var_os("BLOOM_FRAME_DUMP_DIR") else {
-        return;
-    };
-    // An app learns only at run time where it may write.
-    let home = if cfg!(target_os = "ios") {
-        std::env::var_os("HOME")
-    } else {
-        None
-    };
-    let dir = Path::new(&home.unwrap_or_default()).join(dir);
-    let index = NEXT.replace(NEXT.get() + 1);
-    let thread = std::thread::current();
-    let test = thread.name().unwrap_or("unnamed").replace("::", "-");
-    std::fs::create_dir_all(&dir).expect("create frame dump directory");
-    image::save_buffer(
-        Path::new(&dir).join(format!("{test}-{index:03}.png")),
-        rgba,
-        width,
-        height,
-        image::ColorType::Rgba8,
-    )
-    .expect("write frame dump");
 }
 
 fn compare_or_update(name: &str, width: u32, height: u32, rgba: &[u8]) {
@@ -585,9 +593,10 @@ fn compare_or_update_tol_with_metadata(
         panic!("refusing to update {name} while a PT fault injection is active");
     }
 
-    if update || !path.exists() {
-        std::fs::create_dir_all(&golden_dir).unwrap();
-        image::save_buffer(&path, rgba, width, height, image::ColorType::Rgba8).unwrap();
+    let stored = files::read_file(&path);
+    if update || stored.is_none() {
+        files::create_dir_all(&golden_dir).unwrap();
+        files::save_buffer(&path, rgba, width, height, image::ColorType::Rgba8).unwrap();
         if !update {
             panic!(
                 "golden {name} did not exist — wrote it; verify the image looks right and commit it"
@@ -597,7 +606,9 @@ fn compare_or_update_tol_with_metadata(
         return;
     }
 
-    let golden = image::open(&path).unwrap().to_rgba8();
+    let golden = image::load_from_memory(&stored.unwrap())
+        .unwrap()
+        .to_rgba8();
     assert_eq!(
         (golden.width(), golden.height()),
         (width, height),
@@ -1252,6 +1263,9 @@ fn physical_transmission_casts_a_bounded_colored_directional_shadow() {
         return;
     };
     eng.renderer.set_shadows_enabled(true);
+    // The direct light's attenuation is what is compared: GI could change tracer (screen space,
+    // then the SDF once its bake is in) between the two short captures and move every colour.
+    eng.renderer.set_ssgi_enabled(false);
 
     let transform = |scale: [f32; 3], translation: [f32; 3]| -> [[f32; 4]; 4] {
         [
@@ -1539,63 +1553,15 @@ fn golden_many_point_lights_clustered_scene() {
         );
     }
 
-    // Floor (squashed cube) + a ring of cubes, lit by 40 colored point
-    // lights — enough that most froxels see only a few lights, so a
-    // broken cluster lookup cannot hide.
-    let scale_translate = |sx: f32, sy: f32, sz: f32, x: f32, y: f32, z: f32| -> [[f32; 4]; 4] {
-        let mut m = [[0.0f32; 4]; 4];
-        m[0][0] = sx;
-        m[1][1] = sy;
-        m[2][2] = sz;
-        m[3][3] = 1.0;
-        m[3][0] = x;
-        m[3][1] = y;
-        m[3][2] = z;
-        m
-    };
-    let (floor_v, floor_i) = cube_verts(0.5, [0.45, 0.45, 0.45, 1.0]);
-    let floor = eng.scene.create_node();
-    eng.scene.update_geometry(floor, floor_v, floor_i);
-    eng.scene
-        .set_transform(floor, scale_translate(14.0, 0.2, 14.0, 0.0, -0.1, 0.0));
-
-    let (cube_v, cube_i) = cube_verts(0.5, [0.8, 0.8, 0.8, 1.0]);
-    for i in 0..6u32 {
-        let t = i as f32 / 6.0 * std::f32::consts::TAU;
-        let node = eng.scene.create_node();
-        eng.scene
-            .update_geometry(node, cube_v.clone(), cube_i.clone());
-        eng.scene.set_transform(
-            node,
-            scale_translate(1.0, 1.0, 1.0, t.cos() * 2.2, 0.5, t.sin() * 2.2),
-        );
-    }
-
-    let (w, h, rgba) = render(&mut eng, 6, |eng| {
-        let r = &mut eng.renderer;
-        r.set_clear_color(2.0, 2.0, 4.0, 255.0);
-        r.begin_mode_3d(6.0, 7.0, 6.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 60.0, 0.0);
-        for i in 0..40u32 {
-            let t = i as f32 / 40.0 * std::f32::consts::TAU;
-            let (sx, sz) = (t.cos() * 4.0, t.sin() * 4.0);
-            let (lr, lg, lb) = (
-                0.5 + 0.5 * (t).cos(),
-                0.5 + 0.5 * (t + 2.094).cos(),
-                0.5 + 0.5 * (t + 4.189).cos(),
-            );
-            r.add_point_light(sx, 1.2, sz, 3.5, lr, lg, lb, 1.6);
-        }
-    });
-    // Metal diverges from the Vulkan/DX reference by ~4.5/255 mean on
-    // this 40-light froxel-clustered scene (0 outliers, max ~19) — a
-    // uniform accumulation-order / fp-precision difference in the
-    // clustered light loop, not a broken region (the strict outlier gate
-    // still holds). Linux/Windows land under 2.0; give Metal headroom.
-    // 2026-07: wiring the material path's live env/BRDF resources
-    // (refresh_material_per_view_bg) uniformly brightened material
-    // surfaces and pushed Metal from ~6.0 to 6.24 (still 0 outliers,
-    // max 22) — headroom raised 6.0 → 8.0. Regenerate a Metal golden
-    // (BLOOM_UPDATE_GOLDEN=1 on macOS) to retire this override.
+    // The scene (froxel_clustered.rs) is shared with the parity test, which holds this path to the
+    // reference loop on the same device; this golden holds the picture itself.
+    let (w, h, rgba) = froxel_clustered::render_scene(&mut eng);
+    // The golden is Metal's (macOS, 2026-12-12), made after the froxel tile bounds were fixed
+    // (froxel.rs uploads the transposed inverse projection): the one of 2026-07 had been made while
+    // lights off to the side of the view were lost from most tiles. Vulkan and DX landed about
+    // 4.5/255 mean from Metal on this scene before (an accumulation-order and precision difference,
+    // no outliers), so the mean tolerance keeps that headroom; the outlier gate stays strict, and
+    // froxel_clustered.rs holds the clustered loop to the reference loop on whatever device runs it.
     compare_or_update_tol("many_point_lights_clustered_scene", w, h, &rgba, 8.0);
 }
 
@@ -1700,8 +1666,8 @@ fn cooked_bc7_texture_matches_raw() {
         return;
     };
     let fixtures = root().join("tests/fixtures");
-    let png = std::fs::read(fixtures.join("quadrants.png")).unwrap();
-    let dds = std::fs::read(fixtures.join("quadrants_bc7.dds")).unwrap();
+    let png = files::read_file(&fixtures.join("quadrants.png")).unwrap();
+    let dds = files::read_file(&fixtures.join("quadrants_bc7.dds")).unwrap();
 
     // Load the same image through both paths: raw PNG (decode +
     // runtime mips) and cooked BC7 DDS (compressed upload where the
@@ -1806,7 +1772,24 @@ struct RtDeviceContext {
     adapter: AdapterMetadata,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static RT_DEVICE: OnceLock<Result<Option<RtDeviceContext>, String>> = OnceLock::new();
+
+/// A browser's device cannot be kept in a static (it is not `Sync` there), and has no ray
+/// queries to keep one for: every ray-traced golden takes its "no such adapter" path.
+#[cfg(target_arch = "wasm32")]
+struct NoRtDevice;
+#[cfg(target_arch = "wasm32")]
+static RT_DEVICE: NoRtDevice = NoRtDevice;
+#[cfg(target_arch = "wasm32")]
+impl NoRtDevice {
+    fn get_or_init(
+        &self,
+        _create: fn() -> Result<Option<RtDeviceContext>, String>,
+    ) -> &'static Result<Option<RtDeviceContext>, String> {
+        Box::leak(Box::new(Ok(None)))
+    }
+}
 
 fn lock_rt_goldens() -> MutexGuard<'static, ()> {
     RT_GOLDEN_LOCK
@@ -1831,6 +1814,13 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         ..gpu::InstanceDescriptor::new_without_display_handle()
     });
     let rt_mask = gpu::Features::EXPERIMENTAL_RAY_QUERY;
+    // BLOOM_GOLDEN_CPU=1 (the lavapipe job): a software rasterizer with ray queries traces too,
+    // as `try_engine` draws on one. Otherwise CPU adapters are left out.
+    let software = std::env::var("BLOOM_GOLDEN_CPU").is_ok_and(|value| value == "1");
+    let usable = |a: &gpu::Adapter| {
+        (software || a.get_info().device_type != gpu::DeviceType::Cpu)
+            && a.features().contains(rt_mask)
+    };
     // The default adapter pick may be an FXC-capped DX12 view of a GPU
     // whose Vulkan view traces fine — enumerate and prefer ray query.
     let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
@@ -1844,9 +1834,7 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
             adapter.features().contains(rt_mask),
         );
     }
-    let adapter_index = adapters.iter().position(|a| {
-        a.get_info().device_type != gpu::DeviceType::Cpu && a.features().contains(rt_mask)
-    });
+    let adapter_index = adapters.iter().position(|a| usable(a));
     let adapter = if let Some(index) = adapter_index {
         Some(adapters.swap_remove(index))
     } else {
@@ -1857,9 +1845,7 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
         // default-adapter fallback prevents a supported GPU from false-skipping.
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()
-            .filter(|a| {
-                a.get_info().device_type != gpu::DeviceType::Cpu && a.features().contains(rt_mask)
-            })
+            .filter(|a| usable(a))
     };
     let Some(adapter) = adapter else {
         // With a backend named, "not applicable" must not pass in silence: it is a failure there.

@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
+# `gpu::Trace::Directory` and `Memory`, wgpu's API trace: only with wgpu's own `trace` feature, which
+# the crate that turns this on enables itself (render-perf). Named here without it, so that
+# Cargo.lock does not take the trace's dependencies into every build.
+trace = []
 default = ["mp3", "jolt", "hot-reload", "models3d", "image-extras"]
 mp3 = ["dep:minimp3"]
 jolt = []
@@ -13,11 +17,22 @@ jolt = []
 # the dep tree entirely.
 hot-reload = ["dep:notify"]
 web = ["dep:web-time"]
+# The golden tests in a browser (tools/web_goldens.py): compiles the frame capture and its
+# diagnostics, which a web game does not have. Never in a shipped build.
+web-goldens = ["web"]
+# Bloom's own WebGPU backend for the browser (src/gpu/webgpu, docs/webgpu-backend.md): the backend of
+# the build, with wgpu's not compiled. Being brought up.
+webgpu-backend = ["web"]
+# wgpu as the backend of the build, on every target: the reference. Which backend a build has without
+# it is build.rs's `backend`: a backend feature that is named, else the target's default. The test
+# features that work on wgpu imply it, so that they stay on wgpu where the default is Bloom's own.
+wgpu-backend = []
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
+# On any backend (src/gpu/frame_buffer.rs, `check`).
 frame-buffer-check = []
 # Tests only: compares what each graph step declares with what wgpu's usage tracking saw (renderer/graph/check.rs).
 # Needs the patched wgpu-core.
-graph-check = ["dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
+graph-check = ["wgpu-backend", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
 # Tests on a Mac only: wgpu's Vulkan backend over MoltenVK, the reference the
 # native Vulkan backend is compared with. Run with WGPU_BACKEND=vulkan.
 # Bloom's own Vulkan backend, src/gpu/vulkan. Not a backend yet.
@@ -31,12 +46,19 @@ vulkan-check = ["vulkan-backend"]
 shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
 # Tests only: wgpu on Vulkan, with the passes named in BLOOM_NATIVE_PASSES recorded by src/gpu/vulkan
 # (src/gpu/vulkan/hybrid.rs). On a Mac add vulkan-reference.
-vulkan-hybrid = ["shader-cook", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
-vulkan-reference = ["wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom-moltenvk"]
+vulkan-hybrid = ["wgpu-backend", "shader-cook", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
+vulkan-reference = ["wgpu-backend", "wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom-moltenvk"]
+# Bloom's own Direct3D 12 backend without wgpu (src/gpu/d3d12), Windows only. Being brought up; off by default.
+d3d12-backend = ["d3d12-cook", "dep:windows"]
+# WGSL to HLSL to DXIL, for the Direct3D 12 backend and its offline cooker (src/gpu/d3d12/cook.rs).
+d3d12-cook = ["naga/wgsl-in", "naga/hlsl-out", "dep:windows"]
+# Tests only, with d3d12-backend: new memory is filled with garbage rather than zeroed by the
+# system, to prove that nothing reads what was never written (src/gpu/d3d12/native/uploads.rs).
+d3d12-garbage = ["d3d12-backend"]
 # Tests only, with metal-native: names the textures bound before their first write (src/gpu/metal/native/unwritten.rs).
 unwritten-check = ["metal-native"]
 # On Apple's systems: Metal without wgpu (src/gpu/metal/native).
-metal-native = ["dep:block2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
+metal-native = ["dep:block2", "dep:dispatch2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
 # EN-014 — 3D model loading (glTF + DDS) and the ModelManager. Pure-2D
 # games disable this via Perry's `[native-library."<pkg>"]` feature
 # forwarding to drop gltf/gltf_json/image_dds from the binary entirely.
@@ -79,7 +101,9 @@ bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true
 wgpu = "29"
 wgpu-core = { version = "29", optional = true }
 ash = { version = "0.38", optional = true }
-naga = { version = "29", features = ["glsl-in", "wgsl-out"] }
+# Its WGSL front end is the renderer's own on every target (shader checks, mobile shading, shadows) and every
+# backend of Bloom's; named here rather than coming with wgpu, so that it stays when wgpu goes.
+naga = { version = "29", features = ["glsl-in", "wgsl-in", "wgsl-out"] }
 log = "0.4"
 raw-window-handle = "0.6"
 fontdue = "0.9"
@@ -113,11 +137,48 @@ web-time = { version = "0.2", optional = true }
 # (app_services/apple.rs): plain msg_send!, no framework binding crates.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
+# Bloom's Metal translates WGSL to Metal's language with naga's MSL writer, on every Apple target (the default
+# ones and those with `metal-native`); named here rather than coming with wgpu's Metal backend.
+naga = { version = "29", features = ["msl-out"] }
 block2 = { version = "0.6", optional = true }
 objc2-metal = { version = "0.3", optional = true }
+# Cooked libraries handed to Metal as bytes (src/gpu/metal/cooked.rs); objc2-metal already takes it.
+dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["block2"] }
 objc2-foundation = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 raw-window-metal = { version = "1.1", optional = true }
+
+# The Direct3D 12 backend (feature d3d12-backend): the crate wgpu-hal already takes.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Direct3D_Dxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+# Bloom's Metal is the backend of Macs with Apple's chips and of iPhones and iPads (not their
+# simulators): build.rs, `default_backend`, says the same targets. The crates of the `metal-native`
+# feature, without it.
+[target.'cfg(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64", target_env = "", target_abi = ""))'.dependencies]
+block2 = "0.6"
+objc2-metal = "0.3"
+dispatch2 = { version = "0.3", default-features = false, features = ["block2"] }
+objc2-foundation = "0.3"
+objc2-quartz-core = "0.3"
+raw-window-metal = "1.1"
+
+# Bloom's Vulkan is the backend of Android on 64-bit ARM: build.rs, `default_backend`, says the same targets. The
+# crates of the `vulkan-backend` feature, without it: ash, and naga with the two halves the shader
+# cooker needs (a second entry for one crate adds its features for this target).
+[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
+ash = "0.38"
+naga = { version = "29", features = ["wgsl-in", "spv-out"] }
 
 # Download packs' completion handlers (app_services/asset_packs_apple.rs, iOS / tvOS)
 [target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
@@ -144,6 +205,14 @@ harness = false
 name = "vulkan_surface"
 harness = false
 required-features = ["vulkan-backend"]
+
+# The golden tests in a browser: its `test` attribute takes the place of the built-in one
+# there. Native builds do not compile it.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+bloom-web-test-macro = { path = "web-test-macro" }
+# wgpu's own `counters` reaches wgpu-types only through wgpu-core, which a browser build has not:
+# named here so that the leak tests can count objects on Bloom's own WebGPU backend.
+wgpu-types = { version = "29", features = ["counters"] }
 
 [dev-dependencies]
 log = "0.4"

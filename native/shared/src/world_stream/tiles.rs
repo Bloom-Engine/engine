@@ -779,13 +779,17 @@ impl WorldStream {
                     && tile.fade_from < 0;
                 let entry = &mut tile.levels[level];
                 let was = entry.wanted;
-                entry.wanted = entry.has_parts()
-                    && wanted(entry.wanted, distance, lead_distance, load, drop);
+                entry.wanted =
+                    entry.has_parts() && wanted(entry.wanted, distance, lead_distance, load, drop);
                 if near_alone && entry.wanted {
                     // under a near level shown alone and well inside its
                     // radius the stand-in is not needed: let go inside
                     // FAR_RELEASE of the radius, fetched back beyond FAR_RETURN
-                    let share = if was { super::FAR_RELEASE } else { super::FAR_RETURN };
+                    let share = if was {
+                        super::FAR_RELEASE
+                    } else {
+                        super::FAR_RETURN
+                    };
                     if distance.max(lead_distance) < config.near_load * share {
                         entry.wanted = false;
                     }
@@ -810,7 +814,7 @@ impl WorldStream {
         }
 
         // commit, nearest first, inside the frame's slice
-        let started = std::time::Instant::now();
+        let started = crate::Instant::now();
         let budget = std::time::Duration::from_secs_f32(self.config.commit_ms.max(0.05) / 1000.0);
         let mut warm_left = self.config.warm_bytes;
         self.stats.warm_bytes_frame = 0;
@@ -853,10 +857,8 @@ impl WorldStream {
                 && !near.wanted
                 && show != LEVEL_NEAR as i8
                 && fading != LEVEL_NEAR as i8;
-            let drop_far = far.ready()
-                && !far.wanted
-                && show != LEVEL_FAR as i8
-                && fading != LEVEL_FAR as i8;
+            let drop_far =
+                far.ready() && !far.wanted && show != LEVEL_FAR as i8 && fading != LEVEL_FAR as i8;
             if drop_near {
                 self.unload_level(renderer, scene, models, tile, LEVEL_NEAR);
             }

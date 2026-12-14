@@ -1,12 +1,11 @@
 //! The system's GPU and what it can do.
 
 use super::queue::Shared;
-use super::{Device, Queue, Surface};
+use super::{Device, Queue};
 use crate::gpu::metal;
-use ::wgpu::wgt::AdapterInfo;
-use ::wgpu::{
-    Backends, DeviceDescriptor, Features, InstanceDescriptor, Limits, RequestAdapterError,
-};
+use crate::gpu::AdapterInfo;
+use crate::gpu::{Backends, InstanceDescriptor, RequestAdapterOptions};
+use crate::gpu::{DeviceDescriptor, Features, Limits, RequestAdapterError};
 use objc2::available;
 use objc2_foundation::ns_string;
 use objc2_metal::*;
@@ -18,8 +17,6 @@ pub struct Instance;
 
 #[derive(Clone, Debug)]
 pub struct Adapter(metal::Device);
-
-pub type RequestAdapterOptions<'a, 'b> = ::wgpu::wgt::RequestAdapterOptions<&'a Surface<'b>>;
 
 #[derive(Clone, Debug)]
 pub struct RequestDeviceError(String);
@@ -44,12 +41,12 @@ impl Instance {
         ready(match device {
             Some(device) => Ok(Adapter(device.into())),
             None => Err(RequestAdapterError::NotFound {
-                active_backends: Backends::METAL,
-                requested_backends: Backends::METAL,
-                supported_backends: Backends::METAL,
-                no_fallback_backends: Backends::empty(),
-                no_adapter_backends: Backends::METAL,
-                incompatible_surface_backends: Backends::empty(),
+                active_backends: crate::gpu::Backends::METAL,
+                requested_backends: crate::gpu::Backends::METAL,
+                supported_backends: crate::gpu::Backends::METAL,
+                no_fallback_backends: crate::gpu::Backends::empty(),
+                no_adapter_backends: crate::gpu::Backends::METAL,
+                incompatible_surface_backends: crate::gpu::Backends::empty(),
             }),
         })
     }
@@ -66,6 +63,13 @@ impl Instance {
 }
 
 /// The families of the Macs, or an iPhone's from the given chip on.
+/// Whether arrays of textures and samplers in argument buffers are offered: tier 2, and not
+/// on a simulator, whose argument buffers are not known to hold them (`shader::FEW_SLOTS`).
+fn arrays(device: &metal::Device) -> bool {
+    !super::super::shader::FEW_SLOTS
+        && device.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2
+}
+
 fn family(device: &metal::Device, apple: MTLGPUFamily) -> bool {
     device.supportsFamily(apple)
 }
@@ -104,7 +108,7 @@ impl Adapter {
         out.set(
             Features::TEXTURE_BINDING_ARRAY
                 | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
-            device.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2,
+            arrays(device),
         );
         out.set(
             Features::EXPERIMENTAL_RAY_QUERY,
@@ -118,14 +122,17 @@ impl Adapter {
         let device = &self.0;
         let mac = cfg!(target_os = "macos");
         let from = |apple| family(device, apple);
-        let textures = if mac || from(MTLGPUFamily::Apple6) {
+        // A simulator: 31 slots a stage, and tier 1's 31 textures a stage from argument buffers.
+        let textures = if super::super::shader::FEW_SLOTS {
+            31
+        } else if mac || from(MTLGPUFamily::Apple6) {
             128
         } else if from(MTLGPUFamily::Apple4) {
             96
         } else {
             31
         };
-        let tier2 = device.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2;
+        let tier2 = arrays(device);
         let threads = if mac || from(MTLGPUFamily::Apple4) {
             1024
         } else {
@@ -238,14 +245,14 @@ fn info(device: &metal::Device) -> AdapterInfo {
         vendor: 0,
         device: 0,
         device_type: if device.hasUnifiedMemory() {
-            ::wgpu::DeviceType::IntegratedGpu
+            crate::gpu::DeviceType::IntegratedGpu
         } else {
-            ::wgpu::DeviceType::DiscreteGpu
+            crate::gpu::DeviceType::DiscreteGpu
         },
         device_pci_bus_id: String::new(),
         driver: String::new(),
         driver_info: String::new(),
-        backend: ::wgpu::Backend::Metal,
+        backend: crate::gpu::Backend::Metal,
         subgroup_min_size: 4,
         subgroup_max_size: 64,
         transient_saves_memory: family(device, MTLGPUFamily::Apple1),

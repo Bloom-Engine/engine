@@ -4,11 +4,14 @@
 use super::commands::first_of_copy;
 use super::copies::{copy_extent, Image};
 use super::queue::{Shared, State};
-use super::{Buffer, Device, Queue, TexelCopyTextureInfo, Texture};
+use super::{Buffer, Device, Queue, Texture};
 use crate::gpu::metal::{self, Blit};
 use crate::gpu::types::{BufferDescriptor, BufferInitDescriptor};
+use crate::gpu::util::TextureDataOrder;
 use crate::gpu::BufferUsages;
-use ::wgpu::{util::TextureDataOrder, Extent3d, TexelCopyBufferLayout, TextureDescriptor};
+use crate::gpu::TexelCopyBufferLayout;
+use crate::gpu::TexelCopyTextureInfo;
+use crate::gpu::{Extent3d, TextureDescriptor};
 use objc2_metal::*;
 
 #[derive(Debug)]
@@ -40,6 +43,14 @@ impl State {
     }
 }
 
+/// A staging block's bytes in or out of `gpu::memory`.
+fn staging_memory(block: &metal::Buffer, sign: i64) {
+    crate::gpu::memory::add(
+        crate::gpu::memory::Kind::Staging,
+        sign * block.length() as i64,
+    );
+}
+
 /// Memory for writes, in blocks that a submission takes along and gives back.
 #[derive(Default)]
 pub struct Staging {
@@ -66,9 +77,11 @@ impl Staging {
             let options = MTLResourceOptions::StorageModeShared
                 | MTLResourceOptions::CPUCacheModeWriteCombined;
             let block = device.newBufferWithLength_options(size, options);
-            metal::Buffer::from(
+            let block = metal::Buffer::from(
                 block.unwrap_or_else(|| panic!("gpu: no memory to write {size} bytes")),
-            )
+            );
+            staging_memory(&block, 1);
+            block
         };
         if size > BLOCK / 4 {
             let own = new(size);
@@ -91,6 +104,8 @@ impl Staging {
         for block in blocks.drain(..) {
             if block.length() == BLOCK && self.free.len() < FREE_BLOCKS {
                 self.free.push(block);
+            } else {
+                staging_memory(&block, -1);
             }
         }
     }
@@ -102,6 +117,16 @@ impl Staging {
             std::ptr::copy_nonoverlapping(data.as_ptr(), to, data.len());
         }
         (block, at)
+    }
+}
+
+impl Drop for Staging {
+    /// What the queue still holds (blocks a submission took along come back to it first).
+    fn drop(&mut self) {
+        let current = self.current.iter().map(|(block, _)| block);
+        for block in self.free.iter().chain(current).chain(self.full.iter()) {
+            staging_memory(block, -1);
+        }
     }
 }
 
@@ -232,7 +257,7 @@ impl DeviceExt for Device {
         let mut at = 0;
         let mut write = |layer, mip: u32| {
             let mut size = desc.mip_level_size(mip).expect("a mip of the texture");
-            if desc.dimension != ::wgpu::TextureDimension::D3 {
+            if desc.dimension != crate::gpu::TextureDimension::D3 {
                 size.depth_or_array_layers = 1;
             }
             let row = size.width.div_ceil(block_width) * block_bytes;
@@ -242,11 +267,11 @@ impl DeviceExt for Device {
                 TexelCopyTextureInfo {
                     texture: &texture,
                     mip_level: mip,
-                    origin: ::wgpu::Origin3d {
+                    origin: crate::gpu::Origin3d {
                         z: layer,
                         ..Default::default()
                     },
-                    aspect: ::wgpu::TextureAspect::All,
+                    aspect: crate::gpu::TextureAspect::All,
                 },
                 &data[at..at + bytes],
                 TexelCopyBufferLayout {
