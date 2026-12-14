@@ -897,8 +897,11 @@ impl Renderer {
         let Some((texture, view, bind_group)) = self.create_compressed_texture(image) else {
             return false;
         };
-        self.texture_streaming.uploaded_total +=
-            image.levels.iter().map(|level| level.len() as u64).sum::<u64>();
+        self.texture_streaming.uploaded_total += image
+            .levels
+            .iter()
+            .map(|level| level.len() as u64)
+            .sum::<u64>();
         self.install_compressed_texture(idx, texture, view, bind_group, image, is_normal, srgb_rgb)
     }
 

@@ -10,8 +10,8 @@ const read = (relative) =>
   fs.readFileSync(path.join(root, relative), "utf8").replace(/\r\n/g, "\n");
 
 const expectedLanes = new Map([
-  ["quick", ["contracts", "gpu-facade", "lint", "shared-tests", "wasm-check", "quality-contract", "example-inventory"]],
-  ["full", ["contracts", "gpu-facade", "lint", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-reference", "shared-tests-backend"]],
+  ["quick", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory"]],
+  ["full", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-reference", "shared-tests-backend"]],
   ["web", ["wasm-check", "wasm-build", "browser-smoke"]],
   ["cross", ["target-check"]],
   ["hardware", ["example-compile", "quality-check", "quality-faults", "quality-run", "fractional-native-throughput", "virtual-geometry-stress"]],
@@ -50,7 +50,9 @@ const workflowCommands = [
   "./scripts/ci-check.sh --quick --component shared-tests",
   "./scripts/ci-check.sh --quick --component contracts",
   "./scripts/ci-check.sh --quick --component gpu-facade",
-  "./scripts/ci-check.sh --quick --component lint",
+  "./scripts/ci-check.sh --quick --component file-ratchet",
+  "./scripts/ci-check.sh --quick --component fmt",
+  "./scripts/ci-check.sh --quick --component clippy",
   "./scripts/ci-check.sh --full --component host-build",
   "./scripts/ci-check.sh --full --component shared-tests-reference",
   "./scripts/ci-check.sh --full --component shared-tests-backend",
@@ -125,6 +127,51 @@ for (const [name, workflow] of [
   });
 }
 
+// In test.yml a failed ci-check.sh step must not leave the next one in its job unproven (a red
+// fmt kept clippy from running for months): every ci-check.sh step after a job's first runs with
+// `if: ${{ !cancelled() }}`. quality.yml's hardware jobs are pipelines and are left out.
+{
+  const lines = testWorkflow.split("\n");
+  let job = "";
+  let seen = 0;
+  let step = -1;
+  lines.forEach((line, index) => {
+    const header = line.match(/^  ([a-z0-9-]+):\s*$/);
+    if (header) {
+      job = header[1];
+      seen = 0;
+    }
+    if (/^      - /.test(line)) step = index;
+    if (!/\.\/scripts\/ci-check\.sh --[a-z]+ --component /.test(line)) return;
+    seen += 1;
+    if (seen === 1) return;
+    let end = step + 1;
+    while (end < lines.length && !/^      - /.test(lines[end]) && !/^  \S/.test(lines[end])) end += 1;
+    if (!lines.slice(step, end).some((stepLine) => /^\s+if: \$\{\{ !cancelled\(\) \}\}\s*$/.test(stepLine))) {
+      console.error(`FAIL  test.yml:${index + 1}: job ${job}: a ci-check.sh step after the job's first needs if: \${{ !cancelled() }}`);
+      failures += 1;
+    }
+  });
+}
+
+// Each check tools/ci/known_red.txt lists must be held to it by ci-check.sh (`known_red <check>`):
+// a list nothing reads would let its check go red unseen again.
+{
+  const script = read("scripts/ci-check.sh");
+  const checks = new Set(
+    read("tools/ci/known_red.txt")
+      .split("\n")
+      .filter((line) => line.trim() && !line.startsWith("#"))
+      .map((line) => line.split("|")[0].trim()),
+  );
+  for (const check of checks) {
+    if (!new RegExp(`known_red ${check} `).test(script)) {
+      console.error(`FAIL  tools/ci/known_red.txt lists ${check}, which scripts/ci-check.sh does not hold to it`);
+      failures += 1;
+    }
+  }
+}
+
 for (const evidencePath of [
   "target/ci",
   "native/shared/tests/golden/**/*.actual.png",
@@ -135,7 +182,7 @@ for (const evidencePath of [
     failures += 1;
   }
 }
-if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 14) {
+if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 16) {
   console.error("FAIL  every Tests job must upload failure evidence");
   failures += 1;
 }

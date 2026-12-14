@@ -3,7 +3,9 @@
 //! The backend is chosen at compile time and this module's types are that
 //! backend's types: no trait objects, no function tables, no id lookups, so
 //! the layer costs nothing. Which backend a build has: `build.rs` (`backend`). Bloom's Metal
-//! on Macs with Apple's chips, iPhones and iPads; Bloom's Vulkan on Android; wgpu everywhere else, and anywhere with `wgpu-backend`. `types.rs` and `descriptors.rs` hold what they share.
+//! on Macs with Apple's chips, iPhones and iPads; Bloom's Vulkan on Android; wgpu everywhere
+//! else, and anywhere with `wgpu-backend`. `d3d12-backend` is Direct3D 12 without wgpu, on
+//! Windows. `types.rs` and `descriptors.rs` hold what they share.
 //!
 //! No code outside this folder names a graphics API crate. CI runs
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
@@ -27,6 +29,24 @@ compile_error!("one backend: vulkan-backend or metal-native");
 ))]
 compile_error!("vulkan-backend has no wgpu for the checks and the hybrid to work on");
 
+#[cfg(all(feature = "d3d12-backend", not(windows)))]
+compile_error!("d3d12-backend is for Windows");
+#[cfg(all(
+    feature = "d3d12-backend",
+    any(feature = "vulkan-backend", feature = "metal-native")
+))]
+compile_error!("one backend: d3d12-backend, vulkan-backend or metal-native");
+#[cfg(all(feature = "d3d12-backend", feature = "webgpu-backend"))]
+compile_error!("one backend: d3d12-backend or webgpu-backend");
+#[cfg(all(
+    feature = "d3d12-backend",
+    any(
+        feature = "vulkan-hybrid",
+        feature = "graph-check",
+        feature = "frame-buffer-check"
+    )
+))]
+compile_error!("d3d12-backend has no wgpu for the checks and the hybrid to work on");
 #[cfg(all(feature = "webgpu-backend", not(target_arch = "wasm32")))]
 compile_error!("webgpu-backend is for the browser");
 #[cfg(all(
@@ -39,6 +59,7 @@ compile_error!("one backend: webgpu-backend, vulkan-backend or metal-native");
     any(
         feature = "metal-native",
         feature = "vulkan-backend",
+        feature = "d3d12-backend",
         feature = "webgpu-backend"
     )
 ))]
@@ -48,10 +69,14 @@ compile_error!(
 );
 
 // Shaders cooked before the game runs, for every backend of Bloom's own.
-#[cfg(any(bloom_native, feature = "shader-cook"))]
+#[cfg(any(bloom_native, feature = "shader-cook", feature = "d3d12-cook"))]
 mod cooked;
+#[cfg(any(feature = "d3d12-backend", all(windows, feature = "d3d12-cook")))]
+mod d3d12;
 mod descriptors;
 mod frame_buffer;
+/// Live GPU memory by kind (Bloom's Metal counts it).
+pub mod memory;
 #[cfg(bloom_metal)]
 mod metal;
 mod targets;
@@ -143,6 +168,8 @@ pub fn use_bundled_cooked_shaders() -> Option<usize> {
     }
     used
 }
+#[cfg(bloom_d3d12)]
+pub use d3d12::native::*;
 #[cfg(not(bloom_native))]
 pub use frame_buffer::frame_ended;
 pub use frame_buffer::FrameBuffer;

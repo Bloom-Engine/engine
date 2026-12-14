@@ -128,7 +128,9 @@ macro_rules! __bloom_ffi_app_services {
         #[no_mangle]
         pub extern "C" fn bloom_get_device_model() -> *const u8 {
             $crate::ffi::guard("bloom_get_device_model", move || {
-                $crate::string_header::alloc_perry_string(&$crate::app_services::device_info::device_model())
+                $crate::string_header::alloc_perry_string(
+                    &$crate::app_services::device_info::device_model(),
+                )
             })
         }
 

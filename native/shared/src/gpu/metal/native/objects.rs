@@ -36,7 +36,9 @@ impl Buffer {
     pub(super) fn new(shared: &Arc<Shared>, desc: &BufferDescriptor<'_>) -> Self {
         let raw = metal::new_buffer(&shared.raw, desc);
         let memory = (|c: &HalCounters| &c.buffer_memory) as fn(&HalCounters) -> &_;
-        let with = shared.count(|c| &c.buffers, Some((memory, raw.length())));
+        let mut with = shared.count(|c| &c.buffers, Some((memory, raw.length())));
+        let kind = crate::gpu::memory::buffer_kind(desc.usage);
+        with.push(Box::new(crate::gpu::memory::Held::new(kind, raw.length())));
         Self(
             Kept::with(&shared.list, raw, with),
             Arc::new(Info {
