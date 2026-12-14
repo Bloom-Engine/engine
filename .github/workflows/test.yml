@@ -658,6 +658,72 @@ jobs:
           name: mobile-${{ matrix.crate }}-${{ matrix.target }}-${{ strategy.job-index }}
 
   # ---------------------------------------------------------------------------
+  # The Windows targets besides x86_64 with MSVC: ARM64 (MSVC) and the GNU toolchain. Bloom's
+  # Direct3D 12 is their default backend too (native/shared/build.rs, `default_backend`), and no
+  # such machine is in the loop: this proves they compile, nothing more (docs/gpu-interface.md).
+  # Jolt is left out as in mobile-targets; the C of minimp3 needs the target's compiler, which
+  # the runner image has (the MSVC ARM64 tools; MinGW-w64).
+  # ---------------------------------------------------------------------------
+  windows-targets:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { crate: shared, target: aarch64-pc-windows-msvc, features: "models3d,image-extras" }
+          - { crate: windows, target: aarch64-pc-windows-msvc, features: "models3d,image-extras" }
+          - { crate: shared, target: x86_64-pc-windows-gnu, features: "models3d,image-extras" }
+          - { crate: windows, target: x86_64-pc-windows-gnu, features: "models3d,image-extras" }
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: MinGW-w64 on PATH
+        if: contains(matrix.target, 'gnu')
+        run: |
+          for dir in /c/mingw64/bin /c/msys64/mingw64/bin; do
+            if [ -x "$dir/gcc.exe" ]; then echo "$(cygpath -w "$dir")" >> "$GITHUB_PATH"; "$dir/gcc.exe" --version | head -1; exit 0; fi
+          done
+          echo "CI PROVED NOTHING: no MinGW-w64 gcc on this runner" >&2
+          exit 1
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/${{ matrix.crate }}/target
+          key: ${{ runner.os }}-${{ matrix.crate }}-${{ matrix.target }}-${{ hashFiles(format('native/{0}/Cargo.lock', matrix.crate)) }}
+          restore-keys: ${{ runner.os }}-${{ matrix.crate }}-${{ matrix.target }}-
+
+      - name: cross / target-check
+        env:
+          BLOOM_CROSS_CRATE: ${{ matrix.crate }}
+          BLOOM_CROSS_TARGET: ${{ matrix.target }}
+          BLOOM_CROSS_FEATURES: ${{ matrix.features }}
+        run: |
+          ./scripts/ci-check.sh --cross --component target-check
+          node tools/ci-ran.js --cross target-check
+          # The backend the build chose: bloom-shared's build script names it.
+          chosen="$(grep -rh 'rustc-cfg=bloom_' native/${{ matrix.crate }}/target/${{ matrix.target }}/debug/build/bloom-shared-*/output 2>/dev/null | sort -u | tr '\n' ' ')"
+          echo "backend cfg: ${chosen:-none}"
+          case "$chosen" in *bloom_d3d12*) ;; *) echo "${{ matrix.target }}: built for '${chosen:-wgpu}', not Bloom's Direct3D 12" >&2; exit 1 ;; esac
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: windows-${{ matrix.crate }}-${{ matrix.target }}-${{ strategy.job-index }}
+
+  # ---------------------------------------------------------------------------
   # The Apple cross-compiles: the same `cargo check` per crate x target x features as
   # mobile-targets, every triple on every PR, but four macOS jobs instead of twenty. macOS
   # runners are the queue's bottleneck and each check takes 12-33 s warm, so twenty jobs cost
