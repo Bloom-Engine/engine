@@ -87,6 +87,13 @@ fn default_backend() -> Option<&'static str> {
         // come without a feature for the same targets (Cargo.toml), and the Android crate asks the
         // same question in its own words (`BLOOM_VULKAN` in its lib.rs).
         ("android", "aarch64" | "x86_64", _) => Some("bloom_vulkan"),
+        // Windows on x86_64 with MSVC: Bloom's Direct3D 12 (docs/d3d12-backend-known-issues.md,
+        // issue 329 A5). The gate: the kit on a real GPU, with and without the debug layer, and
+        // with ray queries; the library suite and the golden suite on WARP in CI. Not ARM64
+        // Windows and not the GNU toolchain, where nothing has run it: they stay on wgpu. The
+        // dependencies come without a feature for the same target (Cargo.toml), and the Windows
+        // crate asks the same question in its own words (`BLOOM_D3D12` in its lib.rs).
+        ("windows", "x86_64", _) if target("ENV") == "msvc" => Some("bloom_d3d12"),
         // The browser: Bloom's WebGPU (docs/webgpu-backend.md), with the `web` feature it is built
         // on. No WebGL fallback: a browser without WebGPU gets a page that says so
         // (native/web/bloom_glue.js, `notSupported`). Gate: the browser goldens and smoke in
