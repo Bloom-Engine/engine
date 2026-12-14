@@ -769,6 +769,113 @@ jobs:
         with:
           name: build-web
 
+  # Whether this run touches the web: the macOS browser jobs below are slow and macOS runners are
+  # few, so they run on pushes to main and on pull requests that change the web's paths.
+  web-paths:
+    runs-on: ubuntu-22.04
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          echo "$files"
+          if echo "$files" | grep -qE '^(native/web/|native/shared/src/gpu/webgpu/|native/shared/src/web_goldens\.rs|tools/web_goldens|tools/ci/web_smoke\.py)'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The web package with Bloom's own WebGPU backend (--features webgpu-backend), for the browser
+  # smoke below.
+  build-web-own:
+    needs: web-paths
+    if: needs.web-paths.outputs.changed == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/web/target
+          key: ${{ runner.os }}-web-own-${{ hashFiles('native/web/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-web-own-
+      - name: web / wasm-build with Bloom's WebGPU backend
+        env:
+          BLOOM_WEB_OWN_GPU: "1"
+        run: |
+          ./scripts/ci-check.sh --web --component wasm-build
+          node tools/ci-ran.js --web wasm-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloom-web-package-own-${{ github.run_id }}
+          path: native/web/pkg-own
+          if-no-files-found: error
+          retention-days: 1
+
+  # The browser smoke on Bloom's own WebGPU backend, in Chrome and in Firefox (WebDriver BiDi).
+  # A finding does not gate while the web default is wgpu; each browser's line goes to the job
+  # summary. A run that proved nothing (no browser, no result) fails.
+  browser-smoke-own:
+    needs: build-web-own
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloom-web-package-own-${{ github.run_id }}
+          path: native/web/pkg-own
+      - name: web / browser smoke on Bloom's backend, Chrome and Firefox
+        run: |
+          broken=0
+          echo "### Browser smoke on Bloom's own WebGPU backend" >> "$GITHUB_STEP_SUMMARY"
+          for browser in chrome firefox; do
+            case "$browser" in
+              chrome) path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+              firefox) path="/Applications/Firefox.app/Contents/MacOS/firefox" ;;
+            esac
+            out="target/ci/web-smoke-own-$browser"
+            if [ ! -x "$path" ]; then
+              line="KIT PROVED NOTHING: $browser is not on this runner ($path)"; broken=1
+            else
+              "$path" --version || true
+              status=0
+              python3 tools/ci/web_smoke.py --browser "$path" --package native/web/pkg-own --out "$out" --timeout 120 || status=$?
+              failures="$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("; ".join(r.get("failures") or [])[:600])' "$out/result.json" 2>/dev/null || echo "no result.json")"
+              case "$status" in
+                0) line="PASSED" ;;
+                1) line="FAILED (not gating): $failures" ;;
+                *) line="KIT PROVED NOTHING: exit $status, $failures"; broken=1 ;;
+              esac
+            fi
+            echo "- $browser: $line" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit $broken
+      - name: Upload the smoke's evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloom-browser-smoke-own-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ci/web-smoke-own-*
+          if-no-files-found: error
+          retention-days: 14
+
   # Linux remains the required WASM build host. Its GPU-less Chrome image can
   # expose a SwiftShader adapter but cannot allocate a WebGPU swap-chain shared
   # image, so validate the exact Linux-built package in macOS Chrome, which has
