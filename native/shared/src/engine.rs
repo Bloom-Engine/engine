@@ -281,6 +281,7 @@ impl EngineState {
             self.profiler.end("render_total");
         }
 
+        self.renderer.cull_frame_stats_end_frame();
         self.profiler.frame_end(&self.renderer.device);
         crate::app_services::device_info::pass_stats_mark(|| {
             let rows = self.profiler.snapshot().into_iter();

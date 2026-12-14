@@ -64,6 +64,7 @@ mod capability_api;
 mod card_capture_pass;
 use card_capture_pass::CardCaptureDraw;
 mod color_grade;
+mod cull_frame_stats;
 mod draw2d;
 mod env_prefilter;
 mod final_pass;
@@ -584,6 +585,7 @@ pub struct Renderer {
     lighting_uniforms: Box<LightingUniforms>,
     lighting_upload_tracker: lighting_upload::LightingUploadTracker,
     frame_resource_stats: frame_resource_stats::FrameResourceStats,
+    cull_frame_stats: cull_frame_stats::CullFrameStats,
     steady_state_frame_resource_stats: frame_resource_stats::FrameResourceStats,
     pipeline_creation_count: u64,
     lighting_buffer: gpu::Buffer,
@@ -8093,6 +8095,7 @@ impl Renderer {
             lighting_uniforms: Box::new(lighting_uniforms),
             lighting_upload_tracker: lighting_upload::LightingUploadTracker::new(lighting_uniforms),
             frame_resource_stats: frame_resource_stats::FrameResourceStats::default(),
+            cull_frame_stats: Default::default(),
             steady_state_frame_resource_stats: Default::default(),
             pipeline_creation_count: 0,
             lighting_buffer,
@@ -12610,6 +12613,7 @@ impl Renderer {
     pub fn begin_frame(&mut self) {
         self.texture_streaming_tick();
         self.lighting_upload_tracker.begin_frame();
+        self.cull_frame_stats.begin_frame();
         self.frame_resource_stats
             .begin_frame(self.total_pipeline_creation_count());
         self.vertices_2d.clear();
@@ -14003,14 +14007,16 @@ impl Renderer {
         projection: f32,
     ) {
         if !self.split.active {
-            self.split_note_user_camera(split_views::SplitCamera {
+            let camera = split_views::SplitCamera {
                 pos: [pos_x, pos_y, pos_z],
                 target: [target_x, target_y, target_z],
                 up: [up_x, up_y, up_z],
                 fovy,
                 projection,
                 set: true,
-            });
+            };
+            self.note_user_camera(&camera);
+            self.split_note_user_camera(camera);
         }
         let (pw, ph) = self.pipeline_size();
         let aspect = pw as f32 / ph.max(1) as f32;

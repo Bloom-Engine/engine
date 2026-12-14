@@ -3244,6 +3244,7 @@ impl SceneGraph {
     }
 }
 
+pub(crate) mod cull_stats;
 mod draw_lists;
 mod helpers;
 mod node_vertices;
