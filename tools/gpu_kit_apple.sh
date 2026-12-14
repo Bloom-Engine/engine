@@ -87,6 +87,14 @@ if [ -n "$triple" ]; then
   target_args=(--target "$triple")
   build_dir="$CARGO_TARGET_DIR/$triple/release/build"
 fi
+case "$triple" in
+  *-macabi)
+    # Jolt has no Mac Catalyst build (bloom-shared's build.rs stops on it): the crate's other
+    # default features, without it. The physics tests then have no Jolt.
+    target_args+=(--no-default-features)
+    features="$features,mp3,hot-reload,models3d,image-extras"
+    echo "--- Mac Catalyst: built without the jolt feature (Jolt has no Catalyst build)" >> "$log" ;;
+esac
 rm -rf target/golden-artifacts "$out/frames" "$out/differs"
 mkdir -p "$out/frames"
 echo "--- build and suites (cargo test --release --no-fail-fast --features $features ${target_args[*]:-})" >> "$log"
@@ -95,6 +103,16 @@ status=$?
 
 # The golden suite writes what differs into the crate's own target folder, whatever CARGO_TARGET_DIR is.
 [ -d target/golden-artifacts ] && mv target/golden-artifacts "$out/differs"
+
+# A build that failed ran no test: say that, not what the missing tests did not print.
+if ! grep -q 'Running tests/golden_render.rs' "$log"; then
+  first="$(grep -m1 -E '^error(\[|:)' "$log")"
+  grep -q '^error: could not compile' "$log" && nothing "the build failed (${first:-see kit.log}); kit.log has the rest"
+fi
+
+# Where Jolt came from (bloom-shared's build script says): a prebuilt folder, or the source.
+jolt="$(cat "$build_dir"/bloom-shared-*/output 2>/dev/null | grep -m1 '^bloom-shared: Jolt ')"
+echo "--- jolt: ${jolt:+${jolt#bloom-shared: }}${jolt:-none (built without the jolt feature)}" >> "$log"
 
 # What the build selected: bloom-shared's build script names Bloom's backend; wgpu has none.
 selected="$(cat "$build_dir"/bloom-shared-*/output 2>/dev/null | grep -o 'rustc-cfg=bloom_[a-z]*' | grep -v bloom_native | sort -u | sed 's/rustc-cfg=//' | tr '\n' ' ')"
