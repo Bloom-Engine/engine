@@ -197,8 +197,14 @@ if ($Validation) {
     # Bloom's backends hold back one known message (naga's SPIR-V, wgpu issue 7696) and say how
     # many they held back: those lines are not messages of this run's own.
     $known = @($text | Where-Object { $_ -like "gpu validation: * were not shown (naga*" }).Count
-    $said = @($text | Where-Object { $_ -like "gpu validation: *" }).Count - $known
-    Log "--- validation messages: $said ($known lines on the held-back naga message)"
+    # Direct3D 12's report, as a process ends, of the objects still alive: not a message about what
+    # the run did. The golden suite keeps one ray-query device for the whole process on purpose
+    # (RT_DEVICE), so it is in every run with rays. Counted apart: each device still alive is one
+    # "Live Producer" (its address), and the lines that list its objects are not messages.
+    $exit = @($text | Where-Object { $_ -match "^gpu validation: warning \d+: (Process is terminating|\s*Live (Object|Producer) at |\s*Live +Object +:)" })
+    $alive = @($exit | ForEach-Object { if ($_ -match "Live Producer at (0x[0-9A-Fa-f]+)") { $Matches[1] } } | Sort-Object -Unique).Count
+    $said = @($text | Where-Object { $_ -like "gpu validation: *" }).Count - $known - $exit.Count
+    Log "--- validation messages: $said ($known lines on the held-back naga message; $alive device(s) alive at the end, $($exit.Count) lines of that report)"
 }
 
 $adapter = $adapterLine.Substring("golden adapter: ".Length)
@@ -218,7 +224,10 @@ $suites = if ($failed.Count -gt 0) {
     "none of $started suites failed"
 }
 $result = "backend $Backend ($(if ($selectedText) { $selectedText } else { 'wgpu' })) on $adapter; golden: $golden; $frames frames; $suites"
-if ($Validation) { $result += "; $said validation messages" + $(if ($known) { " ($known lines on the held-back naga message)" } else { "" }) }
+if ($Validation) {
+    $result += "; $said validation messages" + $(if ($known) { " ($known lines on the held-back naga message)" } else { "" })
+    if ($alive) { $result += "; $alive device(s) alive at the end (the golden suite keeps its ray-query device)" }
+}
 Write-Host $result
 Log $result
 Set-Content -Path $resultFile -Value $result -Encoding utf8
