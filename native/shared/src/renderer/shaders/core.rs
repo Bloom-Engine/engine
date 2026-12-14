@@ -209,7 +209,12 @@ fn room_light_irradiance(p: vec3<f32>, n: vec3<f32>, frag_xy: vec2<f32>) -> vec3
         let l = q * inverseSqrt(max(d2, 1e-6));
         let cos_x = max(dot(n, l), 0.0);
         let cos_s = max(-dot(pn, l), 0.0);
-        e += fl.rgb * (vis * (cos_x * cos_s / (PI * (d2 + pc.w)) + abs(fl.w)));
+        // (the room's fill, its light given back and forth, is not even: it is most near what lights it and falls off across
+        // the room, about as 2 R2 / (d2 + R2) with R the room's half diagonal: twice the mean beside the patch or the window,
+        // half of it in the far corner of a room as long again. Opt-in with the rest of the room light.)
+        let rr2 = b1.x * b1.x + b1.z * b1.z;
+        let fall = 2.0 * rr2 / (d2 + rr2);
+        e += fl.rgb * (vis * (cos_x * cos_s / (PI * (d2 + pc.w)) + abs(fl.w) * fall));
     }
     return e;
 }
@@ -1640,10 +1645,17 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // surfaces that receive no direct light and are outside the IBL
     // environment's strongest region (e.g. shadowed interiors).
     var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;
+    // (a room's surface, its indirect light baked per vertex: sky and street reach it through the openings, not from the sky its
+    // normal faces, so the outdoor light's direction is averaged out and two walls meeting at a corner share light and colour)
+    let room_surface = vertex_occlusion < 0.999;
     if (lighting.probe_origin.w > 0.0) {
-        lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
+        var ind = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a);
+        if (room_surface) { ind = 0.5 * (ind + indirect_irradiance(in.world_pos, -n, lighting.ambient.rgb * lighting.ambient.a)); }
+        lit = ind * light_diffuse * occlusion;
     }
-    lit += bounce_irradiance(in.world_pos, n) * light_diffuse * occlusion;
+    var bnc = bounce_irradiance(in.world_pos, n);
+    if (room_surface) { bnc = 0.5 * (bnc + bounce_irradiance(in.world_pos, -n)); }
+    lit += bnc * light_diffuse * occlusion;
     if (lighting.room_count.x > 0.5) {
         lit += room_light_irradiance(in.world_pos, n, in.clip_position.xy) * light_diffuse / PI;
     }
@@ -1660,7 +1672,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // Never fully zero direct light — a 10% floor simulates
     // ambient bounce from surrounding surfaces and keeps shadows
     // from going pitch-black regardless of IBL intensity.
-    let direct_shadow_raw = mix(0.03, 1.0, shadow_factor);
+    // (a room's surface: no such floor. Its bounce is baked into its vertices and the room lights; 3 % of the sun on every
+    // wall that faces it was the warm cream of one wall against the grey of the next, a hard change at the corner)
+    let direct_shadow_raw = mix(select(0.03, 0.0, room_surface), 1.0, shadow_factor);
     let legacy_dir = normalize(lighting.light_dir.xyz);
     // Cloud deck (common/clouds.wgsl). Folded into the SUN shadow only: a cloud
     // blocks the sun, it does not stop the sky from being blue. Multiplying it
@@ -1783,8 +1797,11 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // specular chain, so specular can use every mip for GGX prefilter.
     let mips = f32(textureNumLevels(env_tex));
     let irr_uv = seamless_equirect_uv(dir_to_equirect_uv(n));
-    let irradiance = weather_sky_light(textureSampleLevel(env_diffuse_tex, env_samp, irr_uv, 0.0).rgb
-                   * lighting.camera_pos.w);
+    var irr_raw = textureSampleLevel(env_diffuse_tex, env_samp, irr_uv, 0.0).rgb;
+    if (room_surface) {
+        irr_raw = 0.5 * (irr_raw + textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(-n)), 0.0).rgb);
+    }
+    let irradiance = weather_sky_light(irr_raw * lighting.camera_pos.w);
 
     // For diffuse IBL, the Schlick-with-roughness approximation
     // (Lazarov 2013) handles the average kS factor at grazing angles.

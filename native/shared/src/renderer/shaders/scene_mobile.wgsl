@@ -122,15 +122,23 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // --- Direct lighting ---
     let v = normalize(lighting.camera_pos.xyz - in.world_pos);
     var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;
+    // (a room's surface, its indirect light baked per vertex: the sky and the street reach it through the openings and
+    // round the room, not from the open sky its normal faces; the light's direction outdoors (the sun's side of the sky
+    // warm, the other blue) is averaged out, so two walls of a room meeting at a corner share their light and its colour)
+    let room_surface = vertex_occlusion < 0.999;
     if (lighting.probe_origin.w > 0.0) {
-        lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
+        var ind = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a);
+        if (room_surface) { ind = 0.5 * (ind + indirect_irradiance(in.world_pos, -n, lighting.ambient.rgb * lighting.ambient.a)); }
+        lit = ind * light_diffuse * occlusion;
     }
-    lit += bounce_irradiance(in.world_pos, n) * light_diffuse * occlusion;
+    var bnc = bounce_irradiance(in.world_pos, n);
+    if (room_surface) { bnc = 0.5 * (bnc + bounce_irradiance(in.world_pos, -n)); }
+    lit += bnc * light_diffuse * occlusion;
     if (lighting.room_count.x > 0.5) {
         lit += room_light_irradiance(in.world_pos, n, in.clip_position.xy) * light_diffuse / PI;
     }
     let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);
-    let direct_shadow = mix(0.03, 1.0, shadow_factor);
+    let direct_shadow = mix(select(0.03, 0.0, room_surface), 1.0, shadow_factor);   // (a room's surface: no floor, as core.rs)
     let legacy_dir = normalize(lighting.light_dir.xyz);
     if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
         // Foliage: wrap diffuse plus transmission, no specular.
@@ -191,9 +199,11 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let f_avg = light_f0 + (vec3<f32>(1.0) - light_f0) * (1.0 / 21.0);
     let ms = f_avg * ess / (vec3<f32>(1.0) - f_avg * (1.0 - ess)) * (1.0 - ess);
 
-    let irradiance = textureSampleLevel(
-        env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(n)), 0.0,
-    ).rgb * lighting.camera_pos.w;
+    var irr_raw = textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(n)), 0.0).rgb;
+    if (room_surface) {
+        irr_raw = 0.5 * (irr_raw + textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(-n)), 0.0).rgb);
+    }
+    let irradiance = irr_raw * lighting.camera_pos.w;
     let ibl_diffuse = irradiance * light_diffuse * (vec3<f32>(1.0) - env_brdf) * occlusion;
     let max_spec_mip = max(f32(textureNumLevels(env_tex)) - 1.0, 0.0);
     let prefiltered_env = env_sample_lod(reflect(-v, n), roughness * max_spec_mip);
