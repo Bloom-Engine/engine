@@ -233,9 +233,9 @@ wgpu-types = { version = "29", features = ["counters"] }
 # wgpu where it is still the default backend: every target `default_backend()` in build.rs answers
 # None for. The complement of its arms (Macs, Apple's chips and Intel; iPhones and iPads with their
 # simulators and Mac Catalyst, both architectures; Apple TV, Vision Pro and its simulator; Android on
-# 64-bit ARM and x86_64); the web is in it because a wasm build without the `web` feature is on wgpu, which a
+# 64-bit ARM and x86_64; Windows, every target); the web is in it because a wasm build without the `web` feature is on wgpu, which a
 # target table cannot tell apart. The two lists must agree.
-[target.'cfg(not(any(all(target_os = "macos", target_env = "", target_abi = ""), target_os = "ios", all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "visionos", target_arch = "aarch64"), all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))))'.dependencies]
+[target.'cfg(not(any(all(target_os = "macos", target_env = "", target_abi = ""), target_os = "ios", all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "visionos", target_arch = "aarch64"), all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")), target_os = "windows")))'.dependencies]
 wgpu = "29"
 
 [dev-dependencies]
