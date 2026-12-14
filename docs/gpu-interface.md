@@ -643,7 +643,8 @@ static dispatch, inlined as they are, nothing virtual and no crate boundary.
   bloom-shared's dependencies (naga among them); bindings come as source (generated, `extern "C"`) with `link.txt`.
 - **Proof here.** `native/shared/tests/external_backend_template` is built with no base (`cargo check`).
   `native/shared/tests/external_backend_stub` fills the seam over the Vulkan base by re-exporting the base's types. CI (`vulkan-lavapipe` job, component `external-backend`) builds through the seam and runs the golden suite
-  on lavapipe, held to `tests/golden_lavapipe_expected.txt` as the Vulkan run is. `tools/external_goldens.sh [--base
+  on lavapipe, held to `tests/golden_lavapipe_expected.txt` as the Vulkan run is. `tests/external_backend_stub_d3d12` does
+  the same over the Direct3D 12 base, built (`cargo check`) on Windows in the `d3d12-backend` lane. `tools/external_goldens.sh [--base
   vulkan|d3d12] <folder>` runs the golden suite against any external backend: 0 all passed, 1 some failed, 2 with
   `KIT PROVED NOTHING` when no test ran. The stub does not prove that a backend written from scratch fills every method;
   `interface.rs`, compiled against every built-in backend, does.

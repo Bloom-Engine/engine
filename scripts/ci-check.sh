@@ -333,6 +333,15 @@ run_component() {
           ( cd native/shared && cargo test --release --features d3d12-backend --lib gpu::clear_tests -- --nocapture ) ||
             echo "integer clears: failed on this runner, listed in tools/ci/known_red.txt"
           ( cd native/shared && known_red shared-tests-windows-d3d12 cargo test --release --features d3d12-backend )
+          # The external-backend seam over the Direct3D 12 base: the stub re-exports the base's names,
+          # so this proves the seam compiles here (the run is the Vulkan base's, on lavapipe). The
+          # folder must be an absolute Windows path: cygpath gives one under Git Bash.
+          hr "bloom-shared: cargo check --features external-backend,d3d12-backend (the stub over Direct3D 12)"
+          (
+            cd native/shared
+            stub="$(cygpath -m "$PWD/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$PWD/tests/external_backend_stub_d3d12")"
+            BLOOM_EXTERNAL_BACKEND="$stub" cargo check --release --features external-backend,d3d12-backend --lib --tests
+          )
         else
           ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
         fi
