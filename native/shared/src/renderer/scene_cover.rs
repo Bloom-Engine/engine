@@ -184,6 +184,18 @@ impl Renderer {
         });
     }
 
+    /// Under a cover, a new BLAS triangle budget (`set_blas_build_triangle_budget`, after its
+    /// stream check) is the saved one, put back on uncover; the covered one is applied over it.
+    /// False when uncovered: the caller sets it. The restore on uncover writes the field itself.
+    pub(super) fn scene_cover_takes_blas_budget(&mut self, triangles: u32) -> bool {
+        let Some(saved) = self.scene_cover.saved_budgets.as_mut() else {
+            return false;
+        };
+        saved.blas_triangles = triangles;
+        self.apply_covered_budgets();
+        true
+    }
+
     pub fn scene_covered(&self) -> bool {
         self.scene_cover.covered()
     }
@@ -458,6 +470,29 @@ mod tests {
             frame(&mut eng);
         }
         assert!(eng.renderer.scene_ready());
+    }
+
+    /// The game's BLAS budget set under a cover is the one put back on uncover; the covered one
+    /// stays in force meanwhile, or the new one when the cover keeps the saved value (0).
+    #[test]
+    fn a_blas_budget_set_under_a_cover_is_put_back_on_uncover() {
+        let Some(mut eng) = engine() else {
+            return;
+        };
+        eng.renderer.set_cover_budgets(50_000, 8, 0);
+        eng.renderer.set_scene_covered(true);
+        eng.renderer.set_blas_build_triangle_budget(40_000, None);
+        assert_eq!(eng.renderer.blas_build_triangle_budget, 50_000);
+        eng.renderer.set_scene_covered(false);
+        assert_eq!(eng.renderer.blas_build_triangle_budget, 40_000);
+        eng.renderer.set_cover_budgets(0, 8, 0);
+        eng.renderer.set_scene_covered(true);
+        eng.renderer.set_blas_build_triangle_budget(30_000, None);
+        assert_eq!(eng.renderer.blas_build_triangle_budget, 30_000);
+        eng.renderer.set_scene_covered(false);
+        assert_eq!(eng.renderer.blas_build_triangle_budget, 30_000);
+        eng.renderer.set_blas_build_triangle_budget(20_000, None);
+        assert_eq!(eng.renderer.blas_build_triangle_budget, 20_000);
     }
 
     #[test]

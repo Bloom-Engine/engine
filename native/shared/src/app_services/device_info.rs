@@ -351,19 +351,24 @@ mod window_tests {
 
 /// The ray-tracing builds since the previous printed frame (Bloom's own backends; issue 375):
 /// `  rays frames 120 meshes-built .. refitted .. scenes .. instances .. buffers-made .. bytes-made
-/// .. residency-calls ..`. Counted by Bloom's Metal only so far; the other backends say so, and
-/// wgpu prints no line.
+/// .. residency-calls .. blas-pending ..`. Counted by Bloom's Metal only so far; the other backends
+/// say so, and wgpu prints no line. blas-pending, the BLAS builds still waiting after the last
+/// frame that built some, is the renderer's (`renderer::blas_pending`), on every backend's line.
 #[cfg(bloom_native)]
 fn builds_now(frame: u64) -> Option<String> {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let frames = frame - LAST.swap(frame, Ordering::Relaxed);
     let b = crate::gpu::build_totals();
+    // The renderer's own: BLAS builds still waiting to join the ray scene.
+    let pending = crate::renderer::blas_pending();
     if !cfg!(bloom_metal) {
-        return Some("  rays not counted on this backend\n".into());
+        return Some(format!(
+            "  rays frames {frames} not counted on this backend; blas-pending {pending}\n"
+        ));
     }
     Some(format!(
         "  rays frames {frames} meshes-built {} refitted {} scenes {} instances {} buffers-made {} \
-         bytes-made {} residency-calls {}\n",
+         bytes-made {} residency-calls {} blas-pending {pending}\n",
         b.meshes_built,
         b.meshes_refitted,
         b.scenes_built,

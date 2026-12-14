@@ -3060,6 +3060,18 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_blas_build_triangle_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_blas_pending",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_dof",
           "params": [
             "f64",
