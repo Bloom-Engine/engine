@@ -648,9 +648,9 @@ jobs:
       matrix:
         include:
           # Each row of `rows`: crate, target, features (none: the crate's defaults off).
-          # Mac Catalyst is the iOS crate. The device, the simulator and Catalyst on Apple's chips are
-          # on their default, Bloom's Metal, and on wgpu by name, the reference; the x86_64 simulator
-          # and x86_64 Catalyst stay on wgpu (docs/gpu-interface.md, 5d).
+          # Mac Catalyst is the iOS crate. Every row is on its default, Bloom's Metal; the device, the
+          # simulator and Catalyst on Apple's chips also on wgpu by name, the reference. The x86_64
+          # simulator and x86_64 Catalyst are proven by this compile only (docs/gpu-interface.md, 5d).
           - group: ios-watchos
             targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-ios-macabi,x86_64-apple-ios-macabi,aarch64-apple-watchos,aarch64-apple-watchos-sim
             rows: |
@@ -683,17 +683,17 @@ jobs:
             rows: |
               shared aarch64-apple-darwin frame-buffer-check,models3d,image-extras
               shared aarch64-apple-darwin frame-buffer-check,wgpu-backend,models3d,image-extras
-          # Bloom's Metal (named, since these targets do not have it by default yet) on every Apple
-          # target where it is not the default: what fails to compile is the work list
-          # (docs/gpu-interface.md, "Test kits").
+          # bloom-shared on Bloom's Metal where nothing runs it: the Intel targets on their default
+          # (their only proof is this compile: no Intel hardware in the loop), and visionOS by name
+          # until its default moves (docs/gpu-interface.md, "Test kits").
           - group: shared-metal
             targets: x86_64-apple-darwin,x86_64-apple-ios,aarch64-apple-visionos,aarch64-apple-visionos-sim,x86_64-apple-ios-macabi
             rows: |
-              shared x86_64-apple-darwin metal-native,models3d,image-extras
-              shared x86_64-apple-ios metal-native,models3d,image-extras
+              shared x86_64-apple-darwin models3d,image-extras
+              shared x86_64-apple-ios models3d,image-extras
               shared aarch64-apple-visionos metal-native,models3d,image-extras
               shared aarch64-apple-visionos-sim metal-native,models3d,image-extras
-              shared x86_64-apple-ios-macabi metal-native,models3d,image-extras
+              shared x86_64-apple-ios-macabi models3d,image-extras
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
