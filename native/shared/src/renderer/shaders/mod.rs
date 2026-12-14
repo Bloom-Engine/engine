@@ -41,6 +41,8 @@ mod ssr;
 pub(super) use ssr::{SSR_SHADER_WGSL, SSR_TEMPORAL_SHADER_WGSL};
 mod pt;
 #[cfg(test)]
+mod sky_depth_tests;
+#[cfg(test)]
 pub(super) use pt::PT_KERNEL_WGSL;
 pub(super) use pt::{pt_fault_constants, pt_kernel_variant, PT_ATROUS_WGSL, PT_SKIN_WGSL};
 

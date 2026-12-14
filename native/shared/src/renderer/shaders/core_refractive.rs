@@ -306,7 +306,9 @@ fn refractive_screen_reflection(
         let depth_delta = ray_ndc.z - scene_depth;
         let depth_stride = abs(ray_ndc.z - previous_ray_depth);
         let thickness = max(depth_stride * 2.0, 0.00075);
-        if (scene_depth < 0.9999
+        // The cleared depth (sky) is never a hit; far geometry is (0.9999 also
+        // skipped everything past about 170 m at the default near and far).
+        if (scene_depth < 0.99999994
             && depth_delta >= 0.0
             && depth_delta <= thickness) {
             hit_uv = ray_uv;
