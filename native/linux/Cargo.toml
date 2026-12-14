@@ -33,7 +33,6 @@ rfd = "0.15"
 x11 = "2"
 alsa = "0.9"
 
-# wgpu-hal 29 destroys and creates every Vulkan framebuffer every frame. The patched copy keeps them
-# (third_party/wgpu-hal-patched/BLOOM_PATCH.md).
-[patch.crates-io]
-wgpu-hal = { path = "../third_party/wgpu-hal-patched" }
+# No wgpu-hal patch here: the npm package does not ship third_party/wgpu-hal-patched, and a [patch]
+# path that is not there stops Cargo before it builds anything (tools/ci/package_check.sh). wgpu's
+# Vulkan therefore makes its framebuffers every frame again in these crates, until wgpu goes.

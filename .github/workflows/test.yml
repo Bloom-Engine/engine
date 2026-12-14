@@ -236,6 +236,28 @@ jobs:
           name: ffi-contracts
 
   # ---------------------------------------------------------------------------
+  # The npm package as a game installs it (tools/ci/package_check.sh): packed, unpacked, and
+  # every platform crate's manifest read by Cargo from the unpacked tree, so a path the package
+  # does not ship fails here and not in a game's build.
+  # ---------------------------------------------------------------------------
+  package-check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: full / package-check
+        run: |
+          ./scripts/ci-check.sh --full --component package-check
+          node tools/ci-ran.js --full package-check
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: package-check
+
+  # ---------------------------------------------------------------------------
   # The file-size ratchet (tools/check-file-lines.js), a job of its own: while files
   # are over the limit it is red, and it must not hide the contracts beside it.
   # ---------------------------------------------------------------------------
