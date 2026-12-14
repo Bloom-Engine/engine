@@ -1007,6 +1007,17 @@ export function setLocalLightSourceRadius(metres: number): boolean {
 }
 
 /**
+ * Shadow level of detail for the sun's cascades: from cascade `fromCascade` (1 or 2; 0 = off, the default) on, a scene
+ * node with levels of detail casts with its level `level` (0 = the first reduced level; its coarsest if it has fewer),
+ * whatever level the camera draws it at. The nearest cascade keeps what is drawn. For a scene whose near meshes are
+ * dense (laid stones) and whose farther cascades only need their outline: their triangles go into those cascades once
+ * at the reduced count. Alpha-tested nodes keep their own geometry.
+ */
+export function setShadowLod(fromCascade: number, level: number): boolean {
+  return bloom_light_config(9, level) !== 0 && bloom_light_config(8, fromCascade) !== 0;
+}
+
+/**
  * The widest penumbra a flame's shadow may have (setLocalLightSourceRadius), in texels of its shadow map: 12 is the
  * default and the filter as it was, 12 to 64 here. A fire 18 cm in radius with a man sitting 1.3 m from it leaves a
  * penumbra half a metre wide three metres off; held to 12 texels (14 cm there on a 512 map) that shadow's edge is

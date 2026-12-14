@@ -342,6 +342,11 @@ impl Renderer {
             let mut shadow_vbs: Vec<&gpu::Buffer> = Vec::new();
             let mut shadow_ibs: Vec<&gpu::Buffer> = Vec::new();
             let mut cutout_bgs: Vec<&gpu::BindGroup> = Vec::new();
+            // Shadow level of detail (light_config 8/9, default off): (entry drawn in the
+            // cascades before `lod_from`, entry with the coarse level drawn from it on).
+            let lod_from = self.shadow_map.lod_from.min(crate::shadows::NUM_CASCADES);
+            let lod_level = self.shadow_map.lod_level;
+            let mut lod_pairs: Vec<(usize, usize)> = Vec::new();
             for (i, (_handle, node)) in scene.nodes.iter().enumerate() {
                 // gi_only proxies duplicate geometry that already casts through
                 // the material-command path below — including them would
@@ -407,6 +412,40 @@ impl Renderer {
                     key: caster_id(0, i as u64, index_count as u64, &world_transform),
                     local_cast: node.local_cast_shadow,
                 });
+                if lod_from < crate::shadows::NUM_CASCADES && cutout_idx < 0 {
+                    if let Some((k, lvb, lib, lcount, llayout, lslice)) = node.lod_geometry_at(lod_level) {
+                        if k != node.active_lod() && lcount < index_count {
+                            let base_idx = shadow_nodes.len() - 1;
+                            let lvb_idx = shadow_vbs.len();
+                            shadow_vbs.push(lvb);
+                            shadow_ibs.push(lib);
+                            let lshared = lslice.map(|slice| (slice.first_index, slice.base_vertex));
+                            shadow_nodes.push(ShadowDrawEntry {
+                                vb_idx: lvb_idx,
+                                layout: llayout,
+                                ib_idx: lvb_idx,
+                                index_start: 0,
+                                index_count: lcount,
+                                base_vertex: 0,
+                                transform: world_transform,
+                                wmin: node.world_bounds_min,
+                                wmax: node.world_bounds_max,
+                                cutout_idx: -1,
+                                skinned: false,
+                                sig: entry_sig(0, i as u64, lcount as u64, &world_transform),
+                                dynamic: false,
+                                joint_offset: 0.0,
+                                foliage: 0.0,
+                                gpu_opaque_shared: lshared.is_some(),
+                                gpu_index_start: lshared.map_or(0, |draw| draw.0),
+                                gpu_base_vertex: lshared.map_or(0, |draw| draw.1),
+                                key: caster_id(0, i as u64, lcount as u64, &world_transform),
+                                local_cast: false,
+                            });
+                            lod_pairs.push((base_idx, shadow_nodes.len() - 1));
+                        }
+                    }
+                }
             }
 
             // Immediate-mode 3D batch (drawCube/drawSphere/non-cached models),
@@ -826,9 +865,18 @@ impl Renderer {
                 });
             let mut cascade_indices: [Vec<usize>; crate::shadows::NUM_CASCADES] =
                 std::array::from_fn(|_| Vec::with_capacity(shadow_nodes.len()));
+            // (shadow level of detail: which cascades each entry may go into, one bit each)
+            let mut cascade_mask: Vec<u8> = vec![u8::MAX; shadow_nodes.len()];
+            for &(b, l) in lod_pairs.iter() {
+                cascade_mask[b] = ((1u32 << lod_from) - 1) as u8;
+                cascade_mask[l] = !cascade_mask[b];
+            }
             for (i, entry) in shadow_nodes.iter().enumerate() {
                 let has_bounds = entry.wmin[0] <= entry.wmax[0];
                 for c in 0..crate::shadows::NUM_CASCADES {
+                    if cascade_mask[i] & (1u8 << c) == 0 {
+                        continue;
+                    }
                     // Moving casters stay out of the far map: they are near the
                     // camera, in the camera cascades, and drawing them would
                     // refresh the far map every frame.

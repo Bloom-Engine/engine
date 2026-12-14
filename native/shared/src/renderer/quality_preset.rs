@@ -247,6 +247,14 @@ impl Renderer {
             1 => self.set_sun_angular_diameter(value),
             2 => self.shadow_map.local_lights.source_radius = if value.is_finite() { value.clamp(0.0, 2.0) } else { 0.0 },
             3 => self.shadow_map.local_lights.moving = value > 0.5,
+            8 => {
+                let from = if value.is_finite() && value >= 1.0 { (value as usize).min(crate::shadows::NUM_CASCADES) } else { crate::shadows::NUM_CASCADES };
+                if from != self.shadow_map.lod_from { self.shadow_map.lod_from = from; self.shadow_map.invalidate(); }
+            }
+            9 => {
+                let level = if value.is_finite() && value >= 0.0 { (value as usize).min(7) } else { 1 };
+                if level != self.shadow_map.lod_level { self.shadow_map.lod_level = level; self.shadow_map.invalidate(); }
+            }
             7 => self.shadow_map.local_lights.penumbra_limit = if value.is_finite() { value.clamp(12.0, 64.0) as u32 } else { 12 },
             _ => return false,
         }

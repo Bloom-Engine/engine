@@ -425,6 +425,17 @@ impl SceneNode {
             lod.gpu_vb_layout,
         ))
     }
+    /// The level `level` (or the coarsest the node has, if it has fewer): its index into
+    /// the levels, its GPU geometry as `active_lod_geometry` gives it, and its arena slice.
+    /// None for a node with no levels or a level not uploaded (shadow level of detail).
+    pub(crate) fn lod_geometry_at(&self, level: usize) -> Option<(i32, &gpu::Buffer, &gpu::Buffer, u32, VertexLayout, Option<GeometrySlice>)> {
+        if self.lods.is_empty() {
+            return None;
+        }
+        let k = level.min(self.lods.len() - 1);
+        let lod = &self.lods[k];
+        Some((k as i32, lod.gpu_vb.as_ref()?, lod.gpu_ib.as_ref()?, lod.gpu_index_count, lod.gpu_vb_layout, lod.gpu_geometry))
+    }
     /// The arena slice and index count of the geometry drawn this frame (the
     /// active level, or the base geometry), for the GPU-driven and batched
     /// shadow paths. None when that geometry is not in the arena.
