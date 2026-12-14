@@ -14006,15 +14006,15 @@ impl Renderer {
         fovy: f32,
         projection: f32,
     ) {
+        let camera = split_views::SplitCamera {
+            pos: [pos_x, pos_y, pos_z],
+            target: [target_x, target_y, target_z],
+            up: [up_x, up_y, up_z],
+            fovy,
+            projection,
+            set: true,
+        };
         if !self.split.active {
-            let camera = split_views::SplitCamera {
-                pos: [pos_x, pos_y, pos_z],
-                target: [target_x, target_y, target_z],
-                up: [up_x, up_y, up_z],
-                fovy,
-                projection,
-                set: true,
-            };
             self.note_user_camera(&camera);
             self.split_note_user_camera(camera);
         }
@@ -14065,6 +14065,7 @@ impl Renderer {
             [up_x, up_y, up_z],
         );
         let vp = mat4_multiply(proj, view);
+        self.note_camera_validity(&camera, &vp);
         self.current_vp_matrix = vp;
         self.current_view_matrix = view;
         self.current_proj_matrix = proj;
