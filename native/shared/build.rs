@@ -60,7 +60,8 @@ fn default_backend() -> Option<&'static str> {
         // Macs with Apple's chips: Bloom's Metal (docs/gpu-interface.md, 5d). Not Intel Macs,
         // whose GPUs nothing has run it on. visionOS waits for its window test.
         // The dependencies come without a feature for the same targets (Cargo.toml,
-        // `[target.'cfg(...)'.dependencies]`); the two lists must agree.
+        // `[target.'cfg(...)'.dependencies]`), and wgpu comes without a feature for the others
+        // (the `cfg(not(any(...)))` table there); the lists must agree.
         ("macos", "aarch64", true) => Some("bloom_metal"),
         // iPhones and iPads, their simulators on Apple's chips (`env` "sim": `shader::FEW_SLOTS`,
         // 31 textures a stage) and Mac Catalyst on Apple's chips ("macabi", the device paths on
