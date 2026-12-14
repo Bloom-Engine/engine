@@ -101,6 +101,8 @@ mod perf_ab;
 mod planar_pass;
 mod postfx_chain;
 mod pt_dyn_pool;
+mod ray_scene_budget;
+pub use ray_scene_budget::blas_pending;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -1075,8 +1077,10 @@ pub struct Renderer {
     pub tlas_max_instances: u32,
     /// Triangles of new BLAS admitted to the ray scene per frame; 0 (the
     /// default) admits one BLAS a frame whatever its size. Set by the world
-    /// streamer while a streamed world is open.
+    /// streamer while a streamed world is open, else the game's (below).
     pub blas_build_triangle_budget: u32,
+    /// The game's budget (`ray_scene_budget.rs`), in force while no streamed world is open.
+    pub blas_budget_game: u32,
     /// Capacity the CURRENT tlas object was created with. The dynamic
     /// (skinned) instance count grows mid-run when waves spawn, so the
     /// TLAS must be recreated when the total exceeds what it was built
@@ -8348,6 +8352,7 @@ impl Renderer {
             tlas: None,
             tlas_max_instances: 1024,
             blas_build_triangle_budget: 0,
+            blas_budget_game: 0,
             tlas_created_cap: 0,
             tlas_built_version: 0,
             tlas_instance_data_buffer: None,
@@ -10504,6 +10509,7 @@ impl Renderer {
             count
         };
         let pending_handles: Vec<f64> = scene.pending_blas_builds.drain(..build_count).collect();
+        ray_scene_budget::note_pending(scene.pending_blas_builds.len());
         // Nodes can be destroyed or have their geometry replaced between
         // prepare() queuing a build and this frame consuming it. Keep the
         // descriptor, buffer and key arrays aligned by admitting only handles
