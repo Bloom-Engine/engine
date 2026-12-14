@@ -13489,7 +13489,11 @@ impl Renderer {
                 })
             };
             #[cfg(not(feature = "graph-check"))]
-            let result = if graph_debug_markers {
+            let result = if crate::profiler::serial_passes() {
+                g.execute_between(&mut ctx, |c| {
+                    crate::profiler::serial_split(&c.r.device, &c.r.queue, c.encoder)
+                })
+            } else if graph_debug_markers {
                 g.execute_marked(&mut ctx)
             } else {
                 g.execute(&mut ctx)
