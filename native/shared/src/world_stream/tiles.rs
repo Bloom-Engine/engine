@@ -229,7 +229,8 @@ impl WorldStream {
         self.has_focus = false;
         self.velocity = [0.0; 3];
         if self.open {
-            renderer.blas_build_triangle_budget = 0;
+            // The game's budget again (`renderer/ray_scene_budget.rs`), 0 unless it set one.
+            renderer.blas_build_triangle_budget = renderer.blas_budget_game;
         }
         self.open = false;
     }

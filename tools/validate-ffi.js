@@ -101,6 +101,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_reset_temporal_history',
   'bloom_set_ssgi_intensity',
   'bloom_set_ssgi_radius',
+  'bloom_set_blas_build_triangle_budget',
   'bloom_set_dof',
   'bloom_set_quality_preset',
   'bloom_set_shadows_enabled',
