@@ -169,7 +169,6 @@ fn pollster_block_on<F: std::future::Future>(future: F) -> F::Output {
 
 /// SH-055 diag — read an Android system property (empty string when unset).
 /// Debug levers settable from adb with no rebuild:
-///   adb shell setprop debug.bloom.backend gl|vulkan   (wgpu backend A/B)
 ///   adb shell setprop debug.bloom.skipsky 1           (skip the sky draw)
 /// then force-stop + relaunch the app.
 fn sysprop(name: &str) -> String {
@@ -188,32 +187,27 @@ fn sysprop(name: &str) -> String {
 
 /// Whether this build draws with Bloom's own Vulkan backend: the same answer as
 /// `default_backend` and `backend` in bloom-shared's build.rs give, in this crate's words (that
-/// script's cfgs are not visible here). Named, or 64-bit ARM without `wgpu-backend`.
+/// script's cfgs are not visible here). Named, or 64-bit ARM or x86_64 without `wgpu-backend`.
 const BLOOM_VULKAN: bool = cfg!(any(
     feature = "vulkan-backend",
-    all(target_arch = "aarch64", not(feature = "wgpu-backend"))
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(feature = "wgpu-backend")
+    )
 ));
 
-/// Which graphics APIs the instance may use. Bloom's own backend is Vulkan and nothing else,
-/// and `debug.bloom.backend` is not read there: a phone that still has it set from a wgpu build
-/// starts all the same. On wgpu both are allowed and wgpu prefers Vulkan; the property picks
-/// one (SH-055 diag, the A/B experiment).
+/// Which graphics APIs the instance may use: Vulkan, on Bloom's backend and on wgpu alike.
+/// Android has no OpenGL ES path (issue 402): the `debug.bloom.backend` switch that chose wgpu's
+/// GL ES is gone, and a phone that still has it set starts all the same.
 fn backend_choice() -> gpu::Backends {
-    if BLOOM_VULKAN {
-        return gpu::Backends::VULKAN;
-    }
-    match sysprop("debug.bloom.backend").as_str() {
-        "gl" => gpu::Backends::GL,
-        "vulkan" => gpu::Backends::VULKAN,
-        _ => gpu::Backends::VULKAN | gpu::Backends::GL,
-    }
+    gpu::Backends::VULKAN
 }
 
 /// What a phone needs for this build to draw on it.
 const MINIMUM: &str = if BLOOM_VULKAN {
     bloom_shared::minimum::VULKAN
 } else {
-    "Vulkan or OpenGL ES within the renderer's limits"
+    "Vulkan within the renderer's limits"
 };
 
 /// Stops on a phone the engine cannot draw on, with one sentence that says so and why (it
