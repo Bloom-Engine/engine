@@ -57,4 +57,5 @@ fn the_passes_take_sky_as_the_cleared_depth() {
     holds_the_sky_depth("SSR temporal", super::ssr::SSR_TEMPORAL_SHADER_WGSL);
     holds_the_sky_depth("SSR", super::ssr::SSR_SHADER_WGSL);
     holds_the_sky_depth("depth of field", super::dof::DOF_SHADER_WGSL);
+    holds_the_sky_depth("skin scattering", super::post::SSS_SHADER_WGSL);
 }
