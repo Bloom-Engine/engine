@@ -406,6 +406,7 @@ dependencies = [
  "sha2",
  "web-sys",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

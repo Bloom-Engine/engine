@@ -63,7 +63,7 @@ if (check === "file-ratchet") {
     const key = relative(file);
     found.set(key, (found.get(key) || 0) + 1);
   }
-} else if (check === "shared-tests-windows" || check === "shared-tests-windows-d3d12") {
+} else if (check === "shared-tests-windows-wgpu") {
   for (const [, test] of log.matchAll(/^test (\S+) \.\.\. FAILED\s*$/gm)) found.set(`FAILED ${test}`, null);
   for (const [, crash] of log.matchAll(/exit code: (0x[0-9a-fA-F]+)/g)) found.set(`crash ${crash.toLowerCase()}`, null);
   found.set("ok", (log.match(/^test \S+ \.\.\. ok\s*$/gm) || []).length);
