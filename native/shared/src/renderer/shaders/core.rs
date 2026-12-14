@@ -209,7 +209,12 @@ fn room_light_irradiance(p: vec3<f32>, n: vec3<f32>, frag_xy: vec2<f32>) -> vec3
         let l = q * inverseSqrt(max(d2, 1e-6));
         let cos_x = max(dot(n, l), 0.0);
         let cos_s = max(-dot(pn, l), 0.0);
-        e += fl.rgb * (vis * (cos_x * cos_s / (PI * (d2 + pc.w)) + abs(fl.w)));
+        // (the room's fill, its light given back and forth, is not even: it is most near what lights it and falls off across
+        // the room, about as 2 R2 / (d2 + R2) with R the room's half diagonal: twice the mean beside the patch or the window,
+        // half of it in the far corner of a room as long again. Opt-in with the rest of the room light.)
+        let rr2 = b1.x * b1.x + b1.z * b1.z;
+        let fall = 2.0 * rr2 / (d2 + rr2);
+        e += fl.rgb * (vis * (cos_x * cos_s / (PI * (d2 + pc.w)) + abs(fl.w) * fall));
     }
     return e;
 }
