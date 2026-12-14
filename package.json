@@ -2925,6 +2925,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_hardware_rays",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_occlusion_culling",
           "params": [
             "f64"

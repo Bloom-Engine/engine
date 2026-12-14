@@ -386,6 +386,10 @@ pub fn bloom_set_cover_budgets(
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_hardware_rays(_on: f64) -> f64 {
+    0.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_occlusion_culling(on: f64) -> f64 {
     engine().renderer.occlusion.enabled = on != 0.0;
     1.0

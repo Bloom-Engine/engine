@@ -741,6 +741,14 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_hardware_rays — before initWindow: 0 keeps the renderer off
+        // hardware ray queries (no BLAS or TLAS; the software paths instead).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_hardware_rays(on: f64) -> f64 {
+            $crate::renderer::capabilities::set_hardware_rays_allowed(on != 0.0);
+            1.0
+        }
+
         #[no_mangle]
         pub extern "C" fn bloom_set_occlusion_culling(on: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_occlusion_culling", move || {

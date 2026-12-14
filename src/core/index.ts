@@ -166,6 +166,7 @@ declare function bloom_set_auto_exposure(on: number): number;
 declare function bloom_set_camera_clip_planes(near: number, far: number): number;
 declare function bloom_set_taa_enabled(on: number): number;
 declare function bloom_set_occlusion_culling(on: number): number;
+declare function bloom_set_hardware_rays(on: number): number;
 declare function bloom_set_render_scale(scale: number): number;
 declare function bloom_set_output_scale(scale: number): number;
 declare function bloom_launch_process(cmd: string, args: string, cwd: string): number;
@@ -762,6 +763,14 @@ export function setAutoExposure(on: boolean): boolean {
  * the kill switch for debugging or for scenes that pathologically
  * defeat it (e.g. every object visible every frame).
  */
+/**
+ * Before initWindow: false keeps the renderer off hardware ray queries, so it builds no acceleration structures and its
+ * traced passes take their software paths (or none). For measuring raster cost alone; not a shipping mode.
+ */
+export function setHardwareRays(on: boolean): boolean {
+  return bloom_set_hardware_rays(on ? 1 : 0) !== 0;
+}
+
 export function setOcclusionCulling(on: boolean): boolean {
   return bloom_set_occlusion_culling(on ? 1 : 0) !== 0;
 }
