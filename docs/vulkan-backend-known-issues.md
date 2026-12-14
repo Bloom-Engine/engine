@@ -454,7 +454,8 @@ per test: `timeout -s KILL 180`.
 snapshot, the folded tier's group 0 bound `hdr_rt` itself as the scene-colour input; it binds the stub now
 (`MaterialSystem::update_scene_inputs`). The phone run below is from before the fix. Since issue 402's checks
 (`gpu/usage_check.rs`, on in debug builds and with `BLOOM_GPU_CHECK=1`) every backend of Bloom's own refuses a pass
-that binds a texture it draws to, as wgpu does. Three tests failed on wgpu-Vulkan with wgpu's validation error and
+that binds a texture it draws to, as wgpu does. (With both that check and the feature `vulkan-check` on, the check panics first,
+so `vulkan-check`'s count reads 0.) Three tests failed on wgpu-Vulkan with wgpu's validation error and
 passed on native:
 
 - `frame_objects::split_views_draw_every_material_draw_from_its_own_slot`

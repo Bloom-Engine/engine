@@ -1,1 +1,0 @@
-instances=2 with_geo_window=2 megabuffer_verts=48 megabuffer_indices=72
