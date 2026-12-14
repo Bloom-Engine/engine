@@ -38,9 +38,15 @@ impl CommandBuffer {
     }
 }
 
-/// Timestamps are not offered in a browser (`Adapter::features`); the name is the renderer's.
+/// A set of timestamp queries, the browser's `GPUQuerySet`.
 #[derive(Debug)]
-pub struct QuerySet(());
+pub struct QuerySet(Handle);
+
+/// Where the next pass begun writes its timestamps (bloom_gpu.js keeps it until then).
+fn pass_timestamps(set: &QuerySet, beginning: Option<u32>, end: Option<u32>) {
+    let none = u32::MAX;
+    unsafe { imports::pass_timestamps(set.0 .0, beginning.unwrap_or(none), end.unwrap_or(none)) };
+}
 
 #[derive(Debug)]
 pub struct RenderPass<'encoder> {
@@ -60,8 +66,16 @@ impl Device {
         CommandEncoder(Handle(unsafe { imports::encoder_begin() }))
     }
 
-    pub fn create_query_set(&self, _: &QuerySetDescriptor<'_>) -> QuerySet {
-        QuerySet(())
+    /// Timestamp queries only: a browser has occlusion queries too, which the engine does not make.
+    pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        assert!(
+            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
+            "gpu: only timestamp query sets in a browser"
+        );
+        let (label, len) = super::core::label(desc.label);
+        QuerySet(Handle(unsafe {
+            imports::query_set_create(desc.count, label, len)
+        }))
     }
 }
 
@@ -122,6 +136,13 @@ impl CommandEncoder {
                 words[7] = (color.a as f32).to_bits();
             }
         }
+        if let Some(writes) = &targets.timestamps {
+            pass_timestamps(
+                writes.query_set,
+                writes.beginning_of_pass_write_index,
+                writes.end_of_pass_write_index,
+            );
+        }
         let pass = unsafe { imports::render_pass_begin(self.handle(), record.as_ptr()) };
         CURRENT.store(pass, Relaxed);
         RenderPass {
@@ -131,7 +152,14 @@ impl CommandEncoder {
         }
     }
 
-    pub fn begin_compute_pass(&mut self, _: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
+    pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
+        if let Some(writes) = &desc.timestamp_writes {
+            pass_timestamps(
+                writes.query_set,
+                writes.beginning_of_pass_write_index,
+                writes.end_of_pass_write_index,
+            );
+        }
         let pass = unsafe { imports::compute_pass_begin(self.handle()) };
         CURRENT.store(pass, Relaxed);
         totals::compute_pass();
@@ -266,7 +294,24 @@ impl CommandEncoder {
 
     pub fn pop_debug_group(&mut self) {}
 
-    pub fn resolve_query_set(&mut self, _: &QuerySet, _: Range<u32>, _: &Buffer, _: u64) {}
+    pub fn resolve_query_set(
+        &mut self,
+        set: &QuerySet,
+        queries: Range<u32>,
+        to: &Buffer,
+        offset: u64,
+    ) {
+        unsafe {
+            imports::resolve_query_set(
+                self.handle(),
+                set.0 .0,
+                queries.start,
+                queries.end - queries.start,
+                to.handle(),
+                offset as f64,
+            )
+        };
+    }
 }
 
 impl Drop for RenderPass<'_> {

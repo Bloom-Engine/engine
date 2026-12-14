@@ -11,15 +11,19 @@
 #   main is formatted since #356.
 # shared-tests-windows (cargo test --release on windows-latest): "FAILED <test>" must fail; "crash <code>"
 #   must end the run; "ok" must have at least <ceiling> tests passing before it does.
+# shared-tests-windows-d3d12 (cargo test --release --features d3d12-backend on windows-latest, the
+#   shared-tests-windows-backends job): read as shared-tests-windows.
 file-ratchet | src/core/index.ts | 2132 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/models.rs | 2057 | over its limit, 13 December 2026
-file-ratchet | native/shared/src/models_gltf.rs | 2122 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/renderer/material_system.rs | 2372 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/renderer/mod.rs | 14698 | over its limit, 13 December 2026
-file-ratchet | native/shared/src/renderer/shaders/post.rs | 2005 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/scene.rs | 3225 | over its limit, 13 December 2026
 file-ratchet | native/shared/tests/golden_render.rs | 2256 | over its limit, 13 December 2026
 file-ratchet | native/web/src/lib.rs | 2357 | over its limit, 13 December 2026
 shared-tests-windows | FAILED renderer::visibility_buffer::tests::gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle | - | Windows GPU worker, issue 329 B1
+shared-tests-windows | FAILED gpu::clear_tests::integer_targets_are_cleared_to_their_integers | - | Windows runner's adapter (wgpu); the values: the evidence run before the suite, issue 329 B1
 shared-tests-windows | crash 0xc0000005 | - | STATUS_ACCESS_VIOLATION after that test, issue 329 B1
 shared-tests-windows | ok | 560 | tests passing before the crash: 580 to 584 in three runs (tests run in parallel, so the count at the crash varies), 13 December 2026
+shared-tests-windows-d3d12 | FAILED gpu::clear_tests::integer_targets_are_cleared_to_their_integers | - | Bloom's Direct3D 12 on the runner's software adapter; the values: the evidence run before the suite, issue 329
+shared-tests-windows-d3d12 | crash 0xc0000005 | - | STATUS_ACCESS_VIOLATION during the library suite, the same code as shared-tests-windows; which test is not known (no FAILED line before it), issue 329
+shared-tests-windows-d3d12 | ok | 560 | tests passing before the crash: 589 in the first run (tests run in parallel, so the count at the crash varies), 14 December 2026

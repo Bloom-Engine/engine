@@ -14,6 +14,7 @@ const expectedLanes = new Map([
   ["full", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-reference", "shared-tests-backend"]],
   ["web", ["wasm-check", "wasm-build", "browser-smoke"]],
   ["cross", ["target-check"]],
+  ["software", ["vulkan-lavapipe", "vulkan-lavapipe-windows", "external-backend"]],
   ["hardware", ["example-compile", "quality-check", "quality-faults", "quality-run", "fractional-native-throughput", "virtual-geometry-stress"]],
 ]);
 
@@ -60,6 +61,8 @@ const workflowCommands = [
   "./scripts/ci-check.sh --web --component wasm-build",
   "./scripts/ci-check.sh --web --component browser-smoke",
   "./scripts/ci-check.sh --cross --component target-check",
+  "./scripts/ci-check.sh --software --component vulkan-lavapipe",
+  "./scripts/ci-check.sh --software --component external-backend",
   "./scripts/ci-check.sh --software --component vulkan-lavapipe-windows",
   "./scripts/ci-check.sh --quick --component quality-contract",
   "./scripts/ci-check.sh --hardware --component example-compile",

@@ -22,7 +22,10 @@ pub fn clear_color(format: TextureFormat, c: crate::gpu::Color) -> vk::ClearColo
         | T::Rgba8Uint
         | T::Rgba16Uint
         | T::Rgba32Uint
-        | T::Rgb10a2Uint => vk::ClearColorValue {
+        | T::Rgb10a2Uint
+        // Never a render target today (a storage and atomic format); here so that one would not
+        // clear as float bits either.
+        | T::R64Uint => vk::ClearColorValue {
             uint32: [c.r as u32, c.g as u32, c.b as u32, c.a as u32],
         },
         T::R8Sint

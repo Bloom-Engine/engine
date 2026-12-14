@@ -129,8 +129,8 @@ pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) 
             .await
             .expect("No WebGPU/WebGL adapter found");
 
-        // BC feature -> cooked BC7 textures upload compressed (else CPU-decode).
-        let required_features = adapter.features() & gpu::Features::TEXTURE_COMPRESSION_BC;
+        // BC (cooked BC7 uploads compressed), and timestamps on Bloom's backend (render_settings.rs).
+        let required_features = render_settings::device_features(adapter.features());
         // On GL, `Limits::default()` is unsatisfiable: WebGL2 has no compute, so
         // `max_compute_workgroups_per_dimension` is 0 against a default request of
         // 65535 and device creation fails outright. Ask that backend for exactly what

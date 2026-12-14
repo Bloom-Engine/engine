@@ -83,7 +83,7 @@ lane_components() {
     full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
-    software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows" ;;
+    software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows external-backend" ;;
     hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress" ;;
     *)
       echo "unknown lane: $1" >&2
@@ -268,6 +268,8 @@ run_component() {
       # Its own job too, so a red contracts job cannot hide it.
       hr "render backend layer: no direct wgpu use outside native/shared/src/gpu; no backend names wgpu"
       python3 tools/gpu_facade.py --check
+      hr "what a backend provides: src/gpu/interface.rs against the methods the renderer calls"
+      python3 tools/gpu_interface.py --check
       ;;
     fmt)
       hr "bloom-shared: cargo fmt --check"
@@ -299,6 +301,12 @@ run_component() {
     shared-tests)
       hr "bloom-shared: cargo test --release"
       if [ "$host_crate" = windows ]; then
+        # The integer-clear test first, alone and uncaptured: in the full run the crash below ends the
+        # process before the harness prints a failed test's output, so its values and adapter would not
+        # be seen. Evidence only; the full run holds it to tools/ci/known_red.txt.
+        hr "bloom-shared: integer clears on this runner's adapter (evidence)"
+        ( cd native/shared && cargo test --release --lib gpu::clear_tests -- --nocapture ) ||
+          echo "integer clears: failed on this runner, listed in tools/ci/known_red.txt"
         ( cd native/shared && known_red shared-tests-windows cargo test --release )
       else
         ( cd native/shared && cargo test --release )
@@ -310,14 +318,25 @@ run_component() {
       ( cd native/shared && cargo test --release --features wgpu-backend )
       ;;
     shared-tests-backend)
-      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan, and
-      # D3D12 once it is on main). Without a GPU the golden tests and the Vulkan test rig skip and say
-      # so; the build and the rest of the library suite still run on that backend.
+      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan and
+      # Direct3D 12). Without a GPU the golden tests and the Vulkan test rig skip and say so; the build
+      # and the rest of the library suite still run on that backend.
       if [ -z "${BLOOM_BACKEND_FEATURE:-}" ]; then
         hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
       else
         hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
-        ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+        if [ "$BLOOM_BACKEND_FEATURE" = d3d12-backend ]; then
+          # Bloom's Direct3D 12 on the runner's software adapter: red as tools/ci/known_red.txt lists it
+          # (check shared-tests-windows-d3d12), so the backend's compile is gated. The integer clears
+          # first, alone and uncaptured, as in shared-tests: the crash ends the full run before the
+          # harness prints a failed test's output. Evidence only.
+          hr "bloom-shared: integer clears on Bloom's Direct3D 12, this runner's adapter (evidence)"
+          ( cd native/shared && cargo test --release --features d3d12-backend --lib gpu::clear_tests -- --nocapture ) ||
+            echo "integer clears: failed on this runner, listed in tools/ci/known_red.txt"
+          ( cd native/shared && known_red shared-tests-windows-d3d12 cargo test --release --features d3d12-backend )
+        else
+          ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+        fi
       fi
       ;;
     wasm-check)
@@ -329,22 +348,22 @@ run_component() {
           --no-default-features \
           --features web
       )
-      # Bloom's own WebGPU backend by name, in the shared crate and in the web crate, so it keeps
-      # compiling while wgpu is the web's default.
-      hr "bloom-shared: cargo check (wasm32, web and webgpu-backend)"
+      # The web's default is Bloom's own WebGPU (build.rs, default_backend); wgpu, the reference,
+      # by name in the shared crate and in the web crate, so it keeps compiling while it is kept.
+      hr "bloom-shared: cargo check (wasm32, web and wgpu-backend: the reference)"
       (
         cd native/shared
         cargo check \
           --target wasm32-unknown-unknown \
           --no-default-features \
-          --features web,webgpu-backend
+          --features web,wgpu-backend
       )
-      hr "bloom-web: cargo check (wasm32, webgpu-backend)"
+      hr "bloom-web: cargo check (wasm32, wgpu-backend: the reference)"
       (
         cd native/web
         cargo check \
           --target wasm32-unknown-unknown \
-          --features webgpu-backend
+          --features wgpu-backend
       )
       ;;
     quality-contract)
@@ -419,11 +438,32 @@ run_component() {
       else
         hr "bloom-web: wasm-pack build --release --target web"
         ( cd native/web && wasm-pack build --release --target web )
+        # The default is Bloom's WebGPU, which takes its calls from bloom_gpu.js, made by the page: the
+        # package is marked so.
+        python3 native/web/use_bloom_gpu.py native/web/pkg
+        grep -q "bloomOwnGpu" native/web/pkg/bloom_web.js \
+          || { echo "the web package is not Bloom's WebGPU (no bloomOwnGpu mark)" >&2; return 1; }
       fi
       ;;
     browser-smoke)
       hr "Bloom WebGPU real-browser known-frame smoke"
       python3 tools/ci/web_smoke.py
+      ;;
+    external-backend)
+      # The seam for a backend whose source is outside this repository (docs/gpu-interface.md, "An
+      # external backend"): the stub in native/shared/tests/external_backend_stub, over the Vulkan
+      # base, built through the seam, and the golden suite on lavapipe through it, held to the
+      # list the Vulkan run is held to. The seam cannot rot without this going red.
+      hr "the golden suite through the external-backend seam (the stub over Bloom's Vulkan) on lavapipe"
+      mkdir -p vulkan-results
+      ext=0
+      BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan EXTERNAL_GOLDENS_LOG="$ROOT/vulkan-results/golden-external.log" \
+        tools/external_goldens.sh --base vulkan native/shared/tests/external_backend_stub --test-threads=2 || ext=$?
+      if [ "$ext" -eq 2 ]; then
+        return 2
+      fi
+      python3 tools/ci/golden_expected.py vulkan-results/golden-external.log \
+        native/shared/tests/golden_lavapipe_expected.txt
       ;;
     vulkan-lavapipe)
       # Bloom's Vulkan on a software Vulkan (Mesa's lavapipe) with the validation layer: the only
@@ -449,6 +489,64 @@ run_component() {
           return 2
         fi
       done
+      # A window: an Xlib window on Xvfb, frames taken, drawn and presented through four sizes, a
+      # minimised window without a swapchain (tests/vulkan_surface.rs), validation layer on.
+      hr "Bloom's Vulkan presenting to an Xlib window on Xvfb, validation layer on"
+      if ! command -v xvfb-run >/dev/null 2>&1; then
+        echo "KIT PROVED NOTHING: xvfb-run is not installed, so no window was drawn to" >&2
+        return 2
+      fi
+      (
+        cd native/shared
+        BLOOM_VULKAN_INFO=1 WGPU_VALIDATION=1 xvfb-run -a -s "-screen 0 640x480x24" \
+          cargo test --release --features vulkan-backend --test vulkan_surface \
+          > ../../vulkan-results/vulkan-surface.log 2>&1 \
+          || { tail -60 ../../vulkan-results/vulkan-surface.log; exit 1; }
+      ) || return 1
+      grep -E "framebuffers made|vulkan_surface: ok|gpu validation:" vulkan-results/vulkan-surface.log | head -20 || true
+      if ! grep -q "bloom vulkan: validation layer on" vulkan-results/vulkan-surface.log; then
+        echo "KIT PROVED NOTHING: the window test ran without the validation layer" >&2
+        return 2
+      fi
+      if ! grep -q "^vulkan_surface: ok$" vulkan-results/vulkan-surface.log; then
+        echo "KIT PROVED NOTHING: the window test did not reach its end (no \"vulkan_surface: ok\")" >&2
+        return 2
+      fi
+      if grep -q "gpu validation:" vulkan-results/vulkan-surface.log; then
+        echo "the validation layer spoke during the window test (lines above)" >&2
+        return 1
+      fi
+      # The library's other GPU tests (transient pool, virtual geometry, occlusion, ...): they return
+      # early without a device. BLOOM_GPU_TESTS_REQUIRED=1 (src/test_device.rs) makes that a failure.
+      hr "the library's GPU tests on Bloom's Vulkan on lavapipe, a device required"
+      (
+        cd native/shared
+        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+          --features vulkan-backend --lib -- --skip gpu::vulkan:: \
+          > ../../vulkan-results/library-gpu.log 2>&1 \
+          || { grep -E "FAILED|panicked|BLOOM_GPU_TESTS_REQUIRED" ../../vulkan-results/library-gpu.log | head -40; exit 1; }
+      ) || return 1
+      grep -E "^test result" vulkan-results/library-gpu.log
+      # Integer targets cleared to their integers, read back bit for bit (src/gpu/clear_tests.rs):
+      # a clear in the wrong member of Vulkan's union broke the visibility IDs on every GPU, and only
+      # a test that dies on lavapipe compared them (issue 329, pull request 344).
+      hr "integer clears on Bloom's Vulkan on lavapipe, validation layer on"
+      (
+        cd native/shared
+        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan \
+          cargo test --release --features vulkan-backend --lib gpu::clear_tests -- --nocapture \
+          > ../../vulkan-results/integer-clears.log 2>&1 \
+          || { grep -E "integer clears|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
+      ) || return 1
+      grep -E "^integer clears: " vulkan-results/integer-clears.log
+      grep -q "bloom vulkan: validation layer on" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the integer clears ran without the validation layer" >&2; return 2; }
+      grep -q "^integer clears: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the integer clears did not reach their end" >&2; return 2; }
+      if grep -q "gpu validation:" vulkan-results/integer-clears.log; then
+        echo "the validation layer spoke during the integer clears" >&2
+        return 1
+      fi
       hr "the whole golden suite on Bloom's Vulkan against tests/golden_lavapipe_expected.txt"
       (
         cd native/shared
@@ -457,6 +555,33 @@ run_component() {
       )
       python3 tools/ci/golden_expected.py vulkan-results/golden-native-all.log \
         native/shared/tests/golden_lavapipe_expected.txt
+      # The imposter baker, a tool on the GPU interface: a small model baked on Bloom's Vulkan with
+      # the validation layer (gates), and on wgpu, with the two atlases compared (evidence).
+      hr "imposter-baker on Bloom's Vulkan, and its atlases against wgpu's"
+      mkdir -p vulkan-results/imposter/vulkan vulkan-results/imposter/wgpu
+      for backend in vulkan wgpu; do
+        WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan cargo run --release \
+          --manifest-path tools/imposter-baker/Cargo.toml --features "$backend-backend" -- \
+          examples/test-gltf-watch/assets/Fox.glb --grid 4 --cell 64 \
+          --output "vulkan-results/imposter/$backend/color.png" \
+          --normal "vulkan-results/imposter/$backend/normal.png" \
+          --depth "vulkan-results/imposter/$backend/depth.png" \
+          > "vulkan-results/imposter-$backend.log" 2>&1 \
+          || { tail -40 "vulkan-results/imposter-$backend.log"; echo "imposter-baker failed on $backend" >&2; return 1; }
+        grep -m1 "^imposter-baker: " "vulkan-results/imposter-$backend.log"
+      done
+      grep -q "bloom vulkan: validation layer on" vulkan-results/imposter-vulkan.log \
+        || { echo "KIT PROVED NOTHING: imposter-baker ran without the validation layer" >&2; return 2; }
+      if grep -q "gpu validation:" vulkan-results/imposter-vulkan.log; then
+        grep -m5 "gpu validation:" vulkan-results/imposter-vulkan.log
+        echo "imposter-baker: the validation layer spoke on Bloom's Vulkan" >&2
+        return 1
+      fi
+      for atlas in color normal depth; do
+        [ -s "vulkan-results/imposter/vulkan/$atlas.png" ] \
+          || { echo "imposter-baker wrote no $atlas atlas on Bloom's Vulkan" >&2; return 1; }
+      done
+      python3 tools/compare_frames.py vulkan-results/imposter/wgpu vulkan-results/imposter/vulkan || true
       # The visibility buffer's own tests (the primitive index in a fragment shader, draws counted
       # by the GPU): they say "skip:" and pass where the device lacks what they need, so a skip
       # here is a failure of the job, not a pass.

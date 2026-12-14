@@ -690,6 +690,15 @@ def main() -> int:
                 if marker in ("pass", "fail"):
                     break
                 time.sleep(0.1)
+            if firefox:
+                # Why a Firefox has no WebGPU: the API, a secure page, and (below, from prefs.js)
+                # whether the profile's user.js was applied.
+                seen = evaluated_value(
+                    devtools,
+                    "JSON.stringify({gpu: typeof navigator.gpu, secure: isSecureContext,"
+                    " agent: navigator.userAgent})",
+                )
+                print(f"firefox sees: {seen}")
             raw_adapter_info = evaluated_value(
                 devtools,
                 """(() => {
@@ -801,6 +810,16 @@ def main() -> int:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+        if firefox:
+            # The prefs Firefox applied are written to prefs.js; none there means user.js was not
+            # read (or Firefox did not get to write it before it was stopped).
+            prefs = Path(profile, "prefs.js")
+            webgpu = [
+                line.strip()
+                for line in (prefs.read_text(errors="replace").splitlines() if prefs.is_file() else [])
+                if "dom.webgpu.enabled" in line or "gfx.webgpu.ignore-blocklist" in line
+            ]
+            print(f"firefox prefs.js: {webgpu if prefs.is_file() else 'not written'}")
         shutil.rmtree(profile, ignore_errors=True)
         shutil.rmtree(site, ignore_errors=True)
 

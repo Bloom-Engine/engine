@@ -149,8 +149,8 @@ impl Adapter {
         }
     }
 
-    /// What the page's device has, of what the engine asks about. No timestamps: two reads in
-    /// the renderer would read an unmapped buffer (docs/webgpu-backend.md).
+    /// What the page's device has, of what the engine asks about. Timestamps when the page asked
+    /// for "timestamp-query": the renderer reads them a frame or more later (docs/webgpu-backend.md).
     pub fn features(&self) -> Features {
         let bits = unsafe { imports::features() };
         // The order of FEATURES in bloom_gpu.js.
@@ -171,6 +171,8 @@ impl Adapter {
         for (bit, name) in names.into_iter().enumerate() {
             out.set(name, bits & (1 << bit) != 0);
         }
+        // Bits 11 and 12 (float32-blendable, clip-distances) have no name in the engine yet.
+        out.set(Features::TIMESTAMP_QUERY, bits & (1 << 13) != 0);
         out
     }
 
