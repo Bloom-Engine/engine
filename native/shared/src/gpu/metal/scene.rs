@@ -37,14 +37,14 @@ impl Scene {
         let reads = MTLResourceUsage::Read;
         encoder.useResource_usage(ProtocolObject::from_ref(&*self.all), reads);
         let meshes = self.meshes.lock().unwrap_or_else(|e| e.into_inner());
-        let mut before = None;
+        // Once for each mesh, however many instances it has and wherever they are.
+        let mut told = std::collections::HashSet::new();
         for mesh in meshes.iter().flatten() {
             let pointer: *const AccelerationStructure = &**mesh;
-            if before != Some(pointer) {
+            if told.insert(pointer) {
                 encoder.useResource_usage(ProtocolObject::from_ref(&***mesh), reads);
                 crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
             }
-            before = Some(pointer);
         }
     }
 }
