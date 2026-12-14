@@ -67,6 +67,8 @@ mod morph_targets;
 mod motion_producer_audit;
 #[path = "golden_render/quality_presets.rs"]
 mod quality_presets;
+#[path = "golden_render/scene_cover.rs"]
+mod scene_cover;
 #[path = "golden_render/temporal_history.rs"]
 mod temporal_history;
 #[path = "golden_render/transparency.rs"]

@@ -50,6 +50,9 @@ export type {
   TransparencyCompositionMode, ActiveTransparencyCompositionMode,
 } from './core/index';
 
+// An opaque full-screen card over the 3D scene (core/cover.ts).
+export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } from './core/cover';
+
 // Vec2, Vec3, Vec4 as types come from core, as values (constructors) from math
 export type { Vec2, Vec3, Vec4, Color } from './core/index';
 
