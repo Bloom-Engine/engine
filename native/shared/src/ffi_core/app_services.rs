@@ -116,7 +116,7 @@ macro_rules! __bloom_ffi_app_services {
             })
         }
 
-        // bloom_get_device_metric — 0 thermal state (0..3), 1 Low Power Mode, 2 memory GiB, 3 cores; -1 unknown.
+        // bloom_get_device_metric — 0 thermal state (0..3), 1 Low Power Mode, 2 memory GiB, 3 cores; -1 unknown. Others: device_info.rs.
         #[no_mangle]
         pub extern "C" fn bloom_get_device_metric(what: f64) -> f64 {
             $crate::ffi::guard("bloom_get_device_metric", move || {
