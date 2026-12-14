@@ -13,10 +13,10 @@
 #   must end the run; "ok" must have at least <ceiling> tests passing before it does.
 # shared-tests-windows-d3d12 (cargo test --release --features d3d12-backend on windows-latest, the
 #   shared-tests-windows-backends job): read as shared-tests-windows.
-file-ratchet | src/core/index.ts | 2153 | over its limit, 13 December 2026; +21 for the opt-in room light and vertex occlusion setters, PR 365
+file-ratchet | src/core/index.ts | 2164 | over its limit, 13 December 2026; +21 for the opt-in room light and vertex occlusion setters, PR 365; +11 for setShadowLod
 file-ratchet | native/shared/src/renderer/material_system.rs | 2372 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/renderer/mod.rs | 14716 | over its limit, 13 December 2026; +18 for the opt-in sheet transmission and vertex occlusion state, PR 365
-file-ratchet | native/shared/src/scene.rs | 3225 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/scene.rs | 3253 | over its limit, 13 December 2026; +28 for lod_geometry_at, the shadow LOD's level lookup
 file-ratchet | native/shared/tests/golden_render.rs | 2256 | over its limit, 13 December 2026
 file-ratchet | native/web/src/lib.rs | 2357 | over its limit, 13 December 2026
 shared-tests-windows | FAILED renderer::visibility_buffer::tests::gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle | - | Windows GPU worker, issue 329 B1

@@ -282,6 +282,28 @@ impl Renderer {
                     12
                 }
             }
+            8 => {
+                let from = if value.is_finite() && value >= 1.0 {
+                    (value as usize).min(crate::shadows::NUM_CASCADES)
+                } else {
+                    crate::shadows::NUM_CASCADES
+                };
+                if from != self.shadow_map.lod_from {
+                    self.shadow_map.lod_from = from;
+                    self.shadow_map.invalidate();
+                }
+            }
+            9 => {
+                let level = if value.is_finite() && value >= 0.0 {
+                    (value as usize).min(7)
+                } else {
+                    1
+                };
+                if level != self.shadow_map.lod_level {
+                    self.shadow_map.lod_level = level;
+                    self.shadow_map.invalidate();
+                }
+            }
             _ => return false,
         }
         true
