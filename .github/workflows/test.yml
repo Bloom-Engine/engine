@@ -237,6 +237,28 @@ jobs:
           name: ffi-contracts
 
   # ---------------------------------------------------------------------------
+  # The npm package as a game installs it (tools/ci/package_check.sh): packed, unpacked, and
+  # every platform crate's manifest read by Cargo from the unpacked tree, so a path the package
+  # does not ship fails here and not in a game's build.
+  # ---------------------------------------------------------------------------
+  package-check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: full / package-check
+        run: |
+          ./scripts/ci-check.sh --full --component package-check
+          node tools/ci-ran.js --full package-check
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: package-check
+
+  # ---------------------------------------------------------------------------
   # The file-size ratchet (tools/check-file-lines.js), a job of its own: while files
   # are over the limit it is red, and it must not hide the contracts beside it.
   # ---------------------------------------------------------------------------
@@ -649,16 +671,18 @@ jobs:
       matrix:
         include:
           # Each row of `rows`: crate, target, features (none: the crate's defaults off).
-          # Mac Catalyst is the iOS crate. On Apple's chips with Bloom's Metal, named (not the default
-          # until the Mac kit has run it there: tools/gpu_kit_apple.sh metal <folder> --target
-          # aarch64-apple-ios-macabi); on Intel compiled as it is, on wgpu (docs/gpu-interface.md, 5d).
+          # Mac Catalyst is the iOS crate. The device, the simulator and Catalyst on Apple's chips are
+          # on their default, Bloom's Metal, and on wgpu by name, the reference; the x86_64 simulator
+          # and x86_64 Catalyst stay on wgpu (docs/gpu-interface.md, 5d).
           - group: ios-watchos
             targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-ios-macabi,x86_64-apple-ios-macabi,aarch64-apple-watchos,aarch64-apple-watchos-sim
             rows: |
               ios aarch64-apple-ios models3d,image-extras
               ios aarch64-apple-ios-sim models3d,image-extras
+              ios aarch64-apple-ios-sim wgpu-backend,models3d,image-extras
               ios x86_64-apple-ios models3d,image-extras
-              ios aarch64-apple-ios-macabi metal-native,models3d,image-extras
+              ios aarch64-apple-ios-macabi models3d,image-extras
+              ios aarch64-apple-ios-macabi wgpu-backend,models3d,image-extras
               ios x86_64-apple-ios-macabi models3d,image-extras
               watchos aarch64-apple-watchos
               watchos aarch64-apple-watchos-sim
@@ -686,14 +710,12 @@ jobs:
           # target where it is not the default: what fails to compile is the work list
           # (docs/gpu-interface.md, "Test kits").
           - group: shared-metal
-            targets: x86_64-apple-darwin,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-visionos,aarch64-apple-visionos-sim,aarch64-apple-ios-macabi,x86_64-apple-ios-macabi
+            targets: x86_64-apple-darwin,x86_64-apple-ios,aarch64-apple-visionos,aarch64-apple-visionos-sim,x86_64-apple-ios-macabi
             rows: |
               shared x86_64-apple-darwin metal-native,models3d,image-extras
-              shared aarch64-apple-ios-sim metal-native,models3d,image-extras
               shared x86_64-apple-ios metal-native,models3d,image-extras
               shared aarch64-apple-visionos metal-native,models3d,image-extras
               shared aarch64-apple-visionos-sim metal-native,models3d,image-extras
-              shared aarch64-apple-ios-macabi metal-native,models3d,image-extras
               shared x86_64-apple-ios-macabi metal-native,models3d,image-extras
     runs-on: macos-15
     steps:
