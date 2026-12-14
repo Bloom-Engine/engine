@@ -119,6 +119,11 @@ pub fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_vertex_occlusion(on: f64) -> f64 {
+    engine().renderer.set_vertex_occlusion(on != 0.0);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_bounce_grid(data: String) -> f64 {
     engine().renderer.set_bounce_grid(&data) as u8 as f64
 }

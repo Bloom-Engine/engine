@@ -72,7 +72,19 @@ impl Renderer {
                 0.0
             }
         };
-        self.lighting_uniforms.bounce_terms = [ok(ground), ok(wall), 0.0, 0.0];
+        let vo = self.lighting_uniforms.bounce_terms[2];
+        self.lighting_uniforms.bounce_terms = [ok(ground), ok(wall), vo, 0.0];
+    }
+
+    /// Opt-in, kept across frames: an OPAQUE material's vertex colour alpha
+    /// becomes an occlusion of its indirect light (ambient, sky and probe
+    /// irradiance, the bounce, the diffuse and specular IBL), as the glTF
+    /// occlusion map does; direct light is untouched and the pixel's alpha is
+    /// written as 1. Off (the default): vertex alpha on opaque draws is
+    /// ignored for lighting as before. For rooms: light that comes in only
+    /// through a door and a window, baked per vertex by the game's builder.
+    pub fn set_vertex_occlusion(&mut self, on: bool) {
+        self.lighting_uniforms.bounce_terms[2] = if on { 1.0 } else { 0.0 };
     }
 
     /// The bounce grid: "x0 z0 cell n" then n*n cells (z rows of x), each

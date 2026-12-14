@@ -1728,6 +1728,16 @@ export function setModelClothWind(model: Model, stretched: boolean, give: number
   return bloom_set_model_foliage_wind(model.handle, g > 0 ? (stretched ? 20.0 : 10.0) + g : 0.0) !== 0;
 }
 
+/// Mark a model as HEAVY hanging cloth moved by the wind field (opt-in; see
+/// `cloth_wind_world`, amount 30 .. 40): wet washing, a blanket, a rug on a line.
+/// It swings as a pendulum of its own length, its angle bounded, and billows,
+/// where `setModelClothWind(model, false, give)` lets it stream out with the load.
+/// `give` as there (0 .. 9.9, 1 ordinary); 0 turns it off.
+export function setModelClothWindHeavy(model: Model, give: number): boolean {
+  const g = Math.max(0.0, Math.min(9.9, give));
+  return bloom_set_model_foliage_wind(model.handle, g > 0 ? 30.0 + g : 0.0) !== 0;
+}
+
 /// Let foliage sway in the SHADOW pass too, so a bending tree and its shadow bend
 /// together and the canopy dapple on the ground actually moves.
 ///

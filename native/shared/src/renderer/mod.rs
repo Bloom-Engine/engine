@@ -12661,6 +12661,8 @@ impl Renderer {
         // So are the cut-out card settings in frame_misc.yzw (x is rewritten every frame).
         let preserved_env_intensity = self.lighting_uniforms.camera_pos[3];
         let preserved_frame_misc = self.lighting_uniforms.frame_misc;
+        // (set_vertex_occlusion is a setting: bounce_terms.z survives the reset)
+        let preserved_vertex_occlusion = self.lighting_uniforms.bounce_terms[2];
         // Baked irradiance belongs to the loaded scene, including across begin_frame; so does the bounce grid
         // (set_bounce_grid; the bounce's strength and terms are per frame and go back to off here).
         *self.lighting_uniforms = LightingUniforms {
@@ -12673,6 +12675,7 @@ impl Renderer {
         };
         self.lighting_uniforms.camera_pos[3] = preserved_env_intensity;
         self.lighting_uniforms.frame_misc = preserved_frame_misc;
+        self.lighting_uniforms.bounce_terms[2] = preserved_vertex_occlusion;
         // The weather is a setting, not per-frame state: it must be in the
         // block for every path that draws with it, including the direct 2D
         // one, which never runs the material system's begin-frame.
