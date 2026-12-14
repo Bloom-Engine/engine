@@ -212,6 +212,7 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
     // Taken every frame, so a printed frame holds that frame's passes only.
     let passes = passes_now();
+    crate::gpu::memory::sample_pressure();
     if frame % 120 != 0 {
         return;
     }
@@ -228,6 +229,9 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
         }
     }
     if let Some(line) = builds_now(frame) {
+        out.push_str(&line);
+    }
+    if let Some(line) = memory_now() {
         out.push_str(&line);
     }
     let mut gpu: Vec<_> = gpu()
@@ -268,6 +272,55 @@ fn builds_now(frame: u64) -> Option<String> {
 #[cfg(not(bloom_native))]
 fn builds_now(_frame: u64) -> Option<String> {
     None
+}
+
+/// The memory line of the pass stats (Bloom's Metal; issue 375), as the device and the system
+/// report it, in MiB: `  memory device-allocated .. recommended .. unified yes footprint ..
+/// pressure normal thermal nominal textures .. buffers .. staging .. blas .. tlas ..`. `pressure` is the highest
+/// level of any frame since the last printed one, `thermal` the worst thermal state. The kinds are Bloom's Metal's own counts
+/// (`gpu::memory`). No line where the backend does not report.
+fn memory_now() -> Option<String> {
+    use crate::gpu::memory::{self, Kind};
+    let s = memory::state()?;
+    let mib = |bytes: u64| bytes / (1 << 20);
+    let live = |kinds: &[Kind]| {
+        kinds
+            .iter()
+            .map(|k| memory::live(*k).max(0) as u64)
+            .sum::<u64>()
+    };
+    let footprint = s.footprint.map_or("unknown".into(), |b| mib(b).to_string());
+    let pressure = match s.pressure {
+        1 => "normal",
+        2 => "warning",
+        4 => "critical",
+        _ => "unknown",
+    };
+    let thermal = match s.thermal {
+        1 => "nominal",
+        2 => "fair",
+        3 => "serious",
+        4 => "critical",
+        _ => "unknown",
+    };
+    let buffers = [
+        Kind::VertexBuffer,
+        Kind::IndexBuffer,
+        Kind::UniformBuffer,
+        Kind::OtherBuffer,
+    ];
+    Some(format!(
+        "  memory device-allocated {} recommended {} unified {} footprint {footprint} pressure \
+         {pressure} thermal {thermal} textures {} buffers {} staging {} blas {} tlas {}\n",
+        mib(s.allocated),
+        mib(s.recommended),
+        if s.unified { "yes" } else { "no" },
+        mib(live(&[Kind::Texture])),
+        mib(live(&buffers)),
+        mib(live(&[Kind::Staging])),
+        mib(live(&[Kind::Blas])),
+        mib(live(&[Kind::Tlas])),
+    ))
 }
 
 fn frame_counter(i: u32) -> f64 {
