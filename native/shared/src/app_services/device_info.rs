@@ -226,8 +226,15 @@ fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
 /// ```text
 /// bloom pass stats: frame 240
 ///   pass shadow_cascade passes 4 draws 2512 triangles 15600000
+///   window frames 120
+///   window procedural_ibl_prefilter_pass passes 3 draws 24 triangles 48
 ///   gpu shadow_pass 6.12 ms
 /// ```
+///
+/// The `pass` rows are the printed frame's own. The `window` rows add up every frame since the
+/// previous print, so a pass that runs on some frames only (the sky's IBL bake when the sun has
+/// moved far enough, a probe or imposter bake) shows there even when the printed frame did not
+/// run it; `passes` over `frames` is how often it ran.
 ///
 /// Bloom's own backends count a pass when it ends, the patched wgpu-core when its encoder is
 /// finished, which is after this frame's mark: a wgpu frame's rows are the frame before.
@@ -242,14 +249,23 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
     {
         return;
     }
+    static WINDOW: std::sync::Mutex<(u64, Vec<(String, [u64; 3])>)> =
+        std::sync::Mutex::new((0, Vec::new()));
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
-    // Taken every frame, so a printed frame holds that frame's passes only.
+    // Taken every frame, so a printed frame holds that frame's passes only; the window keeps them all.
     let passes = passes_now();
     crate::gpu::memory::sample_pressure();
+    let mut window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(passes) = &passes {
+        window.0 += 1;
+        add_to_window(&mut window.1, passes);
+    }
     if frame % 120 != 0 {
         return;
     }
+    let (frames, window) = std::mem::take(&mut *window);
     let mut out = format!("bloom pass stats: frame {frame}\n");
+    let counted = passes.is_some();
     match passes {
         None => out.push_str("  passes not counted on this backend\n"),
         Some(mut passes) => {
@@ -260,6 +276,9 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
                 ));
             }
         }
+    }
+    if counted {
+        out.push_str(&window_lines(frames, window));
     }
     if let Some(line) = builds_now(frame) {
         out.push_str(&line);
@@ -276,6 +295,58 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
         out.push_str(&format!("  gpu {label} {ms:.2} ms\n"));
     }
     print!("{out}");
+}
+
+/// Adds one frame's passes by label to the window's.
+fn add_to_window(window: &mut Vec<(String, [u64; 3])>, frame: &[(String, [u64; 3])]) {
+    for (label, counts) in frame {
+        match window.iter_mut().find(|(at, _)| at == label) {
+            Some((_, sum)) => sum.iter_mut().zip(counts).for_each(|(sum, n)| *sum += n),
+            None => window.push((label.clone(), *counts)),
+        }
+    }
+}
+
+/// The window's rows, by label.
+fn window_lines(frames: u64, mut window: Vec<(String, [u64; 3])>) -> String {
+    window.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = format!("  window frames {frames}\n");
+    for (label, [count, draws, triangles]) in window {
+        out.push_str(&format!(
+            "  window {label} passes {count} draws {draws} triangles {triangles}\n"
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    fn frame(rows: &[(&str, [u64; 3])]) -> Vec<(String, [u64; 3])> {
+        rows.iter().map(|(l, c)| (l.to_string(), *c)).collect()
+    }
+
+    #[test]
+    fn a_pass_on_one_frame_of_the_window_shows_in_the_window() {
+        let mut window = Vec::new();
+        add_to_window(&mut window, &frame(&[("hdr", [1, 10, 100])]));
+        // the frame the sky re-bakes: its passes come from another encoder, in the same frame
+        add_to_window(
+            &mut window,
+            &frame(&[
+                ("hdr", [1, 10, 100]),
+                ("procedural_ibl_prefilter_pass", [3, 3, 6]),
+            ]),
+        );
+        add_to_window(&mut window, &frame(&[("hdr", [1, 10, 100])]));
+        assert_eq!(
+            window_lines(3, window),
+            "  window frames 3\n\
+             \x20 window hdr passes 3 draws 30 triangles 300\n\
+             \x20 window procedural_ibl_prefilter_pass passes 3 draws 3 triangles 6\n"
+        );
+    }
 }
 
 /// The ray-tracing builds since the previous printed frame (Bloom's own backends; issue 375):

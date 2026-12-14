@@ -93,6 +93,7 @@ impl Renderer {
         // A sidecar record can reserve a future lobe without changing the
         // current renderer. Select the extra pipeline only for lobes whose
         // transport is qualified, preserving the exact base path otherwise.
+        self.tell_pt_layered_fit();
         let layered_active = self.pt_layered_transport_active();
         let layered_sheen = self.pt_layered_sheen_active();
         let layered_anisotropy = layered_active && self.pt_layered_anisotropy_active();
