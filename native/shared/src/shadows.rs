@@ -373,6 +373,13 @@ pub struct ShadowMap {
     /// With `stagger`: a cascade beyond the first is redrawn once in this many
     /// frames, each on a frame of its own (2: alternate frames, the default).
     pub stagger_period: u32,
+    /// Shadow level of detail (default off: `lod_from` is NUM_CASCADES). In
+    /// the cascades from `lod_from` on, a node with levels of detail casts
+    /// with its level `lod_level` (an index into its levels; the coarsest it
+    /// has if it has fewer), whatever level the camera draws it at. See
+    /// `Renderer::light_config` keys 8 and 9.
+    pub lod_from: usize,
+    pub lod_level: usize,
     /// Tangent of the key light's angular diameter (the sun and the moon:
     /// 0.53 degrees, 0.00925), 0 = off. With it the cascade filter widens with
     /// the distance from a shadow's caster. See `Renderer::set_sun_angular_diameter`.
@@ -965,6 +972,8 @@ impl ShadowMap {
             distance: 80.0,
             stagger: false,
             stagger_period: 2,
+            lod_from: NUM_CASCADES,
+            lod_level: 1,
             sun_penumbra: 0.0,
             stagger_frame: 0,
             filter_4tap: cfg!(target_os = "android"),
