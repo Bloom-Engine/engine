@@ -70,6 +70,12 @@ fn default_backend() -> Option<&'static str> {
         // Bloom's Metal. The golden suite on the tvOS 26.5 simulator, the game on an Apple TV 4K
         // (docs/gpu-interface.md, 5d); the simulator takes `shader::FEW_SLOTS` there.
         ("tvos", "aarch64", _) => Some("bloom_metal"),
+        // Vision Pro, the device and its simulator (aarch64-apple-visionos, -visionos-sim):
+        // Bloom's Metal. The golden suite on the visionOS 27.2 simulator, and the visionOS crate's
+        // flat window showing a frame Bloom drew there (tools/visionos_window.py;
+        // docs/gpu-interface.md, 5d); the simulator takes `shader::FEW_SLOTS`. No Vision Pro has
+        // run it.
+        ("visionos", "aarch64", _) => Some("bloom_metal"),
         // Android phones and tablets with 64-bit ARM: Bloom's Vulkan
         // (docs/android-known-issues.md, section 5). A phone below its minimum (Vulkan 1.1 and
         // the engine's limits) is told so at start. Not the emulators (x86) nor 32-bit ARM, where
