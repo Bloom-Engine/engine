@@ -305,8 +305,18 @@ run_component() {
     shared-tests)
       hr "bloom-shared: cargo test --release"
       if [ "$host_crate" = windows ]; then
-        # wgpu on the runner's software adapter (WARP): red as tools/ci/known_red.txt lists it.
-        ( cd native/shared && known_red shared-tests-windows cargo test --release )
+        # Bloom's Direct3D 12, Windows' default (issue 329, A5), on the runner's software adapter
+        # (WARP): green, every suite.
+        ( cd native/shared && cargo test --release )
+        # The external-backend seam over the Direct3D 12 base: the stub re-exports the base's names,
+        # so this proves the seam compiles here (the run is the Vulkan base's, on lavapipe). The
+        # folder must be an absolute Windows path: cygpath gives one under Git Bash.
+        hr "bloom-shared: cargo check --features external-backend,d3d12-backend (the stub over Direct3D 12)"
+        (
+          cd native/shared
+          stub="$(cygpath -m "$PWD/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$PWD/tests/external_backend_stub_d3d12")"
+          BLOOM_EXTERNAL_BACKEND="$stub" cargo check --release --features external-backend,d3d12-backend --lib --tests
+        )
       else
         ( cd native/shared && cargo test --release )
       fi
@@ -317,25 +327,17 @@ run_component() {
       ( cd native/shared && cargo test --release --features wgpu-backend )
       ;;
     shared-tests-backend)
-      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan and
-      # Direct3D 12). Without a GPU the golden tests and the Vulkan test rig skip and say so; the build
+      # A backend by name, where it is not the target's default (Windows today: Bloom's Vulkan, and wgpu,
+      # the reference). Without a GPU the golden tests and the Vulkan test rig skip and say so; the build
       # and the rest of the library suite still run on that backend.
       if [ -z "${BLOOM_BACKEND_FEATURE:-}" ]; then
         hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
       else
         hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
-        if [ "$BLOOM_BACKEND_FEATURE" = d3d12-backend ]; then
-          # Bloom's Direct3D 12 on the runner's software adapter (WARP): green, every suite (issue 329, B1).
-          ( cd native/shared && cargo test --release --features d3d12-backend )
-          # The external-backend seam over the Direct3D 12 base: the stub re-exports the base's names,
-          # so this proves the seam compiles here (the run is the Vulkan base's, on lavapipe). The
-          # folder must be an absolute Windows path: cygpath gives one under Git Bash.
-          hr "bloom-shared: cargo check --features external-backend,d3d12-backend (the stub over Direct3D 12)"
-          (
-            cd native/shared
-            stub="$(cygpath -m "$PWD/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$PWD/tests/external_backend_stub_d3d12")"
-            BLOOM_EXTERNAL_BACKEND="$stub" cargo check --release --features external-backend,d3d12-backend --lib --tests
-          )
+        if [ "$BLOOM_BACKEND_FEATURE" = wgpu-backend ] && [ "$host_crate" = windows ]; then
+          # wgpu, the reference, on the runner's software adapter (WARP): red as tools/ci/known_red.txt
+          # lists it (check shared-tests-windows-wgpu).
+          ( cd native/shared && known_red shared-tests-windows-wgpu cargo test --release --features wgpu-backend )
         else
           ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
         fi
@@ -832,7 +834,8 @@ run_component() {
       fi
       for backend in native wgpu; do
         hr "tests/$name.rs on $backend Vulkan (Windows lavapipe): listed, it must die with: $words"
-        features=""
+        # wgpu by name: Bloom's Direct3D 12 is the Windows default, and would not take Vulkan.
+        features="--features wgpu-backend"
         if [ "$backend" = native ]; then features="--features vulkan-backend"; fi
         # shellcheck disable=SC2086
         ( cd native/shared && cargo test --release $features --test "$name" -- --nocapture \
@@ -883,7 +886,6 @@ run_component() {
           android_api="${BLOOM_ANDROID_API:-24}"
           case "$cross_target" in
             aarch64-linux-android) android_clang="aarch64-linux-android${android_api}-clang" ;;
-            armv7-linux-androideabi) android_clang="armv7a-linux-androideabi${android_api}-clang" ;;
             x86_64-linux-android) android_clang="x86_64-linux-android${android_api}-clang" ;;
             *)
               echo "unsupported Android Rust target: $cross_target" >&2

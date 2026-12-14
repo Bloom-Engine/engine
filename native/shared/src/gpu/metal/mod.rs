@@ -85,6 +85,7 @@ objects! {
     Queue: MTLCommandQueue;
     AccelerationStructure: MTLAccelerationStructure;
     DepthState: MTLDepthStencilState;
+    ResidencySet: MTLResidencySet;
 }
 
 /// Copies and fills, until it is dropped.

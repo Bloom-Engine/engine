@@ -35,7 +35,6 @@ EXCLUDE = (
     "native/tvos/metal-patched/",
     "native/shared/tests/framebuffer_lifetimes.rs",    # tests our wgpu-hal fork, with what the renderer never uses
     "native/shared/tests/second_device.rs",            # tests our wgpu-core fork (the staging pool), on wgpu itself
-    "tools/metal-prototype/",              # compares wgpu with Metal
     "tools/imposter-baker/",               # an offline tool of its own: does not link bloom-shared
 )
 API_CRATES = {"wgpu", "wgpu_core", "wgpu_hal", "wgpu_types"}
