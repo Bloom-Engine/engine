@@ -26,6 +26,7 @@
 //! `BLOOM_PT_SKIN_STILL=0` turns this off.
 
 use crate::gpu;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a window was last skinned from.
 pub(super) struct StillKey {
@@ -86,6 +87,16 @@ pub(super) fn unchanged(last: &StillKey, now: &Inputs<'_>, pose: &[[[f32; 4]; 4]
 /// that feeds the pre-skin changed.
 pub(super) fn keep(need_new: bool, morphed: bool, same: Option<bool>) -> bool {
     !need_new && !morphed && same == Some(true)
+}
+
+/// Windows kept since the last `take_skins_kept`: the renderer's own count, printed on
+/// `BLOOM_PASS_STATS`' rays line (`app_services::device_info`). Here, not in `gpu::`, so that
+/// nothing in the GPU layer is fed by the renderer (issue 416).
+static SKINS_KEPT: AtomicU64 = AtomicU64::new(0);
+
+/// The windows kept since the last call, and starts counting again.
+pub fn take_skins_kept() -> u64 {
+    SKINS_KEPT.swap(0, Ordering::Relaxed)
 }
 
 fn off_by_env() -> bool {
@@ -173,12 +184,10 @@ impl Still {
         }
         self.pose_frame = pose_frame;
         self.kept[i] = kept;
+        if kept {
+            SKINS_KEPT.fetch_add(1, Ordering::Relaxed);
+        }
         kept
-    }
-
-    /// Windows kept this frame.
-    pub(super) fn kept_count(&self) -> u64 {
-        self.kept.iter().filter(|&&k| k).count() as u64
     }
 }
 

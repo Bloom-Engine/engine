@@ -243,18 +243,19 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
 
 /// The ray-tracing builds since the previous printed frame (Bloom's own backends; issue 375):
 /// `  rays frames 120 meshes-built .. refitted .. scenes .. instances .. buffers-made .. bytes-made
-/// .. residency-calls .. skins-kept ..`. Counted by Bloom's Metal only so far (skins-kept, the
-/// skinned meshes kept unchanged from the frame before, by every backend); the other backends
-/// print skins-kept alone, and wgpu prints no line.
+/// .. residency-calls .. skins-kept ..`. Counted by Bloom's Metal only so far; skins-kept, the
+/// skinned meshes kept unchanged from the frame before, is the renderer's own count
+/// (`renderer::take_skins_kept`), which the other backends print alone. wgpu prints no line.
 #[cfg(bloom_native)]
 fn builds_now(frame: u64) -> Option<String> {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let frames = frame - LAST.swap(frame, Ordering::Relaxed);
     let b = crate::gpu::build_totals();
+    let skins_kept = crate::renderer::take_skins_kept();
     if !cfg!(bloom_metal) {
         return Some(format!(
             "  rays frames {frames} not counted on this backend; skins-kept {}\n",
-            b.skins_kept
+            skins_kept
         ));
     }
     Some(format!(
@@ -267,7 +268,7 @@ fn builds_now(frame: u64) -> Option<String> {
         b.buffers_made,
         b.bytes_made,
         b.residency_calls,
-        b.skins_kept
+        skins_kept
     ))
 }
 #[cfg(not(bloom_native))]

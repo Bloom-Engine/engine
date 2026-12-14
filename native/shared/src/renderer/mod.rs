@@ -101,6 +101,7 @@ mod planar_pass;
 mod postfx_chain;
 mod pt_dyn_pool;
 mod pt_dyn_still;
+pub use pt_dyn_still::take_skins_kept;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -10787,7 +10788,6 @@ impl Renderer {
         if dyn_count > 0 {
             let mega_vb = self.pt_geo_vertex_buffer.as_ref().unwrap();
             let mega_ib = self.pt_geo_index_buffer.as_ref().unwrap();
-            crate::gpu::count_skins_kept(self.pt_dyn_still.kept_count());
             for (i, w) in self.pt_dyn_windows.iter().take(dyn_count).enumerate() {
                 if self.pt_dyn_still.kept(i) {
                     continue; // kept as it was: its BLAS too (pt_dyn_still.rs)
