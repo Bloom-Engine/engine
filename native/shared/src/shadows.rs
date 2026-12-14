@@ -435,6 +435,12 @@ pub struct ShadowMap {
     /// secondary visibility representations use this instead of guessing
     /// whether a static-cache copy or dynamic overlay changed their blocker.
     pub(crate) live_cascade_generation: [u64; NUM_CASCADES],
+    /// Whether the cascade's static cache holds only the clear: its last render had no
+    /// static caster. Such a cache is not cleared again while it stays empty.
+    pub(crate) static_cache_clear: [bool; NUM_CASCADES],
+    /// Whether the live cascade layer holds only the clear: a clear static cache was
+    /// copied in and no dynamic caster drawn since. Such a layer is not refreshed.
+    pub(crate) live_layer_clear: [bool; NUM_CASCADES],
     /// Monotonic counter folded into animated casters' signatures so
     /// any cascade containing one re-renders every frame.
     pub frame_nonce: u64,
@@ -985,6 +991,8 @@ impl ShadowMap {
             rendered_cascade_sig: [0; NUM_CASCADES],
             had_dynamic: [false; NUM_CASCADES],
             live_cascade_generation: [0; NUM_CASCADES],
+            static_cache_clear: [false; NUM_CASCADES],
+            live_layer_clear: [false; NUM_CASCADES],
             frame_nonce: 0,
             accepted_fit: [None; NUM_CASCADES],
             accepted_light_dir: None,
@@ -1004,6 +1012,8 @@ impl ShadowMap {
         self.rendered_light_dir = None;
         self.rendered_cascade_sig = [0; NUM_CASCADES];
         self.had_dynamic = [false; NUM_CASCADES];
+        self.static_cache_clear = [false; NUM_CASCADES];
+        self.live_layer_clear = [false; NUM_CASCADES];
         self.accepted_fit = [None; NUM_CASCADES];
         self.virtual_map.invalidate();
     }
