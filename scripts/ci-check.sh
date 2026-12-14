@@ -298,7 +298,7 @@ run_component() {
     shared-tests)
       hr "bloom-shared: cargo test --release"
       if [ "$host_crate" = windows ]; then
-        ( cd native/shared && known_red shared-tests-windows cargo test --release )
+        ( cd native/shared && known_red shared-tests-windows cargo test --release -- --test-threads=1 )  # TEMPORARY (PR 365): name the test that crashes; revert
       else
         ( cd native/shared && cargo test --release )
       fi
