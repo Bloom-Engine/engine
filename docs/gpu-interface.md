@@ -610,10 +610,18 @@ static dispatch, inlined as they are, nothing virtual and no crate boundary.
   `mod.rs` that declares `pub mod native` with the names a built-in backend's `native` has (`Instance`, `Adapter`,
   `Device`, `Queue`, `Buffer`, ..., `frame_ended`, `util`). `build.rs` writes `#[path = "<folder>/mod.rs"] mod external;`
   into `$OUT_DIR/external_backend.rs`, which `src/gpu/mod.rs` includes; `gpu::` then exports `external::native::*`.
-- **What it must provide.** `src/gpu/interface.rs`: one entry per type and method the renderer uses, compiled in every
+- **Where to start.** `native/shared/tests/external_backend_template`: a backend with no base, one file per area, every
+  body `todo!()`. Copy the folder. CI compiles the library and its tests through it, so it is always complete.
+- **What it must provide.** `src/gpu/interface.rs`: one entry per type and method the engine uses, compiled in every
   build and never called. A missing or mismatched method is a compile error under the entry's name: the work list.
-  `tools/gpu_interface.py --check` (the gpu-facade job) holds the list to the methods every native backend has and the
-  code outside `src/gpu` calls.
+  `tools/gpu_interface.py --check` (the gpu-facade job) holds the list to the methods the code outside `src/gpu` calls
+  (the library, its tests and the platform crates):
+  - those every native backend has, listed plainly;
+  - those only some have, under the `#[cfg]` where they apply: `Adapter::is_surface_supported` and
+    `Device::on_uncaptured_error` (every backend but Metal's: the Windows and Android crates and a golden test call
+    them), `Instance::create_surface` (the browser's two backends);
+  - and, in the script's `EXCLUDED`, with why, those left out: `Device::framebuffers_made` is Vulkan's own test hook;
+    the others are names called on something else.
 - **A base.** With exactly one of `d3d12-backend` or `vulkan-backend`, that backend is compiled as the base: its cfg
   (`bloom_d3d12`, `bloom_vulkan`) is set, so the code outside `gpu::` takes its paths (the prewarm threads, the planned
   graph steps), but its types are not exported; the folder's are. The folder is a child of `gpu`, so it sees the base's
@@ -633,12 +641,22 @@ static dispatch, inlined as they are, nothing virtual and no crate boundary.
   folder: no file names, no contents. The link file is read whole before any of it goes to cargo.
 - **The known limit.** The folder is source compiled into bloom-shared, so it cannot bring crates of its own. It has
   bloom-shared's dependencies (naga among them); bindings come as source (generated, `extern "C"`) with `link.txt`.
-- **Proof here.** `native/shared/tests/external_backend_stub` fills the seam over the Vulkan base by re-exporting the
-  base's types. CI (`vulkan-lavapipe` job, component `external-backend`) builds through the seam and runs the golden suite
-  on lavapipe, held to `tests/golden_lavapipe_expected.txt` as the Vulkan run is. `tools/external_goldens.sh [--base
-  vulkan|d3d12] <folder>` runs the golden suite against any external backend: 0 all passed, 1 some failed, 2 with
-  `KIT PROVED NOTHING` when no test ran. The stub does not prove that a backend written from scratch fills every method;
-  `interface.rs`, compiled against every built-in backend, does.
+- **Counting.** The profiler's frame counters (`getFrameCounter`: draws, triangles, render and compute passes) read
+  `gpu::totals()`, which a backend adds to: `gpu/totals.rs`'s `Drawn` in each render pass (`draw`, `indirect`, added up
+  when the pass ends) and `compute_pass()` at each compute pass. They are visible to the folder, a child of `gpu`; Bloom's
+  Metal and WebGPU use them. A backend that does not reads zero there, and nothing else depends on them.
+- **Proof here.**
+  - `native/shared/tests/external_backend_template` is compiled with no base (`cargo check` of the library and its
+    tests; the `external-backend` component).
+  - `native/shared/tests/external_backend_stub` fills the seam over the Vulkan base by re-exporting the base's types.
+    The `vulkan-lavapipe` job (component `external-backend`) builds through it and runs the golden suite on lavapipe,
+    held to `tests/golden_lavapipe_expected.txt` as the Vulkan run is.
+  - `native/shared/tests/external_backend_stub_d3d12` is the same over the Direct3D 12 base, compiled only (`cargo
+    check`, the Windows `d3d12-backend` lane), since the golden suite skips on a runner without a GPU.
+  - `tools/external_goldens.sh [--base vulkan|d3d12] <folder>` runs the golden suite against any external backend: 0
+    all passed, 1 some failed, 2 with `KIT PROVED NOTHING` when no test ran.
+  - The stubs do not prove that a backend written from scratch fills every method; `interface.rs`, compiled against
+    every built-in backend, does, and the template shows it can be filled with no base.
 
 ## 7. A console API of the Vulkan/D3D12 kind
 

@@ -1568,6 +1568,9 @@ pub struct Renderer {
     /// Per-model foliage wind amount, keyed by cached-model handle. Absent or 0
     /// = not a plant, don't move it. See `common/foliage_wind.wgsl`.
     foliage_wind: std::collections::HashMap<u64, f32>,
+    /// Per-model thin-sheet transmission (`set_model_sheet_transmission`, opt-in), keyed by cached-model handle: how much
+    /// of the sun on a woven sheet's far side comes through it (0 .. 1). Absent = opaque as before.
+    sheet_transmission: std::collections::HashMap<u64, f32>,
     /// Whether foliage casters sway in the SHADOW pass too. Off by default and
     /// deliberately so: a swaying caster can no longer use the cached static
     /// shadow depth, so every tree re-renders into every cascade every frame.
@@ -8582,6 +8585,7 @@ impl Renderer {
             weather_params: [-1.0, 0.0, 0.0, 0.0],
             shadow_caster_tf: std::collections::HashSet::new(),
             foliage_wind: std::collections::HashMap::new(),
+            sheet_transmission: std::collections::HashMap::new(),
             foliage_shadow_motion: false,
             uniform_3d_layout,
             render_mode: RenderMode::ScreenSpace,
@@ -9272,6 +9276,17 @@ impl Renderer {
     ///
     /// Before this the engine swayed alpha-cut materials only, which meant leaf
     /// cards fluttered and every trunk stood perfectly rigid.
+    /// Opt-in: mark a cached model as a thin woven sheet (an awning, a cloth on a line) that lets `amount` (0 .. 1) of the
+    /// sun on its far side through, diffusely, by its weave's thickness (the metal-rough map's red channel: 0 a gap, 1 a
+    /// crossing or a seam). Only alpha-tested or opaque static draws of the model; 0 removes it (opaque as before).
+    pub fn set_model_sheet_transmission(&mut self, handle_bits: u64, amount: f32) {
+        if !(amount > 0.0) {
+            self.sheet_transmission.remove(&handle_bits);
+        } else {
+            self.sheet_transmission.insert(handle_bits, amount.min(1.0));
+        }
+    }
+
     pub fn set_model_foliage_wind(&mut self, handle_bits: u64, amount: f32) {
         if amount <= 0.0 {
             self.foliage_wind.remove(&handle_bits);
@@ -12661,6 +12676,8 @@ impl Renderer {
         // So are the cut-out card settings in frame_misc.yzw (x is rewritten every frame).
         let preserved_env_intensity = self.lighting_uniforms.camera_pos[3];
         let preserved_frame_misc = self.lighting_uniforms.frame_misc;
+        // (set_vertex_occlusion is a setting: bounce_terms.z survives the reset)
+        let preserved_vertex_occlusion = self.lighting_uniforms.bounce_terms[2];
         // Baked irradiance belongs to the loaded scene, including across begin_frame; so does the bounce grid
         // (set_bounce_grid; the bounce's strength and terms are per frame and go back to off here).
         *self.lighting_uniforms = LightingUniforms {
@@ -12673,6 +12690,7 @@ impl Renderer {
         };
         self.lighting_uniforms.camera_pos[3] = preserved_env_intensity;
         self.lighting_uniforms.frame_misc = preserved_frame_misc;
+        self.lighting_uniforms.bounce_terms[2] = preserved_vertex_occlusion;
         // The weather is a setting, not per-frame state: it must be in the
         // block for every path that draws with it, including the direct 2D
         // one, which never runs the material system's begin-frame.

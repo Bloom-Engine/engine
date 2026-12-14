@@ -66,9 +66,11 @@ struct Lighting {
     probe_step: vec4<f32>,
     probe_sh: array<mat4x4<f32>, 48>,
     bounce: vec4<f32>, // rgb + strength (set_bounce_light; 0 = off)
-    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid)
+    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid), z = 1: opaque vertex alpha occludes indirect light
     bounce_origin: vec4<f32>, // x0, z0, 1/cell, cells a side (0 = no grid)
     bounce_cells: array<vec4<u32>, 128>, // two unorm8x4 words a cell: ground albedo rgb + sunlit share, walls rgb + view share
+    room_count: vec4<f32>, // x = room lights in use this frame (set_room_box; 0 = off)
+    room_lights: array<vec4<f32>, 60>, // five words a room: box centre + cos yaw, half extents + sin yaw, patch + r2, patch normal, flux + fill
 };
 
 override BLOOM_DETAILED_SURFACE: bool = true;
@@ -146,6 +148,72 @@ fn bounce_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return lighting.bounce.rgb * lighting.bounce.a * (from_ground + from_walls);
 }
 
+// Opt-in room lights (set_room_box / set_room_patch): the sun that comes in through a room's door or window falls on its
+// floor (or, low, on its back wall) as a bright patch, and that patch lights the rest of the room: the walls round it, the
+// ceiling over it, more the nearer and the more squarely they face it, and the room, giving the light back and forth, a
+// little everywhere. The patch is a Lambertian disc (flux, radius, normal); a surface takes its irradiance
+// flux cos_s cos_x / (pi (d2 + r2)) (exact on the axis of a disc) and the room's fill. Only inside the room's box, so no
+// light leaks through a wall into the street; and only as far as the sun reaches the patch (its shadow there, so a patch
+// the houses across the lane shade gives nothing). Irradiance, in the sun's units.
+// The sun at a point of a room light's patch: one filtered depth compare in the first cascade that holds it (the
+// patch is the same for every pixel; sample_shadow's penumbra search, five times a light, cost about a millisecond)
+fn room_patch_vis(p: vec3<f32>, pn: vec3<f32>) -> f32 {
+    if (lighting.dir_light_count.y < 0.5) { return 1.0; }
+    let map_dim = f32(textureDimensions(shadow_tex).x);
+    for (var c = 0; c < 3; c = c + 1) {
+        var fit_r = lighting.shadow_cascade_splits.z;
+        if (c == 0) { fit_r = lighting.shadow_cascade_splits.x; } else if (c == 1) { fit_r = lighting.shadow_cascade_splits.y; }
+        let texel_m = 2.0 * fit_r / map_dim;
+        let q = p + pn * texel_m * 1.5;
+        let vp = lighting.shadow_cascade_vps[c];
+        let lc = vp * vec4<f32>(q, 1.0);
+        let nd = lc.xyz / lc.w;
+        if (any(abs(nd.xy) > vec2<f32>(0.98)) || nd.z < 0.0 || nd.z > 1.0) { continue; }
+        let uv = vec2<f32>(nd.x * 0.5 + 0.5, 1.0 - (nd.y * 0.5 + 0.5));
+        let ndc_per_m = length(vec3<f32>(vp[0][2], vp[1][2], vp[2][2]));
+        return textureSampleCompareLevel(shadow_tex, shadow_samp, uv, c, nd.z - texel_m * ndc_per_m);
+    }
+    return 1.0;
+}
+
+fn room_light_irradiance(p: vec3<f32>, n: vec3<f32>, frag_xy: vec2<f32>) -> vec3<f32> {
+    let count = min(i32(lighting.room_count.x), 12);
+    var e = vec3<f32>(0.0);
+    for (var i = 0; i < count; i++) {
+        let w = i * 5;
+        let b0 = lighting.room_lights[w];
+        let b1 = lighting.room_lights[w + 1];
+        let d = p - b0.xyz;
+        // into the box's own frame (its yaw undone about y)
+        let lx = b0.w * d.x - b1.w * d.z;
+        let lz = b1.w * d.x + b0.w * d.z;
+        if (abs(lx) > b1.x || abs(d.y) > b1.y || abs(lz) > b1.z) { continue; }
+        let fl = lighting.room_lights[w + 4];
+        if (max(fl.r, max(fl.g, fl.b)) <= 0.0) { continue; }
+        let pc = lighting.room_lights[w + 2];
+        let pn = lighting.room_lights[w + 3].xyz;
+        // (a patch with its fill negative is the sky's through a window: no sun to test, so no shadow test)
+        // the sun's share of the patch: five taps over its disc (a door ajar lets in a stripe, not the opening's whole patch)
+        var vis = 1.0;
+        if (fl.w >= 0.0) {
+            let ta = normalize(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(pn.x) > 0.7) - pn * dot(pn, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(pn.x) > 0.7)));
+            let tb = cross(pn, ta);
+            let rr = sqrt(pc.w) * 0.6;
+            let c0 = pc.xyz + pn * 0.03;
+            vis = 0.2 * (room_patch_vis(c0, pn) + room_patch_vis(c0 + ta * rr, pn) + room_patch_vis(c0 - ta * rr, pn)
+                + room_patch_vis(c0 + tb * rr, pn) + room_patch_vis(c0 - tb * rr, pn));
+        }
+        if (vis <= 0.001) { continue; }
+        let q = pc.xyz - p;
+        let d2 = dot(q, q);
+        let l = q * inverseSqrt(max(d2, 1e-6));
+        let cos_x = max(dot(n, l), 0.0);
+        let cos_s = max(-dot(pn, l), 0.0);
+        e += fl.rgb * (vis * (cos_x * cos_s / (PI * (d2 + pc.w)) + abs(fl.w)));
+    }
+    return e;
+}
+
 struct MaterialFactors {
     metal_rough: vec4<f32>, // x=metallic, y=roughness
     emissive:    vec4<f32>, // rgb=emissive factor
@@ -198,6 +266,9 @@ struct VertexOutputScene {
     // part of the surface not drawn yet; d in [-1, 0) the part already handed over
     // to the level replacing it. See `dissolved`.
     @location(13) @interpolate(flat) dissolve: f32,
+    // A thin woven sheet's transmission (set_model_sheet_transmission; static draws' misc.w): 0 for everything else.
+    // (before prev_clip: gpu_driven.rs and skin_profile.rs patch the struct's text at its end)
+    @location(14) @interpolate(flat) sheet: f32,
     @location(6) prev_clip: vec4<f32>,
 };
 
@@ -376,6 +447,8 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
     out.color = in.color * u.model_tint;
     // (a static draw's misc.x is free: the joint offset of a skinned one)
     out.dissolve = u.misc.x;
+    // (and its misc.w: the morph texel of a skinned one)
+    out.sheet = u.misc.w;
     out.uv = in.uv;
     out.tangent = vec4<f32>(
         safe_scene_tangent((u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz),
@@ -518,6 +591,8 @@ fn eye_tissue(uv: vec2<f32>, strength: f32) -> f32 {
 
 var<private> strand_flow: vec3<f32>;
 var<private> strand_strength: f32;
+// (the weave's thickness for a thin sheet's transmission: the metal-rough map's red channel, read where the map is sampled)
+var<private> mr_sheet_thickness: f32;
 fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f32) {
     strand_strength = select(0.0, strength, BLOOM_DETAILED_SURFACE);
     // Woven surfaces set a grazing response after sampling the garment mask.
@@ -1442,6 +1517,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // produces incorrect material values. Use the factors directly in
     // that case.
     let mr_tex_sample = textureSample(mr_tex, mr_samp, mr_uv);
+    mr_sheet_thickness = mr_tex_sample.r;
     let yarn = costume_weave(in.uv, in.tangent, n, mr_tex_sample.r, material.uv_transforms[0].w);
     n = yarn.xyz;
     let has_mr = material.metal_rough.z > 0.5 && material.metal_rough.z < 1.5;
@@ -1552,7 +1628,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // unchanged per spec. Default texture is white (idx 0) so the
     // sample is 1.0 for materials without an occlusion map.
     let sampled_occlusion = textureSample(occ_tex, occ_samp, occlusion_uv).r;
-    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w);
+    // (set_vertex_occlusion: an opaque draw's vertex alpha is an occlusion of its indirect light, a room's dark baked per vertex)
+    let vertex_occlusion = select(1.0, clamp(in.color.a, 0.0, 1.0), lighting.bounce_terms.z > 0.5 && material.metal_rough.w == 0.0);
+    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion;
 
     // --- PBR direct lighting ---
     let v = normalize(lighting.camera_pos.xyz - in.world_pos);
@@ -1566,6 +1644,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
     }
     lit += bounce_irradiance(in.world_pos, n) * light_diffuse * occlusion;
+    if (lighting.room_count.x > 0.5) {
+        lit += room_light_irradiance(in.world_pos, n, in.clip_position.xy) * light_diffuse / PI;
+    }
 
     // Legacy primary directional (kept for back-compat). Shadow-
     // mapped: only this primary light casts because we currently
@@ -1613,10 +1694,32 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // Round-2 audit: this block was pasted TWICE (1.7x strength) and ran
     // unshadowed — a canopy in another tree's shadow still glowed at full
     // transmission. De-duplicated and multiplied by the sun shadow factor.
-    if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
+    if (alpha_cutoff > 0.0 && strand_strength == 0.0 && in.sheet <= 0.0) {
         let trans = pow(max(dot(v, -legacy_dir), 0.0), 3.0) * 0.85;
         lit += base_color * lighting.light_color.rgb * lighting.light_dir.w * trans
              * direct_shadow;
+    }
+    // A thin woven sheet (opt-in per model, set_model_sheet_transmission: an awning of goat hair or wool, a cloth on a
+    // line) with the sun on its far side: the light that comes through the weave leaves the near side spread out in all
+    // directions (diffuse transmission), tinted by the yarn, so the sheet glows where its lit side would be dark. How much
+    // comes through goes by the weave's thickness, the metal-rough map's red channel (unused by glTF): a gap between the
+    // threads lets most through, a thread less, a crossing or a seam little, so the weave and the seams show dark against
+    // the glow. The sun's shadow is taken at the sheet from the sun's side (its own receiver offset would put it behind
+    // itself): the poles, the beams and the lashings over it lay their shadows on the glow. Through the gaps, looking into
+    // the sun, a little of it comes straight through (the leaf's forward lobe, by how thin the weave is there).
+    if (in.sheet > 0.0) {
+        let thick = clamp(mr_sheet_thickness, 0.0, 1.0);
+        let through = in.sheet * mix(1.0, 0.12, thick);
+        let geo_n = normalize(in.normal);
+        let far_side = abs(dot(geo_n, legacy_dir)) * select(0.0, 1.0, dot(n, legacy_dir) < 0.0);
+        if (far_side > 0.0) {
+            let sun_at = sample_shadow(in.world_pos, legacy_dir, in.clip_position.xy) * cloud_shadow_at_weather(
+                in.world_pos, legacy_dir, lighting.wind.xy, lighting.wind.w, lighting.cloud, lighting.weather.x);
+            let e_sun = lighting.light_color.rgb * lighting.light_dir.w * far_side * sun_at;
+            // (the yarn's own colour: the light comes out of it as it is reflected, scattered among the fibres)
+            lit += e_sun * base_color * (through / PI);
+            lit += base_color * e_sun * (pow(max(dot(v, -legacy_dir), 0.0), 6.0) * 0.9 * in.sheet * (1.0 - thick));
+        }
     }
 
     let dir_count = u32(lighting.dir_light_count.x);
@@ -1832,7 +1935,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // behind it and make output depend on submission order. BLEND uses a
     // negative sentinel and keeps fractional alpha for forward compositing.
     let non_opaque_alpha = select(base_alpha, 1.0, alpha_cutoff > 0.0);
-    var out_alpha = select(in.color.a, non_opaque_alpha, alpha_cutoff != 0.0);
+    var out_alpha = select(select(in.color.a, 1.0, lighting.bounce_terms.z > 0.5), non_opaque_alpha, alpha_cutoff != 0.0);
     if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0 && alpha_cutoff < 0.0) {
         out_alpha *= ribbon_coverage(in.uv, fwidth(in.uv.x));
     }

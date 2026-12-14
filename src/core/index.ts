@@ -95,6 +95,27 @@ declare function bloom_set_bounce_terms(ground: number, wall: number): number;
 export function setBounceTerms(ground: number, wall: number): void {
   bloom_set_bounce_terms(ground, wall);
 }
+declare function bloom_set_vertex_occlusion(on: number): number;
+/** Opt-in, kept until changed: an opaque material's vertex colour alpha occludes its indirect light (ambient, sky, probes,
+ *  bounce, IBL) as a glTF occlusion map would; direct light is untouched. Off by default (vertex alpha ignored as before). */
+export function setVertexOcclusion(on: boolean): void {
+  bloom_set_vertex_occlusion(on ? 1 : 0);
+}
+declare function bloom_set_room_box(index: number, cx: number, cy: number, cz: number, yaw: number, hx: number, hy: number, hz: number): number;
+/** Opt-in, for this frame: room light `index` (0 .. 11) is the inside of a room, a box: its centre, its yaw about y (radians;
+ *  the box's own x axis is (cos yaw, 0, -sin yaw)) and its half extents along its own axes. Only what lies inside the box
+ *  takes the room's light. False past 11 or for a value that is not finite. */
+export function setRoomBox(index: number, cx: number, cy: number, cz: number, yaw: number, hx: number, hy: number, hz: number): boolean {
+  return bloom_set_room_box(index, cx, cy, cz, yaw, hx, hy, hz) !== 0;
+}
+declare function bloom_set_room_patch(index: number, px: number, py: number, pz: number, radius: number, nx: number, ny: number, nz: number, r: number, g: number, b: number, fill: number): number;
+/** Opt-in, for this frame: the sun's patch in room `index` (setRoomBox first): a disc of `radius` about (px, py, pz) facing
+ *  (nx, ny, nz), sending its reflected flux (r, g, b: the sun's irradiance on the opening x its area x the patch's albedo)
+ *  back into the room as a Lambertian emitter; `fill` x flux is the room's own interreflection, everywhere in it. The engine
+ *  tests the sun's shadow at the patch. */
+export function setRoomPatch(index: number, px: number, py: number, pz: number, radius: number, nx: number, ny: number, nz: number, r: number, g: number, b: number, fill: number): boolean {
+  return bloom_set_room_patch(index, px, py, pz, radius, nx, ny, nz, r, g, b, fill) !== 0;
+}
 declare function bloom_set_bounce_grid(data: string): number;
 /** The bounce grid (kept until set again): "x0 z0 cell 16" then 16x16 cells, z rows of x, eight numbers each: the ground's
  *  albedo r g b and the share of it the sun reaches, the walls' albedo r g b and the share of the view they fill. Empty

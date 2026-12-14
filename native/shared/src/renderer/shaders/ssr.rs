@@ -6,6 +6,10 @@
 /// current frame by the 3×3 mean, which kills single-pixel
 /// glossy-ray sparkles in one frame instead of 10.
 pub(in crate::renderer) const SSR_TEMPORAL_SHADER_WGSL: &str = "
+// Sky is the cleared depth, exactly 1.0 with one ulp of slack (as TAA and the Hi-Z linearize pass
+// test it). 0.9999 also took far geometry for sky: everything past about 170 m with the
+// default near 0.01 and far 1000.
+const SKY_DEPTH: f32 = 0.99999994;
 struct SsrTemporalParams {
     /// x = blend_alpha (0.1), y = 1 for perspective depth.
     params: vec4<f32>,
@@ -63,13 +67,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let perspective = u.params.y > 0.5;
     let current_depth_key = select(
         depth,
-        select(1.0 / max(abs(world_h.w), 0.000001), 10000.0, depth >= 0.9999),
+        select(1.0 / max(abs(world_h.w), 0.000001), 10000.0, depth >= SKY_DEPTH),
         perspective,
     );
     let prev_world_clip = u.prev_vp * vec4<f32>(world, 1.0);
     let expected_prev_depth = select(
         prev_world_clip.z / max(abs(prev_world_clip.w), 0.000001),
-        select(prev_world_clip.w, 10000.0, depth >= 0.9999),
+        select(prev_world_clip.w, 10000.0, depth >= SKY_DEPTH),
         perspective,
     );
     let signed_current_depth = select(
@@ -171,6 +175,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 /// Output is half-res HDR. The TAA pass adds it on top of the
 /// prefiltered IBL specular for the final image.
 pub(in crate::renderer) const SSR_SHADER_WGSL: &str = "
+// Sky is the cleared depth, exactly 1.0 with one ulp of slack (as TAA and the Hi-Z linearize pass
+// test it). 0.9999 also took far geometry for sky: everything past about 170 m with the
+// default near 0.01 and far 1000.
+const SKY_DEPTH: f32 = 0.99999994;
 struct SsrParams {
     /// Inverse of the projection matrix — depth → view-space pos.
     inv_proj: mat4x4<f32>,
@@ -305,7 +313,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let view_pos = view_pos_from_depth(in.uv, depth);
     let dx = dpdx(view_pos);
     let dy = dpdy(view_pos);
-    if (depth >= 0.9999) { return vec4<f32>(0.0); } // sky
+    if (depth >= SKY_DEPTH) { return vec4<f32>(0.0); } // sky
 
     // SSR for every smooth-enough surface — the metals-only gate is gone.
     // EN-021 EXCLUSIVE OWNERSHIP: within this shader's roughness_fade

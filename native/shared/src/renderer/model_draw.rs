@@ -288,6 +288,11 @@ impl Renderer {
         };
         // Foliage wind amount for this model (0 = not a plant). Rides in misc.z.
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
+        let sheet = self
+            .sheet_transmission
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or(0.0);
         let model_matrix = mat4_multiply(
             mat4_translate(IDENTITY_MAT4, position),
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
@@ -319,7 +324,7 @@ impl Renderer {
                     model: mesh_model,
                     prev_mvp: previous_mvp,
                     model_tint: tint,
-                    misc: [self.immediate_dissolve, 0.0, foliage, 0.0],
+                    misc: [self.immediate_dissolve, 0.0, foliage, sheet],
                 },
             );
 
@@ -518,6 +523,11 @@ impl Renderer {
         self.has_refractive_model_draws |=
             self.imported_refraction_enabled && self.model_refractive.contains(&handle_bits);
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
+        let sheet = self
+            .sheet_transmission
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or(0.0);
         let previous_model = self.track_cached_model_motion(handle_bits, model_matrix);
 
         for mesh_idx in mesh_indices {
@@ -541,7 +551,7 @@ impl Renderer {
                     model: mesh_model,
                     prev_mvp: previous_mvp,
                     model_tint: tint,
-                    misc: [self.immediate_dissolve, 0.0, foliage, 0.0],
+                    misc: [self.immediate_dissolve, 0.0, foliage, sheet],
                 },
             );
             self.model_draw_commands.push(CachedModelDraw {
@@ -586,6 +596,11 @@ impl Renderer {
         };
 
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
+        let sheet = self
+            .sheet_transmission
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or(0.0);
         let (s, c) = rot_y.sin_cos();
         // Column-major rotY (matches mat4_translate / mat4_scale layout).
         let rot: [[f32; 4]; 4] = [
@@ -622,7 +637,7 @@ impl Renderer {
                     model: mesh_model,
                     prev_mvp: previous_mvp,
                     model_tint: tint,
-                    misc: [self.immediate_dissolve, 0.0, foliage, 0.0],
+                    misc: [self.immediate_dissolve, 0.0, foliage, sheet],
                 },
             );
 
@@ -665,6 +680,11 @@ impl Renderer {
         };
 
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
+        let sheet = self
+            .sheet_transmission
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or(0.0);
         let previous_model = self.track_cached_model_motion(handle_bits, model_matrix);
 
         for mesh_idx in 0..mesh_count {
@@ -689,7 +709,7 @@ impl Renderer {
                     model: mesh_model,
                     prev_mvp: previous_mvp,
                     model_tint: tint,
-                    misc: [self.immediate_dissolve, 0.0, foliage, 0.0],
+                    misc: [self.immediate_dissolve, 0.0, foliage, sheet],
                 },
             );
 
@@ -726,6 +746,21 @@ impl Renderer {
         scale: f32,
         tint: [f32; 4],
     ) {
+        // Scale 0 is "use up the staged pose, draw nothing" (a pose probe
+        // samples a clip by staging it and drawing it at scale 0). The pose
+        // must still leave the queue, or the next skinned draw would take
+        // it, but nothing below may run: it would place the pose in the
+        // joint palette, take a skin-pool window with a BLAS, and enter the
+        // raster and shadow lists, all for a draw that was never meant to
+        // show. Hundreds of probe draws a frame filled the palette.
+        if scale == 0.0 {
+            self.morph.pop_group();
+            drop_staged_pose(
+                &mut self.pending_skin_groups,
+                &mut self.pending_skin_groups_prev,
+            );
+            return;
+        }
         self.texture_streaming_observe_model(handle_bits, position, scale);
         self.has_blend_model_draws |= self.model_blended.contains(&handle_bits);
         self.has_layered_blend_model_draws |= self.model_layered_blended.contains(&handle_bits);
@@ -1300,6 +1335,53 @@ impl Renderer {
             call.wmin = wmin;
             call.wmax = wmax;
         }
+    }
+}
+
+/// Take the front pose off the staged-skin queues without placing it,
+/// as `take_staged_skin_offset` takes it: the previous-pose queue moves
+/// only with a current pose, so both stay paired for the draws after.
+fn drop_staged_pose<T>(groups: &mut Vec<T>, prev: &mut Vec<T>) {
+    if groups.is_empty() {
+        return;
+    }
+    groups.remove(0);
+    if !prev.is_empty() {
+        prev.remove(0);
+    }
+}
+
+#[cfg(test)]
+mod staged_pose_tests {
+    use super::drop_staged_pose;
+
+    #[test]
+    fn a_dropped_pose_leaves_the_next_draw_its_own_pose() {
+        // A probe's pose staged before a person's: dropping the probe's
+        // leaves the person's (and its previous pose) at the front.
+        let mut groups = vec!["probe", "person"];
+        let mut prev = vec!["probe_prev", "person_prev"];
+        drop_staged_pose(&mut groups, &mut prev);
+        assert_eq!(groups, ["person"]);
+        assert_eq!(prev, ["person_prev"]);
+    }
+
+    #[test]
+    fn nothing_staged_moves_neither_queue() {
+        let mut groups: Vec<&str> = Vec::new();
+        let mut prev = vec!["stray_prev"];
+        drop_staged_pose(&mut groups, &mut prev);
+        assert!(groups.is_empty());
+        assert_eq!(prev, ["stray_prev"]);
+    }
+
+    #[test]
+    fn a_pose_without_a_previous_one_drops_alone() {
+        let mut groups = vec!["probe", "person"];
+        let mut prev: Vec<&str> = Vec::new();
+        drop_staged_pose(&mut groups, &mut prev);
+        assert_eq!(groups, ["person"]);
+        assert!(prev.is_empty());
     }
 }
 

@@ -5,9 +5,11 @@
 //! written from scratch (an external one: docs/gpu-interface.md).
 //!
 //! It cannot drift: Rust compiles it against every backend, and `tools/gpu_interface.py --check`
-//! (CI, the gpu-facade job) holds its `mod <type>` blocks to the methods that every native backend
-//! has and the code outside `gpu/` calls. A result type that not every backend exports by name (a
-//! future, a mapped range, an error scope) is checked by using it as the renderer does.
+//! (CI, the gpu-facade job) holds its `mod <type>` blocks to the methods the code outside `gpu/`
+//! calls (the library, its tests, the platform crates): plainly the ones every native backend has,
+//! under a `#[cfg]` the ones only some have, and the script's `EXCLUDED` says why any is left
+//! out. A result type that not every backend exports by name (a future, a mapped range, an error
+//! scope) is checked by using it as the renderer does.
 #![allow(dead_code)]
 
 use super::*;
@@ -41,6 +43,11 @@ mod instance {
     fn enumerate_adapters(instance: &Instance, backends: Backends) -> Option<Vec<Adapter>> {
         gives(instance.enumerate_adapters(backends))
     }
+    /// A canvas: the browser's two backends.
+    #[cfg(target_arch = "wasm32")]
+    fn create_surface<'w>(instance: &Instance, target: SurfaceTarget<'w>) -> Option<Surface<'w>> {
+        instance.create_surface(target).ok()
+    }
     fn create_surface_unsafe<'w>(
         instance: &Instance,
         target: SurfaceTargetUnsafe,
@@ -60,6 +67,11 @@ mod adapter {
     }
     fn get_info(adapter: &Adapter) -> AdapterInfo {
         adapter.get_info()
+    }
+    /// Every backend but Metal's, which presents to whatever surface it is given.
+    #[cfg(not(bloom_metal))]
+    fn is_surface_supported(adapter: &Adapter, surface: &Surface<'_>) -> bool {
+        adapter.is_surface_supported(surface)
     }
     fn request_device(
         adapter: &Adapter,
@@ -143,6 +155,12 @@ mod device {
     }
     fn push_error_scope(device: &Device, filter: ErrorFilter) -> Option<Option<Error>> {
         gives(device.push_error_scope(filter).pop())
+    }
+    /// Every backend but Metal's (the platform crates and the golden tests that use it are not
+    /// built with Metal).
+    #[cfg(not(bloom_metal))]
+    fn on_uncaptured_error(device: &Device, handler: std::sync::Arc<dyn UncapturedErrorHandler>) {
+        device.on_uncaptured_error(handler)
     }
     fn get_internal_counters(device: &Device) -> InternalCounters {
         device.get_internal_counters()
