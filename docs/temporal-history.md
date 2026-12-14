@@ -161,6 +161,46 @@ from current data.
 Telemetry exposes `camera_cut_pending`, `camera_cut_active`, `ssao_frames`, and
 `ssao_index` under `temporal_history`.
 
+## A covered scene
+
+While a game shows an opaque full-screen card it calls `setSceneCovered(true)`
+(`bloom_set_scene_covered`, `renderer/scene_cover.rs`). A covered frame skips the
+whole 3D frame and draws only the 2D layer. Uploads, BLAS builds and texture
+streaming go on, with budgets the game can raise (`setCoverBudgets`). No temporal
+history advances under the card: TAA, SSAO, SSR, SSGI, exposure and the path
+tracer stop where they were.
+
+After `setSceneCovered(false)` the game keeps drawing its card until
+`isSceneReady()`. The first full frame compares the camera and the global
+lighting (sun, directional light, ambient, environment intensity) with the last
+full frame before the cover:
+
+- unchanged: the histories carry on where they stopped. Only auto-exposure seeds
+  again, which over the same scene lands where it was. Ready after 8 full frames;
+- changed, or `resetTemporalHistory()` called while covered: the camera-cut reset
+  above, plus the volumetric fog's history. Ready after 24 full frames.
+
+Both lengths are set with `setCoverWarmupFrames`. In both cases the shadow
+cascades are redrawn on the first full frame.
+
+What the 24 frames buy after a change, and what they do not:
+
+- SSGI: its 16-phase probe ring is whole after 16 frames, and its output average
+  (weight 1/8) holds 4% of its seed after 24;
+- TAA: weight 1 for 4 frames, then 20 frames of accumulation at its usual weight.
+  The first shown frame has less sub-pixel smoothing than a long-settled one, but
+  no ghost and no brightness change;
+- SSR: weight 0.1 after its seed frame;
+- WSRC: rebuilds within 3 frames when the sun turned by more than about 1° or the
+  sun or sky luma changed by more than 5%;
+- the HW-RT probe world cache takes 48 frames of coherent card lighting before it
+  accepts writes again. The screen image does not wait on it;
+- the path tracer accumulates for far longer: with it on, ready does not mean
+  converged.
+
+Point and spot lights are not part of the comparison. A change in them under the
+card settles at the usual rates after the card comes down.
+
 ## Cached-model motion
 
 Ordinary cached-model draws now pair each stable submission slot with its
