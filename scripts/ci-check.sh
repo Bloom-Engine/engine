@@ -8,7 +8,7 @@
 #   ./scripts/ci-check.sh --cross
 #   ./scripts/ci-check.sh --hardware
 #   ./scripts/ci-check.sh --software --component vulkan-lavapipe
-#   ./scripts/ci-check.sh --quick --component lint
+#   ./scripts/ci-check.sh --quick --component clippy
 #   ./scripts/ci-check.sh --list
 #
 # With no lane argument, the historical full-local-suite behavior is retained.
@@ -78,8 +78,8 @@ done
 
 lane_components() {
   case "$1" in
-    quick) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory" ;;
-    full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
+    quick) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory" ;;
+    full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     software) printf '%s\n' "vulkan-lavapipe" ;;
@@ -241,6 +241,10 @@ run_component() {
       node tools/validate-docs.js
       hr "render backend layer: no direct wgpu use outside native/shared/src/gpu"
       python3 tools/gpu_facade.py --check
+      ;;
+    file-ratchet)
+      # Its own component and job: red for files over the limit, it must not hide the
+      # contracts above (it used to be their last check, in their job).
       hr "file-size ratchet"
       node tools/check-file-lines.js
       ;;
@@ -249,12 +253,21 @@ run_component() {
       hr "render backend layer: no direct wgpu use outside native/shared/src/gpu; no backend names wgpu"
       python3 tools/gpu_facade.py --check
       ;;
-    lint)
+    fmt)
       hr "bloom-shared: cargo fmt --check"
       ( cd native/shared && cargo fmt --check )
+      ;;
+    clippy)
+      # Apart from fmt, so that formatting cannot keep it from running.
       hr "bloom-shared: strict clippy correctness/performance policy"
       (
         cd native/shared
+        # drop-non-drop: the mapped views are dropped before unmap() for wgpu's BufferView, which has
+        # Drop and must be gone by then; Bloom's own Mapped is a plain borrow, so on its backends the
+        # lint calls those drops (ten of them, `drop(data)` / `drop(mapped)` / `drop(view)` before an
+        # unmap) pointless. When wgpu is deleted, delete the allow and the ten drops with it.
+        # They are in renderer/{mod,occlusion,pt_pass,quality_capture (4),queries (2)}.rs and
+        # virtual_geometry/streaming.rs (13 December 2026).
         cargo clippy --release --no-deps -- \
           -A warnings \
           -D clippy::correctness \
@@ -263,7 +276,8 @@ run_component() {
           -A clippy::empty-line-after-doc-comments \
           -A clippy::manual-memcpy \
           -A clippy::not-unsafe-ptr-arg-deref \
-          -A clippy::cloned-ref-to-slice-refs
+          -A clippy::cloned-ref-to-slice-refs \
+          -A clippy::drop-non-drop
       )
       ;;
     shared-tests)
