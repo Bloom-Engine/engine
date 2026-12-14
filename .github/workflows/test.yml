@@ -19,7 +19,7 @@ env:
   CARGO_TERM_COLOR: always
   # Bloom's own backends check every layout against the device's limits (gpu/limit_check.rs):
   # on in debug builds, and in release with this.
-  BLOOM_GPU_LIMIT_CHECK: "1"
+  BLOOM_GPU_CHECK: "1"
   # Pin macOS deployment target so cached object files carry a stable
   # LC_VERSION_MIN regardless of which runner image Apple rolls to next.
   MACOSX_DEPLOYMENT_TARGET: "13.0"
