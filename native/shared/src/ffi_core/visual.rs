@@ -899,6 +899,15 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_blas_pending  [renderer/ray_scene_budget.rs]: BLAS builds still waiting to join the
+        // ray scene, as of the last frame that built some (0: the ray scene is whole).
+        #[no_mangle]
+        pub extern "C" fn bloom_blas_pending() -> f64 {
+            $crate::ffi::guard("bloom_blas_pending", move || {
+                $crate::renderer::blas_pending() as f64
+            })
+        }
+
         // bloom_set_ssgi_radius  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_ssgi_radius(radius: f64) -> f64 {

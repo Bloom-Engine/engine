@@ -3038,6 +3038,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_blas_pending",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_dof",
           "params": [
             "f64",

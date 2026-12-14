@@ -2,6 +2,7 @@
 // Engine side: native/shared/src/renderer/ray_scene_budget.rs.
 
 declare function bloom_set_blas_build_triangle_budget(triangles: number): number;
+declare function bloom_blas_pending(): number;
 
 /**
  * Triangles of new meshes admitted to the ray scene (their acceleration structures built) a frame.
@@ -13,4 +14,13 @@ declare function bloom_set_blas_build_triangle_budget(triangles: number): number
  */
 export function setBlasBuildTriangleBudget(triangles: number): boolean {
   return bloom_set_blas_build_triangle_budget(triangles) !== 0;
+}
+
+/**
+ * Meshes still waiting to join the ray scene, as of the last frame that admitted some: 0 once the
+ * ray-traced lighting sees the whole level. A loading card can stay up until it is 0. Always 0
+ * where nothing is ray traced (no hardware ray queries, or watchOS).
+ */
+export function getBlasPending(): number {
+  return bloom_blas_pending();
 }
