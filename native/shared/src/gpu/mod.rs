@@ -205,6 +205,9 @@ pub use metal::native::*;
 pub use targets::*;
 #[cfg(bloom_native)]
 pub use totals::{build_totals, count_skins_kept, pass_totals, totals, BuildTotals};
+/// The renderer counts kept skins on every backend; on wgpu there is no rays line to count for.
+#[cfg(not(bloom_native))]
+pub fn count_skins_kept(_n: u64) {}
 pub use types::*;
 pub use vocab::{
     rwh, vertex_attr_array, AccelerationStructureFlags, AccelerationStructureGeometryFlags,
