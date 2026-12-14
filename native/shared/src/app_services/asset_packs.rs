@@ -98,8 +98,11 @@ fn sim_on() -> bool {
 }
 
 /// Whether a platform backend exists in this build.
+/// An iOS or tvOS build running as an app. A bare program (no bundle ID: a test binary, as cargo
+/// runs Mac Catalyst's, or a command-line tool) has its files where it is and nothing to fetch them
+/// with, so it is treated as the desktop is.
 fn has_backend() -> bool {
-    cfg!(any(target_os = "ios", target_os = "tvos"))
+    cfg!(any(target_os = "ios", target_os = "tvos")) && backend::in_an_app()
 }
 
 // ---- the asset log (BLOOM_ASSET_LOG=<file>: every relative path read, once) ----
@@ -503,6 +506,9 @@ use super::asset_packs_apple as backend;
 
 #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 mod backend {
+    pub fn in_an_app() -> bool {
+        false
+    }
     pub fn local_root(_id: &str) -> Option<String> {
         None
     }
