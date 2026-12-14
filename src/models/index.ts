@@ -15,6 +15,7 @@ declare function bloom_draw_model_transform16(
   colorPackedArgb: number,
 ): void;
 declare function bloom_set_model_foliage_wind(handle: number, amount: number): number;
+declare function bloom_set_model_sheet_transmission(handle: number, amount: number): number;
 declare function bloom_set_foliage_shadow_motion(on: number): number;
 declare function bloom_set_cutout_edge_fade(full: number, none: number): number;
 declare function bloom_set_cutout_env_specular(keep: number): number;
@@ -1736,6 +1737,13 @@ export function setModelClothWind(model: Model, stretched: boolean, give: number
 export function setModelClothWindHeavy(model: Model, give: number): boolean {
   const g = Math.max(0.0, Math.min(9.9, give));
   return bloom_set_model_foliage_wind(model.handle, g > 0 ? 30.0 + g : 0.0) !== 0;
+}
+
+/// Opt-in: mark a model as a thin woven sheet (an awning, a cloth on a line): with the sun on its far side, `amount`
+/// (0 .. 1) of it comes through, diffusely and tinted by the yarn, by the weave's thickness in the metal-rough map's red
+/// channel (0 a gap, 1 a crossing or a seam), with the shadows of what lies over it. 0 turns it off.
+export function setModelSheetTransmission(model: Model, amount: number): boolean {
+  return bloom_set_model_sheet_transmission(model.handle, Math.max(0.0, Math.min(1.0, amount))) !== 0;
 }
 
 /// Let foliage sway in the SHADOW pass too, so a bending tree and its shadow bend

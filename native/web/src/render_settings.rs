@@ -119,6 +119,23 @@ pub fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn bloom_set_room_box(index: f64, cx: f64, cy: f64, cz: f64, yaw: f64, hx: f64, hy: f64, hz: f64) -> f64 {
+    if !(index >= 0.0) { return 0.0; }
+    engine().renderer.set_room_box(index as usize, [cx, cy, cz], yaw, [hx, hy, hz]) as u8 as f64
+}
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn bloom_set_room_patch(index: f64, px: f64, py: f64, pz: f64, radius: f64, nx: f64, ny: f64, nz: f64, r: f64, g: f64, b: f64, fill: f64) -> f64 {
+    if !(index >= 0.0) { return 0.0; }
+    engine().renderer.set_room_patch(index as usize, [px, py, pz], radius, [nx, ny, nz], [r, g, b], fill) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_set_model_sheet_transmission(model: f64, amount: f64) -> f64 {
+    engine().renderer.set_model_sheet_transmission(model.to_bits(), amount as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_vertex_occlusion(on: f64) -> f64 {
     engine().renderer.set_vertex_occlusion(on != 0.0);
     1.0

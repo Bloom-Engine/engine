@@ -479,6 +479,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_bounce_terms(_g: f64, _w: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_bounce_grid(_data: *const u8) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_vertex_occlusion(_on: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_room_box(_i: f64, _cx: f64, _cy: f64, _cz: f64, _yaw: f64, _hx: f64, _hy: f64, _hz: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_room_patch(_i: f64, _px: f64, _py: f64, _pz: f64, _r: f64, _nx: f64, _ny: f64, _nz: f64, _fr: f64, _fg: f64, _fb: f64, _fill: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_model_sheet_transmission(_m: f64, _a: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fiber_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_cutout_reconstruction(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_eye_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
