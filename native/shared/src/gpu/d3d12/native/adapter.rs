@@ -493,9 +493,11 @@ impl Adapter {
             return ready(Err(RequestDeviceError("no device".into())));
         };
         let raw: ID3D12Device10 = must(device.cast(), "a device of Direct3D 12 with barriers");
-        if self.loaded.debug {
-            listen(&raw);
-        }
+        let listener = if self.loaded.debug {
+            listen(&raw)
+        } else {
+            None
+        };
         let queue_desc = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             ..Default::default()
@@ -539,7 +541,7 @@ impl Adapter {
                 self.loaded.debug
             );
         }
-        let core = Core::new(
+        let mut core = Core::new(
             self.loaded.clone(),
             raw,
             queue,
@@ -547,6 +549,7 @@ impl Adapter {
             signatures,
             shader_model,
         );
+        core.listener = listener;
         let shared = Arc::new(Shared::new(
             Arc::new(core),
             desc.required_features,
@@ -571,11 +574,12 @@ impl Adapter {
     }
 }
 
-/// Sends the debug layer's messages to `heard`.
-fn listen(device: &ID3D12Device10) {
+/// Sends the debug layer's messages to `heard`, until the device is dropped (`Core`'s drop takes
+/// the callback back).
+fn listen(device: &ID3D12Device10) -> Option<(Com<ID3D12InfoQueue1>, u32)> {
     let Ok(queue) = device.cast::<ID3D12InfoQueue1>() else {
         eprintln!("gpu validation: the debug layer has no message callback here");
-        return;
+        return None;
     };
     let mut cookie = 0;
     let registered = unsafe {
@@ -586,8 +590,12 @@ fn listen(device: &ID3D12Device10) {
             &mut cookie,
         )
     };
-    if let Err(error) = registered {
-        eprintln!("gpu validation: no message callback: {error}");
+    match registered {
+        Ok(()) => Some((Com(queue), cookie)),
+        Err(error) => {
+            eprintln!("gpu validation: no message callback: {error}");
+            None
+        }
     }
 }
 
