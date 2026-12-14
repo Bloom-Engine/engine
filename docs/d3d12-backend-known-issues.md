@@ -32,8 +32,25 @@ administrator rights (Graphics Tools, for the debug layer, were installed by the
   - Indirect draws with a count buffer (`MULTI_DRAW_INDIRECT_COUNT`) are offered, with the
     first instance kept, on both shader models: the renderer takes the same counted path as
     on wgpu, where #269 drops it.
-- **Ray queries (DXR): only on wgpu.** Bloom's Vulkan backend has none, so this backend has
-  none either (`native/rays.rs`). The golden tests that need them skip.
+- **Ray queries (DXR 1.1, inline): with `BLOOM_D3D12_RAYS=1`** (issue 329, A3), as Bloom's
+  Vulkan has them with `BLOOM_VULKAN_RAYS=1`, until the renderer's ray paths have run in a game
+  on this backend. Offered where the device has raytracing tier 1.1 and shaders are cooked for
+  6.8 (not in the 6.0 variant: `RayQuery` needs 6.5). `native/rays.rs`: structures in buffers
+  made in their lifelong state, builds of meshes then a barrier then the scene then a barrier,
+  instances packed in their order as on Vulkan and Metal. On a Radeon 760M:
+  `ray_query_trace` passes (hit at t = 3, custom data 7, barycentrics 0.25, a miss), the debug
+  layer with GPU-based validation silent; the golden suite with rays offered captures 147
+  ray-traced frames more (path tracing, hardware SSGI, transmission GI, layered path
+  tracing), every one bit-identical to wgpu's DX12 with DXC on the same GPU.
+  With rays offered, `limits()` reports Direct3D 12's maxima for acceleration structures:
+  at 0 the renderer's preferred request failed and it fell back to a device without rays.
+  `ray_query_negotiation` makes the request as the renderer does and needs
+  `bloom_device_preferred`; it fails with those limits at 0. The golden suite's ray tests
+  pass under the debug layer, and the smaller ones under GPU-based validation, with no
+  error; the layer's only words are its list of live objects at exit, of the suite's
+  ray-traced device, which lives in a `static`.
+  Not done: compaction (`ALLOW_COMPACTION` is passed to the build, nothing compacts), and
+  transforms of meshes (`transform_buffer`: nothing has one).
 - **Zeroing at first use.** A buffer or texture is zeroed by the first submission after it is
   made, unless all of it was written before. A partial `write_buffer` or `write_texture`
   zeroes first. Workgroup memory is zeroed in the shader, as wgpu does.
