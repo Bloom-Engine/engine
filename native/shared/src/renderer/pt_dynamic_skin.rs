@@ -157,7 +157,11 @@ impl Renderer {
         self.pt_skin_bgs.resize_with(dyn_count, || None);
         let mut dispatches: Vec<(usize, u32)> = Vec::with_capacity(dyn_count);
         let geo_budget = self.pt_geometry_budget(false);
-        self.pt_dyn_still.begin(dyn_count);
+        // The camera, for the ray-scene cut (`pt_dyn_still.rs`): where it is, where it looks.
+        let v = self.current_view_matrix;
+        let look = [-v[0][2], -v[1][2], -v[2][2]];
+        self.pt_dyn_still
+            .begin(dyn_count, (self.current_camera_pos, look));
         for i in 0..dyn_count {
             let w = &self.pt_dyn_windows[i];
             let mut words = [0f32; 20];
@@ -191,7 +195,10 @@ impl Renderer {
             // someone else is in it)
             let pooled = w.pool != super::pt_dyn_pool::NO_POOL;
             let stagger = if pooled { w.pool } else { i };
+            // Past the ray-scene cut a window is not refitted, so it needs no periodic rebuild.
+            let cut = self.pt_dyn_still.cuts(&w.model, w.pose);
             let stale = DYN_BLAS_REFIT
+                && !cut
                 && (self.pt_dyn_blas_frame.wrapping_add(stagger as u32 * 37))
                     % DYN_BLAS_REBUILD_INTERVAL
                     == 0;
@@ -290,6 +297,7 @@ impl Renderer {
                 if pooled { w.pool } else { i },
                 need_new,
                 morphed,
+                cut,
                 super::pt_dyn_still::Inputs {
                     pose: w.pose,
                     model: &w.model,

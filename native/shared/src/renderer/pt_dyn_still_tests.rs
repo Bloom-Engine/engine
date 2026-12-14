@@ -101,6 +101,11 @@ fn cache_square(eng: &mut EngineState) {
 
 /// One frame with joint 1 moved `x` to the side; what it kept and the picture.
 fn frame(eng: &mut EngineState, x: f32) -> (bool, Vec<u8>) {
+    frame_at(eng, x, 0.0)
+}
+
+/// As `frame`, with the model drawn `at` to the side.
+fn frame_at(eng: &mut EngineState, x: f32, at: f32) -> (bool, Vec<u8>) {
     eng.begin_frame();
     let r = &mut eng.renderer;
     r.set_clear_color(40.0, 40.0, 40.0, 255.0);
@@ -109,7 +114,7 @@ fn frame(eng: &mut EngineState, x: f32) -> (bool, Vec<u8>) {
     let mut moved = IDENTITY;
     moved[3] = [x, 0.0, 0.0, 1.0];
     r.set_joint_matrices_scaled(0x5717, &[IDENTITY, moved], 1.0, [0.0; 3], 0.0, 1.0);
-    r.draw_model_cached_skinned(HANDLE, [0.0; 3], 1.0, [0.9, 0.5, 0.2, 1.0]);
+    r.draw_model_cached_skinned(HANDLE, [at, 0.0, 0.0], 1.0, [0.9, 0.5, 0.2, 1.0]);
     r.screenshot_requested = true;
     eng.end_frame();
     let kept = eng
@@ -188,4 +193,56 @@ fn a_still_skinned_mesh_keeps_its_ray_geometry_and_traces_the_same() {
 #[test]
 fn a_still_skinned_mesh_in_the_skin_pool_keeps_its_ray_geometry_and_traces_the_same() {
     check(true);
+}
+
+/// Past the ray-scene cut a skinned mesh keeps its last pose and moves with its body: the square,
+/// 6 m from the camera with the cut at 1 m, drawn three frames in place and two moved 0.8 m by
+/// its model matrix. With the cut it is kept on the moved frames, its instance moved 0.8 m; without,
+/// skinned again. The picture is the same either way (only where it is moved, not its pose,
+/// changed). In realtime path tracing the first hit is the raster's, so the picture checks that
+/// nothing went wrong rather than the moved geometry itself; the instance transform checks that.
+#[test]
+fn a_skinned_mesh_past_the_cut_keeps_its_pose_and_moves_with_its_body() {
+    const AT: [f32; 5] = [0.0, 0.0, 0.0, 0.8, 0.8];
+    let run = |cut: f32| -> Option<Vec<(bool, [f32; 12], Vec<u8>)>> {
+        let mut eng = engine()?;
+        eng.renderer.set_ray_skin_cut(cut, 0.0);
+        cache_square(&mut eng);
+        Some(
+            AT.iter()
+                .map(|&at| {
+                    let (kept, picture) = frame_at(&mut eng, 0.0, at);
+                    (kept, eng.renderer.pt_dyn_still.transform(0), picture)
+                })
+                .collect(),
+        )
+    };
+    let (Some(cut), Some(not)) = (run(1.0), run(0.0)) else {
+        return;
+    };
+    eprintln!(
+        "cut: kept {:?}",
+        cut.iter().map(|f| f.0).collect::<Vec<_>>()
+    );
+    assert!(!cut[0].0, "the first frame was kept");
+    assert!(
+        cut[3].0 && cut[4].0,
+        "the moved square past the cut was not kept"
+    );
+    assert!(!not[3].0, "the moved square was kept without the cut");
+    for f in &cut[3..] {
+        assert!(
+            (f.1[3] - 0.8).abs() < 1e-4,
+            "instance not moved with the body: {:?}",
+            f.1
+        );
+    }
+    let pixels = cut[0].2.len() / 4;
+    for (n, (a, b)) in cut.iter().zip(not.iter()).enumerate() {
+        let off = differing(&a.2, &b.2);
+        assert!(
+            off <= pixels / 1000,
+            "frame {n} differs from the uncut one in {off} pixels"
+        );
+    }
 }

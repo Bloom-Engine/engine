@@ -3031,6 +3031,14 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_ray_skin_cut",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_dof",
           "params": [
             "f64",

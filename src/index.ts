@@ -52,6 +52,8 @@ export type {
 
 // When a moving sun re-bakes the sky and redraws the shadows (core/light_thresholds.ts).
 export { setSkyRebakeThreshold, setShadowLightHold } from './core/light_thresholds';
+// Skinned meshes in the ray scene (core/ray_skin.ts).
+export { setRaySkinCut } from './core/ray_skin';
 
 // Vec2, Vec3, Vec4 as types come from core, as values (constructors) from math
 export type { Vec2, Vec3, Vec4, Color } from './core/index';

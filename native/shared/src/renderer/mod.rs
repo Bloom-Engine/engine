@@ -101,7 +101,7 @@ mod planar_pass;
 mod postfx_chain;
 mod pt_dyn_pool;
 mod pt_dyn_still;
-pub use pt_dyn_still::take_skins_kept;
+pub use pt_dyn_still::{take_skins_cut, take_skins_kept};
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -10704,7 +10704,7 @@ impl Renderer {
                 );
                 let instance = gpu::TlasInstance::new(
                     blas,
-                    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    self.pt_dyn_still.transform(i), // identity unless cut (pt_dyn_still.rs)
                     slot as u32,
                     0xff,
                 );

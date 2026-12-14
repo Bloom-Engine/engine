@@ -28,6 +28,8 @@ export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,
   isGamepadButtonReleasedAt, gamepadRumbleAt,
 } from './pads';
+// Skinned meshes in the ray scene (also from the package root).
+export { setRaySkinCut } from './ray_skin';
 
 // FFI declarations
 declare function bloom_init_window(width: number, height: number, title: number, fullscreen: number): void;
