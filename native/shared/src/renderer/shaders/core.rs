@@ -1723,15 +1723,21 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // the sun, a little of it comes straight through (the leaf's forward lobe, by how thin the weave is there).
     if (in.sheet > 0.0) {
         let thick = clamp(mr_sheet_thickness, 0.0, 1.0);
-        let through = in.sheet * mix(1.0, 0.12, thick);
+        let through = in.sheet * mix(1.0, 0.22, thick);
         let geo_n = normalize(in.normal);
         let far_side = abs(dot(geo_n, legacy_dir)) * select(0.0, 1.0, dot(n, legacy_dir) < 0.0);
         if (far_side > 0.0) {
-            let sun_at = sample_shadow(in.world_pos, legacy_dir, in.clip_position.xy) * cloud_shadow_at_weather(
+            // (the shadow test 0.25 m toward the sun: at the sheet itself its own sag shadowed it, a dark smear along the belly)
+            let sun_at = sample_shadow(in.world_pos + legacy_dir * 0.25, legacy_dir, in.clip_position.xy) * cloud_shadow_at_weather(
                 in.world_pos, legacy_dir, lighting.wind.xy, lighting.wind.w, lighting.cloud, lighting.weather.x);
             let e_sun = lighting.light_color.rgb * lighting.light_dir.w * far_side * sun_at;
             // (the yarn's own colour: the light comes out of it as it is reflected, scattered among the fibres)
-            lit += e_sun * base_color * (through / PI);
+            // (the light that comes through has been scattered among the fibres many times, so it leaves deeper in
+            // the yarn's colour than the light the surface reflects: the yarn's chroma raised, its luminance kept: warm brown
+            // goat hair glows amber, undyed wool cream; and a little more of it through the weave where it is thin)
+            let yarn_l = max(dot(base_color, vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0e-3);
+            let tcol = base_color * mix(vec3<f32>(1.0), base_color / yarn_l, 0.6);
+            lit += e_sun * tcol * (through / PI);
             lit += base_color * e_sun * (pow(max(dot(v, -legacy_dir), 0.0), 6.0) * 0.9 * in.sheet * (1.0 - thick));
         }
     }
