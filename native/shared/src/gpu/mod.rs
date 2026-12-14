@@ -89,7 +89,11 @@ mod clear_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 #[cfg(any(bloom_native, feature = "shader-cook", feature = "d3d12-cook"))]
 mod cooked;
-#[cfg(any(feature = "d3d12-backend", all(windows, feature = "d3d12-cook")))]
+#[cfg(any(
+    feature = "d3d12-backend",
+    bloom_d3d12,
+    all(windows, feature = "d3d12-cook")
+))]
 mod d3d12;
 mod descriptors;
 mod frame_buffer;

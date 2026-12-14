@@ -50,6 +50,8 @@ vulkan-hybrid = ["wgpu-backend", "shader-cook", "dep:wgpu-core", "wgpu-core/bloo
 vulkan-reference = ["wgpu-backend", "wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom-moltenvk"]
 # Bloom's own Direct3D 12 backend without wgpu (src/gpu/d3d12), Windows only. Being brought up; off by default.
 d3d12-backend = ["d3d12-cook", "dep:windows"]
+# (Bloom's Direct3D 12 is also the default backend of Windows on x86_64 with MSVC, without the
+# feature: build.rs, `default_backend`, and the target's dependencies below.)
 # WGSL to HLSL to DXIL, for the Direct3D 12 backend and its offline cooker (src/gpu/d3d12/cook.rs).
 d3d12-cook = ["naga/wgsl-in", "naga/hlsl-out", "dep:windows"]
 # A backend whose source is outside this repository: the folder BLOOM_EXTERNAL_BACKEND names is
@@ -160,6 +162,23 @@ raw-window-metal = { version = "1.1", optional = true }
 # The Direct3D 12 backend (feature d3d12-backend): the crate wgpu-hal already takes.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Direct3D_Dxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+# Bloom's Direct3D 12 is the backend of Windows on x86_64 with MSVC: build.rs, `default_backend`,
+# says the same target. naga's two halves the shader cooker needs (`d3d12-cook`), without the
+# feature; `windows` comes with it the same way, its features as the backend asks them.
+[target.'cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+naga = { version = "29", features = ["wgsl-in", "hlsl-out"] }
+windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D12",
