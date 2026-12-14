@@ -189,7 +189,7 @@ impl CommandEncoder {
         });
         let color = &color[..targets.color.len()];
         let pass = metal::RenderPass::begin(&self.raw, targets.label, color, depth, times);
-        RenderPass(pass, &mut self.fresh, Drawn::default())
+        RenderPass(pass, &mut self.fresh, Drawn::labelled(targets.label))
     }
 
     #[inline]

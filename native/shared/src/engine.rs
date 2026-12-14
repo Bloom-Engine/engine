@@ -282,6 +282,11 @@ impl EngineState {
         }
 
         self.profiler.frame_end(&self.renderer.device);
+        crate::app_services::device_info::pass_stats_mark(|| {
+            let rows = self.profiler.snapshot().into_iter();
+            rows.map(|(label, _, gpu_us)| (label, gpu_us.map(|us| us / 1000.0)))
+                .collect()
+        });
         self.input.end_frame();
         // after the frame was drawn: the glyph atlas grows if this frame filled it
         self.text.end_frame();
