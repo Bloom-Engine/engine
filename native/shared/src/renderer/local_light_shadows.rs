@@ -37,9 +37,9 @@
 //!
 //! Off by default and absent on mobile and web: see [`supported`].
 
-use crate::gpu;
 use super::shadow_pass::ShadowDrawEntry;
 use super::*;
+use crate::gpu;
 
 /// Lights that can hold a shadow cube at once.
 pub const MAX_LIGHTS: usize = 8;
@@ -261,7 +261,10 @@ pub(crate) fn scene_shader(source: &str) -> String {
     );
     let mut output = scene_helper();
     if source.contains("override BLOOM_DETAILED_SURFACE") {
-        output = output.replace("local_shadows.words.y != 0u", "BLOOM_DETAILED_SURFACE && local_shadows.words.y != 0u");
+        output = output.replace(
+            "local_shadows.words.y != 0u",
+            "BLOOM_DETAILED_SURFACE && local_shadows.words.y != 0u",
+        );
     }
     output.push_str(&source.replace(SCENE_POINT_INTENSITY, &shadowed));
     output
@@ -1017,10 +1020,7 @@ impl LocalLightShadows {
                 }
                 pass.set_vertex_buffer(0, inputs.vbs[entry.vb_idx].slice(..));
                 super::vertex_formats::bind_skin_zero(&mut pass, entry.layout, 1, inputs.skin_zero);
-                pass.set_index_buffer(
-                    inputs.ibs[entry.ib_idx].slice(..),
-                    gpu::IndexFormat::Uint32,
-                );
+                pass.set_index_buffer(inputs.ibs[entry.ib_idx].slice(..), gpu::IndexFormat::Uint32);
                 pass.draw_indexed(
                     entry.index_start..entry.index_start + entry.index_count,
                     entry.base_vertex,
@@ -1282,15 +1282,18 @@ impl LocalLightShadows {
                 if slot.strength <= 0.0 {
                     continue;
                 }
-                let held = if slot.moving { MOVING_HOLD * slot.source + 0.012 } else { 0.01 };
+                let held = if slot.moving {
+                    MOVING_HOLD * slot.source + 0.012
+                } else {
+                    0.01
+                };
                 if slot.last_selected_frame != self.frame {
                     // Fading out: only while the light itself is still
                     // submitted where the cube was drawn (the indices are
                     // this frame's).
                     if !self.requests.iter().any(|request| {
-                        (0..3).all(|axis| {
-                            (request.position[axis] - slot.position[axis]).abs() < held
-                        })
+                        (0..3)
+                            .all(|axis| (request.position[axis] - slot.position[axis]).abs() < held)
                     }) {
                         continue;
                     }
@@ -1303,7 +1306,8 @@ impl LocalLightShadows {
                 // The other lights submitted at this place (`merge_co_located`).
                 // (a moving light's cube may be held a little behind it)
                 for request in &self.requests {
-                    if (0..3).all(|axis| (request.position[axis] - slot.position[axis]).abs() < held)
+                    if (0..3)
+                        .all(|axis| (request.position[axis] - slot.position[axis]).abs() < held)
                         && request.range <= slot.range
                     {
                         params.light_slot[request.light_index as usize][0] = slot_index as u32 + 1;

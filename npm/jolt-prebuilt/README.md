@@ -47,3 +47,12 @@ Built by `.github/workflows/release.yml` on each tag push — a matrix job per p
 
 This package is versioned independently. `@bloomengine/engine` pins the
 compatible prebuilt version in its dependencies.
+
+The Windows folder is `win32-x64`, Node's name, as release.yml builds it; the engine also takes
+`windows-x64` for archives staged by hand. Rust bundles the archives into `bloom_windows.lib`, so
+a Windows game links no Jolt library of its own.
+
+The engine takes a prebuilt only if its shim archive exports every function
+`native/third_party/bloom_jolt/include/bloom_jolt.h` declares; otherwise the build warns which
+are missing and builds Jolt from source. A shim change therefore needs a new release of this
+package, pinned in the engine's `package.json`, before installs skip the source build again.

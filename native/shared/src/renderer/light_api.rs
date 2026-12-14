@@ -19,15 +19,24 @@ impl Renderer {
         let mut words = data.split_ascii_whitespace();
         let mut header = [0f32; 6];
         let mut probes = [[[0f32; 4]; 4]; 48];
-        for value in header.iter_mut().chain(probes.iter_mut().flatten().flatten()) {
-            let Some(number) = words.next().and_then(|s| s.parse::<f32>().ok()) else { return false };
-            if !number.is_finite() { return false; }
+        for value in header
+            .iter_mut()
+            .chain(probes.iter_mut().flatten().flatten())
+        {
+            let Some(number) = words.next().and_then(|s| s.parse::<f32>().ok()) else {
+                return false;
+            };
+            if !number.is_finite() {
+                return false;
+            }
             *value = number;
         }
         let [x, y, z, dx, dy, dz] = header;
-        if dx <= 0. || dy <= 0. || dz <= 0. || words.next().is_some() { return false; }
+        if dx <= 0. || dy <= 0. || dz <= 0. || words.next().is_some() {
+            return false;
+        }
         self.lighting_uniforms.probe_origin = [x, y, z, 2.];
-        self.lighting_uniforms.probe_step = [1./dx, 1./dy, 1./dz, contact as u8 as f32];
+        self.lighting_uniforms.probe_step = [1. / dx, 1. / dy, 1. / dz, contact as u8 as f32];
         self.lighting_uniforms.probe_sh = probes;
         true
     }
@@ -42,7 +51,13 @@ impl Renderer {
     /// sunlit walls, for this frame (begin_frame resets it to off): rgb in
     /// 0..1, intensity >= 0. Surfaces facing down and sideways get the most.
     pub fn set_bounce_light(&mut self, r: f64, g: f64, b: f64, intensity: f64) {
-        let ok = |v: f64| if v.is_finite() { v.max(0.0) as f32 } else { 0.0 };
+        let ok = |v: f64| {
+            if v.is_finite() {
+                v.max(0.0) as f32
+            } else {
+                0.0
+            }
+        };
         self.lighting_uniforms.bounce = [ok(r), ok(g), ok(b), ok(intensity)];
     }
 
@@ -50,7 +65,13 @@ impl Renderer {
     /// light given back by the sunlit ground (from below) and by the sunlit
     /// walls (from the sides). The grid's cells give each its colour.
     pub fn set_bounce_terms(&mut self, ground: f64, wall: f64) {
-        let ok = |v: f64| if v.is_finite() { v.max(0.0) as f32 } else { 0.0 };
+        let ok = |v: f64| {
+            if v.is_finite() {
+                v.max(0.0) as f32
+            } else {
+                0.0
+            }
+        };
         self.lighting_uniforms.bounce_terms = [ok(ground), ok(wall), 0.0, 0.0];
     }
 
@@ -65,7 +86,9 @@ impl Renderer {
             self.lighting_uniforms.bounce_origin = [0.0; 4];
             return true;
         }
-        let Some(grid) = parse_bounce_grid(data) else { return false };
+        let Some(grid) = parse_bounce_grid(data) else {
+            return false;
+        };
         self.lighting_uniforms.bounce_origin = grid.origin;
         self.lighting_uniforms.bounce_cells = grid.cells;
         true
@@ -183,7 +206,9 @@ impl Renderer {
         upper_cutoff_degrees: f32,
     ) {
         let idx = self.lighting_uniforms.spot_light_count[0] as usize;
-        let len = (direction_x * direction_x + direction_y * direction_y + direction_z * direction_z).sqrt();
+        let len =
+            (direction_x * direction_x + direction_y * direction_y + direction_z * direction_z)
+                .sqrt();
         if idx >= MAX_SPOT_LIGHTS || !(len > 1e-6) || !(range > 0.0) {
             return;
         }
@@ -195,14 +220,23 @@ impl Renderer {
         self.lighting_uniforms.spot_lights[idx] = SpotLight {
             position: [x, y, z, range],
             color: [r, g, b, intensity],
-            direction: [direction_x / len, direction_y / len, direction_z / len, cos_outer],
+            direction: [
+                direction_x / len,
+                direction_y / len,
+                direction_z / len,
+                cos_outer,
+            ],
             // upper cut-off: sin of the angle above the axis (in the axis's vertical plane) past which the light
             // is cut; w = 1 when set (< 89 degrees)
             cone: [
                 cos_inner,
                 near_fade.max(0.0),
                 upper_cutoff_degrees.clamp(-89.0, 89.0).to_radians().sin(),
-                if upper_cutoff_degrees < 89.0 { 1.0 } else { 0.0 },
+                if upper_cutoff_degrees < 89.0 {
+                    1.0
+                } else {
+                    0.0
+                },
             ],
         };
         self.lighting_uniforms.spot_light_count[0] = (idx + 1) as f32;
@@ -336,7 +370,9 @@ pub(super) struct BounceGrid {
 }
 
 fn pack_unorm4(v: [f32; 4]) -> u32 {
-    v.iter().enumerate().fold(0u32, |acc, (k, x)| acc | (((x.clamp(0.0, 1.0) * 255.0).round() as u32) << (8 * k)))
+    v.iter().enumerate().fold(0u32, |acc, (k, x)| {
+        acc | (((x.clamp(0.0, 1.0) * 255.0).round() as u32) << (8 * k))
+    })
 }
 
 /// "x0 z0 cell n" then n*n cells of eight numbers (ground rgb + sunlit share, walls rgb + view share), each clamped to 0..1.
@@ -346,34 +382,53 @@ pub(super) fn parse_bounce_grid(data: &str) -> Option<BounceGrid> {
     let mut words = data.split_ascii_whitespace();
     let mut next = || -> Option<f32> {
         let v = words.next()?.parse::<f32>().ok()?;
-        if v.is_finite() { Some(v) } else { None }
+        if v.is_finite() {
+            Some(v)
+        } else {
+            None
+        }
     };
     let (x0, z0, cell, n) = (next()?, next()?, next()?, next()?);
-    if cell <= 0.0 || n.fract() != 0.0 || n as usize != BOUNCE_SIDE { return None; }
+    if cell <= 0.0 || n.fract() != 0.0 || n as usize != BOUNCE_SIDE {
+        return None;
+    }
     let mut cells = [[0u32; 4]; BOUNCE_CELLS / 2];
     for i in 0..BOUNCE_CELLS {
         let mut ground = [0f32; 4];
         let mut wall = [0f32; 4];
-        for c in 0..4 { ground[c] = next()?; }
-        for c in 0..4 { wall[c] = next()?; }
+        for c in 0..4 {
+            ground[c] = next()?;
+        }
+        for c in 0..4 {
+            wall[c] = next()?;
+        }
         let w = 2 * i;
         cells[w / 4][w % 4] = pack_unorm4(ground);
         cells[(w + 1) / 4][(w + 1) % 4] = pack_unorm4(wall);
     }
-    if next().is_some() { return None; }
-    Some(BounceGrid { origin: [x0, z0, 1.0 / cell, n], cells })
+    if next().is_some() {
+        return None;
+    }
+    Some(BounceGrid {
+        origin: [x0, z0, 1.0 / cell, n],
+        cells,
+    })
 }
 
 #[cfg(test)]
 mod bounce_grid_tests {
-    use super::parse_bounce_grid;
     use super::super::types::BOUNCE_CELLS;
+    use super::parse_bounce_grid;
 
     fn grid_text(n: usize, cells: usize, extra: &str) -> String {
         let mut s = format!("-336 -128 11 {}", n);
         for i in 0..cells {
             let v = (i % 7) as f32 / 10.0;
-            s.push_str(&format!(" {} 0.4 0.3 0.5 0.6 0.55 0.5 {}", v, if i == 3 { 2.0 } else { 0.25 }));
+            s.push_str(&format!(
+                " {} 0.4 0.3 0.5 0.6 0.55 0.5 {}",
+                v,
+                if i == 3 { 2.0 } else { 0.25 }
+            ));
         }
         s.push_str(extra);
         s
@@ -384,9 +439,17 @@ mod bounce_grid_tests {
         let g = parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, "")).expect("valid grid");
         assert_eq!(g.origin, [-336.0, -128.0, 1.0 / 11.0, 16.0]);
         let un = |w: u32| [0, 1, 2, 3].map(|k| ((w >> (8 * k)) & 255) as f32 / 255.0);
-        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.5 / 255.0 + 1e-6);
+        let close = |a: [f32; 4], b: [f32; 4]| {
+            a.iter()
+                .zip(b)
+                .all(|(x, y)| (x - y).abs() < 0.5 / 255.0 + 1e-6)
+        };
         // cell 1: words 2 and 3 of the first row
-        assert!(close(un(g.cells[0][2]), [0.1, 0.4, 0.3, 0.5]), "{:?}", un(g.cells[0][2]));
+        assert!(
+            close(un(g.cells[0][2]), [0.1, 0.4, 0.3, 0.5]),
+            "{:?}",
+            un(g.cells[0][2])
+        );
         assert!(close(un(g.cells[0][3]), [0.6, 0.55, 0.5, 0.25]));
         // cell 3: its walls' word is word 7 (the second row's last); the view share is clamped to 1
         assert_eq!(un(g.cells[1][3])[3], 1.0, "view share clamped to 1");
@@ -394,10 +457,26 @@ mod bounce_grid_tests {
 
     #[test]
     fn rejects_malformed_grids() {
-        assert!(parse_bounce_grid(&grid_text(16, BOUNCE_CELLS - 1, "")).is_none(), "a cell short");
-        assert!(parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, " 1")).is_none(), "a number over");
-        assert!(parse_bounce_grid(&grid_text(8, 64, "")).is_none(), "wrong side");
-        assert!(parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, "").replacen(" 11 ", " 0 ", 1)).is_none(), "zero cell");
-        assert!(parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, "").replacen("0.4", "NaN", 1)).is_none(), "not finite");
+        assert!(
+            parse_bounce_grid(&grid_text(16, BOUNCE_CELLS - 1, "")).is_none(),
+            "a cell short"
+        );
+        assert!(
+            parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, " 1")).is_none(),
+            "a number over"
+        );
+        assert!(
+            parse_bounce_grid(&grid_text(8, 64, "")).is_none(),
+            "wrong side"
+        );
+        assert!(
+            parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, "").replacen(" 11 ", " 0 ", 1))
+                .is_none(),
+            "zero cell"
+        );
+        assert!(
+            parse_bounce_grid(&grid_text(16, BOUNCE_CELLS, "").replacen("0.4", "NaN", 1)).is_none(),
+            "not finite"
+        );
     }
 }

@@ -75,6 +75,8 @@ mod cooked;
 mod d3d12;
 mod descriptors;
 mod frame_buffer;
+/// Live GPU memory by kind (Bloom's Metal counts it).
+pub mod memory;
 #[cfg(bloom_metal)]
 mod metal;
 mod targets;
@@ -166,11 +168,11 @@ pub fn use_bundled_cooked_shaders() -> Option<usize> {
     }
     used
 }
+#[cfg(bloom_d3d12)]
+pub use d3d12::native::*;
 #[cfg(not(bloom_native))]
 pub use frame_buffer::frame_ended;
 pub use frame_buffer::FrameBuffer;
-#[cfg(bloom_d3d12)]
-pub use d3d12::native::*;
 #[cfg(bloom_metal)]
 pub use metal::native::*;
 pub use targets::*;

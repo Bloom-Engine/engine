@@ -142,9 +142,12 @@ $skipped = @($text | Where-Object { $_ -like "skip: no GPU adapter*" }).Count
 if ($skipped -gt 0) { Nothing "$skipped golden tests were skipped for want of a GPU adapter" }
 $golden = ""
 $on = $false
+# The suite's own result is the last line of its section: tests that run a child process of
+# the same binary print the child's result line first ("1 passed; 105 filtered out").
 foreach ($line in $text) {
-    if ($line -match "Running tests[\\/]golden_render\.rs") { $on = $true }
-    if ($on -and $line -like "test result:*") { $golden = $line; break }
+    # A "Doc-tests" header also starts a new section: its result line is not the suite's.
+    if ($line -cmatch "^\s*(Running|Doc-tests) ") { $on = $line -match "Running tests[\\/]golden_render\.rs" }
+    if ($on -and $line -like "test result:*") { $golden = $line }
 }
 if (-not $golden) { Nothing "the golden suite did not run (no result line: a build error? see kit.log)" }
 $passed = if ($golden -match " (\d+) passed") { [int]$Matches[1] } else { 0 }
@@ -153,8 +156,28 @@ $frames = @(Get-ChildItem -Path $env:BLOOM_FRAME_DUMP_DIR -File -Recurse -ErrorA
 if ($frames -eq 0) { Nothing "no frames were captured" }
 if ($Validation) {
     # Zero messages mean nothing without the layer. Bloom's Vulkan says once whether it found it.
-    if ($text | Where-Object { $_ -match "validation layer.*asked for and not found|asked for and not found" }) {
+    # Bloom's Direct3D 12 says "gpu validation: no Direct3D 12 debug layer on this computer" without
+    # Graphics Tools: a line that starts like a message, so it must be caught before they are counted.
+    if ($text | Where-Object { $_ -match "validation layer.*asked for and not found|asked for and not found|no Direct3D 12 debug layer" }) {
         Nothing "validation was asked for and the layer is not installed (the Vulkan SDK, or Graphics Tools for D3D12)"
+    }
+    # wgpu says nothing when the layer it was asked for is missing: look for the layer itself, for
+    # the API the golden suite's adapter is on.
+    if ($adapterLine -match "\(Vulkan,") {
+        $layer = $false
+        if (Get-Command vulkaninfo -ErrorAction SilentlyContinue) {
+            $layer = [bool](vulkaninfo --summary 2>&1 | Select-String -SimpleMatch "VK_LAYER_KHRONOS_validation" -Quiet)
+        } else {
+            foreach ($key in @("HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers", "HKCU:\SOFTWARE\Khronos\Vulkan\ExplicitLayers")) {
+                $names = (Get-Item -Path $key -ErrorAction SilentlyContinue).Property
+                if ($names | Where-Object { $_ -match "khronos_validation" }) { $layer = $true }
+            }
+        }
+        if (-not $layer) { Nothing "validation was asked for and there is no Vulkan validation layer (VK_LAYER_KHRONOS_validation, from the Vulkan SDK)" }
+    } elseif ($adapterLine -match "\(Dx12,") {
+        if (-not (Test-Path "$env:SystemRoot\System32\d3d12SDKLayers.dll")) {
+            Nothing "validation was asked for and there is no Direct3D 12 debug layer (Graphics Tools)"
+        }
     }
     $said = @($text | Where-Object { $_ -like "gpu validation: *" }).Count
     Log "--- validation messages: $said"

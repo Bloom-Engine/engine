@@ -123,11 +123,59 @@ jobs:
           name: shared-tests-reference
 
   # ---------------------------------------------------------------------------
+  # Bloom's own backends on Windows, by name: the build and the library suite.
+  # The runner has only Microsoft's software adapters, so the golden tests and
+  # the Vulkan test rig skip and say so; tools/gpu_kit_windows.ps1 runs them on a
+  # machine with a GPU. d3d12-backend joins the matrix once it is on main (#284).
+  # ---------------------------------------------------------------------------
+  shared-tests-windows-backends:
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [vulkan-backend]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-shared-${{ matrix.feature }}-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-shared-${{ matrix.feature }}-
+
+      # Bash, the workflow's default; ci-check.sh puts MSVC's link.exe before Git's coreutils link
+      # and stops if it cannot.
+      - name: full / shared-tests-backend
+        env:
+          BLOOM_BACKEND_FEATURE: ${{ matrix.feature }}
+        run: |
+          ./scripts/ci-check.sh --full --component shared-tests-backend
+          node tools/ci-ran.js --full shared-tests-backend
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: shared-tests-windows-${{ matrix.feature }}
+
+  # ---------------------------------------------------------------------------
   # The Windows GPU kit (tools/gpu_kit_windows.ps1) on a runner. The runner has
   # only Microsoft's software adapters, so the kit must stop at once with
   # "KIT PROVED NOTHING" and exit 2 for every backend: that checks the script on
-  # Windows, not a GPU. The library suite on Bloom's backends by name follows in
-  # its own job once it passes on Windows.
+  # Windows, not a GPU. The library suite on Bloom's backends by name is
+  # shared-tests-windows-backends, above.
   # ---------------------------------------------------------------------------
   gpu-kit-windows:
     runs-on: windows-latest
@@ -175,7 +223,9 @@ jobs:
         run: |
           ./scripts/ci-check.sh --quick --component contracts
           node tools/ci-ran.js --quick contracts
+      # Runs even when contracts fails: a failed step must not leave the next one unproven.
       - name: quick / example-inventory
+        if: ${{ !cancelled() }}
         run: |
           ./scripts/ci-check.sh --quick --component example-inventory
           node tools/ci-ran.js --quick example-inventory
@@ -185,6 +235,25 @@ jobs:
         uses: ./.github/actions/upload-ci-failure
         with:
           name: ffi-contracts
+
+  # ---------------------------------------------------------------------------
+  # The file-size ratchet (tools/check-file-lines.js), a job of its own: while files
+  # are over the limit it is red, and it must not hide the contracts beside it.
+  # ---------------------------------------------------------------------------
+  file-size-ratchet:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: quick / file-ratchet
+        run: |
+          ./scripts/ci-check.sh --quick --component file-ratchet
+          node tools/ci-ran.js --quick file-ratchet
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: file-size-ratchet
 
   # ---------------------------------------------------------------------------
   # The render backend layer's rule (tools/gpu_facade.py): no direct wgpu use
@@ -280,10 +349,17 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: quick / lint
+      - name: quick / fmt
         run: |
-          ./scripts/ci-check.sh --quick --component lint
-          node tools/ci-ran.js --quick lint
+          ./scripts/ci-check.sh --quick --component fmt
+          node tools/ci-ran.js --quick fmt
+
+      # Runs even when fmt fails, so a formatting debt cannot keep clippy from running.
+      - name: quick / clippy
+        if: ${{ !cancelled() }}
+        run: |
+          ./scripts/ci-check.sh --quick --component clippy
+          node tools/ci-ran.js --quick clippy
 
       - name: Upload failure evidence
         if: failure()
@@ -415,6 +491,8 @@ jobs:
   # without rebuilding the large C++ dependency for every Rust target on every
   # pull request.
   # ---------------------------------------------------------------------------
+  # Android here, one job per target (Linux runners are not short). The Apple targets are
+  # in apple-targets below.
   mobile-targets:
     strategy:
       fail-fast: false
@@ -428,30 +506,6 @@ jobs:
           - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
           - { crate: android, target: armv7-linux-androideabi, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
           - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
-          - { crate: ios, target: aarch64-apple-ios, runner: macos-15, features: "models3d,image-extras" }
-          - { crate: ios, target: aarch64-apple-ios-sim, runner: macos-15, features: "models3d,image-extras" }
-          - { crate: ios, target: x86_64-apple-ios, runner: macos-15, features: "models3d,image-extras" }
-          # The frame-buffer check compiles on Bloom's Metal and on wgpu.
-          - { crate: shared, target: aarch64-apple-darwin, runner: macos-15, features: "frame-buffer-check,models3d,image-extras" }
-          - { crate: shared, target: aarch64-apple-darwin, runner: macos-15, features: "frame-buffer-check,wgpu-backend,models3d,image-extras" }
-          - { crate: tvos, target: aarch64-apple-tvos, runner: macos-15, features: "models3d,image-extras" }
-          - { crate: tvos, target: aarch64-apple-tvos-sim, runner: macos-15, features: "models3d,image-extras" }
-          - { crate: visionos, target: aarch64-apple-visionos, runner: macos-15, features: "models3d,image-extras" }
-          - { crate: visionos, target: aarch64-apple-visionos-sim, runner: macos-15, features: "models3d,image-extras" }
-          - { crate: watchos, target: aarch64-apple-watchos, runner: macos-15, features: "" }
-          - { crate: watchos, target: aarch64-apple-watchos-sim, runner: macos-15, features: "" }
-          # Bloom's Metal (named, since these targets do not have it by default yet) on every Apple
-          # target where it is not the default: what fails to compile is the work list
-          # (docs/gpu-interface.md, "Test kits").
-          - { crate: shared, target: x86_64-apple-darwin, runner: macos-15, features: "metal-native,models3d,image-extras" }
-          - { crate: shared, target: aarch64-apple-ios-sim, runner: macos-15, features: "metal-native,models3d,image-extras" }
-          - { crate: shared, target: x86_64-apple-ios, runner: macos-15, features: "metal-native,models3d,image-extras" }
-          - { crate: shared, target: aarch64-apple-tvos, runner: macos-15, features: "metal-native,models3d,image-extras" }
-          - { crate: shared, target: aarch64-apple-tvos-sim, runner: macos-15, features: "metal-native,models3d,image-extras" }
-          - { crate: shared, target: aarch64-apple-visionos, runner: macos-15, features: "metal-native,models3d,image-extras" }
-          - { crate: shared, target: aarch64-apple-visionos-sim, runner: macos-15, features: "metal-native,models3d,image-extras" }
-          - { crate: shared, target: aarch64-apple-ios-macabi, runner: macos-15, features: "metal-native,models3d,image-extras" }
-          - { crate: shared, target: x86_64-apple-ios-macabi, runner: macos-15, features: "metal-native,models3d,image-extras" }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -493,10 +547,183 @@ jobs:
           name: mobile-${{ matrix.crate }}-${{ matrix.target }}-${{ strategy.job-index }}
 
   # ---------------------------------------------------------------------------
+  # The Apple cross-compiles: the same `cargo check` per crate x target x features as
+  # mobile-targets, every triple on every PR, but four macOS jobs instead of twenty. macOS
+  # runners are the queue's bottleneck and each check takes 12-33 s warm, so twenty jobs cost
+  # their slots and pickups more than their compute. Each triple is checked even after one
+  # fails; it passes only when tools/ci-ran.js finds its passing summary, and the job summary
+  # has a pass/fail row per triple.
+  # ---------------------------------------------------------------------------
+  apple-targets:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Each row of `rows`: crate, target, features (none: the crate's defaults off).
+          # Mac Catalyst is the iOS crate. On Apple's chips with Bloom's Metal, named (not the default
+          # until the Mac kit has run it there: tools/gpu_kit_apple.sh metal <folder> --target
+          # aarch64-apple-ios-macabi); on Intel compiled as it is, on wgpu (docs/gpu-interface.md, 5d).
+          - group: ios-watchos
+            targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-ios-macabi,x86_64-apple-ios-macabi,aarch64-apple-watchos,aarch64-apple-watchos-sim
+            rows: |
+              ios aarch64-apple-ios models3d,image-extras
+              ios aarch64-apple-ios-sim models3d,image-extras
+              ios x86_64-apple-ios models3d,image-extras
+              ios aarch64-apple-ios-macabi metal-native,models3d,image-extras
+              ios x86_64-apple-ios-macabi models3d,image-extras
+              watchos aarch64-apple-watchos
+              watchos aarch64-apple-watchos-sim
+          # The visionOS crate also on Bloom's Metal, named (not the default until a run on the device or
+          # the simulator: tools/device_goldens.py --target ...; docs/gpu-interface.md, 5d).
+          - group: tvos-visionos
+            targets: aarch64-apple-tvos,aarch64-apple-tvos-sim,aarch64-apple-visionos,aarch64-apple-visionos-sim
+            rows: |
+              tvos aarch64-apple-tvos models3d,image-extras
+              tvos aarch64-apple-tvos-sim models3d,image-extras
+              visionos aarch64-apple-visionos models3d,image-extras
+              visionos aarch64-apple-visionos-sim models3d,image-extras
+              visionos aarch64-apple-visionos metal-native,models3d,image-extras
+              visionos aarch64-apple-visionos-sim metal-native,models3d,image-extras
+          # The frame-buffer check compiles on Bloom's Metal and on wgpu.
+          - group: shared-macos
+            targets: aarch64-apple-darwin
+            rows: |
+              shared aarch64-apple-darwin frame-buffer-check,models3d,image-extras
+              shared aarch64-apple-darwin frame-buffer-check,wgpu-backend,models3d,image-extras
+          # Bloom's Metal (named, since these targets do not have it by default yet) on every Apple
+          # target where it is not the default: what fails to compile is the work list
+          # (docs/gpu-interface.md, "Test kits").
+          - group: shared-metal
+            targets: x86_64-apple-darwin,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-tvos,aarch64-apple-tvos-sim,aarch64-apple-visionos,aarch64-apple-visionos-sim,aarch64-apple-ios-macabi,x86_64-apple-ios-macabi
+            rows: |
+              shared x86_64-apple-darwin metal-native,models3d,image-extras
+              shared aarch64-apple-ios-sim metal-native,models3d,image-extras
+              shared x86_64-apple-ios metal-native,models3d,image-extras
+              shared aarch64-apple-tvos metal-native,models3d,image-extras
+              shared aarch64-apple-tvos-sim metal-native,models3d,image-extras
+              shared aarch64-apple-visionos metal-native,models3d,image-extras
+              shared aarch64-apple-visionos-sim metal-native,models3d,image-extras
+              shared aarch64-apple-ios-macabi metal-native,models3d,image-extras
+              shared x86_64-apple-ios-macabi metal-native,models3d,image-extras
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/ios/target
+            native/tvos/target
+            native/visionos/target
+            native/watchos/target
+            native/shared/target
+          key: ${{ runner.os }}-apple-${{ matrix.group }}-${{ hashFiles('native/*/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-apple-${{ matrix.group }}-
+
+      - name: cross / target-check, each triple of the group
+        env:
+          BLOOM_CROSS_ROWS: ${{ matrix.rows }}
+        run: |
+          # In an `if`, a failing call does not end the step; ci-ran.js's verdict is the triple's.
+          check() {
+            ./scripts/ci-check.sh --cross --component target-check
+            node tools/ci-ran.js --cross target-check
+          }
+          failed=""
+          ran=0
+          table="| crate | target | features | result |"$'\n'"|---|---|---|---|"
+          while read -r crate target features <&3; do
+            [ -n "$crate" ] || continue
+            ran=$((ran + 1))
+            export BLOOM_CROSS_CRATE="$crate" BLOOM_CROSS_TARGET="$target" BLOOM_CROSS_FEATURES="${features:-}"
+            if check </dev/null; then result=pass; else result="**FAIL**"; failed="$failed $crate/$target/${features:-none}"; fi
+            table="$table"$'\n'"| $crate | $target | ${features:-none} | $result |"
+          done 3<<< "$BLOOM_CROSS_ROWS"
+          printf '### apple-targets: %s\n\n%s\n' "${{ matrix.group }}" "$table" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$table"
+          if [ "$ran" -eq 0 ]; then
+            echo "CI PROVED NOTHING: apple-targets ${{ matrix.group }}: no rows" >&2
+            exit 1
+          fi
+          if [ -n "$failed" ]; then
+            echo "apple-targets ${{ matrix.group }}: failed:$failed" >&2
+            exit 1
+          fi
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: apple-${{ matrix.group }}
+
+  # ---------------------------------------------------------------------------
   # Web / WASM. No submodule needed: bloom-shared's build.rs early-exits on
   # target_arch=wasm32, and web physics is bridged to JoltPhysics.js at
   # runtime rather than a native Jolt static lib.
   # ---------------------------------------------------------------------------
+  # The Android golden kit on an x86_64 emulator (KVM), Bloom's Vulkan against wgpu's
+  # (tools/ci/android_emulator_kit.sh). Not gating: its line goes to the job summary. On pushes to
+  # main and on pull requests that touch Android or Bloom's Vulkan.
+  android-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: paths
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+              | grep -qE '^(native/android/|native/shared/src/gpu/vulkan/|tools/android_goldens\.py|tools/ci/android_emulator_kit\.sh)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Android emulator kit: not run, this pull request touches neither Android nor Bloom's Vulkan." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: KVM for the emulator
+        if: steps.paths.outputs.run == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install Rust toolchain (x86_64 Android)
+        if: steps.paths.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - name: Python packages for the frame comparison
+        if: steps.paths.outputs.run == 'true'
+        run: python3 -m pip install --break-system-packages numpy pillow
+      - name: android / golden kit on an x86_64 emulator
+        if: steps.paths.outputs.run == 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: tools/ci/android_emulator_kit.sh
+      - name: Upload the kit's logs and frames
+        if: always() && steps.paths.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: android-results
+          if-no-files-found: error
+          retention-days: 14
+
   build-web:
     runs-on: ubuntu-22.04
     steps:
@@ -527,6 +754,7 @@ jobs:
           node tools/ci-ran.js --web wasm-check
 
       - name: web / wasm-build
+        if: ${{ !cancelled() }}
         run: |
           ./scripts/ci-check.sh --web --component wasm-build
           node tools/ci-ran.js --web wasm-build
@@ -544,6 +772,113 @@ jobs:
         uses: ./.github/actions/upload-ci-failure
         with:
           name: build-web
+
+  # Whether this run touches the web: the macOS browser jobs below are slow and macOS runners are
+  # few, so they run on pushes to main and on pull requests that change the web's paths.
+  web-paths:
+    runs-on: ubuntu-22.04
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          echo "$files"
+          if echo "$files" | grep -qE '^(native/web/|native/shared/src/gpu/webgpu/|native/shared/src/web_goldens\.rs|tools/web_goldens|tools/ci/web_smoke\.py)'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The web package with Bloom's own WebGPU backend (--features webgpu-backend), for the browser
+  # smoke below.
+  build-web-own:
+    needs: web-paths
+    if: needs.web-paths.outputs.changed == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/web/target
+          key: ${{ runner.os }}-web-own-${{ hashFiles('native/web/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-web-own-
+      - name: web / wasm-build with Bloom's WebGPU backend
+        env:
+          BLOOM_WEB_OWN_GPU: "1"
+        run: |
+          ./scripts/ci-check.sh --web --component wasm-build
+          node tools/ci-ran.js --web wasm-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloom-web-package-own-${{ github.run_id }}
+          path: native/web/pkg-own
+          if-no-files-found: error
+          retention-days: 1
+
+  # The browser smoke on Bloom's own WebGPU backend, in Chrome and in Firefox (WebDriver BiDi).
+  # A finding does not gate while the web default is wgpu; each browser's line goes to the job
+  # summary. A run that proved nothing (no browser, no result) fails.
+  browser-smoke-own:
+    needs: build-web-own
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloom-web-package-own-${{ github.run_id }}
+          path: native/web/pkg-own
+      - name: web / browser smoke on Bloom's backend, Chrome and Firefox
+        run: |
+          broken=0
+          echo "### Browser smoke on Bloom's own WebGPU backend" >> "$GITHUB_STEP_SUMMARY"
+          for browser in chrome firefox; do
+            case "$browser" in
+              chrome) path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+              firefox) path="/Applications/Firefox.app/Contents/MacOS/firefox" ;;
+            esac
+            out="target/ci/web-smoke-own-$browser"
+            if [ ! -x "$path" ]; then
+              line="KIT PROVED NOTHING: $browser is not on this runner ($path)"; broken=1
+            else
+              "$path" --version || true
+              status=0
+              python3 tools/ci/web_smoke.py --browser "$path" --package native/web/pkg-own --out "$out" --timeout 120 || status=$?
+              failures="$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("; ".join(r.get("failures") or [])[:600])' "$out/result.json" 2>/dev/null || echo "no result.json")"
+              case "$status" in
+                0) line="PASSED" ;;
+                1) line="FAILED (not gating): $failures" ;;
+                *) line="KIT PROVED NOTHING: exit $status, $failures"; broken=1 ;;
+              esac
+            fi
+            echo "- $browser: $line" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit $broken
+      - name: Upload the smoke's evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloom-browser-smoke-own-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ci/web-smoke-own-*
+          if-no-files-found: error
+          retention-days: 14
 
   # Linux remains the required WASM build host. Its GPU-less Chrome image can
   # expose a SwiftShader adapter but cannot allocate a WebGPU swap-chain shared

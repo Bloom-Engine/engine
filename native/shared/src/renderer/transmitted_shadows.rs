@@ -1376,7 +1376,8 @@ impl Renderer {
             return;
         };
         let uniforms = TransmittedShadowResolveUniforms {
-            inv_vp: self.current_inv_vp_matrix,
+            // WGSL multiplies matrix by vector: the inverse goes up transposed, as for SSR and postfx.
+            inv_vp: mat4_transpose(self.current_inv_vp_matrix),
             cascade_vps: self.shadow_map.light_vps,
             camera_pos: [
                 self.current_camera_pos[0],

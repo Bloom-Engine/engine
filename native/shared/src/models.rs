@@ -1649,7 +1649,13 @@ impl ModelManager {
                     skel.joints.iter().map(|j| j.children.as_slice()).collect();
                 let topo = crate::anim_rig::topology(&children, &skel.root_joints);
                 if ma.mixer.rig.has_post() {
-                    crate::anim_rig::apply_post(&ma.mixer.rig, &topo, &pose.0, &mut pose.1, &pose.2);
+                    crate::anim_rig::apply_post(
+                        &ma.mixer.rig,
+                        &topo,
+                        &pose.0,
+                        &mut pose.1,
+                        &pose.2,
+                    );
                 }
                 // the foot locks, last: they hold against everything above
                 if feet {
