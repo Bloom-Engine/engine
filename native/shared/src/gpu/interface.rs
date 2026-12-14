@@ -273,7 +273,7 @@ mod command_encoder {
         from_at: u64,
         to: &Buffer,
         to_at: u64,
-        size: Option<u64>,
+        size: u64,
     ) {
         encoder.copy_buffer_to_buffer(from, from_at, to, to_at, size)
     }
