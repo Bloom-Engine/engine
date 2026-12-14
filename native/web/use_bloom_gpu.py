@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""After wasm-pack: makes a package built with `--features webgpu-backend` loadable.
+"""After wasm-pack: makes a package on Bloom's own WebGPU backend (the web's default) loadable.
 
     python3 native/web/use_bloom_gpu.py native/web/pkg
 

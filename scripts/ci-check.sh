@@ -334,22 +334,22 @@ run_component() {
           --no-default-features \
           --features web
       )
-      # Bloom's own WebGPU backend by name, in the shared crate and in the web crate, so it keeps
-      # compiling while wgpu is the web's default.
-      hr "bloom-shared: cargo check (wasm32, web and webgpu-backend)"
+      # The web's default is Bloom's own WebGPU (build.rs, default_backend); wgpu, the reference,
+      # by name in the shared crate and in the web crate, so it keeps compiling while it is kept.
+      hr "bloom-shared: cargo check (wasm32, web and wgpu-backend: the reference)"
       (
         cd native/shared
         cargo check \
           --target wasm32-unknown-unknown \
           --no-default-features \
-          --features web,webgpu-backend
+          --features web,wgpu-backend
       )
-      hr "bloom-web: cargo check (wasm32, webgpu-backend)"
+      hr "bloom-web: cargo check (wasm32, wgpu-backend: the reference)"
       (
         cd native/web
         cargo check \
           --target wasm32-unknown-unknown \
-          --features webgpu-backend
+          --features wgpu-backend
       )
       ;;
     quality-contract)
@@ -424,6 +424,11 @@ run_component() {
       else
         hr "bloom-web: wasm-pack build --release --target web"
         ( cd native/web && wasm-pack build --release --target web )
+        # The default is Bloom's WebGPU, which takes its calls from bloom_gpu.js, made by the page: the
+        # package is marked so.
+        python3 native/web/use_bloom_gpu.py native/web/pkg
+        grep -q "bloomOwnGpu" native/web/pkg/bloom_web.js \
+          || { echo "the web package is not Bloom's WebGPU (no bloomOwnGpu mark)" >&2; return 1; }
       fi
       ;;
     browser-smoke)

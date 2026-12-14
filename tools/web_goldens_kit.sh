@@ -20,8 +20,14 @@ nothing() {
 }
 
 echo "== building the tests for wgpu and for Bloom's WebGPU backend"
-python3 tools/web_goldens.py build wgpu || nothing "the wgpu build failed"
-python3 tools/web_goldens.py build native --features webgpu-backend || nothing "the webgpu-backend build failed"
+# wgpu by name: the web's default is Bloom's WebGPU, so a build without the feature would compare that
+# backend with itself. web_goldens.py says which backend it built; the reference must be wgpu.
+python3 tools/web_goldens.py build wgpu --features wgpu-backend | tee "$out/build-wgpu.log"
+[ "${PIPESTATUS[0]}" = 0 ] || nothing "the wgpu build failed"
+grep -qE "MB, wgpu$" "$out/build-wgpu.log" || nothing "the reference build is not wgpu's WebGPU (see build-wgpu.log)"
+python3 tools/web_goldens.py build native --features webgpu-backend | tee "$out/build-native.log"
+[ "${PIPESTATUS[0]}" = 0 ] || nothing "the webgpu-backend build failed"
+grep -q "MB, Bloom's own WebGPU backend$" "$out/build-native.log" || nothing "the native build is not Bloom's WebGPU (see build-native.log)"
 
 for run in "wgpu wgpu" "wgpu wgpu-again" "native native"; do
   set -- $run
