@@ -159,7 +159,6 @@ dependencies = [
  "ndk",
  "oboe",
  "raw-window-handle",
- "wgpu",
 ]
 
 [[package]]
