@@ -10,19 +10,15 @@
 # fmt (cargo fmt --check, bloom-shared): a file rustfmt would change, in at most <ceiling> places. None listed:
 #   main is formatted since #356.
 # shared-tests-windows (cargo test --release on windows-latest): "FAILED <test>" must fail; "crash <code>"
-#   must end the run; "ok" must have at least <ceiling> tests passing before it does.
+#   must end the run; "ok" must have at least <ceiling> tests passing.
 # shared-tests-windows-d3d12 (cargo test --release --features d3d12-backend on windows-latest, the
-#   shared-tests-windows-backends job): read as shared-tests-windows.
+#   shared-tests-windows-backends job): read as shared-tests-windows. None listed: green since issue 329 B1.
 file-ratchet | src/core/index.ts | 2164 | over its limit, 13 December 2026; +21 for the opt-in room light and vertex occlusion setters, PR 365; +11 for setShadowLod
 file-ratchet | native/shared/src/renderer/material_system.rs | 2372 | over its limit, 13 December 2026
-file-ratchet | native/shared/src/renderer/mod.rs | 14720 | over its limit, 13 December 2026; +18 for the opt-in sheet transmission and vertex occlusion state, PR 365; +4 for the serial profiling branch at the graph call (issue 375)
+file-ratchet | native/shared/src/renderer/mod.rs | 14724 | over its limit, 13 December 2026; +18 for the opt-in sheet transmission and vertex occlusion state, PR 365; +4 for the sun re-bake threshold's module, field, default and bake record (issue 375); +4 for the serial profiling branch at the graph call (issue 375)
 file-ratchet | native/shared/src/scene.rs | 3253 | over its limit, 13 December 2026; +28 for lod_geometry_at, the shadow LOD's level lookup
 file-ratchet | native/shared/tests/golden_render.rs | 2256 | over its limit, 13 December 2026
 file-ratchet | native/web/src/lib.rs | 2357 | over its limit, 13 December 2026
 shared-tests-windows | FAILED renderer::visibility_buffer::tests::gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle | - | Windows GPU worker, issue 329 B1
-shared-tests-windows | FAILED gpu::clear_tests::integer_targets_are_cleared_to_their_integers | - | Windows runner's adapter (wgpu); the values: the evidence run before the suite, issue 329 B1
-shared-tests-windows | crash 0xc0000005 | - | STATUS_ACCESS_VIOLATION after that test, issue 329 B1
-shared-tests-windows | ok | 560 | tests passing before the crash: 580 to 584 in three runs (tests run in parallel, so the count at the crash varies), 13 December 2026
-shared-tests-windows-d3d12 | FAILED gpu::clear_tests::integer_targets_are_cleared_to_their_integers | - | Bloom's Direct3D 12 on the runner's software adapter; the values: the evidence run before the suite, issue 329
-shared-tests-windows-d3d12 | crash 0xc0000005 | - | STATUS_ACCESS_VIOLATION during the library suite, the same code as shared-tests-windows; which test is not known (no FAILED line before it), issue 329
-shared-tests-windows-d3d12 | ok | 560 | tests passing before the crash: 589 in the first run (tests run in parallel, so the count at the crash varies), 14 December 2026
+shared-tests-windows | FAILED gpu::clear_tests::integer_targets_are_cleared_to_their_integers | - | wgpu clears through Direct3D 12's float clear, which rounds words past 2^24 (Bloom's D3D12 clears them exactly since issue 329 B1)
+shared-tests-windows | ok | 700 | tests passing: 704 on WARP on a PC with the B1 fix (one test at a time on WARP), 14 December 2026
