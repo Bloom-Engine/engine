@@ -61,14 +61,27 @@ fn gpu_memory(what: u32) -> f64 {
 }
 
 // ---- the last frame's draw calls, triangles and passes -----------------------
-static COUNTER_TOTALS: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
-static COUNTER_FRAME: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static COUNTER_TOTALS: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static COUNTER_FRAME: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
 
 #[cfg(bloom_native)]
 fn counters_now() -> Option<[u64; 4]> {
     Some(crate::gpu::totals())
 }
-#[cfg(all(not(bloom_native), any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
+#[cfg(all(
+    not(bloom_native),
+    any(target_os = "macos", target_os = "ios", target_os = "tvos")
+))]
 fn counters_now() -> Option<[u64; 4]> {
     extern "C" {
         fn bloom_wgpu_counters(out: *mut u64);
@@ -77,7 +90,12 @@ fn counters_now() -> Option<[u64; 4]> {
     unsafe { bloom_wgpu_counters(out.as_mut_ptr()) };
     Some(out)
 }
-#[cfg(not(any(bloom_native, target_os = "macos", target_os = "ios", target_os = "tvos")))]
+#[cfg(not(any(
+    bloom_native,
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos"
+)))]
 fn counters_now() -> Option<[u64; 4]> {
     None
 }
@@ -105,7 +123,10 @@ pub fn anim_done(_start: ()) {}
 /// was drawn since the previous call is the frame's.
 pub fn frame_counters_mark() {
     for i in 0..2 {
-        ANIM_FRAME[i].store(ANIM_RUNNING[i].swap(0, Ordering::Relaxed), Ordering::Relaxed);
+        ANIM_FRAME[i].store(
+            ANIM_RUNNING[i].swap(0, Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
     }
     let Some(now) = counters_now() else { return };
     for i in 0..4 {
@@ -143,7 +164,9 @@ mod imp {
     }
 
     pub fn metric(what: u32) -> f64 {
-        let Some(pi) = process_info() else { return -1.0 };
+        let Some(pi) = process_info() else {
+            return -1.0;
+        };
         unsafe {
             let obj: &AnyObject = &*pi;
             match what {
@@ -199,22 +222,46 @@ mod imp {
         }
         let mut info = [0u64; 48];
         let mut count = (std::mem::size_of_val(&info) / 4) as u32;
-        let ok = unsafe { task_info(mach_task_self_, 22, info.as_mut_ptr() as *mut i32, &mut count) } == 0;
+        let ok = unsafe {
+            task_info(
+                mach_task_self_,
+                22,
+                info.as_mut_ptr() as *mut i32,
+                &mut count,
+            )
+        } == 0;
         if !ok || (count as usize) * 4 < 152 {
             return -1.0;
         }
-        let bytes = unsafe { std::ptr::read_unaligned((info.as_ptr() as *const u8).add(144) as *const u64) };
+        let bytes = unsafe {
+            std::ptr::read_unaligned((info.as_ptr() as *const u8).add(144) as *const u64)
+        };
         bytes as f64 / MIB
     }
 
     fn sysctl_string(name: &std::ffi::CStr) -> String {
         let mut len: libc::size_t = 0;
         unsafe {
-            if libc::sysctlbyname(name.as_ptr(), std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) != 0 || len == 0 {
+            if libc::sysctlbyname(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            ) != 0
+                || len == 0
+            {
                 return String::new();
             }
             let mut buf = vec![0u8; len];
-            if libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr() as *mut c_void, &mut len, std::ptr::null_mut(), 0) != 0 {
+            if libc::sysctlbyname(
+                name.as_ptr(),
+                buf.as_mut_ptr() as *mut c_void,
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            ) != 0
+            {
                 return String::new();
             }
             let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());

@@ -712,6 +712,8 @@ unsafe extern "C" fn scene_will_connect(
     let _: () = msg_send![&*window, makeKeyAndVisible];
 
     UI_VIEW = Some(view.clone());
+    // Pause the game thread in the background, as on iOS (app_services::app_state).
+    bloom_shared::app_services::apple::install_uikit_lifecycle();
     UI_WINDOW = Some(window);
 
     // Create wgpu surface and engine on the main thread (like iOS)
@@ -750,13 +752,17 @@ unsafe extern "C" fn scene_will_connect(
     let queue = negotiated.queue;
 
     let surface_caps = surface.get_capabilities(&adapter);
-    // Use non-sRGB format to match game's sRGB color space (colors are specified as sRGB 0-255)
+    // An sRGB format, as the iOS crate takes (the renderer writes linear colour and the surface
+    // encodes it); it was the non-sRGB one here before. Not yet seen in a frame on visionOS.
     let format = surface_caps.formats.iter()
-        .find(|f| !f.is_srgb()).copied()
+        .find(|f| f.is_srgb()).copied()
         .unwrap_or(surface_caps.formats[0]);
 
     let surface_config = gpu::SurfaceConfiguration {
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+        // COPY_SRC (where the surface offers it, as Metal does): bloom_take_screenshot reads
+        // the swapchain back, as on iOS.
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | (surface_caps.usages & gpu::TextureUsages::COPY_SRC),
         format,
         width: pixel_width,
         height: pixel_height,
@@ -941,6 +947,8 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let _: () = msg_send![&*window, makeKeyAndVisible];
 
     UI_VIEW = Some(view.clone());
+    // Pause the game thread in the background, as on iOS (app_services::app_state).
+    bloom_shared::app_services::apple::install_uikit_lifecycle();
     UI_WINDOW = Some(window.clone());
 
     // Verify window state
@@ -996,12 +1004,17 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let queue = negotiated.queue;
 
     let surface_caps = surface.get_capabilities(&adapter);
+    // An sRGB format, as the iOS crate takes (the renderer writes linear colour and the surface
+    // encodes it); it was the non-sRGB one here before. Not yet seen in a frame on visionOS.
     let format = surface_caps.formats.iter()
-        .find(|f| !f.is_srgb()).copied()
+        .find(|f| f.is_srgb()).copied()
         .unwrap_or(surface_caps.formats[0]);
 
     let surface_config = gpu::SurfaceConfiguration {
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+        // COPY_SRC (where the surface offers it, as Metal does): bloom_take_screenshot reads
+        // the swapchain back, as on iOS.
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            | (surface_caps.usages & gpu::TextureUsages::COPY_SRC),
         format,
         width: pixel_width,
         height: pixel_height,
@@ -1100,6 +1113,8 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
 
     // Store references
     UI_VIEW = Some(view.clone());
+    // Pause the game thread in the background, as on iOS (app_services::app_state).
+    bloom_shared::app_services::apple::install_uikit_lifecycle();
     UI_WINDOW = Some(window);
     // Add a transparent focusable button so the tvOS focus engine has something to focus
     // Without a focused element, tvOS suspends the app on any remote button press
@@ -1535,8 +1550,49 @@ pub extern "C" fn bloom_window_should_close() -> f64 {
     if engine().should_close { 1.0 } else { 0.0 }
 }
 
+/// The drawable follows the view: a window in the Shared Space can be resized, and its display
+/// scale can change. As the iOS crate does each frame, from the view's bounds and its trait
+/// collection's display scale.
+fn follow_view_size() {
+    unsafe {
+        let Some(view) = &UI_VIEW else { return };
+        let view_ptr = Retained::as_ptr(view);
+        let traits: *const AnyObject = msg_send![&*view_ptr, traitCollection];
+        if !traits.is_null() {
+            let display_scale: f64 = msg_send![&*traits, displayScale];
+            if display_scale.is_finite() && display_scale > 0.0 {
+                SCREEN_SCALE = display_scale;
+            }
+        }
+        bloom_shared::display::set_display_scale(SCREEN_SCALE);
+        let bounds: CGRect = msg_send![&*view_ptr, bounds];
+        let pw = (bounds.size.width * SCREEN_SCALE) as u32;
+        let ph = (bounds.size.height * SCREEN_SCALE) as u32;
+        let Some(eng) = ENGINE.get_mut() else { return };
+        if pw > 0 && ph > 0 && (pw != eng.renderer.width() || ph != eng.renderer.height()) {
+            let layer: Retained<AnyObject> = msg_send![&*view_ptr, layer];
+            let size = CGSize {
+                width: pw as f64,
+                height: ph as f64,
+            };
+            let _: () = msg_send![&*layer, setDrawableSize: size];
+            eng.renderer.resize(pw, ph, pw, ph);
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn bloom_begin_drawing() {
+    // In the background no GPU work may be submitted: the game thread waits here until the app
+    // is back in front (app_services::app_state), as on iOS.
+    bloom_shared::app_services::app_state::frame_gate_enter(|| {
+        if let Some(eng) = unsafe { ENGINE.get_mut() } {
+            let _ = eng.renderer.device.poll(gpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(1)),
+            });
+        }
+    });
     static FRAME_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let frame = FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if frame == 0 {
@@ -1642,6 +1698,7 @@ pub extern "C" fn bloom_begin_drawing() {
     if frame == 0 {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-visionos] calling begin_frame\n").ok();
     }
+    follow_view_size();
     engine().begin_frame();
     if frame == 0 {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-visionos] begin_frame OK\n").ok();

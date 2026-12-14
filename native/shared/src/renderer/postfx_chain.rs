@@ -3,8 +3,8 @@
 //! the rest of the tail (compose/upscale/TAA/DoF/blur/SSS) migrates here
 //! cluster by cluster.
 
-use crate::gpu;
 use super::*;
+use crate::gpu;
 use crate::gpu::util::DeviceExt;
 
 const BLOOM_DOWNSAMPLE_PROFILE_LABELS: [&str; BLOOM_MIP_COUNT as usize] = [
@@ -606,7 +606,12 @@ impl Renderer {
                 self.fog_color[2],
                 self.fog_density,
             ],
-            fog_params: [self.fog_height_ref, self.fog_height_falloff, self.weather_params[2], 0.0],
+            fog_params: [
+                self.fog_height_ref,
+                self.fog_height_falloff,
+                self.weather_params[2],
+                0.0,
+            ],
             sun_shaft_uv_strength: [
                 sun_uv[0],
                 sun_uv[1],
@@ -1193,9 +1198,7 @@ impl Renderer {
                             },
                             gpu::BindGroupEntry {
                                 binding: 3,
-                                resource: gpu::BindingResource::TextureView(
-                                    &self.velocity_rt_view,
-                                ),
+                                resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                             },
                             gpu::BindGroupEntry {
                                 binding: 4,
