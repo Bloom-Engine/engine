@@ -46,7 +46,13 @@ impl std::fmt::Debug for CommandEncoder {
 
 /// Draws into targets until it is dropped.
 #[derive(Debug)]
-pub struct RenderPass<'encoder>(metal::RenderPass, &'encoder mut FirstUses, Drawn);
+pub struct RenderPass<'encoder>(
+    metal::RenderPass,
+    &'encoder mut FirstUses,
+    Drawn,
+    /// What it draws to, while the checks are on (gpu/usage_check.rs).
+    Option<crate::gpu::usage_check::Pass>,
+);
 
 /// Dispatches until it is dropped.
 #[derive(Debug)]
@@ -189,7 +195,11 @@ impl CommandEncoder {
         });
         let color = &color[..targets.color.len()];
         let pass = metal::RenderPass::begin(&self.raw, targets.label, color, depth, times);
-        RenderPass(pass, &mut self.fresh, Drawn::labelled(targets.label))
+        let drawn = targets.color.iter().flatten().map(|target| target.view);
+        let drawn = drawn.chain(targets.depth.as_ref().map(|target| target.view));
+        let check =
+            crate::gpu::usage_check::Pass::new(targets.label, drawn.map(|view| view.part(true)));
+        RenderPass(pass, &mut self.fresh, Drawn::labelled(targets.label), check)
     }
 
     #[inline]
@@ -326,6 +336,10 @@ impl RenderPass<'_> {
         if let Some(group) = group.into() {
             #[cfg(feature = "unwritten-check")]
             super::unwritten::group(group);
+            if let (Some(check), Some(shown)) = (&self.3, &group.2) {
+                let (label, parts) = &**shown;
+                crate::gpu::limit_check::enforce(|| check.bind(index, label.as_deref(), parts));
+            }
             self.1.add_group(&group.1);
             self.0.set_bind_group(index, &group.0, offsets);
         }

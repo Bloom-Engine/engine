@@ -201,6 +201,8 @@ pub struct RenderPass<'encoder> {
     signatures: Arc<Core>,
     /// The buffer last counted as read by the pass (`recorder::hazard`).
     read: usize,
+    /// What it draws to, while the checks are on (gpu/usage_check.rs).
+    check: Option<crate::gpu::usage_check::Pass>,
 }
 
 pub struct ComputePass<'encoder> {
@@ -272,6 +274,8 @@ impl CommandEncoder {
             .as_mut()
             .expect("gpu: an encoder not finished");
         let mut extent = (0, 0);
+        let checking = crate::gpu::limit_check::on();
+        let mut parts = Vec::new();
         let mut colors = Vec::with_capacity(targets.color.len());
         let mut clears = Vec::new();
         for color in targets.color.iter().flatten() {
@@ -307,6 +311,13 @@ impl CommandEncoder {
                 raw.layers.clone(),
                 recorder::COLOR,
             );
+            if checking {
+                parts.push(crate::gpu::usage_check::Part {
+                    texture: std::sync::Arc::as_ptr(color.view.state()) as usize,
+                    mips: raw.mips.start..raw.mips.start + 1,
+                    layers: raw.layers.clone(),
+                });
+            }
             extent = (raw.width, raw.height);
             let handle = raw
                 .rtv
@@ -327,6 +338,13 @@ impl CommandEncoder {
                 raw.layers.clone(),
                 recorder::DEPTH,
             );
+            if checking {
+                parts.push(crate::gpu::usage_check::Part {
+                    texture: std::sync::Arc::as_ptr(depth.view.state()) as usize,
+                    mips: raw.mips.start..raw.mips.start + 1,
+                    layers: raw.layers.clone(),
+                });
+            }
             extent = (raw.width, raw.height);
             let handle = raw
                 .dsv
@@ -370,6 +388,7 @@ impl CommandEncoder {
             bottom: height as i32,
         });
         RenderPass {
+            check: crate::gpu::usage_check::Pass::new(targets.label, parts),
             recorder,
             number: PASSES.fetch_add(1, Relaxed),
             stamp,
@@ -546,6 +565,11 @@ impl RenderPass<'_> {
         let group: &Group = &group.0;
         if group.pass.load(Relaxed) != self.number {
             group.pass.store(self.number, Relaxed);
+            if let Some(check) = &self.check {
+                let parts: Vec<_> = group.shown.iter().map(|shown| shown.part()).collect();
+                let label = group.label.as_deref();
+                crate::gpu::limit_check::enforce(|| check.bind(index, label, &parts));
+            }
             self.recorder.pass_uses(&group.uses);
             for shown in &group.shown {
                 if shown.whole {

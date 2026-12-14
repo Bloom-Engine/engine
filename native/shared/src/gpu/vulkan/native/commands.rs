@@ -83,6 +83,8 @@ pub struct RenderPass<'encoder> {
     /// The parts of images this pass draws to.
     #[cfg(feature = "vulkan-check")]
     attached: Vec<(vk::Image, std::ops::Range<u32>, std::ops::Range<u32>)>,
+    /// What it draws to, while the checks are on (gpu/usage_check.rs).
+    check: Option<crate::gpu::usage_check::Pass>,
 }
 
 /// How often a pass had a texture bound to a shader that it also draws to (feature `vulkan-check`).
@@ -194,8 +196,17 @@ impl CommandEncoder {
         let mut samples = 1;
         #[cfg(feature = "vulkan-check")]
         let mut attached = Vec::new();
+        let checking = crate::gpu::limit_check::on();
+        let mut parts = Vec::new();
         let mut target = |view: &super::TextureView, clear, store, layout| {
             let raw = view.raw();
+            if checking {
+                parts.push(crate::gpu::usage_check::Part {
+                    texture: std::sync::Arc::as_ptr(view.state()) as usize,
+                    mips: raw.mips.start..raw.mips.start + 1,
+                    layers: raw.layers.clone(),
+                });
+            }
             #[cfg(feature = "vulkan-check")]
             attached.push((
                 view.state().raw,
@@ -253,6 +264,7 @@ impl CommandEncoder {
             stamp,
             #[cfg(feature = "vulkan-check")]
             attached,
+            check: crate::gpu::usage_check::Pass::new(targets.label, parts),
         }
     }
 
@@ -407,6 +419,11 @@ impl RenderPass<'_> {
             let group: &Group = &group.0;
             if !group.shown.is_empty() && group.pass.load(Relaxed) != self.number {
                 group.pass.store(self.number, Relaxed);
+                if let Some(check) = &self.check {
+                    let parts: Vec<_> = group.shown.iter().map(|shown| shown.part()).collect();
+                    let label = group.label.as_deref();
+                    crate::gpu::limit_check::enforce(|| check.bind(index, label, &parts));
+                }
                 for shown in &group.shown {
                     // wgpu refuses this (conflicting usages); here the layout asked for last
                     // wins and the driver may draw anything.

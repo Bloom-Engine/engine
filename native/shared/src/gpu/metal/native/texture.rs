@@ -30,7 +30,10 @@ struct Info {
 
 /// Part of a texture, or all of it. The same for as long as it lives.
 #[derive(Clone, Debug)]
-pub struct TextureView(Kept<metal::Texture>, Texture);
+pub struct TextureView(Kept<metal::Texture>, Texture, Parts);
+
+/// The mips and the layers of its texture a view shows.
+type Parts = (std::ops::Range<u32>, std::ops::Range<u32>);
 
 impl PartialEq for Texture {
     fn eq(&self, other: &Self) -> bool {
@@ -185,8 +188,12 @@ impl Texture {
         let ty = convert::texture_type(dimension, info.samples > 1);
         let format = desc.format.unwrap_or(info.format);
         let whole = mips == info.mips && layers == all_layers;
+        let parts = (
+            desc.base_mip_level..desc.base_mip_level + mips,
+            desc.base_array_layer..desc.base_array_layer + layers,
+        );
         if whole && format == info.format && ty == self.0.textureType() {
-            return TextureView(self.0.clone(), self.clone());
+            return TextureView(self.0.clone(), self.clone(), parts);
         }
         let view = objc2::rc::autoreleasepool(|_| {
             let view = unsafe {
@@ -204,7 +211,7 @@ impl Texture {
         });
         let with = info.shared.count(|c| &c.texture_views, None);
         let view = Kept::with(&info.shared.list, view.into(), with);
-        TextureView(view, self.clone())
+        TextureView(view, self.clone(), parts)
     }
 }
 
@@ -221,5 +228,20 @@ impl TextureView {
 
     pub fn texture(&self) -> &Texture {
         &self.1
+    }
+
+    /// The part of its texture it shows (gpu/usage_check.rs); `drawn`: the one mip drawn to.
+    pub(super) fn part(&self, drawn: bool) -> crate::gpu::usage_check::Part {
+        let (mips, layers) = self.2.clone();
+        let mips = match drawn {
+            true => mips.start..mips.start + 1,
+            false => mips,
+        };
+        let texture = Arc::as_ptr(&(self.1).1) as usize;
+        crate::gpu::usage_check::Part {
+            texture,
+            mips,
+            layers,
+        }
     }
 }
