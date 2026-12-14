@@ -635,6 +635,20 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     return out;
 }
 
+// Sky is the cleared depth, exactly 1.0 (one-ulp slack for driver rounding),
+// as in the AO linearize pass. The former 0.9999 threshold assumed reversed or
+// near-linear depth: with Bloom's forward-Z projection 1 - depth = near / z, so
+// 0.9999 already fired at 1000 x near (100 m at near 0.01). Every surface past
+// that distance took the sky's direction-only reprojection through the
+// JITTERED inverse and previous matrices, so a static camera sampled its
+// history at the frame-to-frame jitter difference (up to one render pixel)
+// and bilinearly re-filtered it every frame: distant detail smeared, and the
+// misregistered history laid sky colour along every silhouette.
+const TAA_SKY_DEPTH: f32 = 0.99999994;
+// Below this depth the former classification already treated a surface as
+// geometry; everything there stays byte-for-byte as it was.
+const TAA_LEGACY_SKY_DEPTH: f32 = 0.9999;
+
 // The i-th neighbour of the four-pixel cross: left, right, up, down. Computed
 // rather than read from a local array: SPIR-V can't index a constant array with
 // a runtime value, so such an array becomes function memory, which mobile GPUs
@@ -797,9 +811,20 @@ fn fs_main(in: VsOut) -> TaaOut {
     let perspective = u.params.w > 0.0;
     let current_depth_key = select(
         depth,
-        select(1.0 / max(abs(world_h.w), 0.000001), 10000.0, depth >= 0.9999),
+        select(1.0 / max(abs(world_h.w), 0.000001), 10000.0, depth >= TAA_SKY_DEPTH),
         perspective,
     );
+    // Surfaces in the far band [TAA_LEGACY_SKY_DEPTH, TAA_SKY_DEPTH) now keep
+    // geometric provenance. Their float depth resolves view distance only in
+    // steps of about z * z * 2^-23 / near (half a metre at 300 m from a 0.01
+    // near plane), so widen the depth test by two such steps there. dW/dNDCz
+    // is column 2's w of the inverse view-projection.
+    let far_band = perspective && depth >= TAA_LEGACY_SKY_DEPTH && depth < TAA_SKY_DEPTH;
+    var depth_key_quantum = 0.0;
+    if (far_band) {
+        let w_next = world_h.w + 1.2e-7 * u.inv_vp[2].w;
+        depth_key_quantum = abs(1.0 / max(abs(w_next), 0.000001) - current_depth_key);
+    }
     let prev_world_clip = u.prev_vp * vec4<f32>(world, 1.0);
     var expected_prev_depth = select(
         prev_world_clip.z / max(abs(prev_world_clip.w), 0.000001),
@@ -829,7 +854,7 @@ fn fs_main(in: VsOut) -> TaaOut {
     );
 
     var prev_uv: vec2<f32>;
-    if (depth >= 0.9999) {
+    if (depth >= TAA_SKY_DEPTH) {
         // Sky / far plane: the positional reconstruction divides by a
         // near-zero w and reprojects sky pixels onto arbitrary scene
         // points — the luma-only history clamp then locks that wrong
@@ -1130,7 +1155,7 @@ fn fs_main(in: VsOut) -> TaaOut {
     let depth_tolerance = max(
         depth_base_tolerance,
         min(temporal_gradients.x * 2.0, depth_base_tolerance * 4.0),
-    );
+    ) + depth_key_quantum * 2.0;
     let depth_error = abs(history_depth - expected_prev_depth);
     let raw_depth_disocclusion = select(
         0.0,
@@ -1229,7 +1254,7 @@ fn fs_main(in: VsOut) -> TaaOut {
         1.0,
         history_confidence >= 0.999 &&
         static_zero_velocity &&
-        depth < 0.9999 &&
+        depth < TAA_SKY_DEPTH &&
         current_weight >= 0.095 &&
         temporal_rejection <= 0.01,
     );
@@ -1372,12 +1397,12 @@ fn fs_main_fast(in: VsOut) -> TaaOut {
     let perspective = u.params.w > 0.0;
     let current_depth_key = select(
         depth,
-        select(1.0 / max(abs(world_h.w), 0.000001), 10000.0, depth >= 0.9999),
+        select(1.0 / max(abs(world_h.w), 0.000001), 10000.0, depth >= TAA_SKY_DEPTH),
         perspective,
     );
     let vel = textureLoad(velocity_tex, closest_coord, 0).rg;
     var prev_uv = vec2<f32>(in.uv.x - vel.x, in.uv.y + vel.y);
-    if (depth >= 0.9999) {
+    if (depth >= TAA_SKY_DEPTH) {
         let prev_clip = u.prev_vp * vec4<f32>(world_h.xyz, 0.0);
         prev_uv = in.uv;
         if (prev_clip.w > 0.00001) {
