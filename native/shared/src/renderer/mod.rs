@@ -1161,6 +1161,10 @@ pub struct Renderer {
     /// (model cache handle, mesh index, CPU vertex pointer, vertex count,
     /// index count). Lets an unchanged frame skip the re-upload.
     pt_dyn_uploaded_layout: Vec<(u64, usize, usize, u32, u32)>,
+    /// With the path tracer on, what the static part of the last upload was copied from
+    /// (`static_pt_key`): the scene's geometry version and each node's window, in order. None
+    /// when the last upload had no static part.
+    pt_static_uploaded_key: Option<u64>,
     /// Per-slot geometry windows for compute pre-skin and BLAS build.
     pt_dyn_windows: Vec<PtDynWindow>,
     /// Dynamic BLAS pool, recreated when a slot's geometry size changes.
@@ -8389,6 +8393,7 @@ impl Renderer {
             pt_dynamic_draws: Vec::new(),
             pt_dyn_still: Default::default(),
             pt_dyn_uploaded_layout: Vec::new(),
+            pt_static_uploaded_key: None,
             pt_dyn_windows: Vec::new(),
             pt_dyn_blas: Vec::new(),
             pt_dyn_blas_frame: 0,
@@ -10084,6 +10089,13 @@ impl Renderer {
         };
         let mut shared_pt_geometry: std::collections::HashMap<usize, (u32, u32, u32)> =
             std::collections::HashMap::new();
+        // What the static part of the megabuffers is copied from: with the dynamic layout, it
+        // says whether the buffers already hold what this frame would upload (issue 375).
+        let mut static_key = build_static_pt_geometry.then(|| {
+            let h = types::fnv1a_bytes(types::FNV_OFFSET, &scene.geometry_version.to_le_bytes());
+            let h = types::fnv1a_bytes(h, &(runtime_texture_count as u64).to_le_bytes());
+            types::fnv1a_bytes(h, &[self.pt_texture_arrays_enabled as u8])
+        });
         for &h in instance_handles {
             let n = scene.nodes.get(h).unwrap();
             let e = n.material.emissive;
@@ -10145,6 +10157,18 @@ impl Renderer {
                         && index_count != 0
                         && n.secondary_tex_coords().is_some(),
                 );
+                if let Some(key) = static_key.as_mut() {
+                    *key = types::fnv1a_bytes(*key, &h.to_bits().to_le_bytes());
+                    *key = types::fnv1a_bytes(
+                        *key,
+                        bytemuck::bytes_of(&[
+                            vertex_base,
+                            index_base,
+                            index_count,
+                            uses_uv1 as u32,
+                        ]),
+                    );
+                }
                 pt_geometry::append_pt_secondary_uvs(
                     &mut geo_secondary_uvs,
                     vertex_base as usize,
@@ -10265,10 +10289,12 @@ impl Renderer {
                 }
             }
         }
+        // With the path tracer on, the static part must be the same too: a re-upload writes the
+        // bind pose back over every dynamic window, so the still-skin key counts it (`written`).
         let reuse_dyn_geometry = pooled.is_some()
-            || !build_static_pt_geometry
-                && !dyn_layout.is_empty()
+            || !dyn_layout.is_empty()
                 && dyn_layout == self.pt_dyn_uploaded_layout
+                && static_key == self.pt_static_uploaded_key
                 && self.pt_geo_vertex_buffer.is_some()
                 && self.pt_geo_index_buffer.is_some();
         pt_geometry::report_pt_geometry_overflow(dyn_left_out, &geo_budget);
@@ -10379,12 +10405,12 @@ impl Renderer {
             self.pt_dyn_still.written = self.pt_dyn_still.written.wrapping_add(1);
             // (the pool's windows, if any, are overwritten)
             self.pt_dyn_pool.clear();
-            // Remember the layout only when the buffers hold nothing but
-            // these dynamic windows.
-            self.pt_dyn_uploaded_layout = if uploaded && !build_static_pt_geometry {
-                dyn_layout
+            // Remember what the buffers now hold: these dynamic windows, after the static part
+            // when the path tracer is on.
+            (self.pt_dyn_uploaded_layout, self.pt_static_uploaded_key) = if uploaded {
+                (dyn_layout, static_key)
             } else {
-                Vec::new()
+                (Vec::new(), None)
             };
             uploaded
         } else {
