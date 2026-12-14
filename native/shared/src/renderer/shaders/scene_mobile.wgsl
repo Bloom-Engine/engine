@@ -126,6 +126,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
     }
     lit += bounce_irradiance(in.world_pos, n) * light_diffuse * occlusion;
+    if (lighting.room_count.x > 0.5) {
+        lit += room_light_irradiance(in.world_pos, n, in.clip_position.xy) * light_diffuse / PI;
+    }
     let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);
     let direct_shadow = mix(0.03, 1.0, shadow_factor);
     let legacy_dir = normalize(lighting.light_dir.xyz);

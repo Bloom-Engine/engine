@@ -66,6 +66,52 @@ impl Renderer {
         self.lighting_uniforms.bounce_terms[2] = if on { 1.0 } else { 0.0 };
     }
 
+    /// Opt-in, for this frame: room light `index` (0 .. MAX_ROOM_LIGHTS) is
+    /// the inside of a room, a box (centre, yaw about y in radians, half
+    /// extents in the box's own frame). Only surfaces inside the box receive
+    /// its light, so nothing leaks through the walls into the street. Lights
+    /// in use are 0 .. the highest index set this frame. False (nothing set)
+    /// past MAX_ROOM_LIGHTS or for a value that is not finite.
+    pub fn set_room_box(&mut self, index: usize, centre: [f64; 3], yaw: f64, half: [f64; 3]) -> bool {
+        use super::types::{MAX_ROOM_LIGHTS, ROOM_LIGHT_WORDS};
+        if index >= MAX_ROOM_LIGHTS || !centre.iter().chain(half.iter()).all(|v| v.is_finite()) || !yaw.is_finite() {
+            return false;
+        }
+        let w = index * ROOM_LIGHT_WORDS;
+        let l = &mut self.lighting_uniforms;
+        l.room_lights[w] = [centre[0] as f32, centre[1] as f32, centre[2] as f32, yaw.cos() as f32];
+        l.room_lights[w + 1] = [half[0].max(0.0) as f32, half[1].max(0.0) as f32, half[2].max(0.0) as f32, yaw.sin() as f32];
+        l.room_count[0] = l.room_count[0].max((index + 1) as f32);
+        true
+    }
+
+    /// Opt-in, for this frame: what room light `index` gives. The sun's patch
+    /// inside the room (where the light through its door or window falls: a
+    /// disc of the given radius about `patch`, facing `normal`) sends `flux`
+    /// (the patch's reflected flux, rgb, in the sun's units times m2: the sun's
+    /// irradiance on the opening x its area x the patch's albedo) back into
+    /// the room as a Lambertian emitter, and the room gives `fill` x flux back
+    /// (a negative `fill` marks a patch the sky lights, through a window: it is not tested against the sun's shadow; |fill| is used)
+    /// to itself everywhere (its interreflection: the albedo over the room's
+    /// surface area times one less the albedo). The shader tests the sun's
+    /// shadow at the patch, so a patch the street's houses shade gives
+    /// nothing. Set the box first (set_room_box).
+    pub fn set_room_patch(&mut self, index: usize, patch: [f64; 3], radius: f64, normal: [f64; 3], flux: [f64; 3], fill: f64) -> bool {
+        use super::types::{MAX_ROOM_LIGHTS, ROOM_LIGHT_WORDS};
+        let all = patch.iter().chain(normal.iter()).chain(flux.iter()).chain([radius, fill].iter()).all(|v| v.is_finite());
+        if index >= MAX_ROOM_LIGHTS || !all {
+            return false;
+        }
+        let nl = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        let n = if nl > 1e-6 { [normal[0] / nl, normal[1] / nl, normal[2] / nl] } else { [0.0, 1.0, 0.0] };
+        let w = index * ROOM_LIGHT_WORDS;
+        let l = &mut self.lighting_uniforms;
+        l.room_lights[w + 2] = [patch[0] as f32, patch[1] as f32, patch[2] as f32, (radius * radius).max(1e-4) as f32];
+        l.room_lights[w + 3] = [n[0] as f32, n[1] as f32, n[2] as f32, 0.0];
+        l.room_lights[w + 4] = [flux[0].max(0.0) as f32, flux[1].max(0.0) as f32, flux[2].max(0.0) as f32, fill as f32];
+        true
+    }
+
     /// The bounce grid: "x0 z0 cell n" then n*n cells (z rows of x), each
     /// eight numbers: the ground's albedo rgb and sunlit share, the walls'
     /// albedo rgb and view share. n must be the engine's BOUNCE_SIDE. Kept

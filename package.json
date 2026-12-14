@@ -2364,6 +2364,21 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_room_box",
+          "params": ["f64","f64","f64","f64","f64","f64","f64","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_room_patch",
+          "params": ["f64","f64","f64","f64","f64","f64","f64","f64","f64","f64","f64","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_model_sheet_transmission",
+          "params": ["f64","f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_fiber_material_profile",
           "params": ["string","f64"],
           "returns": "f64"
