@@ -186,9 +186,10 @@ windows = { version = "0.62", features = [
 ] }
 
 # Bloom's Metal is the backend of Macs with Apple's chips, of iPhones and iPads with their simulators
-# and Mac Catalyst on Apple's chips, and of Apple TVs and their simulator: build.rs,
-# `default_backend`, says the same targets. The crates of the `metal-native` feature, without it.
-[target.'cfg(any(all(target_os = "macos", target_arch = "aarch64", target_env = "", target_abi = ""), all(target_os = "ios", target_arch = "aarch64"), all(target_os = "tvos", target_arch = "aarch64")))'.dependencies]
+# and Mac Catalyst on Apple's chips, of Apple TVs and their simulator, and of Vision Pro and its
+# simulator: build.rs, `default_backend`, says the same targets. The crates of the `metal-native`
+# feature, without it.
+[target.'cfg(any(all(target_os = "macos", target_arch = "aarch64", target_env = "", target_abi = ""), all(target_os = "ios", target_arch = "aarch64"), all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "visionos", target_arch = "aarch64")))'.dependencies]
 block2 = "0.6"
 objc2-metal = "0.3"
 dispatch2 = { version = "0.3", default-features = false, features = ["block2"] }
@@ -196,10 +197,11 @@ objc2-foundation = "0.3"
 objc2-quartz-core = "0.3"
 raw-window-metal = "1.1"
 
-# Bloom's Vulkan is the backend of Android on 64-bit ARM: build.rs, `default_backend`, says the same targets. The
+# Bloom's Vulkan is the backend of Android on 64-bit ARM and x86_64 (emulators): build.rs, `default_backend`, says
+# the same targets. The
 # crates of the `vulkan-backend` feature, without it: ash, and naga with the two halves the shader
 # cooker needs (a second entry for one crate adds its features for this target).
-[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
+[target.'cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
 ash = "0.38"
 naga = { version = "29", features = ["wgsl-in", "spv-out"] }
 

@@ -32,6 +32,8 @@ pub struct Shared {
     pub counters: Arc<crate::gpu::InternalCounters>,
     pub zeros: metal::Buffer,
     pub samplers: Mutex<Vec<(super::objects::SamplerKey, metal::Sampler)>>,
+    /// Scratch and instance buffers of acceleration-structure builds, kept between builds.
+    pub builds: Arc<super::rays::BuildMemory>,
     /// Encoders and command buffers not submitted. They may name what is on the list.
     open: AtomicUsize,
     state: Mutex<State>,
@@ -118,6 +120,7 @@ impl Shared {
             counters: Default::default(),
             zeros,
             samplers: Default::default(),
+            builds: Default::default(),
             open: AtomicUsize::new(0),
             state: Default::default(),
         }
