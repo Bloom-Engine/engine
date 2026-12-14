@@ -147,7 +147,8 @@ pub(super) fn record_gpu_frame_ms(ms: f64) {
         state.2 += 1;
     }
     if frame % (WINDOW_FRAMES * REPORT_WINDOWS) == 0 && totals[0].2 > 0 && totals[1].2 > 0 {
-        let mean = |state: (f64, f64, u32)| (state.0 / f64::from(state.2), state.1 / f64::from(state.2));
+        let mean =
+            |state: (f64, f64, u32)| (state.0 / f64::from(state.2), state.1 / f64::from(state.2));
         let (on, on_cpu) = mean(totals[0]);
         let (off, off_cpu) = mean(totals[1]);
         eprintln!(

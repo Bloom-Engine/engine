@@ -9,7 +9,7 @@
 #   ./scripts/ci-check.sh --hardware
 #   ./scripts/ci-check.sh --software --component vulkan-lavapipe
 #   ./scripts/ci-check.sh --software --component vulkan-lavapipe-windows
-#   ./scripts/ci-check.sh --quick --component lint
+#   ./scripts/ci-check.sh --quick --component clippy
 #   ./scripts/ci-check.sh --list
 #
 # With no lane argument, the historical full-local-suite behavior is retained.
@@ -79,8 +79,8 @@ done
 
 lane_components() {
   case "$1" in
-    quick) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory" ;;
-    full) printf '%s\n' "contracts gpu-facade lint shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
+    quick) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory" ;;
+    full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows" ;;
@@ -165,6 +165,21 @@ hr() {
   printf '\n==> %s\n' "$*"
 }
 
+# known_red <check> <command...>: runs the command; when tools/ci/known_red.txt lists the check, its
+# output is held to the list (tools/ci-known-red.js) and "red as listed" counts as a pass. A check the
+# list does not name keeps the command's own exit code.
+known_red() {
+  local check="$1" log rc
+  shift
+  log="$ROOT/target/ci/known-red-$check.log"
+  mkdir -p "$ROOT/target/ci"
+  set +e
+  "$@" 2>&1 | tee "$log"
+  rc=${PIPESTATUS[0]}
+  set -e
+  node "$ROOT/tools/ci-known-red.js" "$check" "$log" "$rc"
+}
+
 append_completed() {
   if [ -n "$COMPLETED_COMPONENTS" ]; then
     COMPLETED_COMPONENTS="$COMPLETED_COMPONENTS,$1"
@@ -242,20 +257,33 @@ run_component() {
       node tools/validate-docs.js
       hr "render backend layer: no direct wgpu use outside native/shared/src/gpu"
       python3 tools/gpu_facade.py --check
+      ;;
+    file-ratchet)
+      # Its own component and job: red for files over the limit, it must not hide the
+      # contracts above (it used to be their last check, in their job).
       hr "file-size ratchet"
-      node tools/check-file-lines.js
+      known_red file-ratchet node tools/check-file-lines.js
       ;;
     gpu-facade)
       # Its own job too, so a red contracts job cannot hide it.
       hr "render backend layer: no direct wgpu use outside native/shared/src/gpu; no backend names wgpu"
       python3 tools/gpu_facade.py --check
       ;;
-    lint)
+    fmt)
       hr "bloom-shared: cargo fmt --check"
-      ( cd native/shared && cargo fmt --check )
+      ( cd native/shared && known_red fmt cargo fmt --check )
+      ;;
+    clippy)
+      # Apart from fmt, so that formatting cannot keep it from running.
       hr "bloom-shared: strict clippy correctness/performance policy"
       (
         cd native/shared
+        # drop-non-drop: the mapped views are dropped before unmap() for wgpu's BufferView, which has
+        # Drop and must be gone by then; Bloom's own Mapped is a plain borrow, so on its backends the
+        # lint calls those drops (ten of them, `drop(data)` / `drop(mapped)` / `drop(view)` before an
+        # unmap) pointless. When wgpu is deleted, delete the allow and the ten drops with it.
+        # They are in renderer/{mod,occlusion,pt_pass,quality_capture (4),queries (2)}.rs and
+        # virtual_geometry/streaming.rs (13 December 2026).
         cargo clippy --release --no-deps -- \
           -A warnings \
           -D clippy::correctness \
@@ -264,12 +292,17 @@ run_component() {
           -A clippy::empty-line-after-doc-comments \
           -A clippy::manual-memcpy \
           -A clippy::not-unsafe-ptr-arg-deref \
-          -A clippy::cloned-ref-to-slice-refs
+          -A clippy::cloned-ref-to-slice-refs \
+          -A clippy::drop-non-drop
       )
       ;;
     shared-tests)
       hr "bloom-shared: cargo test --release"
-      ( cd native/shared && cargo test --release )
+      if [ "$host_crate" = windows ]; then
+        ( cd native/shared && known_red shared-tests-windows cargo test --release )
+      else
+        ( cd native/shared && cargo test --release )
+      fi
       ;;
     shared-tests-reference)
       # wgpu, the reference, where the default is Bloom's own backend (macOS), so it does not rot.
@@ -375,8 +408,18 @@ run_component() {
         echo "wasm-pack is required for the '$LANE' lane" >&2
         return 2
       fi
-      hr "bloom-web: wasm-pack build --release --target web"
-      ( cd native/web && wasm-pack build --release --target web )
+      if [ "${BLOOM_WEB_OWN_GPU:-}" = 1 ]; then
+        # Bloom's own WebGPU backend by name (the browser-smoke-own job), into pkg-own, marked for
+        # bloom_gpu.js; the default package is untouched.
+        hr "bloom-web: wasm-pack build --release --target web, Bloom's WebGPU backend, into pkg-own"
+        ( cd native/web && wasm-pack build --release --target web --out-dir pkg-own -- --features webgpu-backend )
+        python3 native/web/use_bloom_gpu.py native/web/pkg-own
+        grep -q "bloomOwnGpu" native/web/pkg-own/bloom_web.js \
+          || { echo "pkg-own is not marked for Bloom's WebGPU (no bloomOwnGpu)" >&2; return 1; }
+      else
+        hr "bloom-web: wasm-pack build --release --target web"
+        ( cd native/web && wasm-pack build --release --target web )
+      fi
       ;;
     browser-smoke)
       hr "Bloom WebGPU real-browser known-frame smoke"

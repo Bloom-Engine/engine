@@ -33,6 +33,24 @@ fn configured_backends() -> gpu::Backends {
     }
 }
 
+/// The window's `Win32WindowHandle` with its module (`hinstance`) set. Vulkan needs it
+/// (`VkWin32SurfaceCreateInfoKHR`): without it wgpu's Vulkan refuses the surface ("Vulkan requires
+/// raw-window-handle's Win32::hinstance to be set") and Bloom's Vulkan cannot make one, so a game
+/// with no DXC beside it, whose wgpu has no DX12, could not start. The window's own module, which
+/// for a window the host made may not be this program's; this program's if the window says none.
+#[cfg(windows)]
+fn win32_window_handle(hwnd: std::num::NonZeroIsize) -> raw_window_handle::Win32WindowHandle {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWLP_HINSTANCE};
+    let mut handle = raw_window_handle::Win32WindowHandle::new(hwnd);
+    let own = unsafe { GetWindowLongPtrW(HWND(hwnd.get() as _), GWLP_HINSTANCE) };
+    let module = || unsafe { GetModuleHandleW(None) }.map_or(0, |m| m.0 as isize);
+    handle.hinstance =
+        std::num::NonZeroIsize::new(own).or_else(|| std::num::NonZeroIsize::new(module()));
+    handle
+}
+
 fn engine() -> &'static mut EngineState {
     unsafe { ENGINE.get_mut().expect("Engine not initialized") }
 }
@@ -635,6 +653,30 @@ mod win32 {
     }
 }
 
+/// The pack of cooked shaders a game ships for Bloom's Direct3D 12: `shaders/d3d12.pack`
+/// beside the executable (docs/d3d12-backend-known-issues.md, "Cooked shaders"). Says in one
+/// line whether one is used. A run with `BLOOM_COOKED_SHADERS`, which names its own, and
+/// a build without the backend: nothing.
+fn use_shipped_cooked_shaders() {
+    if !cfg!(feature = "d3d12-backend") || std::env::var_os("BLOOM_COOKED_SHADERS").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(folder) = exe.parent() else {
+        return;
+    };
+    let pack = folder.join("shaders").join("d3d12.pack");
+    gpu::use_cooked_shaders(&pack);
+    // A pack that is there but not used has said why already.
+    if !pack.is_file() {
+        eprintln!(
+            "gpu shaders: no shaders/d3d12.pack beside the game; they are cooked in the process"
+        );
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn bloom_init_window(
     width: f64,
@@ -752,7 +794,10 @@ unsafe fn init_engine_for_hwnd(
         dxc_path: String::from("dxcompiler.dll"),
     };
 
-    let backends = configured_backends();
+    // Before the device: the game's cooked shaders, if it ships them. Making the device makes
+    // a pipeline already (the first-instance fix-up below shader model 6.8).
+    use_shipped_cooked_shaders();
+        let backends = configured_backends();
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends,
         backend_options,
@@ -760,9 +805,7 @@ unsafe fn init_engine_for_hwnd(
     });
 
     let surface = unsafe {
-        let mut handle = raw_window_handle::Win32WindowHandle::new(
-            std::num::NonZeroIsize::new(hwnd.0 as isize).unwrap(),
-        );
+        let handle = win32_window_handle(std::num::NonZeroIsize::new(hwnd.0 as isize).unwrap());
         let raw = raw_window_handle::RawWindowHandle::Win32(handle);
         instance
             .create_surface_unsafe(gpu::SurfaceTargetUnsafe::RawHandle {
@@ -848,7 +891,9 @@ unsafe fn init_engine_for_hwnd(
         // shader, so every draw reads record 0: roads, car bodies, wheels
         // and most props vanish or land in the wrong place. Use the classic
         // path there unless BLOOM_GPU_DRIVEN is set explicitly. #162 is the
-        // fuller fix (bounded multi-draw fallback on DX12).
+        // fuller fix (bounded multi-draw fallback on DX12). Bloom's own
+        // Direct3D 12 backend passes first_instance (#269): not there.
+        #[cfg(not(feature = "d3d12-backend"))]
         if info.backend == gpu::Backend::Dx12 && std::env::var_os("BLOOM_GPU_DRIVEN").is_none() {
             std::env::set_var("BLOOM_GPU_DRIVEN", "0");
             eprintln!("bloom: DX12: GPU-driven submission off (first_instance does not reach the shader)");
@@ -962,7 +1007,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
             return 0.0;
         };
         let target = {
-            let h = raw_window_handle::Win32WindowHandle::new(hwnd_nz);
+            let h = win32_window_handle(hwnd_nz);
             gpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Windows(
                     raw_window_handle::WindowsDisplayHandle::new(),
@@ -970,6 +1015,7 @@ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f
                 raw_window_handle: raw_window_handle::RawWindowHandle::Win32(h),
             }
         };
+        use_shipped_cooked_shaders();
         match unsafe {
             bloom_shared::attach::attach_engine(
                 target,

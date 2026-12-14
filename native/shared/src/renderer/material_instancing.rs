@@ -3,8 +3,8 @@
 //! draws per tile. Split from material_system.rs (2000-line file
 //! policy).
 
-use crate::gpu;
 use super::material_system::{InstanceBuffer, InstanceDrawInfo, InstanceTile, MaterialSystem};
+use crate::gpu;
 
 /// EN-060: distance thinning of a static instance buffer.
 ///
@@ -546,7 +546,10 @@ mod tests {
         let whole = pack_instances(&raw, 3000, Some(lod), false);
         let far = pack_instances(&raw, 3000, Some(lod), true);
         assert_eq!(whole.count, 3000);
-        assert!(far.lod.is_none(), "the stand-in does no thinning of its own");
+        assert!(
+            far.lod.is_none(),
+            "the stand-in does no thinning of its own"
+        );
         // every tile keeps the prefix the whole buffer draws from beyond `end`
         let expected: u32 = whole
             .tiles
@@ -554,9 +557,16 @@ mod tests {
             .map(|tile| lod.prefix(tile.count, f32::MAX, tile.lod_floor))
             .sum();
         assert_eq!(far.count, expected);
-        assert!(far.count >= 300 && far.count < 400, "a tenth, rounded up per tile: {}", far.count);
+        assert!(
+            far.count >= 300 && far.count < 400,
+            "a tenth, rounded up per tile: {}",
+            far.count
+        );
         assert_eq!(far.data.len(), far.count as usize * 12);
-        assert_eq!(far.tiles.iter().map(|tile| tile.count).sum::<u32>(), far.count);
+        assert_eq!(
+            far.tiles.iter().map(|tile| tile.count).sum::<u32>(),
+            far.count
+        );
         // the same instances, in the same order, as the head of each of the whole buffer's tiles
         let mut at = 0usize;
         for tile in &whole.tiles {

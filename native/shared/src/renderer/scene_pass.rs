@@ -5,8 +5,8 @@
 //! end_frame_with_scene (2000-line file policy + render-graph
 //! migration).
 
-use crate::gpu;
 use super::*;
+use crate::gpu;
 
 pub(super) fn create_scene_depth_pipeline(
     device: &gpu::Device,
@@ -736,7 +736,9 @@ impl Renderer {
                                 bind_skin_zero(
                                     &mut pass,
                                     draw.layout,
-                                    vertex_formats::zero_slot(u32::from(layered_uv1 || mesh.skin_mask.is_some())),
+                                    vertex_formats::zero_slot(u32::from(
+                                        layered_uv1 || mesh.skin_mask.is_some(),
+                                    )),
                                     self.gpu_driven.skin_zero(),
                                 );
                                 pass.set_index_buffer(

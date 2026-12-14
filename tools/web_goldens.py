@@ -5,6 +5,11 @@
     web_goldens.py list <name>                      the tests it holds
     web_goldens.py run <name> <folder> [tests]      runs them in headless Chrome and writes their frames to
                                                     <folder>/<name>, named as BLOOM_FRAME_DUMP_DIR names them
+    web_goldens.py run <name> <folder> --adb [tests]   the same in Chrome on the Android phone adb has (one
+                                                    device, or ANDROID_SERIAL): unlocked, screen on, Chrome
+                                                    past its first-run screens. Nothing is installed or
+                                                    written there: the phone reaches this computer's server
+                                                    through `adb reverse`, and the run's tab is closed after.
 Then: compare_frames.py <folder>/wgpu <folder>/native
 
 The test bodies are the native ones, unchanged. They wait for the GPU, which a page cannot do, so the page runs them
@@ -220,9 +225,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
 
+def adb(*arguments):
+    return subprocess.run(["adb", *arguments], check=True, capture_output=True, text=True).stdout
+
+
 class Browser:
-    def __init__(self, folder, frames):
+    def __init__(self, folder, frames, phone=False):
         Handler.frames = frames
+        self.phone, self.process, self.profile = phone, None, None
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(folder)))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         s = socket.socket()
@@ -230,13 +240,24 @@ class Browser:
         port = s.getsockname()[1]
         s.close()
         url = f"http://127.0.0.1:{self.server.server_address[1]}/index.html"
-        self.profile = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        chrome = os.environ.get("BLOOM_CHROME") or web_smoke.browser_path(None)
-        self.process = subprocess.Popen([chrome, "--headless=new", "--disable-features=MacAppCodeSignClone", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
-                                         "--remote-allow-origins=*", f"--remote-debugging-port={port}", f"--user-data-dir={self.profile.name}", url],
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.url, self.port = url, port
+        if phone:
+            # The phone opens this computer's server as its own 127.0.0.1; its Chrome's DevTools come here.
+            adb("reverse", f"tcp:{self.server.server_address[1]}", f"tcp:{self.server.server_address[1]}")
+            adb("forward", f"tcp:{port}", "localabstract:chrome_devtools_remote")
+            adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url, "com.android.chrome")
+        else:
+            self.profile = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+            chrome = os.environ.get("BLOOM_CHROME") or web_smoke.browser_path(None)
+            self.process = subprocess.Popen([chrome, "--headless=new", "--disable-features=MacAppCodeSignClone", "--no-sandbox", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+                                             "--remote-allow-origins=*", f"--remote-debugging-port={port}", f"--user-data-dir={self.profile.name}", url],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            self.devtools = web_smoke.DevTools(web_smoke.devtools_target(port, url, time.monotonic() + 30), SECONDS_PER_TEST + 30)
+            target = web_smoke.devtools_target(port, url, time.monotonic() + 30)
+            if target is None:
+                sys.exit("no tab with the page: is the phone unlocked and Chrome past its first-run screens?" if phone else "Chrome did not open the page")
+            # A phone's Chrome was not started with --remote-allow-origins: it takes a connection that names no origin.
+            self.devtools = web_smoke.DevTools(target, SECONDS_PER_TEST + 30, origin=not phone)
             end = time.monotonic() + 60
             while self.value("document.title") != "ready":
                 if time.monotonic() > end:
@@ -251,10 +272,35 @@ class Browser:
         return web_smoke.evaluated_value(self.devtools, expression)
 
     def close(self):
-        self.process.terminate()
-        self.process.wait(timeout=10)
+        if self.phone:
+            self.close_tabs()
+            for undo in (("forward", "--remove", f"tcp:{self.port}"), ("reverse", "--remove", f"tcp:{self.server.server_address[1]}")):
+                try:
+                    adb(*undo)
+                except subprocess.CalledProcessError as error:
+                    print(f"adb {' '.join(undo)}: {error.stderr.strip()}", file=sys.stderr)
+        else:
+            self.process.terminate()
+            self.process.wait(timeout=10)
+            self.profile.cleanup()
         self.server.shutdown()
-        self.profile.cleanup()
+
+    def close_tabs(self):
+        """Every tab on this run's page and no other (the server's port is this run's own), checked: a tab
+        left open on someone's phone keeps its memory."""
+        import urllib.request
+        try:
+            for _ in range(5):
+                tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/list", timeout=5))
+                mine = [t for t in tabs if t.get("url", "").startswith(self.url.rsplit("/", 1)[0] + "/")]
+                if not mine:
+                    return
+                for t in mine:
+                    urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/close/{t['id']}", timeout=5).read()
+                time.sleep(1)
+            print("a tab of this run is still open on the phone", file=sys.stderr)
+        except OSError as error:
+            print(f"could not close this run's tab on the phone: {error}", file=sys.stderr)
 
 
 # Count the calls from wasm into JavaScript of each frame (result.json, "costs": [calls, milliseconds] a frame).
@@ -276,7 +322,10 @@ def main():
     # The page and the worker are this script's: a change to them needs no new build.
     (site(name) / "worker.js").write_text(WORKER)
     (site(name) / "index.html").write_text(PAGE)
-    browser = Browser(site(name), frames)
+    phone = "--adb" in sys.argv[4:]
+    if phone:
+        sys.argv.remove("--adb")
+    browser = Browser(site(name), frames, phone)
     try:
         about = browser.about
         tests = sorted(n.split(":", 1)[1].removeprefix(PREFIX) for n in about["names"] if n.startswith("test:"))
