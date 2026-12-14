@@ -125,16 +125,17 @@ jobs:
           name: shared-tests-reference
 
   # ---------------------------------------------------------------------------
-  # Bloom's own backends on Windows, by name: the build and the library suite.
-  # The runner has only Microsoft's software adapters, so the golden tests and
-  # the Vulkan test rig skip and say so; tools/gpu_kit_windows.ps1 runs them on a
-  # machine with a GPU. d3d12-backend joins the matrix once it is on main (#284).
+  # The backends on Windows that are not its default (Bloom's Direct3D 12, which
+  # shared-tests runs), by name: Bloom's Vulkan, and wgpu, the reference. The
+  # runner has only Microsoft's software adapters, so the golden tests and the
+  # Vulkan test rig skip and say so; tools/gpu_kit_windows.ps1 runs them on a
+  # machine with a GPU.
   # ---------------------------------------------------------------------------
   shared-tests-windows-backends:
     strategy:
       fail-fast: false
       matrix:
-        feature: [vulkan-backend, d3d12-backend]
+        feature: [vulkan-backend, wgpu-backend]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

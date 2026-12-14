@@ -53,7 +53,9 @@ fn device() -> Option<(gpu::Device, gpu::Queue)> {
     let mut counted = adapter.features() & gpu::Features::MULTI_DRAW_INDIRECT_COUNT;
     // wgpu's DX12 offers counted draws but drops their first instance (#269): every draw reads
     // instance 0. Not asked for there, so that case is skipped; Bloom's Direct3D 12 keeps it.
-    if !cfg!(feature = "d3d12-backend") && adapter.get_info().backend == gpu::Backend::Dx12 {
+    if !cfg!(any(feature = "d3d12-backend", bloom_d3d12))
+        && adapter.get_info().backend == gpu::Backend::Dx12
+    {
         eprintln!("skip of the counted draws: wgpu's DX12 drops their first instance (#269)");
         counted = gpu::Features::empty();
     }
