@@ -834,7 +834,8 @@ run_component() {
       fi
       for backend in native wgpu; do
         hr "tests/$name.rs on $backend Vulkan (Windows lavapipe): listed, it must die with: $words"
-        features=""
+        # wgpu by name: Bloom's Direct3D 12 is the Windows default, and would not take Vulkan.
+        features="--features wgpu-backend"
         if [ "$backend" = native ]; then features="--features vulkan-backend"; fi
         # shellcheck disable=SC2086
         ( cd native/shared && cargo test --release $features --test "$name" -- --nocapture \
