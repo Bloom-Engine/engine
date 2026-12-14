@@ -100,6 +100,42 @@ The MetalFX column is from the SDK 27.2 headers (`MTLFXTemporalScaler.h`). The "
     is a separate task.
 - **Morph targets.** No previous weights; only model or skin motion. The same gap as today.
 
+### The two shared-code changes: the MetalFX path only, or both paths
+
+The sky's motion and AO before the upscale both change shared code. Each can be made for the platform path only or
+for both paths. **Recommendation: the platform path only, for both changes, in the first step.**
+
+They are gated on one value decided at setup: "a platform upscaler is active". That is not the same as "the switch is
+on". Where the switch is on and no upscaler exists, the gate stays off, so the fallback is today's renderer, bit for bit.
+
+**The sky's rotation motion.**
+
+- *Platform path only.* The sky pass writes rotation motion when the gate is on, through a uniform flag or a pipeline
+  variant chosen at setup. Otherwise it keeps writing zero.
+  - The fallback's goldens don't change.
+  - The cost when off is one uniform-flag branch in the sky shader, or none with a variant.
+- *Both paths.* Our TAA isn't affected: it finds sky pixels by depth and reprojects them by view direction, whatever
+  `velocity_rt` holds. But other passes read `velocity_rt`:
+  - **Motion blur** would start blurring the sky when the camera turns. Any golden with motion blur and a turning
+    camera would change. That is arguably more correct, but it's a change of look.
+  - **SSR, SSGI and the path tracer** read velocity for their own history. Sky pixels have no surface there, and the
+    path tracer leaves the sky alone, so I expect no change. That's not verified until the suite runs.
+  - Which goldens change can only be known by running the suite. I haven't run it.
+
+**AO before the upscale.**
+
+- *Platform path only.* With the gate on, compose multiplies AO, weighted by `indirect_weight`, into the colour at
+  render size, and the final composite skips its AO step. With the gate off, both run as today.
+  - The fallback's goldens don't change.
+- *Both paths.* AO would land before our TAA, not after it. Every golden with AO and TAA on would change, which is
+  most of the 3D ones. A look change would get mixed into the upscaler work, and many goldens would be regenerated at
+  once.
+  - It would also lose what applying AO after TAA gives today: AO's noise resolved by TAA's history first.
+
+**What the fallback test asserts.** The test in section 5 is "the switch on, no upscaler: today's goldens bit for
+bit". It is exactly what proves that both changes stay on the platform path. Whether either change later goes to both
+paths is a separate decision, made with its own golden update and a picture of the difference.
+
 ### What our TAA does that moves or is skipped on the platform path
 
 - **Skipped, still compiled for the fallback:**
