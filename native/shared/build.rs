@@ -59,8 +59,11 @@ fn default_backend() -> Option<&'static str> {
     match (target("OS").as_str(), target("ARCH").as_str(), device) {
         // Macs with Apple's chips, and iPhones and iPads: Bloom's Metal (docs/gpu-interface.md,
         // 5d). Not Intel Macs, whose GPUs nothing has run it on; not the simulators (`env` "sim"),
-        // whose Metal has 31 texture slots where the direct groups use up to 78; not Mac Catalyst
-        // ("macabi"), which nothing has run; tvOS and visionOS wait for a golden run on the device.
+        // which have their path in Bloom's Metal (`shader::FEW_SLOTS`: 31 textures a stage, every
+        // group an argument buffer, no texture or sampler arrays) but which nothing has run; not
+        // Mac Catalyst ("macabi"), which takes the device paths on the Mac's GPU (Apple silicon,
+        // or Intel for x86_64) and which nothing has run; tvOS and visionOS wait for a golden run
+        // on the device.
         // The dependencies come without a feature for the same targets (Cargo.toml,
         // `[target.'cfg(...)'.dependencies]`); the two lists must agree.
         ("macos" | "ios", "aarch64", true) => Some("bloom_metal"),
