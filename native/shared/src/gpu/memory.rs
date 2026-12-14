@@ -77,20 +77,73 @@ pub(crate) fn buffer_kind(usage: BufferUsages) -> Kind {
 pub(crate) struct Held {
     kind: Kind,
     bytes: i64,
+    tag: Option<String>,
 }
 
 impl Held {
     pub fn new(kind: Kind, bytes: usize) -> Self {
         let bytes = bytes as i64;
         add(kind, bytes);
-        Self { kind, bytes }
+        Self {
+            kind,
+            bytes,
+            tag: None,
+        }
+    }
+
+    /// As `new`, and, with `BLOOM_GPUMEM_LABELS` set, also counted under `tag()` (the
+    /// object's label and the like) for `label_report`.
+    pub fn tagged(kind: Kind, bytes: usize, tag: impl FnOnce() -> String) -> Self {
+        let mut held = Self::new(kind, bytes);
+        if let Some(tags) = tags() {
+            let tag = format!("{kind:?} {}", tag());
+            let mut tags = tags.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = tags.entry(tag.clone()).or_insert((0, 0));
+            entry.0 += 1;
+            entry.1 += held.bytes;
+            held.tag = Some(tag);
+        }
+        held
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         add(self.kind, -self.bytes);
+        if let (Some(tag), Some(tags)) = (self.tag.take(), tags()) {
+            let mut tags = tags.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = tags.get_mut(&tag) {
+                entry.0 -= 1;
+                entry.1 -= self.bytes;
+            }
+        }
     }
+}
+
+type Tags = std::sync::Mutex<std::collections::HashMap<String, (i64, i64)>>;
+
+/// Live objects and bytes by tag, kept only with `BLOOM_GPUMEM_LABELS` set (a diagnostic).
+fn tags() -> Option<&'static Tags> {
+    static TAGS: std::sync::OnceLock<Option<Tags>> = std::sync::OnceLock::new();
+    TAGS.get_or_init(|| {
+        std::env::var_os("BLOOM_GPUMEM_LABELS").map(|_| Default::default())
+    })
+    .as_ref()
+}
+
+/// The `top` tags holding the most bytes, one per line ("MB count tag"); empty without
+/// `BLOOM_GPUMEM_LABELS`.
+pub fn label_report(top: usize) -> String {
+    let Some(tags) = tags() else {
+        return String::new();
+    };
+    let tags = tags.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows: Vec<(&String, &(i64, i64))> = tags.iter().filter(|r| r.1 .0 > 0).collect();
+    rows.sort_by_key(|r| -r.1 .1);
+    rows.iter()
+        .take(top)
+        .map(|(tag, (n, bytes))| format!("{:8.1} {:6} {tag}\n", *bytes as f64 / 1048576.0, n))
+        .collect()
 }
 
 #[cfg(test)]

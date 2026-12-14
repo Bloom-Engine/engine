@@ -99,7 +99,7 @@ mod opaque_material_pass;
 mod perf_ab;
 mod planar_pass;
 mod postfx_chain;
-mod pt_dyn_pool;
+pub(crate) mod pt_dyn_pool;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;

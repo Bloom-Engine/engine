@@ -746,6 +746,21 @@ impl Renderer {
         scale: f32,
         tint: [f32; 4],
     ) {
+        // Drawn at scale 0 (a game using up a pose it staged only to read joints
+        // from): the pose is taken off the queue and nothing else happens. Drawn,
+        // it took a place in the frame's joint palette and the ray scene's skin
+        // pool, with a BLAS, for a mesh nobody sees: a few hundred such draws in
+        // one frame filled the palette and held gigabytes in the pool.
+        if scale == 0.0 {
+            self.morph.pop_group();
+            if !self.pending_skin_groups.is_empty() {
+                self.pending_skin_groups.remove(0);
+            }
+            if !self.pending_skin_groups_prev.is_empty() {
+                self.pending_skin_groups_prev.remove(0);
+            }
+            return;
+        }
         self.texture_streaming_observe_model(handle_bits, position, scale);
         self.has_blend_model_draws |= self.model_blended.contains(&handle_bits);
         self.has_layered_blend_model_draws |= self.model_layered_blended.contains(&handle_bits);

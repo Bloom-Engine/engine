@@ -191,14 +191,14 @@ fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
 }
 
 impl Device {
-    fn counted(&self, raw: AccelerationStructure) -> Kept<AccelerationStructure> {
+    fn counted(&self, raw: AccelerationStructure, label: &str) -> Kept<AccelerationStructure> {
         let bytes = MTLAllocation::allocatedSize(&*raw);
         let mut with = self.0.count(
             |c| &c.memory_allocations,
             Some((|c| &c.acceleration_structure_memory, bytes)),
         );
         let kind = crate::gpu::memory::Kind::Blas;
-        with.push(Box::new(crate::gpu::memory::Held::new(kind, bytes)));
+        with.push(Box::new(crate::gpu::memory::Held::tagged(kind, bytes, || label.to_string())));
         Kept::with(&self.0.list, raw, with)
     }
 
@@ -238,7 +238,7 @@ impl Device {
             let sizes = mesh_descriptor(&geometries.collect::<Vec<_>>(), desc.flags);
             let raw = self.acceleration_structure(&sizes, desc.label);
             Blas(Arc::new(Mesh {
-                raw: self.counted(raw),
+                raw: self.counted(raw, desc.label.unwrap_or("-")),
                 flags: desc.flags,
                 refits: desc.update_mode == update
                     && desc

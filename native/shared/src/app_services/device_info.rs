@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub fn device_metric(what: u32) -> f64 {
     match what {
         4 | 5 => imp::memory(what),
-        20..=28 => gpu_memory(what),
+        20..=29 => gpu_memory(what),
         10..=13 => frame_counter(what - 10),
         14 => ANIM_FRAME[0].load(Ordering::Relaxed) as f64 / 1.0e6,
         15 => ANIM_FRAME[1].load(Ordering::Relaxed) as f64,
@@ -47,6 +47,12 @@ fn gpu_memory(what: u32) -> f64 {
         return -1.0;
     }
     let kind = match what {
+        // the diagnostic: the tags holding most (with BLOOM_GPUMEM_LABELS) and the skin pool
+        29 => {
+            eprint!("{}", memory::label_report(40));
+            eprintln!("{}", crate::renderer::pt_dyn_pool::pool_report());
+            return 0.0;
+        }
         20 => return memory::device_allocated().map_or(-1.0, |bytes| bytes as f64 / MIB),
         21 => Kind::Texture,
         22 => Kind::VertexBuffer,

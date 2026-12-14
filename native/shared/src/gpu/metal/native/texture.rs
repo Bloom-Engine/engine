@@ -60,7 +60,10 @@ impl Texture {
         let bytes = MTLAllocation::allocatedSize(&*raw);
         let mut with = shared.count(|c| &c.textures, Some((|c| &c.texture_memory, bytes)));
         let kind = crate::gpu::memory::Kind::Texture;
-        with.push(Box::new(crate::gpu::memory::Held::new(kind, bytes)));
+        with.push(Box::new(crate::gpu::memory::Held::tagged(kind, bytes, || {
+            let e = desc.size;
+            format!("{} {:?} {}", desc.label.unwrap_or("-"), desc.format, e.width.max(e.height))
+        })));
         Self(
             Kept::with(&shared.list, raw, with),
             Arc::new(Info {

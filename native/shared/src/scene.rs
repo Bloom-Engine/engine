@@ -1908,7 +1908,18 @@ impl SceneGraph {
         self.has_layered_transparent_nodes = false;
         self.has_refractive_nodes = false;
         self.has_transmission_gi_nodes = false;
+        // (the GPU memory diagnostic: nodes and their BLAS triangles, all and hidden)
+        let mut held = [0u64; 4];
         for (handle, node) in self.nodes.iter_mut() {
+            if node.blas.is_some() {
+                let tris = (node.indices().len() / 3) as u64;
+                held[0] += 1;
+                held[1] += tris;
+                if !node.visible {
+                    held[2] += 1;
+                    held[3] += tris;
+                }
+            }
             if !gpu_driven_scene_active {
                 if let Some(old_key) = node.gpu_geometry_key.take() {
                     release_scene_geometry(shared_gpu_geometry, retired_gpu_geometry, old_key);
@@ -2547,6 +2558,9 @@ impl SceneGraph {
             }
 
             visible_count += 1;
+        }
+        for (slot, v) in NODE_BLAS_HELD.iter().zip(held) {
+            slot.store(v, std::sync::atomic::Ordering::Relaxed);
         }
 
         // Phase 2: ensure pool is large enough. Grow with 2x + padding
@@ -3251,3 +3265,8 @@ mod shared_mesh;
 use helpers::*;
 pub(crate) use helpers::{aabb_outside_frustum, extract_frustum_planes};
 use shared_mesh::{node_geometry_key, SharedMeshCache};
+
+/// Scene nodes holding a BLAS, and their triangles, all and hidden (as of the last
+/// frame), for the GPU memory diagnostic.
+pub static NODE_BLAS_HELD: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];

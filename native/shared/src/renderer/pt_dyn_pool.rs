@@ -24,10 +24,34 @@ use crate::gpu;
 
 pub(super) const NO_POOL: usize = usize::MAX;
 
+/// The pool's state at its last use, for the GPU memory diagnostic (`pool_report`):
+/// windows, those drawn that frame, those holding a BLAS, those holding one undrawn,
+/// the undrawn ones' triangles, and the model cache's entries.
+static STATS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+/// One line on the pool's last state (see `STATS`).
+pub fn pool_report() -> String {
+    let s = STATS.each_ref().map(|v| v.load(std::sync::atomic::Ordering::Relaxed));
+    let n = crate::scene::NODE_BLAS_HELD
+        .each_ref()
+        .map(|v| v.load(std::sync::atomic::Ordering::Relaxed));
+    format!(
+        "skin pool: windows {} drawn {} with BLAS {} undrawn with BLAS {} ({} k triangles); model cache {}; \
+         scene nodes with BLAS {} ({} k triangles), hidden {} ({} k triangles)",
+        s[0], s[1], s[2], s[3], s[4] / 1000, s[5], n[0], n[1] / 1000, n[2], n[3] / 1000
+    )
+}
+
 /// A draw that moved further than this (metres, squared) from where its
 /// window was last drawn is taken to be someone else: its BLAS is rebuilt,
 /// not refitted.
 const OCCUPANT_MOVED_SQ: f32 = 1.0;
+
+/// A window not drawn for this many frames lets its BLAS go (built afresh if it is
+/// drawn again): a crowd that has walked away, or a scene that has ended, otherwise
+/// kept every one of its people's acceleration structures until the pool was laid
+/// out again, which may be never.
+const IDLE_BLAS_FRAMES: u64 = 300;
 
 pub(super) struct PoolWin {
     handle: u64,
@@ -117,9 +141,29 @@ impl Renderer {
             self.pt_dyn_pool.clear();
             return None;
         }
+        let cache_len = self.model_gpu_cache.len() as u64;
         let pool = &mut self.pt_dyn_pool;
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let last = pool.frame;
+            let held = pool.wins.iter().filter(|w| w.blas.is_some());
+            let stale: Vec<&PoolWin> = held.clone().filter(|w| w.used != last).collect();
+            STATS[0].store(pool.wins.len() as u64, Relaxed);
+            STATS[1].store(pool.wins.iter().filter(|w| w.used == last).count() as u64, Relaxed);
+            STATS[2].store(held.count() as u64, Relaxed);
+            STATS[3].store(stale.len() as u64, Relaxed);
+            STATS[4].store(stale.iter().map(|w| u64::from(w.i_count / 3)).sum(), Relaxed);
+            STATS[5].store(cache_len, Relaxed);
+        }
         pool.frame = pool.frame.wrapping_add(1);
         let frame = pool.frame;
+        if frame % 60 == 0 {
+            for win in pool.wins.iter_mut() {
+                if win.blas.is_some() && frame.wrapping_sub(win.used) > IDLE_BLAS_FRAMES {
+                    win.blas = None;
+                }
+            }
+        }
         let mut out: Vec<Option<(usize, bool)>> = vec![None; draws.len()];
         // (draw, key, vertex count, index count, where)
         let mut pending: Vec<(usize, (u64, usize, usize), u32, u32, [f32; 3])> = Vec::new();
