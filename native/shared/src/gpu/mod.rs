@@ -68,6 +68,22 @@ compile_error!(
      vulkan-reference), or one of Bloom's own"
 );
 
+#[cfg(all(
+    feature = "external-backend",
+    any(
+        feature = "metal-native",
+        feature = "webgpu-backend",
+        feature = "wgpu-backend"
+    )
+))]
+compile_error!("external-backend has no base, or one: d3d12-backend or vulkan-backend");
+#[cfg(all(
+    feature = "external-backend",
+    feature = "d3d12-backend",
+    feature = "vulkan-backend"
+))]
+compile_error!("external-backend has one base: d3d12-backend or vulkan-backend");
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod clear_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
@@ -109,6 +125,13 @@ mod wgpu_textures;
 #[cfg(not(bloom_native))]
 mod wgpu_vocab;
 pub use descriptors::*;
+// A backend whose source is outside this repository (feature `external-backend`): build.rs writes
+// `#[path = "<folder>/mod.rs"] mod external;` here, and its `native` is the build's backend. A base
+// it has (d3d12-backend or vulkan-backend) is compiled above, but not exported. docs/gpu-interface.md.
+#[cfg(bloom_external)]
+include!(concat!(env!("OUT_DIR"), "/external_backend.rs"));
+// What every backend provides: compiled in every build, never called.
+mod interface;
 
 /// The pack of cooked shaders the app ships (`cooked.rs`), by its path: called before the
 /// first pipeline is made. The number of modules if it is used. No file there: nothing, not
@@ -170,8 +193,10 @@ pub fn use_bundled_cooked_shaders() -> Option<usize> {
     }
     used
 }
-#[cfg(bloom_d3d12)]
+#[cfg(all(bloom_d3d12, not(bloom_external)))]
 pub use d3d12::native::*;
+#[cfg(bloom_external)]
+pub use external::native::*;
 #[cfg(not(bloom_native))]
 pub use frame_buffer::frame_ended;
 pub use frame_buffer::FrameBuffer;
@@ -206,7 +231,7 @@ pub use vocab::{
     TextureViewDimension, Trace, UncapturedErrorHandler, VertexAttribute, VertexBufferLayout,
     VertexFormat, VertexStepMode, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT,
 };
-#[cfg(bloom_vulkan)]
+#[cfg(all(bloom_vulkan, not(bloom_external)))]
 pub use vulkan::native::*;
 #[cfg(bloom_webgpu)]
 pub use webgpu::native::*;
