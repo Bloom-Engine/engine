@@ -147,7 +147,7 @@ impl CommandEncoder {
         CURRENT.store(pass, Relaxed);
         RenderPass {
             pass,
-            drawn: totals::Drawn::default(),
+            drawn: totals::Drawn::labelled(targets.label),
             _encoder: std::marker::PhantomData,
         }
     }

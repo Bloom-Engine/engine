@@ -1094,6 +1094,16 @@ impl CommandEncoder {
                             "Begin encoding render pass with '{}' label",
                             pass.label.as_deref().unwrap_or("")
                         );
+                        // Bloom patch: per-label pass statistics (see `bloom_wgpu_pass_stats`).
+                        let bloom_before = bloom_pass_stats_on().then(|| {
+                            use core::sync::atomic::Ordering::Relaxed;
+                            let label = pass.label.as_deref().unwrap_or("(no label)");
+                            (
+                                String::from(label),
+                                BLOOM_DRAWS.load(Relaxed),
+                                BLOOM_TRIANGLES.load(Relaxed),
+                            )
+                        });
                         let res = render::encode_render_pass(
                             &mut state,
                             pass,
@@ -1110,6 +1120,14 @@ impl CommandEncoder {
                             Ok(_) => {
                                 api_log!("Finished encoding render pass (success)")
                             }
+                        }
+                        if let Some((label, draws, triangles)) = bloom_before {
+                            use core::sync::atomic::Ordering::Relaxed;
+                            bloom_count_labelled_pass(
+                                label,
+                                BLOOM_DRAWS.load(Relaxed).wrapping_sub(draws),
+                                BLOOM_TRIANGLES.load(Relaxed).wrapping_sub(triangles),
+                            );
                         }
                         res?;
                     }
@@ -2130,6 +2148,44 @@ pub(crate) fn bloom_count_indirect() {
 pub(crate) fn bloom_count_pass(compute: bool) {
     let counter = if compute { &BLOOM_COMPUTE_PASSES } else { &BLOOM_RENDER_PASSES };
     counter.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+// Bloom patch: `BLOOM_PASS_STATS=1` keeps each encoded render pass's draws and triangles under its
+// label too, `[passes, draws, triangles]`, until `bloom_wgpu_pass_stats` takes them. A pass's
+// counts are the totals' growth while it is encoded (Bloom encodes on one thread). Off, nothing
+// is kept and a pass costs one cached check.
+static BLOOM_BY_LABEL: std::sync::Mutex<Vec<(String, [u64; 3])>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn bloom_pass_stats_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BLOOM_PASS_STATS").is_ok_and(|v| !v.is_empty() && v != "0"))
+}
+
+fn bloom_count_labelled_pass(label: String, draws: u64, triangles: u64) {
+    let mut list = BLOOM_BY_LABEL.lock().unwrap_or_else(|e| e.into_inner());
+    let counts = [1, draws, triangles];
+    match list.iter_mut().find(|(at, _)| *at == label) {
+        Some((_, sum)) => sum.iter_mut().zip(counts).for_each(|(sum, n)| *sum += n),
+        None => list.push((label, counts)),
+    }
+}
+
+/// Takes the render passes encoded since the previous call, by label: `each(context, label
+/// bytes, label length, counts)` once per label, `counts` pointing at `[passes, draws,
+/// triangles]`. Nothing unless `BLOOM_PASS_STATS` is set.
+///
+/// # Safety
+/// `each` must be safe to call with `context` and the pointers it is given, which live for the call.
+#[no_mangle]
+pub unsafe extern "C" fn bloom_wgpu_pass_stats(
+    each: unsafe extern "C" fn(*mut core::ffi::c_void, *const u8, usize, *const u64),
+    context: *mut core::ffi::c_void,
+) {
+    let list = core::mem::take(&mut *BLOOM_BY_LABEL.lock().unwrap_or_else(|e| e.into_inner()));
+    for (label, counts) in list {
+        unsafe { each(context, label.as_ptr(), label.len(), counts.as_ptr()) };
+    }
 }
 
 /// The running totals: `[draws, triangles, render passes, compute passes]`.
