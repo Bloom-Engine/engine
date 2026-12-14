@@ -10549,6 +10549,7 @@ impl Renderer {
             }
             count
         };
+        let build_count = build_count.max(scene.take_urgent_blas()); // re-shown nodes: this frame
         let pending_handles: Vec<f64> = scene.pending_blas_builds.drain(..build_count).collect();
         ray_scene_budget::note_pending(scene.pending_blas_builds.len());
         // Nodes can be destroyed or have their geometry replaced between

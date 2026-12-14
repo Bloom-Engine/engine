@@ -23,6 +23,10 @@
 declare function bloom_scene_create_node(): number;
 declare function bloom_scene_destroy_node(handle: number): void;
 declare function bloom_scene_set_visible(handle: number, visible: number): number;
+declare function bloom_scene_set_hidden_residency(frames: number): number;
+declare function bloom_scene_set_warm(handle: number, warm: number): number;
+declare function bloom_scene_set_warm_blas_budget(triangles: number): number;
+declare function bloom_scene_warm_pending(): number;
 declare function bloom_scene_set_render_layer(handle: number, layer: number): number;
 declare function bloom_scene_set_gi_only(handle: number, gi_only: number): number;
 declare function bloom_scene_set_cast_shadow(handle: number, cast: number): number;
@@ -332,6 +336,42 @@ export function destroySceneNode(handle: SceneNodeHandle): void {
  */
 export function setSceneNodeVisible(handle: SceneNodeHandle, visible: boolean): boolean {
   return bloom_scene_set_visible(handle, visible ? 1 : 0) !== 0;
+}
+
+/**
+ * Opt-in, kept until set again: a node hidden (not visible, not warm) for this many frames in a row gives its GPU
+ * vertex and index buffers and its BLAS back; 0, the default, never. Geometry another node still shows stays. Shown
+ * again, the node is uploaded from its CPU copy and its BLAS built that same frame, so it never draws without it; for a
+ * big node that frame costs tens of ms. Warm it (setSceneNodeWarm) a little before showing it to spread that over the
+ * frames before. getGpuMemoryMb(9..11) counts what was given back and uploaded again.
+ */
+export function setSceneHiddenResidency(frames: number): boolean {
+  return bloom_scene_set_hidden_residency(Math.max(0, Math.floor(frames))) !== 0;
+}
+
+/**
+ * Prepare a hidden node as if it were visible (its buffers, BLAS, uniforms and materials), so that showing it costs
+ * nothing that frame. Nothing draws a warm node. Clear it once the node is shown or no longer coming.
+ */
+export function setSceneNodeWarm(handle: SceneNodeHandle, warm: boolean): boolean {
+  return bloom_scene_set_warm(handle, warm ? 1 : 0) !== 0;
+}
+
+/**
+ * Triangles a frame of warm nodes' ray-scene (BLAS) builds, kept until set again: 120k by default, about 9 ms of GPU
+ * build a frame on an M1 Max (measured on a loaded machine). Keep it low while the player watches; raise it behind a fade
+ * or a full-screen card, where the frame time is not seen.
+ */
+export function setSceneWarmBlasBudget(triangles: number): boolean {
+  return bloom_scene_set_warm_blas_budget(Math.max(0, Math.floor(triangles))) !== 0;
+}
+
+/**
+ * Warm nodes not ready to show at the last frame (buffers not made or ray-scene BLAS not built). 0 = every warm node can
+ * be shown with nothing left to build; a fade can wait for it.
+ */
+export function getSceneWarmPending(): number {
+  return bloom_scene_warm_pending();
 }
 
 /**

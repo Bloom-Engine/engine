@@ -1,0 +1,323 @@
+//! Opt-in (`SceneGraph::set_hidden_residency`): a node hidden for a while
+//! gives its GPU geometry back.
+//!
+//! "Hidden" is `!visible && !warm`: every consumer (the camera passes, the
+//! shadow casters, the TLAS) skips such a node, so its vertex and index
+//! buffers and its BLAS serve nothing until it shows again. After the set
+//! number of hidden frames in a row the node drops its hold on them; the
+//! shared resources go when their last holder has let go (a geometry shown
+//! by another node stays). The node keeps everything else: its CPU copy
+//! (the scene always has it), uniform slot, material bind groups, card slot
+//! and its slice of the GPU-driven arena (which does not shrink, so freeing
+//! the slice would give nothing back).
+//!
+//! Shown again (or warmed), the node is uploaded from its CPU copy by the
+//! ordinary path, before that frame's passes, so it draws the frame it
+//! shows. Its BLAS goes to the front of the build queue and is built that
+//! frame whatever the per-frame budget (`pending_blas_urgent`), so it is in
+//! the TLAS of the same submission: no frame without it in traced light.
+//! That build is the cost of a re-show (a 650k-triangle piece: about 12 ms
+//! of upload and 48 ms of GPU build on an M1 Max, measured on a loaded
+//! machine); a game avoids it by warming the node (`set_warm`) before
+//! showing it, which uploads it and builds its BLAS while it is still
+//! hidden. Warm nodes' builds go ahead of the queue up to a triangle budget
+//! a frame (`set_warm_blas_budget`): low while a scene is watched, high
+//! behind a fade. `warm_pending` counts the warm nodes not ready yet, so a
+//! game can hold its fade until a level is wholly back.
+//!
+//! Not given back yet: the reduced-detail levels' buffers, which the shared
+//! mesh cache keeps for as long as the mesh lives.
+
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// Bytes given back so far, bytes uploaded again so far, nodes uploaded
+/// again in the last frame, and in this one so far.
+static COUNTERS: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+
+/// The counters for `getGpuMemoryMb(9..=11)`: 0 MiB of geometry given back
+/// so far, 1 MiB uploaded again so far, 2 nodes uploaded again last frame.
+pub fn residency_metric(what: u32) -> f64 {
+    const MIB: f64 = 1024.0 * 1024.0;
+    match what {
+        0 => COUNTERS[0].load(Relaxed) as f64 / MIB,
+        1 => COUNTERS[1].load(Relaxed) as f64 / MIB,
+        2 => COUNTERS[2].load(Relaxed) as f64,
+        _ => -1.0,
+    }
+}
+
+/// Warm nodes' BLAS triangles a frame unless set (about 9 ms of build a frame
+/// on an M1 Max, measured on a loaded machine).
+const DEFAULT_WARM_BLAS_TRIANGLES: u64 = 120_000;
+
+pub(super) struct State {
+    /// Hidden frames before a node gives its geometry back; 0 = never.
+    pub(super) hidden_frames: u32,
+    warm_blas_triangles: u64,
+    /// The first this many `pending_blas_builds` are built this frame,
+    /// whatever the renderer's own budget.
+    urgent: usize,
+    /// Warm nodes whose buffers or BLAS were not ready at the last prepare.
+    warm_pending: u32,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            hidden_frames: 0,
+            warm_blas_triangles: DEFAULT_WARM_BLAS_TRIANGLES,
+            urgent: 0,
+            warm_pending: 0,
+        }
+    }
+}
+
+impl SceneGraph {
+    /// After how many frames hidden (not visible, not warm) in a row a node
+    /// gives its GPU geometry back; 0 (the default) never.
+    pub fn set_hidden_residency(&mut self, frames: u32) {
+        self.residency.hidden_frames = frames;
+        if frames == 0 {
+            for (_, node) in self.nodes.iter_mut() {
+                node.hidden_frames = 0;
+            }
+        }
+    }
+
+    /// How many of the queued BLAS builds must be built this frame, whatever
+    /// the budget (re-shown nodes, at the front of the queue).
+    pub(crate) fn take_urgent_blas(&mut self) -> usize {
+        std::mem::take(&mut self.residency.urgent).min(self.pending_blas_builds.len())
+    }
+
+    /// Triangles a frame of warm nodes' BLAS builds, ahead of the ordinary
+    /// one build a frame (the first such build goes whatever its size).
+    pub fn set_warm_blas_budget(&mut self, triangles: u64) {
+        self.residency.warm_blas_triangles = triangles;
+    }
+
+    /// Warm nodes not ready to show at the last prepare: buffers not made or
+    /// BLAS not built. 0 = everything warm can show with nothing to build.
+    pub fn warm_pending(&self) -> u32 {
+        self.residency.warm_pending
+    }
+}
+
+fn due(hidden_frames: u32, limit: u32) -> bool {
+    limit != 0 && hidden_frames >= limit
+}
+
+/// Count the node's hidden frames; true when it should give its geometry
+/// back now.
+pub(super) fn hidden_and_due(node: &mut SceneNode, limit: u32) -> bool {
+    if node.visible || node.warm || limit == 0 {
+        node.hidden_frames = 0;
+        return false;
+    }
+    if node.gpu_vb.is_none() {
+        return false;
+    }
+    node.hidden_frames = node.hidden_frames.saturating_add(1);
+    due(node.hidden_frames, limit)
+}
+
+fn geometry_bytes(node: &SceneNode) -> u64 {
+    u64::from(node.gpu_vertex_count) * node.gpu_vb_layout.stride()
+        + u64::from(node.gpu_index_count) * 4
+}
+
+/// Let go of the node's buffers and BLAS (the shared ones go with their
+/// last holder).
+pub(super) fn release(
+    node: &mut SceneNode,
+    shared: &mut HashMap<SceneGeometryKey, SharedSceneGpuResources>,
+) {
+    let bytes = geometry_bytes(node);
+    if let Some(key) = node.gpu_resource_key.take() {
+        if release_scene_gpu_resources(shared, key) {
+            COUNTERS[0].fetch_add(bytes, Relaxed);
+        }
+    }
+    node.gpu_vb = None;
+    node.gpu_ib = None;
+    node.gpu_secondary_uv_vb = None;
+    node.blas = None;
+    node.blas_ready = false;
+    node.mesh_sdf = None;
+    node.mesh_sdf_view = None;
+    node.mesh_hash = None;
+    node.hidden_frames = 0;
+    node.reshown = true;
+}
+
+/// The node was just given buffers again (`reused`: from another holder,
+/// nothing uploaded).
+pub(super) fn note_reupload(node: &SceneNode, reused: bool) {
+    if !node.reshown {
+        return;
+    }
+    COUNTERS[3].fetch_add(1, Relaxed);
+    if !reused {
+        COUNTERS[1].fetch_add(geometry_bytes(node), Relaxed);
+    }
+}
+
+/// This frame's nodes whose BLAS must go ahead of the queue: re-shown
+/// visible ones (built this frame) and warm ones (built under the budget),
+/// and how many warm nodes are not ready. Each node is noted once a frame.
+#[derive(Default)]
+pub(super) struct Reshow {
+    urgent: Vec<f64>,
+    warm: Vec<(f64, u64)>,
+    warm_pending: u32,
+}
+
+impl Reshow {
+    pub(super) fn note(&mut self, handle: f64, node: &mut SceneNode) {
+        let blas_waiting = node.blas.is_some() && !node.blas_ready;
+        if node.visible {
+            if !node.reshown {
+                return;
+            }
+            if node.gpu_vb.is_some() && !blas_waiting {
+                node.reshown = false;
+            } else if blas_waiting {
+                self.urgent.push(handle);
+            }
+        } else if node.warm {
+            if node.gpu_vb.is_none() {
+                self.warm_pending += 1;
+            } else if blas_waiting {
+                self.warm_pending += 1;
+                self.warm
+                    .push((handle, u64::from(node.gpu_index_count / 3)));
+            }
+        }
+    }
+}
+
+/// Move `h` to position `n` of the queue; false when it is not queued (a
+/// node that took another holder's BLAS shares it and must not build it a
+/// second time) or already in the first `n`.
+fn promote_one(pending: &mut Vec<f64>, h: f64, n: usize) -> bool {
+    match pending.iter().position(|&p| p == h) {
+        Some(i) if i >= n => {
+            let h = pending.remove(i);
+            pending.insert(n, h);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The urgent builds to the front of the queue, then warm ones up to the
+/// triangle budget; returns how many lead the queue.
+fn promote(pending: &mut Vec<f64>, reshow: &Reshow, budget: u64) -> usize {
+    let mut n = 0;
+    for &h in &reshow.urgent {
+        if promote_one(pending, h, n) {
+            n += 1;
+        }
+    }
+    let mut tris = 0u64;
+    for &(h, t) in &reshow.warm {
+        if tris > 0 && tris + t > budget {
+            break;
+        }
+        if promote_one(pending, h, n) {
+            n += 1;
+            tris += t;
+        }
+    }
+    n
+}
+
+pub(super) fn finish_frame(pending: &mut Vec<f64>, state: &mut State, reshow: Reshow) {
+    // (diagnostic, with BLOOM_RESHOW_PROBE: what each frame builds ahead, and any visible re-shown
+    // node whose BLAS is not queued by itself: shared with a holder whose build is still pending)
+    let unqueued = reshow.urgent.iter().filter(|h| !pending.contains(h)).count();
+    state.urgent = promote(pending, &reshow, state.warm_blas_triangles);
+    if (!reshow.urgent.is_empty() || reshow.warm_pending > 0)
+        && std::env::var_os("BLOOM_RESHOW_PROBE").is_some()
+    {
+        eprintln!(
+            "RESHOW frame: visible waiting {} (not queued by themselves {unqueued}), warm pending {} (BLAS {}), built ahead {}, uploaded {}",
+            reshow.urgent.len(),
+            reshow.warm_pending,
+            reshow.warm.len(),
+            state.urgent,
+            COUNTERS[3].load(Relaxed)
+        );
+    }
+    state.warm_pending = reshow.warm_pending;
+    COUNTERS[2].store(COUNTERS[3].swap(0, Relaxed), Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{due, promote, Reshow, SceneNode};
+
+    #[test]
+    fn off_or_short_is_never_due() {
+        assert!(!due(10_000, 0));
+        assert!(!due(599, 600));
+        assert!(due(600, 600));
+    }
+
+    fn reshow(urgent: &[f64], warm: &[(f64, u64)]) -> Reshow {
+        Reshow {
+            urgent: urgent.to_vec(),
+            warm: warm.to_vec(),
+            warm_pending: 0,
+        }
+    }
+
+    #[test]
+    fn urgent_builds_move_to_the_front_in_order() {
+        let mut pending = vec![1.0, 2.0, 3.0, 4.0];
+        assert_eq!(promote(&mut pending, &reshow(&[4.0, 2.0, 4.0], &[]), 0), 2);
+        assert_eq!(pending, [4.0, 2.0, 1.0, 3.0]);
+    }
+
+    #[test]
+    fn a_handle_not_queued_is_not_built() {
+        let mut pending = vec![1.0, 2.0];
+        assert_eq!(promote(&mut pending, &reshow(&[9.0], &[(8.0, 1)]), 10), 0);
+        assert_eq!(pending, [1.0, 2.0]);
+    }
+
+    #[test]
+    fn warm_builds_follow_up_to_the_budget() {
+        let mut pending = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+        let r = reshow(&[5.0], &[(2.0, 600), (3.0, 300), (4.0, 300)]);
+        // the first warm build always goes; the next only while they fit
+        assert_eq!(promote(&mut pending, &r, 800), 2);
+        assert_eq!(pending, [5.0, 2.0, 1.0, 3.0, 4.0]);
+        let mut pending = vec![1.0, 2.0, 3.0];
+        assert_eq!(
+            promote(&mut pending, &reshow(&[], &[(2.0, 300), (3.0, 300)]), 800),
+            2
+        );
+        assert_eq!(pending, [2.0, 3.0, 1.0]);
+    }
+
+    #[test]
+    fn a_warm_node_not_uploaded_is_pending_and_a_hidden_one_is_not() {
+        let mut r = Reshow::default();
+        let mut node = SceneNode::new();
+        node.visible = false;
+        node.warm = true;
+        r.note(1.0, &mut node);
+        assert_eq!(r.warm_pending, 1);
+        node.warm = false;
+        r.note(2.0, &mut node);
+        assert_eq!(r.warm_pending, 1);
+        assert!(r.urgent.is_empty() && r.warm.is_empty());
+    }
+}
