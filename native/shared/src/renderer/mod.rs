@@ -101,6 +101,8 @@ mod perf_ab;
 mod planar_pass;
 mod postfx_chain;
 mod pt_dyn_pool;
+mod pt_dyn_still;
+pub use pt_dyn_still::take_skins_kept;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -440,6 +442,9 @@ struct PtDynWindow {
     pool: usize,
     /// Someone else is in the pool window now: its BLAS is built afresh.
     fresh: bool,
+    /// Its palette in `pt_dyn_still` (start, length), and whether it is morphed.
+    pose: (u32, u32),
+    morphed: bool,
 }
 
 /// PT-6 — one skinned mesh drawn this frame, registered by
@@ -457,6 +462,9 @@ pub(crate) struct PtDynamicDraw {
     /// World AABB (joint-union bound from the draw call).
     wmin: [f32; 3],
     wmax: [f32; 3],
+    /// Its palette in `pt_dyn_still` (start, length), and whether it is morphed.
+    pose: (u32, u32),
+    morphed: bool,
 }
 
 struct CachedModelDraw {
@@ -1151,6 +1159,8 @@ pub struct Renderer {
     pt_resv_buffers: [Option<gpu::Buffer>; 2],
     /// Skinned draws awaiting dynamic TLAS instance construction.
     pt_dynamic_draws: Vec<PtDynamicDraw>,
+    /// Skinned meshes kept unchanged in the ray scene, and their palettes (`pt_dyn_still.rs`).
+    pt_dyn_still: pt_dyn_still::Still,
     /// Dynamic windows last uploaded to the PT megabuffers, in order:
     /// (model cache handle, mesh index, CPU vertex pointer, vertex count,
     /// index count). Lets an unchanged frame skip the re-upload.
@@ -8383,6 +8393,7 @@ impl Renderer {
             pt_restir,
             pt_resv_buffers: [None, None],
             pt_dynamic_draws: Vec::new(),
+            pt_dyn_still: Default::default(),
             pt_dyn_uploaded_layout: Vec::new(),
             pt_dyn_windows: Vec::new(),
             pt_dyn_blas: Vec::new(),
@@ -10204,6 +10215,7 @@ impl Renderer {
         // flat albedo is white; no card (geo window always present).
         self.pt_dyn_windows.clear();
         let dyn_draws = std::mem::take(&mut self.pt_dynamic_draws);
+        self.pt_dyn_still.take_poses();
         // The megabuffer's dynamic windows hold bind-pose Vertex3D data whose
         // position/normal words the pre-skin compute pass overwrites every
         // frame from each mesh's own vertex buffer. Everything else (UVs,
@@ -10361,6 +10373,8 @@ impl Renderer {
                 mesh_idx: d.mesh_idx,
                 pool: pool_win.map_or(pt_dyn_pool::NO_POOL, |w| w.0),
                 fresh: pool_win.is_some_and(|w| w.1),
+                pose: d.pose,
+                morphed: d.morphed,
             });
         }
         let geometry_uploaded = if reuse_dyn_geometry {
@@ -10368,6 +10382,7 @@ impl Renderer {
         } else if build_static_pt_geometry || !dyn_draws.is_empty() {
             let uploaded =
                 self.upload_pt_geometry(&geo_vertices, &geo_indices, geo_secondary_uvs.as_deref());
+            self.pt_dyn_still.written = self.pt_dyn_still.written.wrapping_add(1);
             // (the pool's windows, if any, are overwritten)
             self.pt_dyn_pool.clear();
             // Remember the layout only when the buffers hold nothing but
@@ -10780,6 +10795,9 @@ impl Renderer {
             let mega_vb = self.pt_geo_vertex_buffer.as_ref().unwrap();
             let mega_ib = self.pt_geo_index_buffer.as_ref().unwrap();
             for (i, w) in self.pt_dyn_windows.iter().take(dyn_count).enumerate() {
+                if self.pt_dyn_still.kept(i) {
+                    continue; // kept as it was: its BLAS too (pt_dyn_still.rs)
+                }
                 build_entries.push(gpu::BlasBuildEntry {
                     blas: pt_dynamic_skin::dyn_blas(
                         &self.pt_dyn_windows,
@@ -12654,6 +12672,7 @@ impl Renderer {
         // this clear covers frames where the accel path is skipped
         // (PT and Lumen both off) so the registry can't grow unbounded.
         self.pt_dynamic_draws.clear();
+        self.pt_dyn_still.pose.clear();
         self.next_model_uniform_slot = 0;
         self.current_texture_3d = 0;
         self.current_uniform_idx = 0;

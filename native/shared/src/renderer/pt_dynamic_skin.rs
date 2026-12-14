@@ -157,6 +157,7 @@ impl Renderer {
         self.pt_skin_bgs.resize_with(dyn_count, || None);
         let mut dispatches: Vec<(usize, u32)> = Vec::with_capacity(dyn_count);
         let geo_budget = self.pt_geometry_budget(false);
+        self.pt_dyn_still.begin(dyn_count);
         for i in 0..dyn_count {
             let w = &self.pt_dyn_windows[i];
             let mut words = [0f32; 20];
@@ -277,12 +278,32 @@ impl Renderer {
                 _ => continue,
             };
             // A morphed instance skins from its own morphed vertices.
-            let src_vb = self
-                .morph
-                .vertex_buffer(w.joint_offset, w.mesh_idx)
-                .unwrap_or(src_vb);
-            let joints = self.joint_page_buffer(super::joint_pages::joint_page_of(w.joint_offset));
+            let morph_vb = self.morph.vertex_buffer(w.joint_offset, w.mesh_idx);
+            let morphed = w.morphed || morph_vb.is_some();
+            let src_vb = morph_vb.unwrap_or(src_vb);
             let geometry = self.pt_geo_vertex_buffer.as_ref().unwrap();
+            // Nothing that feeds the pre-skin changed since the window was last skinned: it
+            // holds those vertices and its BLAS was built from them (pt_dyn_still.rs).
+            let kept = self.pt_dyn_still.decide(
+                i,
+                pooled,
+                if pooled { w.pool } else { i },
+                need_new,
+                morphed,
+                super::pt_dyn_still::Inputs {
+                    pose: w.pose,
+                    model: &w.model,
+                    source: src_vb,
+                    geometry,
+                    v_base: w.v_base,
+                    v_count: w.v_count,
+                    written: (self.pt_dyn_still.written, self.pt_dyn_pool.layouts),
+                },
+            );
+            if kept {
+                continue;
+            }
+            let joints = self.joint_page_buffer(super::joint_pages::joint_page_of(w.joint_offset));
             let window = (window_offset, window_bytes);
             let kept = self.pt_skin_bgs[i].as_ref().is_some_and(|b| {
                 b.source == *src_vb
