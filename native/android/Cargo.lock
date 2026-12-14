@@ -159,7 +159,6 @@ dependencies = [
  "ndk",
  "oboe",
  "raw-window-handle",
- "wgpu",
 ]
 
 [[package]]
@@ -211,6 +210,7 @@ dependencies = [
  "sha2",
  "web-sys",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

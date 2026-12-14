@@ -382,7 +382,6 @@ dependencies = [
  "libc",
  "raw-window-handle",
  "rfd",
- "wgpu",
  "x11",
 ]
 
@@ -427,6 +426,7 @@ dependencies = [
  "sha2",
  "web-sys",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

@@ -1,8 +1,9 @@
 # Direct3D 12 backend: known issues
 
-Found while building Bloom's own Direct3D 12 backend (#278, branch `d3d12-backend`, feature
-`d3d12-backend`, off by default) and written down instead of fixed, unless a line says
-otherwise. Each says where it was seen and what was not checked. Seen on one computer: an AMD
+Found while building Bloom's own Direct3D 12 backend (#278, feature `d3d12-backend`) and
+written down instead of fixed, unless a line says otherwise. **The default backend of Windows**
+since issue 329, A5: run on x86_64 with MSVC, compiled only on ARM64 and the GNU toolchain
+(`docs/gpu-interface.md`, the Windows rows); a game that must stay on wgpu names `wgpu-backend`. Each says where it was seen and what was not checked. Seen on one computer: an AMD
 Radeon 760M (integrated, driver 32.0.12033.1030), Windows 11 build 26300, DXC 1.8, without
 administrator rights (Graphics Tools, for the debug layer, were installed by the owner).
 

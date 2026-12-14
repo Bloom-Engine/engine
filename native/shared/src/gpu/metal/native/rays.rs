@@ -180,6 +180,23 @@ fn scene_descriptor(
 }
 
 fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
+    usage_for(flags, hints())
+}
+
+/// Whether Metal takes the newer usage hints: `PreferFastIntersection` and `MinimizeMemory`
+/// (`MTLAccelerationStructure.h`: macOS 26, iOS 26; not listed for tvOS or visionOS, so not
+/// asked there). `BLOOM_METAL_AS_HINTS=0` leaves them off, for comparing with and without.
+fn hints() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        objc2::available!(macos = 26.0, ios = 26.0)
+            && std::env::var("BLOOM_METAL_AS_HINTS").map_or(true, |v| v.trim() != "0")
+    })
+}
+
+/// The flags as Metal's usage. Before the newer hints, the trace and memory preferences had no
+/// usage to go to and were dropped, as wgpu-hal's Metal still drops them.
+fn usage_for(flags: AccelerationStructureFlags, hints: bool) -> MTLAccelerationStructureUsage {
     let mut usage = MTLAccelerationStructureUsage::None;
     if flags.contains(AccelerationStructureFlags::ALLOW_UPDATE) {
         usage |= MTLAccelerationStructureUsage::Refit;
@@ -187,7 +204,126 @@ fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
     if flags.contains(AccelerationStructureFlags::PREFER_FAST_BUILD) {
         usage |= MTLAccelerationStructureUsage::PreferFastBuild;
     }
+    if hints && flags.contains(AccelerationStructureFlags::PREFER_FAST_TRACE) {
+        usage |= MTLAccelerationStructureUsage::PreferFastIntersection;
+    }
+    if hints && flags.contains(AccelerationStructureFlags::LOW_MEMORY) {
+        usage |= MTLAccelerationStructureUsage::MinimizeMemory;
+    }
     usage
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn the_trace_and_memory_preferences_become_usage_hints_where_metal_has_them() {
+        let trace = AccelerationStructureFlags::PREFER_FAST_TRACE;
+        let low = AccelerationStructureFlags::LOW_MEMORY;
+        let fast = MTLAccelerationStructureUsage::PreferFastIntersection;
+        let small = MTLAccelerationStructureUsage::MinimizeMemory;
+        assert!(usage_for(trace, true).contains(fast));
+        assert!(usage_for(low, true).contains(small));
+        assert_eq!(
+            usage_for(trace | low, false),
+            MTLAccelerationStructureUsage::None
+        );
+        // The others as before, with or without.
+        let update = AccelerationStructureFlags::ALLOW_UPDATE;
+        let build = AccelerationStructureFlags::PREFER_FAST_BUILD;
+        for hints in [false, true] {
+            assert!(usage_for(update, hints).contains(MTLAccelerationStructureUsage::Refit));
+            assert!(
+                usage_for(build, hints).contains(MTLAccelerationStructureUsage::PreferFastBuild)
+            );
+        }
+    }
+
+    /// The descriptor a mesh is built from carries the hint on a system that has it (no device
+    /// needed to make a descriptor).
+    #[test]
+    fn a_fast_trace_mesh_descriptor_asks_metal_for_fast_intersection() {
+        let out = MTLPrimitiveAccelerationStructureDescriptor::new().into_super();
+        out.setUsage(usage(AccelerationStructureFlags::PREFER_FAST_TRACE));
+        let asked = out
+            .usage()
+            .contains(MTLAccelerationStructureUsage::PreferFastIntersection);
+        assert_eq!(asked, hints(), "hints {}", hints());
+        if !hints() {
+            println!("this system has no newer usage hints: only the off case was checked");
+        }
+    }
+}
+
+/// Memory to build acceleration structures in, kept between builds (issue 375): a scratch or
+/// instance buffer goes back here when the command buffer that used it has finished (the
+/// encoder keeps it until then), and the next build takes the smallest one that is big enough
+/// instead of making a new buffer every frame.
+#[derive(Default)]
+pub struct BuildMemory {
+    private: Mutex<Vec<metal::Buffer>>,
+    shared: Mutex<Vec<metal::Buffer>>,
+}
+
+/// Buffers of each kind kept when none is in use; past this the smallest goes.
+const KEPT: usize = 8;
+
+impl BuildMemory {
+    fn list(&self, shared: bool) -> std::sync::MutexGuard<'_, Vec<metal::Buffer>> {
+        let list = if shared { &self.shared } else { &self.private };
+        list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A buffer of at least `size` bytes: a kept one, or a new one a quarter bigger (rounded to
+    /// 64 KiB), so a scene that grows a little does not make a new one every frame.
+    fn take(&self, device: &metal::Device, size: usize, shared: bool) -> metal::Buffer {
+        let size = size.max(16);
+        {
+            let mut list = self.list(shared);
+            let fits = list
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.length() >= size)
+                .min_by_key(|(_, b)| b.length())
+                .map(|(i, _)| i);
+            if let Some(i) = fits {
+                return list.swap_remove(i);
+            }
+        }
+        let size = (size + size / 4).next_multiple_of(64 << 10);
+        crate::gpu::totals::count_builds(|b| {
+            b.buffers_made += 1;
+            b.bytes_made += size as u64;
+        });
+        let options = if shared {
+            MTLResourceOptions::StorageModeShared
+        } else {
+            MTLResourceOptions::StorageModePrivate
+        };
+        let buffer = device.newBufferWithLength_options(size, options);
+        buffer.expect("gpu: memory to build in").into()
+    }
+}
+
+/// A build buffer lent to one command buffer: back to its `BuildMemory` when dropped, which is
+/// when that command buffer has finished.
+struct Lent {
+    buffer: metal::Buffer,
+    home: Arc<BuildMemory>,
+    shared: bool,
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        let mut list = self.home.list(self.shared);
+        list.push(self.buffer.clone());
+        if list.len() > KEPT {
+            if let Some(i) = (0..list.len()).min_by_key(|&i| list[i].length()) {
+                list.swap_remove(i);
+            }
+        }
+    }
 }
 
 impl Device {
@@ -254,7 +390,13 @@ impl Device {
         objc2::rc::autoreleasepool(|_| {
             let sizes = scene_descriptor(&self.0.zeros, count, desc.flags);
             let all = All {
-                scene: Scene::new(self.acceleration_structure(&sizes, desc.label)).into(),
+                scene: Scene::new(
+                    self.acceleration_structure(&sizes, desc.label),
+                    &self.0.raw,
+                    &self.0.commands,
+                    &self.0.list,
+                )
+                .into(),
                 instances: Mutex::new(vec![None; count]),
                 flags: desc.flags,
             };
@@ -276,17 +418,17 @@ impl CommandEncoder {
         });
     }
 
-    fn private(&self, size: usize) -> metal::Buffer {
-        crate::gpu::totals::count_builds(|b| {
-            b.buffers_made += 1;
-            b.bytes_made += size.max(16) as u64;
+    /// A build buffer from the device's `BuildMemory`, kept by this encoder until its command
+    /// buffer has finished and given back then.
+    fn lend(&mut self, size: usize, shared: bool) -> metal::Buffer {
+        let home = self.shared().builds.clone();
+        let buffer = home.take(&self.shared().raw, size, shared);
+        self.keep(Lent {
+            buffer: buffer.clone(),
+            home,
+            shared,
         });
-        let options = MTLResourceOptions::StorageModePrivate;
-        let buffer = self
-            .shared()
-            .raw
-            .newBufferWithLength_options(size.max(16), options);
-        buffer.expect("gpu: memory to build in").into()
+        buffer
     }
 
     fn build_meshes(&mut self, meshes: Vec<BlasBuildEntry<'_>>) {
@@ -336,7 +478,7 @@ impl CommandEncoder {
             scratch_size += size.next_multiple_of(256);
         }
         // A part for each, so they can be built side by side.
-        let scratch = self.private(scratch_size);
+        let scratch = self.lend(scratch_size, false);
         let encoder = self.raw().accelerationStructureCommandEncoder();
         let encoder = encoder.expect("gpu: an encoder to build with");
         for (mesh, descriptor, refit, at) in builds {
@@ -360,7 +502,6 @@ impl CommandEncoder {
             }
         }
         encoder.endEncoding();
-        self.keep(scratch);
     }
 
     /// In an encoder of its own: the scene's dependence on the meshes goes through
@@ -373,15 +514,8 @@ impl CommandEncoder {
         crate::gpu::totals::count_builds(|b| {
             b.scenes_built += 1;
             b.instances += descriptors.len() as u64;
-            b.buffers_made += 1;
-            b.bytes_made += size.max(16) as u64;
         });
-        let options = MTLResourceOptions::StorageModeShared;
-        let buffer = self
-            .shared()
-            .raw
-            .newBufferWithLength_options(size.max(16), options);
-        let buffer = metal::Buffer::from(buffer.expect("gpu: memory for instances"));
+        let buffer = self.lend(size, true);
         unsafe {
             let to = buffer.contents().as_ptr().cast::<u8>();
             std::ptr::copy_nonoverlapping(descriptors.as_ptr().cast::<u8>(), to, size);
@@ -391,18 +525,22 @@ impl CommandEncoder {
             .shared()
             .raw
             .accelerationStructureSizesWithDescriptor(&descriptor);
-        let scratch = self.private(sizes.buildScratchBufferSize);
+        let scratch = self.lend(sizes.buildScratchBufferSize, false);
         let encoder = self.raw().accelerationStructureCommandEncoder();
         let encoder = encoder.expect("gpu: an encoder to build with");
-        let mut before = None;
-        for instance in instances.iter().flatten() {
-            let pointer = Arc::as_ptr(&instance.blas.0);
-            if before != Some(pointer) {
-                let mesh = ProtocolObject::from_ref(&**instance.blas.0.raw);
-                encoder.useResource_usage(mesh, MTLResourceUsage::Read);
-                crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
+        // The meshes the scene is built over: in its residency set, or named here once each,
+        // however many instances a mesh has and wherever they are (scene.rs).
+        let scene = &all.scene;
+        scene.commit();
+        if scene.names_meshes() {
+            let mut told = std::collections::HashSet::new();
+            for instance in instances.iter().flatten() {
+                if told.insert(Arc::as_ptr(&instance.blas.0)) {
+                    let mesh = ProtocolObject::from_ref(&**instance.blas.0.raw);
+                    encoder.useResource_usage(mesh, MTLResourceUsage::Read);
+                    crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
+                }
             }
-            before = Some(pointer);
         }
         encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
             &all.scene.all,
@@ -412,6 +550,126 @@ impl CommandEncoder {
         );
         encoder.endEncoding();
         drop(instances);
-        self.keep((buffer, scratch));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::{
+        CommandEncoderDescriptor, CreateBlasDescriptor, CreateTlasDescriptor, PollType,
+        VertexFormat,
+    };
+
+    fn device() -> Option<(Device, super::super::Queue)> {
+        let instance = crate::gpu::Instance::new(crate::gpu::InstanceDescriptor {
+            backends: crate::gpu::Backends::all(),
+            ..crate::gpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(
+            instance.request_adapter(&crate::gpu::RequestAdapterOptions::default()),
+        )
+        .ok()?;
+        pollster::block_on(adapter.request_device(&Default::default())).ok()
+    }
+
+    /// A macOS CI runner has a Metal device: there, finding none fails rather than passes.
+    fn no_device() {
+        assert!(
+            std::env::var_os("CI").is_none() || !cfg!(target_os = "macos"),
+            "PROVED NOTHING: no Metal device on a macOS CI runner"
+        );
+        eprintln!("PROVED NOTHING: no Metal device");
+    }
+
+    fn mesh(device: &Device) -> Blas {
+        let size = BlasTriangleGeometrySizeDescriptor {
+            vertex_format: VertexFormat::Float32x3,
+            vertex_count: 3,
+            index_format: None,
+            index_count: None,
+            flags: AccelerationStructureGeometryFlags::OPAQUE,
+        };
+        device.create_blas(
+            &CreateBlasDescriptor {
+                label: Some("one triangle"),
+                flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: AccelerationStructureUpdateMode::Build,
+            },
+            BlasGeometrySizeDescriptors::Triangles {
+                descriptors: vec![size],
+            },
+        )
+    }
+
+    const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+    /// Three instances of two meshes, traced in four compute passes of one command buffer. With
+    /// a residency set no pass names a mesh and the set holds the two; on the old path each pass
+    /// names each mesh once. A mesh that leaves the scene stays in the set until the commands
+    /// submitted after it left are done.
+    #[test]
+    fn a_frame_names_the_scene_meshes_once() {
+        let Some((device, queue)) = device() else {
+            no_device();
+            return;
+        };
+        let (a, b) = (mesh(&device), mesh(&device));
+        let mut tlas = device.create_tlas(&CreateTlasDescriptor {
+            label: Some("scene"),
+            max_instances: 4,
+            flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: AccelerationStructureUpdateMode::Build,
+        });
+        tlas.set(0, Some(TlasInstance::new(&a, IDENTITY, 0, 0xff)));
+        tlas.set(1, Some(TlasInstance::new(&a, IDENTITY, 1, 0xff)));
+        tlas.set(2, Some(TlasInstance::new(&b, IDENTITY, 2, 0xff)));
+        let scene = tlas.scene().clone();
+        let commands = device.0.commands.commandBuffer().expect("a command buffer");
+        for _ in 0..4 {
+            let encoder = commands.computeCommandEncoder().expect("a compute encoder");
+            scene.reside(&encoder);
+            encoder.endEncoding();
+        }
+        commands.commit();
+        commands.waitUntilCompleted();
+        let named = scene.named.load(Relaxed);
+        if scene.names_meshes() {
+            eprintln!("no residency sets here: the old path");
+            assert_eq!(named, 4 * 2, "each pass names each mesh once");
+            return;
+        }
+        assert_eq!(named, 0, "no pass names a mesh");
+        assert_eq!(scene.in_set(), 2, "the set holds each mesh once");
+
+        // b leaves; a leaves one of its two slots and stays.
+        tlas.set(2, None);
+        tlas.set(1, None);
+        assert_eq!(
+            scene.in_set(),
+            2,
+            "b stays until what was submitted after is done"
+        );
+        let encoder = device.create_command_encoder(&CommandEncoderDescriptor { label: None });
+        let index = queue.submit([encoder.finish()]);
+        let wait = PollType::Wait {
+            submission_index: Some(index),
+            timeout: None,
+        };
+        device.poll(wait).expect("poll");
+        assert_eq!(scene.in_set(), 1, "b left the set; a stays");
+
+        // A mesh that leaves and comes back before the next submission stays in the set.
+        tlas.set(0, None);
+        tlas.set(0, Some(TlasInstance::new(&a, IDENTITY, 0, 0xff)));
+        let encoder = device.create_command_encoder(&CommandEncoderDescriptor { label: None });
+        let index = queue.submit([encoder.finish()]);
+        device
+            .poll(PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            })
+            .expect("poll");
+        assert_eq!(scene.in_set(), 1, "a came back and stayed");
     }
 }

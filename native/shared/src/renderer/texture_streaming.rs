@@ -328,6 +328,10 @@ pub(crate) struct TextureStreaming {
     /// new texture is filled a band of block rows at a time over as many
     /// frames as it takes and put in its slot when it is whole.
     upload_bytes: usize,
+    /// Level chains put in their slots a frame without an upload limit (0:
+    /// `UPLOADS_PER_FRAME`, the default). Raised while the scene is covered
+    /// (`set_cover_budgets`).
+    uploads_per_frame: usize,
     /// The texture being filled (`upload_bytes`).
     uploading: Option<Upload>,
     /// Bytes of level chains handed to the GPU since launch (the hitch line
@@ -751,7 +755,7 @@ impl Renderer {
             self.finish_level_reads_sliced(budget);
             return;
         }
-        for _ in 0..UPLOADS_PER_FRAME {
+        for _ in 0..self.texture_streaming_uploads_per_frame() {
             let Some(done) = self
                 .texture_streaming
                 .reader
@@ -1004,6 +1008,27 @@ impl Renderer {
     /// it is written over several frames and shown when it is whole.
     pub fn set_texture_streaming_upload_bytes(&mut self, bytes: usize) {
         self.texture_streaming.upload_bytes = bytes;
+    }
+
+    pub(crate) fn texture_streaming_upload_bytes(&self) -> usize {
+        self.texture_streaming.upload_bytes
+    }
+
+    /// Level chains put in their slots a frame without an upload limit (2 by
+    /// default; 0 restores the default).
+    pub(crate) fn set_texture_streaming_uploads_per_frame(&mut self, chains: usize) {
+        self.texture_streaming.uploads_per_frame = if chains == UPLOADS_PER_FRAME {
+            0
+        } else {
+            chains
+        };
+    }
+
+    pub(crate) fn texture_streaming_uploads_per_frame(&self) -> usize {
+        match self.texture_streaming.uploads_per_frame {
+            0 => UPLOADS_PER_FRAME,
+            chains => chains,
+        }
     }
 
     /// Bytes of the streamed textures resident now, and what they would be
