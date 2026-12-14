@@ -14,11 +14,11 @@ jolt = ["bloom-shared/jolt"]
 # unaffected; pure-2D games opt out via Perry feature forwarding.
 models3d = ["bloom-shared/models3d"]
 image-extras = ["bloom-shared/image-extras"]
-# Bloom's own Vulkan backend by name. It is what a 64-bit ARM build has anyway
-# (native/shared/build.rs, `default_backend`); the feature also brings it to the other Android targets.
+# Bloom's own Vulkan backend by name. It is what a 64-bit ARM or x86_64 build has anyway
+# (native/shared/build.rs, `default_backend`).
 vulkan-backend = ["bloom-shared/vulkan-backend"]
 # wgpu as the backend whatever the target's default is (native/shared/build.rs, `backend`).
-# src/lib.rs reads the two features too (`BLOOM_VULKAN`: the GL switch, the words of the minimum), so
+# src/lib.rs reads the two features too (`BLOOM_VULKAN`: the words of the minimum), so
 # they must stay the only ways to choose: do not forward bloom-shared's features that imply wgpu
 # (graph-check, frame-buffer-check, vulkan-hybrid, vulkan-reference) from this crate.
 wgpu-backend = ["bloom-shared/wgpu-backend"]
