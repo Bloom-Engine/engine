@@ -10,8 +10,8 @@
 //! A bind group's buffer ranges are checked too: inside their buffer, past the layout's minimum
 //! size, under the device's largest binding of their kind, at an offset its alignment allows.
 //!
-//! On in debug builds, and in release with `BLOOM_GPU_LIMIT_CHECK=1` (CI's test runs set it);
-//! `BLOOM_GPU_LIMIT_CHECK=0` turns it off in debug. A layout beyond a limit panics, naming the
+//! On in debug builds, and in release with `BLOOM_GPU_CHECK=1` (CI's test runs set it);
+//! `BLOOM_GPU_CHECK=0` turns it off in debug. A layout beyond a limit panics, naming the
 //! layout, the limit and both numbers, as wgpu's validation does. Counted as wgpu counts: per
 //! shader stage, an array's elements against the binding-array limits instead of the kind's.
 
@@ -23,7 +23,7 @@ use super::{
 /// Whether layouts are checked in this process.
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("BLOOM_GPU_LIMIT_CHECK").as_deref() {
+    *ON.get_or_init(|| match std::env::var("BLOOM_GPU_CHECK").as_deref() {
         Ok("1") => true,
         Ok("0") => false,
         _ => cfg!(debug_assertions),
@@ -165,7 +165,7 @@ fn refuse(kind: &str, label: Option<&str>, over: (String, u32, u32)) -> String {
     let (what, have, limit) = over;
     format!(
         "gpu: {kind} `{}` binds {have} {what}; the device was opened with {limit} \
-         (BLOOM_GPU_LIMIT_CHECK, gpu/limit_check.rs)",
+         (BLOOM_GPU_CHECK, gpu/limit_check.rs)",
         label.unwrap_or("(unlabeled)")
     )
 }
@@ -282,7 +282,7 @@ fn buffer_ranges(
         if size > largest {
             return Err(format!(
                 "{at} binds {size} bytes of a {kind} buffer; the device was opened with {largest} \
-                 (BLOOM_GPU_LIMIT_CHECK, gpu/limit_check.rs)"
+                 (BLOOM_GPU_CHECK, gpu/limit_check.rs)"
             ));
         }
         if align > 0 && offset % align as u64 != 0 {
