@@ -432,6 +432,16 @@ impl MorphPass {
         self.instances.retain(|k, _| k.1 != cache_handle);
     }
 
+    /// An animation handle's last weights and its morphed vertex buffers.
+    pub(super) fn forget_animation(&mut self, key: u64) {
+        self.prev.remove(&key);
+        self.instances.retain(|k, _| k.0 != key);
+    }
+
+    pub(super) fn instance_count(&self) -> usize {
+        self.instances.len()
+    }
+
     pub(super) fn stats(&self) -> MorphFrameStats {
         self.stats
     }
