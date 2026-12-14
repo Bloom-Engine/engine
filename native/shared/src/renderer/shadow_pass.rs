@@ -116,16 +116,34 @@ impl Renderer {
             // and the static casters' cached depth was never reused. Shading
             // keeps the true direction; a shadow is at most that angle off
             // (2.6 mm per metre of its length).
-            if self.shadow_map.stagger && !self.shadow_map.always_fresh {
+            // Without stagger the same hold applies at `light_hold_degrees` (0.02 by
+            // default, issue 375): a light that creeps a little every frame redraws
+            // the cascades once it has turned that far from where they were drawn.
+            let hold_degrees = if self.shadow_map.stagger {
+                0.0
+            } else {
+                f64::from(self.shadow_map.light_hold_degrees)
+            };
+            if (self.shadow_map.stagger || hold_degrees > 0.0) && !self.shadow_map.always_fresh {
                 if let Some(held) = self.shadow_map.rendered_light_dir {
                     let (h, l) = (held.map(f64::from), light_dir.map(f64::from));
                     let dot = h[0] * l[0] + h[1] * l[1] + h[2] * l[2];
                     let len2 = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2])
                         * (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
-                    if len2 > 0.0
-                        && dot > 0.0
-                        && dot * dot > STAGGER_LIGHT_HOLD_COS * STAGGER_LIGHT_HOLD_COS * len2
-                    {
+                    let hold = if self.shadow_map.stagger {
+                        dot * dot > STAGGER_LIGHT_HOLD_COS * STAGGER_LIGHT_HOLD_COS * len2
+                    } else {
+                        // The angle from the cross product: at hundredths of a
+                        // degree 1 - cos is the size of f32 rounding.
+                        let c = [
+                            h[1] * l[2] - h[2] * l[1],
+                            h[2] * l[0] - h[0] * l[2],
+                            h[0] * l[1] - h[1] * l[0],
+                        ];
+                        let sin = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+                        sin.atan2(dot).to_degrees() <= hold_degrees
+                    };
+                    if len2 > 0.0 && dot > 0.0 && hold {
                         light_dir = held;
                     }
                 }

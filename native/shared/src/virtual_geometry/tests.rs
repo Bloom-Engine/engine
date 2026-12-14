@@ -505,6 +505,9 @@ fn try_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
+    if crate::test_device::virtual_geometry_skips(&adapter) {
+        return None;
+    }
     pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("virtual_geometry_pool_test_device"),
         required_limits: gpu::Limits::downlevel_defaults(),
@@ -530,6 +533,9 @@ fn try_traversal_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
+    if crate::test_device::virtual_geometry_skips(&adapter) {
+        return None;
+    }
     let mut limits = gpu::Limits::downlevel_defaults();
     limits.max_storage_buffers_per_shader_stage = 8;
     let optional_indirect = gpu::Features::INDIRECT_FIRST_INSTANCE
