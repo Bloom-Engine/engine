@@ -61,10 +61,12 @@ mod tests {
     fn same_views_return_the_same_value_and_unused_ones_leave() {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            crate::test_device::proved_nothing("recent_bind_groups: no GPU adapter");
             return;
         };
         let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&Default::default()))
         else {
+            crate::test_device::proved_nothing("recent_bind_groups: no device");
             return;
         };
         let view = || {

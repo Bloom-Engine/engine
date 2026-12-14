@@ -41,6 +41,8 @@ pub mod minimum;
 pub mod models_cooked_scene;
 pub mod renderer;
 pub mod string_header;
+#[cfg(test)]
+mod test_device;
 pub mod text_renderer;
 pub mod textures;
 #[cfg(feature = "models3d")]

@@ -731,8 +731,23 @@ impl Device {
                         texture(at + n as u32, storage, view);
                     }
                 }
-                (R::AccelerationStructure(_), _) => {
-                    panic!("gpu: no ray queries on Direct3D 12 yet")
+                (R::AccelerationStructure(tlas), Place::Table { at, .. }) => {
+                    // A view of the scene by its address, of no resource (`rays.rs`).
+                    let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                        Format: DXGI_FORMAT_UNKNOWN,
+                        ViewDimension: D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                            RaytracingAccelerationStructure:
+                                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV {
+                                    Location: tlas.address(),
+                                },
+                        },
+                    };
+                    named.push(Box::new((*tlas).clone()));
+                    filled[at as usize] = true;
+                    let to = core.gpu_heap.cpu(range.start + at);
+                    unsafe { device.CreateShaderResourceView(None, Some(&desc), to) };
                 }
                 (resource, place) => panic!(
                     "gpu: binding {} is {place:?} in its layout, and was given {resource:?}",

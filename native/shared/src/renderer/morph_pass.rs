@@ -245,6 +245,10 @@ pub(super) struct MorphPass {
     cpu_arena: Vec<[f32; 4]>,
     /// Timestamp queries around the pass (benches): set, resolve, readback.
     timing: Option<(gpu::QuerySet, gpu::Buffer, gpu::Buffer)>,
+    /// In a browser the readback is read a frame or more later: 0 free, 1 waiting for its map,
+    /// 2 mapped, 3 the map failed. A poll cannot wait there.
+    #[cfg(target_arch = "wasm32")]
+    timing_state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     frame: u64,
     stats: MorphFrameStats,
 }
@@ -353,6 +357,8 @@ impl MorphPass {
             shared_generation: 0,
             cpu_arena: Vec::new(),
             timing: None,
+            #[cfg(target_arch = "wasm32")]
+            timing_state: Default::default(),
             frame: 1,
             stats: MorphFrameStats::default(),
         }
@@ -930,11 +936,25 @@ impl Renderer {
                 pass.dispatch_workgroups(*gx, *gy, 1);
             }
         }
+        // In a browser the readback is copied to only while nothing waits on it.
+        #[cfg(target_arch = "wasm32")]
+        let copy = self
+            .morph
+            .timing_state
+            .load(std::sync::atomic::Ordering::Acquire)
+            == 0;
+        #[cfg(not(target_arch = "wasm32"))]
+        let copy = true;
         if let Some((set, resolve, readback)) = self.morph.timing.as_ref() {
             encoder.resolve_query_set(set, 0..2, resolve, 0);
-            encoder.copy_buffer_to_buffer(resolve, 0, readback, 0, 16);
+            if copy {
+                encoder.copy_buffer_to_buffer(resolve, 0, readback, 0, 16);
+            }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
+        #[cfg(target_arch = "wasm32")]
+        self.read_morph_timing_later(copy);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some((_, _, readback)) = self.morph.timing.as_ref() {
             let slice = readback.slice(..);
             let (tx, rx) = std::sync::mpsc::channel();
@@ -954,6 +974,40 @@ impl Renderer {
                 let period = self.queue.get_timestamp_period() as f64;
                 self.morph.stats.gpu_ms = ticks[1].saturating_sub(ticks[0]) as f64 * period / 1e6;
             }
+        }
+    }
+
+    /// In a browser: asks for the map of what this frame copied, and reads a map the browser has
+    /// answered since (a frame or more old) into the stats.
+    #[cfg(target_arch = "wasm32")]
+    fn read_morph_timing_later(&mut self, copied: bool) {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        let Some((_, _, readback)) = self.morph.timing.as_ref() else {
+            return;
+        };
+        let state = &self.morph.timing_state;
+        match state.load(Acquire) {
+            2 => {
+                let ticks: [u64; 2] = {
+                    let data = readback.slice(..).get_mapped_range();
+                    bytemuck::pod_read_unaligned(&data[..16])
+                };
+                readback.unmap();
+                let period = self.queue.get_timestamp_period() as f64;
+                self.morph.stats.gpu_ms = ticks[1].saturating_sub(ticks[0]) as f64 * period / 1e6;
+                state.store(0, Release);
+            }
+            3 => state.store(0, Release),
+            _ => {}
+        }
+        if copied && state.load(Acquire) == 0 {
+            state.store(1, Release);
+            let answer = state.clone();
+            readback
+                .slice(..)
+                .map_async(gpu::MapMode::Read, move |result| {
+                    answer.store(if result.is_ok() { 2 } else { 3 }, Release);
+                });
         }
     }
 
