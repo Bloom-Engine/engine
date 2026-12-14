@@ -154,6 +154,18 @@ one bind group. Dynamic offsets stay for pooled per-draw data (4 layouts use the
 - wgpu on Metal sets every buffer, texture and sampler of a group one by one on each `set_bind_group`. Argument buffers
   are most of what a Metal backend can win per draw, and residency (`useResource`) must then be declared: per plan, not per draw.
 - D3D12 root signatures and Metal slots depend on the layout of *all* groups, so `PipelineLayout` stays an explicit object.
+- **The ray scene's meshes on Metal** (`gpu/metal/scene.rs`): a scene names its meshes by numbers Metal does not
+  follow, so they must be made resident. Which path a system takes:
+
+  | System | Path |
+  |---|---|
+  | macOS 15, iOS 18, tvOS 18, visionOS 2 and later | one `MTLResidencySet` per scene, on the queue: every command buffer has the meshes, and no pass names one. The set changes only when a mesh enters or leaves the scene (wgpu: one set per command buffer). |
+  | Earlier systems, or `BLOOM_METAL_RESIDENCY_SET=0` | every compute pass that binds the scene, and its build, name each mesh once (`useResource`). |
+
+  The choice is made by asking the device for `newResidencySetWithDescriptor:error:`. A mesh that leaves the scene leaves
+  the set only when the commands submitted after it left are done, and the mesh is freed after that, so a command buffer
+  in flight never loses a mesh it can reach. `BLOOM_PASS_STATS`' `rays` line counts `residency-calls`: per pass and mesh on
+  the old path, one per mesh entering or leaving the set on the new.
 
 **Metal argument buffers: tier 1 is the floor.** From Apple's feature set tables (23 October 2026): tier 2 starts at family Apple6 (A13). The A12Z iPad
 and the Apple TV 4K (2nd generation, A12) are Apple5, so tier 1. Its limits there, per stage: 96 buffers, 96 textures, 16 samplers (tier 2 on Apple6: no
