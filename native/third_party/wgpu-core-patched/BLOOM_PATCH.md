@@ -55,6 +55,18 @@ above while the pass is encoded (Bloom encodes on one thread). `bloom_wgpu_pass_
 list; `app_services::device_info::pass_stats_mark` prints them in the same format as Bloom's own backends
 (`gpu/totals.rs`). Off, a pass costs one cached check.
 
+**Known wrong (2026-12-14): the draw and triangle totals.** In the Bethlehem game with a full-screen card up, from
+frame 2100 on, `bloom_wgpu_counters` reports 2,719 to 2,745 draws and about 16.1 M triangles a frame (frames 2161 to
+2641). The labelled rows of the same frames add up to 29 passes and 39 draws, the same as Bloom's Metal per label and in
+total. The pass counts agree (29 render passes), so the gap is in draws only. They have the size of a town frame, not
+of a card frame.
+- The totals and the labels read the same two atomics, so the extra draws must be counted outside an
+  `ArcCommand::RunRenderPass` bracket.
+- Ruled out by reading: render bundles (Bloom makes none), and indirect draws (they count in the bracket too).
+- Not found: which encoder or thread adds them, or whether the counters are read across frames in a way that adds an
+  earlier frame's draws.
+- The label rows are the ones to trust on wgpu. The totals are not worth more time, since they leave with wgpu.
+
 ## What wgpu tracks, read from outside (2026-12-10)
 
 Two features that only test builds of `bloom-shared` turn on. With neither, this crate is as before.
