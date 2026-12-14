@@ -506,8 +506,10 @@ about 15 GB. It writes `kit.log` (the system; every Metal device with its argume
 power; the one Metal gives a process, which on a Mac with two GPUs may be either; the build; both suites), `frames/`
 (every captured frame), `differs/` (the goldens that differ from the repository's, with pictures) and `result.txt`.
 `metal` names `metal-native`, so it runs where Bloom's Metal is not the default yet. `--target aarch64-apple-ios-macabi`
-(or `x86_64-apple-ios-macabi`) builds both suites for Mac Catalyst and runs them on the Mac itself; the kit says it proved
-nothing when the target is not installed (`rustup target add`) or does not run on that Mac. On one Mac:
+(or `x86_64-apple-ios-macabi`) builds both suites for Mac Catalyst and runs them on the Mac itself, without the `jolt`
+feature (Jolt has no Catalyst build: bloom-shared's build script stops on it and says so); the kit says it proved
+nothing when the target is not installed (`rustup target add`), does not run on that Mac, or the build failed. `kit.log`
+says where Jolt came from (a prebuilt folder, or the source). On one Mac:
 
 ```
 git clone --recurse-submodules https://github.com/Bloom-Engine/engine.git && cd engine
