@@ -180,6 +180,23 @@ fn scene_descriptor(
 }
 
 fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
+    usage_for(flags, hints())
+}
+
+/// Whether Metal takes the newer usage hints: `PreferFastIntersection` and `MinimizeMemory`
+/// (`MTLAccelerationStructure.h`: macOS 26, iOS 26; not listed for tvOS or visionOS, so not
+/// asked there). `BLOOM_METAL_AS_HINTS=0` leaves them off, for comparing with and without.
+fn hints() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        objc2::available!(macos = 26.0, ios = 26.0)
+            && std::env::var("BLOOM_METAL_AS_HINTS").map_or(true, |v| v.trim() != "0")
+    })
+}
+
+/// The flags as Metal's usage. Before the newer hints, the trace and memory preferences had no
+/// usage to go to and were dropped, as wgpu-hal's Metal still drops them.
+fn usage_for(flags: AccelerationStructureFlags, hints: bool) -> MTLAccelerationStructureUsage {
     let mut usage = MTLAccelerationStructureUsage::None;
     if flags.contains(AccelerationStructureFlags::ALLOW_UPDATE) {
         usage |= MTLAccelerationStructureUsage::Refit;
@@ -187,7 +204,56 @@ fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
     if flags.contains(AccelerationStructureFlags::PREFER_FAST_BUILD) {
         usage |= MTLAccelerationStructureUsage::PreferFastBuild;
     }
+    if hints && flags.contains(AccelerationStructureFlags::PREFER_FAST_TRACE) {
+        usage |= MTLAccelerationStructureUsage::PreferFastIntersection;
+    }
+    if hints && flags.contains(AccelerationStructureFlags::LOW_MEMORY) {
+        usage |= MTLAccelerationStructureUsage::MinimizeMemory;
+    }
     usage
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn the_trace_and_memory_preferences_become_usage_hints_where_metal_has_them() {
+        let trace = AccelerationStructureFlags::PREFER_FAST_TRACE;
+        let low = AccelerationStructureFlags::LOW_MEMORY;
+        let fast = MTLAccelerationStructureUsage::PreferFastIntersection;
+        let small = MTLAccelerationStructureUsage::MinimizeMemory;
+        assert!(usage_for(trace, true).contains(fast));
+        assert!(usage_for(low, true).contains(small));
+        assert_eq!(
+            usage_for(trace | low, false),
+            MTLAccelerationStructureUsage::None
+        );
+        // The others as before, with or without.
+        let update = AccelerationStructureFlags::ALLOW_UPDATE;
+        let build = AccelerationStructureFlags::PREFER_FAST_BUILD;
+        for hints in [false, true] {
+            assert!(usage_for(update, hints).contains(MTLAccelerationStructureUsage::Refit));
+            assert!(
+                usage_for(build, hints).contains(MTLAccelerationStructureUsage::PreferFastBuild)
+            );
+        }
+    }
+
+    /// The descriptor a mesh is built from carries the hint on a system that has it (no device
+    /// needed to make a descriptor).
+    #[test]
+    fn a_fast_trace_mesh_descriptor_asks_metal_for_fast_intersection() {
+        let out = MTLPrimitiveAccelerationStructureDescriptor::new().into_super();
+        out.setUsage(usage(AccelerationStructureFlags::PREFER_FAST_TRACE));
+        let asked = out
+            .usage()
+            .contains(MTLAccelerationStructureUsage::PreferFastIntersection);
+        assert_eq!(asked, hints(), "hints {}", hints());
+        if !hints() {
+            println!("this system has no newer usage hints: only the off case was checked");
+        }
+    }
 }
 
 impl Device {
