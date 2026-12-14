@@ -58,7 +58,7 @@ jobs:
       - name: Install Linux build deps (cmake + C++)
         if: matrix.os == 'ubuntu-22.04'
         run: |
-          sudo apt-get update
+          tools/ci/apt_update.sh
           sudo apt-get install -y cmake build-essential pkg-config
 
       - name: Set up MSVC environment (Windows)
@@ -295,7 +295,7 @@ jobs:
 
       - name: Install build deps, lavapipe and the validation layer
         run: |
-          sudo apt-get update
+          tools/ci/apt_update.sh
           sudo apt-get install -y cmake build-essential pkg-config \
             mesa-vulkan-drivers libvulkan1 vulkan-tools vulkan-validationlayers gdb xvfb \
             libasound2-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev
@@ -425,7 +425,7 @@ jobs:
 
       - name: Install system deps (X11, ALSA, cmake, C++ toolchain)
         run: |
-          sudo apt-get update
+          tools/ci/apt_update.sh
           sudo apt-get install -y \
             libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
             libasound2-dev libpulse-dev \
@@ -524,7 +524,7 @@ jobs:
       - name: Install Android native build tools
         if: matrix.crate == 'android'
         run: |
-          sudo apt-get update
+          tools/ci/apt_update.sh
           sudo apt-get install -y cmake ninja-build build-essential
 
       - name: Cache cargo
