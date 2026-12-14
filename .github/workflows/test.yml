@@ -710,19 +710,26 @@ jobs:
           BLOOM_CROSS_CRATE: ${{ matrix.crate }}
           BLOOM_CROSS_TARGET: ${{ matrix.target }}
           BLOOM_CROSS_FEATURES: ${{ matrix.features }}
+          # minimp3's header picks NEON by __ARM_NEON or __aarch64__, which MSVC does not define on
+          # ARM64 (only _M_ARM64), and then stops: "MINIMP3_ONLY_SIMD used, but SSE/NEON not
+          # enabled". A game's build for this target needs the same (docs/gpu-interface.md).
+          CFLAGS_aarch64_pc_windows_msvc: /D__ARM_NEON
         run: |
           ./scripts/ci-check.sh --cross --component target-check
           node tools/ci-ran.js --cross target-check
-          # The backend the build chose: bloom-shared's build script names it.
-          outputs="$(find native/${{ matrix.crate }}/target -path '*/${{ matrix.target }}/*' -path '*bloom-shared-*' -name output -type f 2>/dev/null || true)"
-          echo "bloom-shared build-script outputs: $(printf '%s\n' "$outputs" | grep -c . || true)"
-          if [ -z "$outputs" ]; then
-            echo "CI PROVED NOTHING: no build-script output of bloom-shared for ${{ matrix.target }}: which backend was built is not known" >&2
-            exit 1
-          fi
-          chosen="$(printf '%s\n' "$outputs" | xargs -d '\n' cat | grep -o 'rustc-cfg=bloom_[a-z0-9_]*' | sort -u | tr '\n' ' ' || true)"
-          echo "backend cfg: ${chosen:-none}"
-          case "$chosen" in *bloom_d3d12*) ;; *) echo "${{ matrix.target }}: built for '${chosen:-wgpu}', not Bloom's Direct3D 12" >&2; exit 1 ;; esac
+          # The backend the build chose: cargo reports the cfgs of bloom-shared's build script (the
+          # same check again, from its cache).
+          features="${{ matrix.features }}"
+          ( cd native/${{ matrix.crate }} && cargo check --locked --target ${{ matrix.target }} --no-default-features ${features:+--features "$features"} --message-format=json 2>/dev/null ) > backend-cfg.json
+          node -e '
+            const lines = require("fs").readFileSync("backend-cfg.json", "utf8").split("\n").filter(Boolean);
+            const cfgs = lines.map((l) => JSON.parse(l))
+              .filter((m) => m.reason === "build-script-executed" && /bloom-shared/.test(m.package_id))
+              .flatMap((m) => m.cfgs);
+            console.log("backend cfg: " + (cfgs.join(" ") || "none"));
+            if (!cfgs.length) { console.error("CI PROVED NOTHING: cargo reported no build script of bloom-shared"); process.exit(1); }
+            if (!cfgs.includes("bloom_d3d12")) { console.error("${{ matrix.target }}: not built for Bloom'"'"'s Direct3D 12"); process.exit(1); }
+          '
 
       - name: Upload failure evidence
         if: failure()
