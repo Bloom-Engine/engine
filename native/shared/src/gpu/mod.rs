@@ -93,6 +93,12 @@ mod cooked;
 mod d3d12;
 mod descriptors;
 mod frame_buffer;
+// Layouts checked against the limits the device was opened with, by Bloom's own backends.
+#[cfg_attr(
+    not(any(bloom_metal, bloom_vulkan, feature = "d3d12-backend")),
+    allow(dead_code)
+)]
+mod limit_check;
 /// Live GPU memory by kind (Bloom's Metal counts it).
 pub mod memory;
 #[cfg(bloom_metal)]
