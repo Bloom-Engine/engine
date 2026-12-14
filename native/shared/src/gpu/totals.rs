@@ -46,6 +46,10 @@ pub struct BuildTotals {
     pub buffers_made: u64,
     pub bytes_made: u64,
     pub residency_calls: u64,
+    /// Skinned meshes whose ray-scene geometry was kept from the frame before, unchanged
+    /// (renderer/pt_dyn_still.rs): no pre-skin and no refit. Counted by the renderer, so on
+    /// every backend.
+    pub skins_kept: u64,
 }
 
 static BUILDS: Mutex<BuildTotals> = Mutex::new(BuildTotals {
@@ -56,6 +60,7 @@ static BUILDS: Mutex<BuildTotals> = Mutex::new(BuildTotals {
     buffers_made: 0,
     bytes_made: 0,
     residency_calls: 0,
+    skins_kept: 0,
 });
 
 /// Adds to the build counts, when `BLOOM_PASS_STATS` is on; off, one load of a flag.
@@ -63,6 +68,13 @@ static BUILDS: Mutex<BuildTotals> = Mutex::new(BuildTotals {
 pub(super) fn count_builds(add: impl FnOnce(&mut BuildTotals)) {
     if by_label() {
         add(&mut BUILDS.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
+/// Counts skinned meshes kept unchanged in the ray scene this frame (`BuildTotals::skins_kept`).
+pub fn count_skins_kept(n: u64) {
+    if n > 0 {
+        count_builds(|b| b.skins_kept += n);
     }
 }
 

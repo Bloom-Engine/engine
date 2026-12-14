@@ -204,7 +204,7 @@ pub use frame_buffer::FrameBuffer;
 pub use metal::native::*;
 pub use targets::*;
 #[cfg(bloom_native)]
-pub use totals::{build_totals, pass_totals, totals, BuildTotals};
+pub use totals::{build_totals, count_skins_kept, pass_totals, totals, BuildTotals};
 pub use types::*;
 pub use vocab::{
     rwh, vertex_attr_array, AccelerationStructureFlags, AccelerationStructureGeometryFlags,

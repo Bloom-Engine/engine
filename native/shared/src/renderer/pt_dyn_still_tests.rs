@@ -1,0 +1,191 @@
+//! A skinned mesh that did not move keeps its ray-scene geometry (`pt_dyn_still.rs`), and the
+//! picture traced through it is the one traced without keeping: one square on two joints,
+//! path-traced (realtime) on a device with hardware ray queries, held still for four frames and
+//! then moved by a joint for two, once keeping and once not, with the skin pool off and on.
+
+use crate::engine::EngineState;
+use crate::gpu;
+use crate::models::{MaterialAlphaMode, MeshData};
+use crate::renderer::{Renderer, Vertex3D};
+
+const HANDLE: u64 = 0x5717_1000;
+const IDENTITY: [[f32; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+fn engine() -> Option<EngineState> {
+    let what = "pt_dyn_still_tests.rs";
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::all(),
+        ..gpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = crate::test_device::found(
+        &format!("{what}: no adapter"),
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default())).ok(),
+    )?;
+    if !adapter
+        .features()
+        .contains(gpu::Features::EXPERIMENTAL_RAY_QUERY)
+    {
+        crate::test_device::proved_nothing(&format!("{what}: no hardware ray queries"));
+        return None;
+    }
+    let (device, queue) = crate::test_device::found(
+        &format!("{what}: no device"),
+        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+            label: Some("pt_dyn_still_test"),
+            required_features: gpu::Features::EXPERIMENTAL_RAY_QUERY,
+            required_limits: adapter.limits(),
+            experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
+            ..Default::default()
+        }))
+        .ok(),
+    )?;
+    let mut eng = EngineState::new(Renderer::new_headless(device, queue, 64, 64));
+    if !eng.renderer.hw_rt_enabled {
+        crate::test_device::proved_nothing(&format!("{what}: the renderer took no ray queries"));
+        return None;
+    }
+    eng.renderer.set_path_tracing(2);
+    eng.renderer.set_path_tracing_seed(7);
+    Some(eng)
+}
+
+/// A square of half size 1 facing the camera, every vertex on joint 1.
+fn cache_square(eng: &mut EngineState) {
+    let vertex = |x: f32, y: f32| Vertex3D {
+        position: [x, y, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        color: [1.0; 4],
+        uv: [0.0; 2],
+        joints: [1.0, 0.0, 0.0, 0.0],
+        weights: [1.0, 0.0, 0.0, 0.0],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    assert!(eng.renderer.cache_model_if_static(
+        HANDLE,
+        &[MeshData {
+            material_name: None,
+            vertices: vec![
+                vertex(-1.0, -1.0),
+                vertex(1.0, -1.0),
+                vertex(1.0, 1.0),
+                vertex(-1.0, 1.0),
+            ]
+            .into(),
+            secondary_tex_coords: None,
+            indices: vec![0, 1, 2, 0, 2, 3],
+            texture_idx: None,
+            normal_texture_idx: None,
+            metallic_roughness_texture_idx: None,
+            specular_glossiness_factor: None,
+            emissive_texture_idx: None,
+            occlusion_texture_idx: None,
+            metallic_factor: 0.0,
+            roughness_factor: 1.0,
+            emissive_factor: [0.0; 3],
+            alpha_mode: MaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.0,
+            alpha_coverage_mips: false,
+            double_sided: true,
+            transmission: Default::default(),
+            layered_pbr: Default::default(),
+            morph: None,
+        }]
+    ));
+    assert!(eng.renderer.is_model_skinned(HANDLE));
+}
+
+/// One frame with joint 1 moved `x` to the side; what it kept and the picture.
+fn frame(eng: &mut EngineState, x: f32) -> (bool, Vec<u8>) {
+    eng.begin_frame();
+    let r = &mut eng.renderer;
+    r.set_clear_color(40.0, 40.0, 40.0, 255.0);
+    r.begin_mode_3d(0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 45.0, 0.0);
+    r.add_directional_light(0.0, 0.0, -1.0, 1.0, 1.0, 1.0, 3.0);
+    let mut moved = IDENTITY;
+    moved[3] = [x, 0.0, 0.0, 1.0];
+    r.set_joint_matrices_scaled(0x5717, &[IDENTITY, moved], 1.0, [0.0; 3], 0.0, 1.0);
+    r.draw_model_cached_skinned(HANDLE, [0.0; 3], 1.0, [0.9, 0.5, 0.2, 1.0]);
+    r.screenshot_requested = true;
+    eng.end_frame();
+    let kept = eng
+        .renderer
+        .pt_dyn_still
+        .kept
+        .first()
+        .copied()
+        .unwrap_or(false);
+    let (_, _, picture) = eng
+        .renderer
+        .screenshot_data
+        .take()
+        .expect("a headless picture");
+    (kept, picture)
+}
+
+/// Four frames still, then two with the joint moved.
+const MOVES: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.8, 0.8];
+
+fn run(pool: bool, keeping: bool) -> Option<Vec<(bool, Vec<u8>)>> {
+    let mut eng = engine()?;
+    eng.renderer.set_ray_scene_skin_pool(pool);
+    eng.renderer.pt_dyn_still.off = !keeping;
+    cache_square(&mut eng);
+    Some(MOVES.iter().map(|&x| frame(&mut eng, x)).collect())
+}
+
+/// Pixels that differ by more than a few levels in any channel.
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 4))
+        .count()
+}
+
+fn check(pool: bool) {
+    let (Some(keeping), Some(not)) = (run(pool, true), run(pool, false)) else {
+        return;
+    };
+    let label = if pool { "pool on" } else { "pool off" };
+    let kept: Vec<bool> = keeping.iter().map(|f| f.0).collect();
+    eprintln!("{label}: kept by frame {kept:?}");
+    // Without keeping, nothing is kept.
+    assert!(not.iter().all(|f| !f.0), "{label}: kept with keeping off");
+    // The first frame of the window is skinned, and so is the frame the joint moved.
+    assert!(!kept[0], "{label}: the first frame was kept");
+    assert!(!kept[4], "{label}: the frame a joint moved was kept");
+    // A still window is kept once its geometry has settled in the megabuffer.
+    assert!(
+        kept[1..4].iter().any(|&k| k),
+        "{label}: a still window was never kept"
+    );
+    // The joint did move the square in the traced picture.
+    let pixels = keeping[0].1.len() / 4;
+    assert!(
+        differing(&keeping[3].1, &keeping[4].1) > pixels / 200,
+        "{label}: the moved joint did not move the square"
+    );
+    // And every frame traces what it traces without keeping.
+    for (n, (a, b)) in keeping.iter().zip(not.iter()).enumerate() {
+        let off = differing(&a.1, &b.1);
+        assert!(
+            off <= pixels / 1000,
+            "{label}: frame {n} differs from the frame traced without keeping in {off} pixels"
+        );
+    }
+}
+
+#[test]
+fn a_still_skinned_mesh_keeps_its_ray_geometry_and_traces_the_same() {
+    check(false);
+}
+
+#[test]
+fn a_still_skinned_mesh_in_the_skin_pool_keeps_its_ray_geometry_and_traces_the_same() {
+    check(true);
+}
