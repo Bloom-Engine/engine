@@ -399,6 +399,13 @@ fn production_renderer_constructs_virtual_four_mrt_pipeline_on_the_real_gpu() {
 }
 
 fn try_virtual_pbr_renderer() -> Option<Renderer> {
+    crate::test_device::found(
+        "virtual_visibility_tests.rs: no device from try_virtual_pbr_renderer",
+        try_virtual_pbr_renderer_or_none(),
+    )
+}
+
+fn try_virtual_pbr_renderer_or_none() -> Option<Renderer> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
         ..gpu::InstanceDescriptor::new_without_display_handle()

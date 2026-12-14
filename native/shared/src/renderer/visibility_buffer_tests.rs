@@ -160,6 +160,14 @@ fn large_vertex_arenas_split_at_aligned_storage_binding_boundaries() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn try_device(required_features: gpu::Features) -> Option<(gpu::Device, gpu::Queue)> {
+    crate::test_device::found(
+        "visibility_buffer_tests.rs: no device from try_device",
+        try_device_or_none(required_features),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn try_device_or_none(required_features: gpu::Features) -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
         ..gpu::InstanceDescriptor::new_without_display_handle()

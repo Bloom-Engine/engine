@@ -281,6 +281,13 @@ mod tests {
     /// Headless wgpu device for tests. Mirrors the pattern in
     /// `transient.rs` so tests run on machines without a real GPU.
     fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
+        crate::test_device::found(
+            "post_pass.rs: no device from try_create_device",
+            try_create_device_or_none(),
+        )
+    }
+
+    fn try_create_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
             ..gpu::InstanceDescriptor::new_without_display_handle()

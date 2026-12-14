@@ -7,5 +7,6 @@
 #   1. Vulkan validation layer on ("bloom vulkan: validation layer on"): silent up to the crash.
 #   2. The shaders' own buffer and image bounds clamps ("checks InShader"): same crash.
 #   3. Binding-array indices clamped too ("binding-array indices clamped in shaders"): same crash.
-# wgpu crashes the same way. A real GPU (issue 329, task 5) is the next evidence.
-visibility_buffer_shading_runtime | SIGSEGV at 0x410c8 in the visibility shading pass on lavapipe (Mesa 25.2.8), the same fault as the shade child of visibility_shading_matches_forward_reference; the job runs it on wgpu each time and fails unless wgpu crashes the same way; cause not known; llvmpipe JIT suspected (CI ruled out the three checks above), 13 December 2026 | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8
+# wgpu crashes the same way. On a real GPU the binary passes (issue 329, AMD Radeon 760M, Bloom's Vulkan,
+# 13 December 2026, after the integer-clear fix of pull request 344).
+visibility_buffer_shading_runtime | SIGSEGV at 0x410c8 in the visibility shading pass on lavapipe (Mesa 25.2.8), the same fault as the shade child of visibility_shading_matches_forward_reference; the job runs it on wgpu each time and fails unless wgpu crashes the same way; passes on a real GPU (AMD Radeon 760M, our Vulkan, 13 December 2026); crashes on lavapipe on Linux (Mesa 25.2.8) and Windows (26.2.6); llvmpipe JIT | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8

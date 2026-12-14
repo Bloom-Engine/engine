@@ -9,9 +9,15 @@ name = "imposter-baker"
 path = "src/main.rs"
 
 [dependencies]
-wgpu = "29"
+# Bloom's GPU interface, the platform's own backend by default; no audio, physics or models.
+bloom-shared = { path = "../../native/shared", default-features = false }
 pollster = "0.4"
 gltf = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive"] }
+
+[features]
+# A backend by name, for CI (scripts/ci-check.sh, vulkan-lavapipe); without one, the platform's default.
+vulkan-backend = ["bloom-shared/vulkan-backend"]
+wgpu-backend = ["bloom-shared/wgpu-backend"]
