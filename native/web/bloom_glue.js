@@ -75,7 +75,7 @@ export async function bootBloomGame() {
     const { requestBloomGpu } = await import('./pkg/bloom_gpu.js');
     const gpu = await requestBloomGpu(document.getElementById('bloom-canvas'), {
       // What native/web/src/lib.rs asks of its device; the engine refuses a device that differs.
-      features: ['texture-compression-bc'],
+      features: ['texture-compression-bc', 'timestamp-query'],
       limits: ['maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxTextureArrayLayers'],
     });
     if (!gpu) throw new Error('This browser has no WebGPU');

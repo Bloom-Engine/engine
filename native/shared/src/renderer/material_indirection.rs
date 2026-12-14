@@ -1552,6 +1552,14 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn try_tier_a_device() -> Option<(gpu::Device, gpu::Queue)> {
+        crate::test_device::found(
+            "material_indirection.rs: no device from try_tier_a_device",
+            try_tier_a_device_or_none(),
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn try_tier_a_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
             power_preference: gpu::PowerPreference::HighPerformance,

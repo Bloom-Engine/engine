@@ -267,6 +267,8 @@ struct Has {
     shader_model: u8,
     binding_tier: D3D12_RESOURCE_BINDING_TIER,
     uma: bool,
+    /// Raytracing tier 1.1: `RayQuery` in any shader.
+    rays: bool,
 }
 
 fn feature<T: Default>(device: &ID3D12Device, kind: D3D12_FEATURE) -> Option<T> {
@@ -317,7 +319,10 @@ fn has(device: &ID3D12Device) -> Option<Has> {
     }
     let architecture: D3D12_FEATURE_DATA_ARCHITECTURE =
         feature(device, D3D12_FEATURE_ARCHITECTURE).unwrap_or_default();
+    let options5: D3D12_FEATURE_DATA_D3D12_OPTIONS5 =
+        feature(device, D3D12_FEATURE_D3D12_OPTIONS5).unwrap_or_default();
     Some(Has {
+        rays: options5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0,
         shader_model: (model.HighestShaderModel.0 & 0xf) as u8,
         binding_tier: options.ResourceBindingTier,
         uma: architecture.UMA.as_bool(),
@@ -378,8 +383,7 @@ impl Adapter {
         }
     }
 
-    /// No ray queries yet (the Vulkan backend has none either; wgpu's backend has them).
-    /// Timestamps at the ends of passes only, which is all the engine asks for. First vertex
+    /// Ray queries only when asked for (`rays`). Timestamps at the ends of passes only, which is all the engine asks for. First vertex
     /// and first instance reach the shaders of indirect draws too (`commands.rs`), those
     /// whose count the GPU gives as well.
     pub fn features(&self) -> Features {
@@ -399,13 +403,25 @@ impl Adapter {
             arrays,
             wanted && has.binding_tier.0 >= D3D12_RESOURCE_BINDING_TIER_3.0,
         );
+        out.set(Features::EXPERIMENTAL_RAY_QUERY, self.rays());
         out
+    }
+
+    /// Ray queries (`rays.rs`): raytracing tier 1.1, and shaders cooked for 6.5 or later, which
+    /// `RayQuery` needs (so not in the 6.0 variant). Offered only with `BLOOM_D3D12_RAYS=1`
+    /// until the renderer's ray-query paths have run on this backend, as on Vulkan.
+    fn rays(&self) -> bool {
+        std::env::var_os("BLOOM_D3D12_RAYS").is_some_and(|v| v == "1")
+            && self.has().rays
+            && self.shader_model().0 >= 5
     }
 
     /// As wgpu's Direct3D 12 backend reports them for binding tier 3, which every adapter
     /// with enhanced barriers has.
     pub fn limits(&self) -> Limits {
         let heap = 1_000_000;
+        // 1 where ray queries are offered, else 0: their counts are 0 without them.
+        let rays = u32::from(self.rays());
         Limits {
             max_texture_dimension_1d: D3D12_REQ_TEXTURE1D_U_DIMENSION,
             max_texture_dimension_2d: D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -441,6 +457,16 @@ impl Adapter {
             max_compute_workgroup_size_y: D3D12_CS_THREAD_GROUP_MAX_Y,
             max_compute_workgroup_size_z: D3D12_CS_THREAD_GROUP_MAX_Z,
             max_compute_workgroups_per_dimension: D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION,
+            // With ray queries the renderer asks for these too (`device_negotiation.rs`): left
+            // at zero, its request fails and it falls back to a device without them (issue 329,
+            // A3). Direct3D 12's own maxima; a stage binds as many scenes as the heap holds.
+            max_blas_primitive_count: rays
+                * D3D12_RAYTRACING_MAX_PRIMITIVES_PER_BOTTOM_LEVEL_ACCELERATION_STRUCTURE,
+            max_blas_geometry_count: rays
+                * D3D12_RAYTRACING_MAX_GEOMETRIES_PER_BOTTOM_LEVEL_ACCELERATION_STRUCTURE,
+            max_tlas_instance_count: rays
+                * D3D12_RAYTRACING_MAX_INSTANCES_PER_TOP_LEVEL_ACCELERATION_STRUCTURE,
+            max_acceleration_structures_per_shader_stage: rays * heap,
             ..Limits::default()
         }
     }

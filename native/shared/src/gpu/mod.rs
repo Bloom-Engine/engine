@@ -68,6 +68,8 @@ compile_error!(
      vulkan-reference), or one of Bloom's own"
 );
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod clear_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 #[cfg(any(bloom_native, feature = "shader-cook", feature = "d3d12-cook"))]
 mod cooked;

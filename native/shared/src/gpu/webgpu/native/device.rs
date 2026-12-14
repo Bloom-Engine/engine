@@ -143,7 +143,7 @@ impl Queue {
         unsafe { imports::work_done(token) };
     }
 
-    /// No timestamps are offered (`Adapter::features`).
+    /// WebGPU's timestamps are nanoseconds.
     pub fn get_timestamp_period(&self) -> f32 {
         1.0
     }

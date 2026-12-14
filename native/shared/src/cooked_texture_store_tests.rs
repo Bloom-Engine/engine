@@ -432,6 +432,13 @@ fn temporary_store(label: &str) -> PathBuf {
 }
 
 fn try_device(require_bc: bool) -> Option<(gpu::Device, gpu::Queue)> {
+    crate::test_device::found(
+        "cooked_texture_store_tests.rs: no device from try_device",
+        try_device_or_none(require_bc),
+    )
+}
+
+fn try_device_or_none(require_bc: bool) -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
         ..gpu::InstanceDescriptor::new_without_display_handle()
@@ -439,7 +446,9 @@ fn try_device(require_bc: bool) -> Option<(gpu::Device, gpu::Queue)> {
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
-    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
+    // A software adapter is skipped here, except where a device is required: the vulkan-lavapipe
+    // job's only device is lavapipe's, and there these tests are to run on it.
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu && !crate::test_device::required() {
         return None;
     }
     if require_bc
