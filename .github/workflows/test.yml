@@ -713,7 +713,13 @@ jobs:
           ./scripts/ci-check.sh --cross --component target-check
           node tools/ci-ran.js --cross target-check
           # The backend the build chose: bloom-shared's build script names it.
-          chosen="$(grep -rh 'rustc-cfg=bloom_' native/${{ matrix.crate }}/target/${{ matrix.target }}/debug/build/bloom-shared-*/output 2>/dev/null | sort -u | tr '\n' ' ')"
+          outputs="$(find native/${{ matrix.crate }}/target -path '*/${{ matrix.target }}/*' -path '*bloom-shared-*' -name output -type f 2>/dev/null || true)"
+          echo "bloom-shared build-script outputs: $(printf '%s\n' "$outputs" | grep -c . || true)"
+          if [ -z "$outputs" ]; then
+            echo "CI PROVED NOTHING: no build-script output of bloom-shared for ${{ matrix.target }}: which backend was built is not known" >&2
+            exit 1
+          fi
+          chosen="$(printf '%s\n' "$outputs" | xargs -d '\n' cat | grep -o 'rustc-cfg=bloom_[a-z0-9_]*' | sort -u | tr '\n' ' ' || true)"
           echo "backend cfg: ${chosen:-none}"
           case "$chosen" in *bloom_d3d12*) ;; *) echo "${{ matrix.target }}: built for '${chosen:-wgpu}', not Bloom's Direct3D 12" >&2; exit 1 ;; esac
 
