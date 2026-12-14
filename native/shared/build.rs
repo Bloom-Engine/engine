@@ -62,11 +62,14 @@ fn default_backend() -> Option<&'static str> {
         // which have their path in Bloom's Metal (`shader::FEW_SLOTS`: 31 textures a stage, every
         // group an argument buffer, no texture or sampler arrays) but which nothing has run; not
         // Mac Catalyst ("macabi"), which takes the device paths on the Mac's GPU (Apple silicon,
-        // or Intel for x86_64) and which nothing has run; tvOS and visionOS wait for a golden run
-        // on the device.
+        // or Intel for x86_64) and which nothing has run; visionOS waits for a golden run.
         // The dependencies come without a feature for the same targets (Cargo.toml,
         // `[target.'cfg(...)'.dependencies]`); the two lists must agree.
         ("macos" | "ios", "aarch64", true) => Some("bloom_metal"),
+        // Apple TV, the device and its simulator (aarch64-apple-tvos, aarch64-apple-tvos-sim):
+        // Bloom's Metal. The golden suite on the tvOS 26.5 simulator, the game on an Apple TV 4K
+        // (docs/gpu-interface.md, 5d); the simulator takes `shader::FEW_SLOTS` there.
+        ("tvos", "aarch64", _) => Some("bloom_metal"),
         // Android phones and tablets with 64-bit ARM: Bloom's Vulkan
         // (docs/android-known-issues.md, section 5). A phone below its minimum (Vulkan 1.1 and
         // the engine's limits) is told so at start. Not the emulators (x86) nor 32-bit ARM, where
