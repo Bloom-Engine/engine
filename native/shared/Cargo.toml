@@ -26,7 +26,7 @@ webgpu-backend = ["web"]
 # wgpu as the backend of the build, on every target: the reference. Which backend a build has without
 # it is build.rs's `backend`: a backend feature that is named, else the target's default. The test
 # features that work on wgpu imply it, so that they stay on wgpu where the default is Bloom's own.
-wgpu-backend = []
+wgpu-backend = ["dep:wgpu"]
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
 # On any backend (src/gpu/frame_buffer.rs, `check`).
 frame-buffer-check = []
@@ -48,12 +48,12 @@ shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
 # (src/gpu/vulkan/hybrid.rs). On a Mac add vulkan-reference.
 vulkan-hybrid = ["wgpu-backend", "shader-cook", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
 vulkan-reference = ["wgpu-backend", "wgpu/vulkan-portability", "dep:wgpu-core", "wgpu-core/bloom-moltenvk"]
-# Bloom's own Direct3D 12 backend without wgpu (src/gpu/d3d12), Windows only. Being brought up; off by default.
-d3d12-backend = ["d3d12-cook", "dep:windows"]
-# (Bloom's Direct3D 12 is also the default backend of Windows on x86_64 with MSVC, without the
-# feature: build.rs, `default_backend`, and the target's dependencies below.)
+# Bloom's own Direct3D 12 backend (src/gpu/d3d12), Windows only. The default backend of every
+# Windows target without the feature (build.rs, `default_backend`, and the target's dependencies
+# below), so naming it changes nothing there; it is kept for builds that name their backend.
+d3d12-backend = ["d3d12-cook"]
 # WGSL to HLSL to DXIL, for the Direct3D 12 backend and its offline cooker (src/gpu/d3d12/cook.rs).
-d3d12-cook = ["naga/wgsl-in", "naga/hlsl-out", "dep:windows"]
+d3d12-cook = ["naga/wgsl-in", "naga/hlsl-out"]
 # A backend whose source is outside this repository: the folder BLOOM_EXTERNAL_BACKEND names is
 # compiled into this crate as `gpu::external` (docs/gpu-interface.md, "An external backend"). Alone,
 # or with one base: d3d12-backend or vulkan-backend.
@@ -104,7 +104,11 @@ half = "2"
 [dependencies]
 bloom-geometry-format = { path = "../../crates/bloom-geometry-format", optional = true }
 bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true }
-wgpu = "29"
+# wgpu: compiled only where it is the backend. By name with `wgpu-backend` (and the test features
+# that imply it), and without a name on the targets whose default is still wgpu: the table
+# `[target.'cfg(not(any(...)))'.dependencies]` below, the complement of build.rs's
+# `default_backend()`. A build on a backend of Bloom's own does not compile it.
+wgpu = { version = "29", optional = true }
 wgpu-core = { version = "29", optional = true }
 ash = { version = "0.38", optional = true }
 # Its WGSL front end is the renderer's own on every target (shader checks, mobile shading, shadows) and every
@@ -114,7 +118,8 @@ log = "0.4"
 raw-window-handle = "0.6"
 fontdue = "0.9"
 libc = "0.2"
-bytemuck = { version = "1", features = ["derive"] }
+# min_const_generics: Pod for arrays of any length (renderer/types.rs); wgpu turned it on before it was optional.
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 half = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 image_dds = { version = "0.7", default-features = false, features = ["ddsfile", "image"], optional = true }
@@ -154,24 +159,10 @@ objc2-foundation = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 raw-window-metal = { version = "1.1", optional = true }
 
-# The Direct3D 12 backend (feature d3d12-backend): the crate wgpu-hal already takes.
+# Bloom's Direct3D 12 is the backend of Windows, every target: build.rs, `default_backend`, says
+# the same. Its crates without a feature: `windows` (which wgpu-hal takes too), and naga's two
+# halves the shader cooker needs (`d3d12-cook`).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", optional = true, features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Direct3D",
-    "Win32_Graphics_Direct3D12",
-    "Win32_Graphics_Direct3D_Dxc",
-    "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Dxgi_Common",
-    "Win32_Security",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Threading",
-] }
-
-# Bloom's Direct3D 12 is the backend of Windows on x86_64 with MSVC: build.rs, `default_backend`,
-# says the same target. naga's two halves the shader cooker needs (`d3d12-cook`), without the
-# feature; `windows` comes with it the same way, its features as the backend asks them.
-[target.'cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))'.dependencies]
 naga = { version = "29", features = ["wgsl-in", "hlsl-out"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -238,6 +229,14 @@ bloom-web-test-macro = { path = "web-test-macro" }
 # wgpu's own `counters` reaches wgpu-types only through wgpu-core, which a browser build has not:
 # named here so that the leak tests can count objects on Bloom's own WebGPU backend.
 wgpu-types = { version = "29", features = ["counters"] }
+
+# wgpu where it is still the default backend: every target `default_backend()` in build.rs answers
+# None for. The complement of its arms (Apple silicon Macs, iPhones and iPads with their simulators
+# and Mac Catalyst on Apple's chips, Apple TV, Vision Pro and its simulator, Android on 64-bit ARM
+# and x86_64); the web is in it because a wasm build without the `web` feature is on wgpu, which a
+# target table cannot tell apart. The two lists must agree.
+[target.'cfg(not(any(all(target_os = "macos", target_arch = "aarch64", target_env = "", target_abi = ""), all(target_os = "ios", target_arch = "aarch64"), all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "visionos", target_arch = "aarch64"), all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))))'.dependencies]
+wgpu = "29"
 
 [dev-dependencies]
 log = "0.4"
