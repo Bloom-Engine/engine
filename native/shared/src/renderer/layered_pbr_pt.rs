@@ -18,6 +18,8 @@ mod clearcoat_texture;
 mod iridescence_texture;
 #[path = "layered_pbr_pt_kernel.rs"]
 mod kernel;
+#[path = "layered_pbr_pt_fit.rs"]
+pub(in crate::renderer) mod pt_layered_fit;
 #[path = "layered_pbr_pt_resources.rs"]
 mod resources;
 #[path = "layered_pbr_pt_runtime.rs"]
