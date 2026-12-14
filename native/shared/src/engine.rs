@@ -213,6 +213,15 @@ impl EngineState {
             self.profiler.begin("render_total");
             self.renderer.end_frame();
             self.profiler.end("render_total");
+        } else if self.renderer.scene_covered() && self.renderer.rt_color_view.is_none() {
+            // The scene is covered (renderer/scene_cover.rs): uploads, BLAS builds and
+            // streaming go on; the 3D frame is skipped and the 2D layer drawn.
+            self.profiler.begin("scene_prepare");
+            self.renderer.prepare_scene_graph(&mut self.scene, false);
+            self.profiler.end("scene_prepare");
+            self.profiler.begin("render_total");
+            self.renderer.covered_frame(&mut self.scene);
+            self.profiler.end("render_total");
         } else if self.renderer.split_view_count() >= 2 && self.renderer.rt_color_view.is_none() {
             // Split screen (renderer/split_views.rs): the whole 3D frame once per
             // view, each its own submission; one 2D overlay after the last.
@@ -224,6 +233,7 @@ impl EngineState {
             self.renderer.poll_material_hot_reload();
             let t = self.renderer_time() as f32;
             let dt = self.delta_time as f32;
+            self.renderer.scene_cover_before_full_frame();
             self.renderer.split_frame_begin();
             for v in 0..self.renderer.split_view_count() {
                 self.renderer.split_view_begin(v);
@@ -241,6 +251,7 @@ impl EngineState {
                 self.profiler.end("render_total");
             }
             self.renderer.split_frame_end();
+            self.renderer.scene_cover_after_full_frame();
         } else {
             self.profiler.begin("scene_prepare");
             // Collect last frame's occlusion-grid readback (if it
@@ -275,12 +286,15 @@ impl EngineState {
             let dt = self.delta_time as f32;
             self.renderer.material_system_begin_frame(t, dt);
 
+            self.renderer.scene_cover_before_full_frame();
             self.profiler.begin("render_total");
             self.renderer
                 .end_frame_with_scene(&mut self.scene, &mut self.profiler);
             self.profiler.end("render_total");
+            self.renderer.scene_cover_after_full_frame();
         }
 
+        self.renderer.cull_frame_stats_end_frame();
         self.profiler.frame_end(&self.renderer.device);
         crate::app_services::device_info::pass_stats_mark(|| {
             let rows = self.profiler.snapshot().into_iter();

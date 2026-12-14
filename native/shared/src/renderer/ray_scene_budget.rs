@@ -33,12 +33,15 @@ impl Renderer {
     /// (0, the default: one BLAS a frame whatever its size). In force at once unless a streamed
     /// world is open (`stream`, its budget), which holds until it closes; then this one again.
     ///
-    /// The one way the game's budget goes in force (`close_world` uses it too): a cover of the
-    /// scene (PR 392) is to take the value here, after the stream check, so that it is the one
-    /// put back on uncover.
+    /// The one way the game's budget goes in force (`close_world` uses it too). Under a cover of
+    /// the scene (`scene_cover.rs`) the value is saved instead, after the stream check, and is the
+    /// one put back on uncover.
     pub fn set_blas_build_triangle_budget(&mut self, triangles: u32, stream: Option<u32>) {
         self.blas_budget_game = triangles;
-        self.blas_build_triangle_budget = in_force(triangles, stream);
+        let v = in_force(triangles, stream);
+        if !self.scene_cover_takes_blas_budget(v) {
+            self.blas_build_triangle_budget = v;
+        }
     }
 }
 

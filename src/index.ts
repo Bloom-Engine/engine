@@ -50,6 +50,8 @@ export type {
   TransparencyCompositionMode, ActiveTransparencyCompositionMode,
 } from './core/index';
 
+// An opaque full-screen card over the 3D scene (core/cover.ts).
+export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } from './core/cover';
 // When a moving sun re-bakes the sky and redraws the shadows (core/light_thresholds.ts).
 export { setSkyRebakeThreshold, setShadowLightHold } from './core/light_thresholds';
 // How fast new meshes join the ray scene (core/ray_scene.ts).

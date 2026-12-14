@@ -864,6 +864,59 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_scene_covered — an opaque full-screen card is up (1) or
+        // down (0): covered frames skip the 3D frame and draw the 2D layer
+        // (renderer/scene_cover.rs). Off unless called.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_scene_covered(covered: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_scene_covered", move || {
+                engine().renderer.set_scene_covered(covered > 0.5);
+            })
+        }
+
+        // bloom_scene_ready — 1.0 when the 3D frame is fit to show: uncovered
+        // and warmed up. Always 1.0 for a game that never covers.
+        #[no_mangle]
+        pub extern "C" fn bloom_scene_ready() -> f64 {
+            $crate::ffi::guard("bloom_scene_ready", move || {
+                if engine().renderer.scene_ready() {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+        }
+
+        // bloom_set_cover_warmup_frames — full frames behind the card before
+        // ready: camera and lighting unchanged, changed (defaults 8, 24).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_cover_warmup_frames(unchanged: f64, changed: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_cover_warmup_frames", move || {
+                engine().renderer.set_cover_warmup_frames(
+                    unchanged.clamp(0.0, 600.0) as u32,
+                    changed.clamp(0.0, 600.0) as u32,
+                );
+            })
+        }
+
+        // bloom_set_cover_budgets — while covered: BLAS triangles a frame,
+        // streamed texture chains a frame, streamed texture bytes a frame
+        // (0 keeps that budget as it is).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_cover_budgets(
+            blas_triangles: f64,
+            texture_chains: f64,
+            texture_bytes: f64,
+        ) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_cover_budgets", move || {
+                engine().renderer.set_cover_budgets(
+                    blas_triangles.clamp(0.0, u32::MAX as f64) as u32,
+                    texture_chains.clamp(0.0, 1024.0) as usize,
+                    texture_bytes.clamp(0.0, (1u64 << 32) as f64) as usize,
+                );
+            })
+        }
+
         // bloom_path_tracing_supported — 1.0 when the device can trace
         // (same ray-query requirement as Lumen's HW backend), else 0.0.
         #[no_mangle]

@@ -64,6 +64,7 @@ mod capability_api;
 mod card_capture_pass;
 use card_capture_pass::CardCaptureDraw;
 mod color_grade;
+mod cull_frame_stats;
 mod draw2d;
 mod env_prefilter;
 mod final_pass;
@@ -114,6 +115,7 @@ mod quality_readback;
 mod queries;
 mod recent_bind_groups;
 mod refractive_reflections;
+mod scene_cover;
 mod scene_pass;
 mod sdf_clipmap_prep;
 mod shaders;
@@ -587,6 +589,7 @@ pub struct Renderer {
     lighting_uniforms: Box<LightingUniforms>,
     lighting_upload_tracker: lighting_upload::LightingUploadTracker,
     frame_resource_stats: frame_resource_stats::FrameResourceStats,
+    cull_frame_stats: cull_frame_stats::CullFrameStats,
     steady_state_frame_resource_stats: frame_resource_stats::FrameResourceStats,
     pipeline_creation_count: u64,
     lighting_buffer: gpu::Buffer,
@@ -679,6 +682,7 @@ pub struct Renderer {
     /// The game's colour grade (color_grade.rs), read by the composite.
     color_grade: color_grade::ColorGrade,
     volumetric_fog: volumetric_fog::VolumetricFog,
+    scene_cover: scene_cover::SceneCover,
     pub composite_sampler: gpu::Sampler,
     composite_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::CompositeSource::COUNT * 2],
     /// 0 = ACES (default, matches bloom-reference), 1 = AgX.
@@ -8099,6 +8103,7 @@ impl Renderer {
             lighting_uniforms: Box::new(lighting_uniforms),
             lighting_upload_tracker: lighting_upload::LightingUploadTracker::new(lighting_uniforms),
             frame_resource_stats: frame_resource_stats::FrameResourceStats::default(),
+            cull_frame_stats: Default::default(),
             steady_state_frame_resource_stats: Default::default(),
             pipeline_creation_count: 0,
             lighting_buffer,
@@ -8144,6 +8149,7 @@ impl Renderer {
             tonemap_lut,
             color_grade,
             volumetric_fog: volumetric_fog::VolumetricFog::new(),
+            scene_cover: Default::default(),
             composite_sampler,
             composite_bind_group_cache: std::array::from_fn(|_| None),
             // 1 = AgX (Troy Sobotka 2022). Matches Blender 4.0+ and
@@ -12620,6 +12626,7 @@ impl Renderer {
     pub fn begin_frame(&mut self) {
         self.texture_streaming_tick();
         self.lighting_upload_tracker.begin_frame();
+        self.cull_frame_stats.begin_frame();
         self.frame_resource_stats
             .begin_frame(self.total_pipeline_creation_count());
         self.vertices_2d.clear();
@@ -14016,15 +14023,17 @@ impl Renderer {
         fovy: f32,
         projection: f32,
     ) {
+        let camera = split_views::SplitCamera {
+            pos: [pos_x, pos_y, pos_z],
+            target: [target_x, target_y, target_z],
+            up: [up_x, up_y, up_z],
+            fovy,
+            projection,
+            set: true,
+        };
         if !self.split.active {
-            self.split_note_user_camera(split_views::SplitCamera {
-                pos: [pos_x, pos_y, pos_z],
-                target: [target_x, target_y, target_z],
-                up: [up_x, up_y, up_z],
-                fovy,
-                projection,
-                set: true,
-            });
+            self.note_user_camera(&camera);
+            self.split_note_user_camera(camera);
         }
         let (pw, ph) = self.pipeline_size();
         let aspect = pw as f32 / ph.max(1) as f32;
@@ -14073,6 +14082,7 @@ impl Renderer {
             [up_x, up_y, up_z],
         );
         let vp = mat4_multiply(proj, view);
+        self.note_camera_validity(&camera, &vp);
         self.current_vp_matrix = vp;
         self.current_view_matrix = view;
         self.current_proj_matrix = proj;
