@@ -4,11 +4,13 @@ use super::*;
 
 impl Renderer {
     pub(in crate::renderer) fn pt_layered_transport_active(&self) -> bool {
-        self.pt_layered
-            .records
-            .iter()
-            .copied()
-            .any(PtLayeredMaterialCpu::has_qualified_transport)
+        self.pt_layered_fit().layered
+            && self
+                .pt_layered
+                .records
+                .iter()
+                .copied()
+                .any(PtLayeredMaterialCpu::has_qualified_transport)
             || (self.pt_texture_arrays_enabled
                 && (self.pt_layered_texture_active()
                     || self.pt_layered_clearcoat_texture_active()
@@ -19,33 +21,39 @@ impl Renderer {
     }
 
     pub(in crate::renderer) fn pt_layered_sheen_active(&self) -> bool {
-        self.pt_layered
-            .records
-            .iter()
-            .copied()
-            .any(PtLayeredMaterialCpu::has_sheen)
+        self.pt_layered_fit().layered
+            && self
+                .pt_layered
+                .records
+                .iter()
+                .copied()
+                .any(PtLayeredMaterialCpu::has_sheen)
             || (self.pt_texture_arrays_enabled && self.pt_layered_sheen_texture_active())
     }
 
     pub(in crate::renderer) fn pt_layered_anisotropy_active(&self) -> bool {
-        self.pt_layered
-            .records
-            .iter()
-            .copied()
-            .any(PtLayeredMaterialCpu::has_anisotropy)
+        self.pt_layered_fit().layered
+            && self
+                .pt_layered
+                .records
+                .iter()
+                .copied()
+                .any(PtLayeredMaterialCpu::has_anisotropy)
             || (self.pt_texture_arrays_enabled && self.pt_layered_anisotropy_texture_active())
     }
 
     pub(in crate::renderer) fn pt_layered_iridescence_active(&self) -> bool {
-        self.pt_layered
-            .records
-            .iter()
-            .copied()
-            .any(PtLayeredMaterialCpu::has_iridescence)
+        self.pt_layered_fit().layered
+            && self
+                .pt_layered
+                .records
+                .iter()
+                .copied()
+                .any(PtLayeredMaterialCpu::has_iridescence)
             || (self.pt_texture_arrays_enabled && self.pt_layered_iridescence_texture_active())
     }
 
-    pub(in crate::renderer) fn pt_layered_texture_active(&self) -> bool {
+    fn pt_layered_texture_wanted(&self) -> bool {
         self.pt_layered
             .texture_records
             .iter()
@@ -53,7 +61,7 @@ impl Renderer {
             .any(PtLayeredTextureCpu::has_specular_ior)
     }
 
-    pub(in crate::renderer) fn pt_layered_clearcoat_texture_active(&self) -> bool {
+    fn pt_layered_clearcoat_texture_wanted(&self) -> bool {
         self.pt_layered
             .clearcoat_texture_records
             .iter()
@@ -61,7 +69,7 @@ impl Renderer {
             .any(PtClearcoatTextureCpu::active)
     }
 
-    pub(in crate::renderer) fn pt_layered_clearcoat_normal_active(&self) -> bool {
+    fn pt_layered_clearcoat_normal_wanted(&self) -> bool {
         self.pt_layered
             .clearcoat_normal_records
             .iter()
@@ -69,7 +77,7 @@ impl Renderer {
             .any(PtClearcoatNormalCpu::active)
     }
 
-    pub(in crate::renderer) fn pt_layered_sheen_texture_active(&self) -> bool {
+    fn pt_layered_sheen_texture_wanted(&self) -> bool {
         self.pt_layered
             .sheen_texture_records
             .iter()
@@ -77,7 +85,7 @@ impl Renderer {
             .any(PtSheenTextureCpu::active)
     }
 
-    pub(in crate::renderer) fn pt_layered_iridescence_texture_active(&self) -> bool {
+    fn pt_layered_iridescence_texture_wanted(&self) -> bool {
         self.pt_layered
             .iridescence_texture_records
             .iter()
@@ -85,7 +93,7 @@ impl Renderer {
             .any(PtIridescenceTextureCpu::active)
     }
 
-    pub(in crate::renderer) fn pt_layered_anisotropy_texture_active(&self) -> bool {
+    fn pt_layered_anisotropy_texture_wanted(&self) -> bool {
         self.pt_layered
             .anisotropy_texture_records
             .iter()
@@ -214,6 +222,76 @@ impl Renderer {
             self.pt_layered.texture_dirty = !self.pt_layered.texture_records.is_empty();
             self.pt_accum_count = 0;
             self.pt_wrote_frame = false;
+        }
+    }
+
+    pub(in crate::renderer) fn pt_layered_texture_active(&self) -> bool {
+        self.pt_layered_texture_wanted() && self.pt_layered_fit().keeps(pt_layered_fit::SPECULAR)
+    }
+
+    pub(in crate::renderer) fn pt_layered_clearcoat_texture_active(&self) -> bool {
+        self.pt_layered_clearcoat_texture_wanted()
+            && self.pt_layered_fit().keeps(pt_layered_fit::CLEARCOAT)
+    }
+
+    pub(in crate::renderer) fn pt_layered_clearcoat_normal_active(&self) -> bool {
+        self.pt_layered_clearcoat_normal_wanted()
+            && self
+                .pt_layered_fit()
+                .keeps(pt_layered_fit::CLEARCOAT_NORMAL)
+    }
+
+    pub(in crate::renderer) fn pt_layered_sheen_texture_active(&self) -> bool {
+        self.pt_layered_sheen_texture_wanted() && self.pt_layered_fit().keeps(pt_layered_fit::SHEEN)
+    }
+
+    pub(in crate::renderer) fn pt_layered_iridescence_texture_active(&self) -> bool {
+        self.pt_layered_iridescence_texture_wanted()
+            && self.pt_layered_fit().keeps(pt_layered_fit::IRIDESCENCE)
+    }
+
+    pub(in crate::renderer) fn pt_layered_anisotropy_texture_active(&self) -> bool {
+        self.pt_layered_anisotropy_texture_wanted()
+            && self.pt_layered_fit().keeps(pt_layered_fit::ANISOTROPY)
+    }
+
+    /// The texture features the scene's layered materials use, before the device's limits.
+    fn pt_layered_textures_wanted(&self) -> u8 {
+        if !self.pt_texture_arrays_enabled {
+            return 0;
+        }
+        (self.pt_layered_texture_wanted() as u8 * pt_layered_fit::SPECULAR)
+            | (self.pt_layered_clearcoat_texture_wanted() as u8 * pt_layered_fit::CLEARCOAT)
+            | (self.pt_layered_clearcoat_normal_wanted() as u8 * pt_layered_fit::CLEARCOAT_NORMAL)
+            | (self.pt_layered_sheen_texture_wanted() as u8 * pt_layered_fit::SHEEN)
+            | (self.pt_layered_iridescence_texture_wanted() as u8 * pt_layered_fit::IRIDESCENCE)
+            | (self.pt_layered_anisotropy_texture_wanted() as u8 * pt_layered_fit::ANISOTROPY)
+    }
+
+    /// What of the layered path tracer fits the device's storage buffers (layered_pbr_pt_fit.rs).
+    pub(in crate::renderer) fn pt_layered_fit(&self) -> pt_layered_fit::Fit {
+        pt_layered_fit::fit(
+            self.device.limits().max_storage_buffers_per_shader_stage,
+            self.pt_layered_textures_wanted(),
+        )
+    }
+
+    /// Says once what the device's limits turned off, if anything the scene wants.
+    pub(in crate::renderer) fn tell_pt_layered_fit(&self) {
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        if TOLD.is_completed() || self.pt_layered.records.is_empty() {
+            return;
+        }
+        let wanted = self.pt_layered_textures_wanted();
+        let layered = wanted != 0
+            || self
+                .pt_layered
+                .records
+                .iter()
+                .copied()
+                .any(PtLayeredMaterialCpu::has_qualified_transport);
+        if let Some(line) = self.pt_layered_fit().told(wanted, layered) {
+            TOLD.call_once(|| log::warn!("{line}"));
         }
     }
 }

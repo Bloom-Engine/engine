@@ -18,7 +18,7 @@ image-extras = ["bloom-shared/image-extras"]
 # naming it changes nothing; kept for the tools and scripts that name it.
 webgpu-backend = ["bloom-shared/webgpu-backend"]
 # wgpu as the backend whatever the target's default is (native/shared/build.rs, `backend`).
-wgpu-backend = ["bloom-shared/wgpu-backend"]
+wgpu-backend = ["bloom-shared/wgpu-backend", "dep:wgpu"]
 
 [dependencies]
 bloom-shared = { path = "../shared", default-features = false, features = ["web"] }
@@ -45,5 +45,6 @@ web-sys = { version = "0.3", features = [
     "console",
 ] }
 js-sys = "0.3"
-wgpu = { version = "29", features = ["webgpu", "webgl"] }
+# Only with `wgpu-backend` (the web's reference in CI): the web's default is Bloom's WebGPU.
+wgpu = { version = "29", features = ["webgpu", "webgl"], optional = true }
 console_error_panic_hook = "0.1"
