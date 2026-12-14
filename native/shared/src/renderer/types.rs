@@ -1330,6 +1330,11 @@ pub(super) struct SsrParams {
     /// EN-021 — x = env max LOD, y = env intensity, z = step curve
     /// (1 = even steps), w unused.
     pub(super) params2: [f32; 4],
+    /// The camera's world position and w = the room boxes in use: a miss
+    /// inside a room box takes no sky (`env_outdoors` in the SSR shader).
+    pub(super) cam_rooms: [f32; 4],
+    /// The scene's room boxes this frame (set_room_box), two words each.
+    pub(super) rooms: [[f32; 4]; MAX_ROOM_LIGHTS * 2],
 }
 
 #[repr(C)]
