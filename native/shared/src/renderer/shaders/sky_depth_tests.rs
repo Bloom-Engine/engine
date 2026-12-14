@@ -60,3 +60,12 @@ fn the_passes_take_sky_as_the_cleared_depth() {
     holds_the_sky_depth("skin scattering", super::post::SSS_SHADER_WGSL);
     holds_the_sky_depth("AO blur", super::ao::SSAO_BLUR_SHADER_WGSL);
 }
+
+/// The refractive march's hit test is assembled into its shader by `scene_refractive_shader_source`;
+/// its source text is held here.
+#[test]
+fn the_refractive_march_hits_far_geometry() {
+    let source = include_str!("core_refractive.rs");
+    assert!(source.contains("if (scene_depth < 0.99999994"));
+    assert!(!source.contains("scene_depth < 0.9999\n"));
+}
