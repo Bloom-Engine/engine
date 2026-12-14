@@ -447,6 +447,17 @@ fn try_engine() -> Option<EngineState> {
     let software = std::env::var("BLOOM_GOLDEN_CPU").is_ok_and(|value| value == "1");
     // A backend asked for by name and not found is a failure: a skip would pass with nothing run.
     if adapter.is_none() {
+        // A phone or emulator without Vulkan 1.1 says so in the app's own sentence (bloom_shared::minimum;
+        // tools/ci/android_emulator_kit.sh requires it when the kit finds no adapter).
+        if cfg!(target_os = "android") {
+            panic!(
+                "{}",
+                bloom_shared::minimum::below(
+                    bloom_shared::minimum::VULKAN,
+                    "no Vulkan adapter was found"
+                )
+            );
+        }
         if let Ok(backend) = std::env::var("WGPU_BACKEND") {
             panic!("WGPU_BACKEND={backend}, and no adapter of that backend was found");
         }
@@ -518,7 +529,7 @@ fn render(
             px.swap(0, 2);
         }
     }
-    dump_frame(w, h, &data);
+    files::dump_frame(w, h, &data);
     (w, h, data)
 }
 
@@ -531,42 +542,6 @@ fn root() -> std::path::PathBuf {
         return app.parent().expect("its folder").to_owned();
     }
     env!("CARGO_MANIFEST_DIR").into()
-}
-
-/// With `BLOOM_FRAME_DUMP_DIR` set, every frame a golden test captures is also
-/// written there as `<test>-<n>.png`, so two builds can be compared byte for
-/// byte (`tools/compare_frames.py`); the goldens themselves have a tolerance.
-#[cfg(target_arch = "wasm32")]
-fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
-    // A page has no folder: the runner takes the frame and names it as a native run would.
-    bloom_shared::web_goldens::send_frame(width, height, rgba);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
-    thread_local!(static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-    let Some(dir) = std::env::var_os("BLOOM_FRAME_DUMP_DIR") else {
-        return;
-    };
-    // An app learns only at run time where it may write.
-    let home = if cfg!(target_os = "ios") {
-        std::env::var_os("HOME")
-    } else {
-        None
-    };
-    let dir = Path::new(&home.unwrap_or_default()).join(dir);
-    let index = NEXT.replace(NEXT.get() + 1);
-    let thread = std::thread::current();
-    let test = thread.name().unwrap_or("unnamed").replace("::", "-");
-    files::create_dir_all(&dir).expect("create frame dump directory");
-    files::save_buffer(
-        Path::new(&dir).join(format!("{test}-{index:03}.png")),
-        rgba,
-        width,
-        height,
-        image::ColorType::Rgba8,
-    )
-    .expect("write frame dump");
 }
 
 fn compare_or_update(name: &str, width: u32, height: u32, rgba: &[u8]) {
@@ -1288,6 +1263,9 @@ fn physical_transmission_casts_a_bounded_colored_directional_shadow() {
         return;
     };
     eng.renderer.set_shadows_enabled(true);
+    // The direct light's attenuation is what is compared: GI could change tracer (screen space,
+    // then the SDF once its bake is in) between the two short captures and move every colour.
+    eng.renderer.set_ssgi_enabled(false);
 
     let transform = |scale: [f32; 3], translation: [f32; 3]| -> [[f32; 4]; 4] {
         [

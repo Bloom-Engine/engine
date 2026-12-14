@@ -47,15 +47,11 @@ impl Renderer {
     fn add_line_3d(&mut self, start: [f32; 3], end: [f32; 3], color: [f32; 4], thickness: f32) {
         // Wires, grids and rays join the current segment; split it when
         // the shadow-casting state changed since it began.
-        if self
-            .draw_calls_3d
-            .last()
-            .is_some_and(|call| {
-                call.cast_shadow != self.immediate_cast_shadows
-                    || call.local_cast != self.immediate_local_cast
-            })
-            || ((!self.immediate_cast_shadows || !self.immediate_local_cast)
-                && self.draw_calls_3d.is_empty())
+        if self.draw_calls_3d.last().is_some_and(|call| {
+            call.cast_shadow != self.immediate_cast_shadows
+                || call.local_cast != self.immediate_local_cast
+        }) || ((!self.immediate_cast_shadows || !self.immediate_local_cast)
+            && self.draw_calls_3d.is_empty())
         {
             self.ensure_draw_state_3d(self.current_texture_3d);
         }

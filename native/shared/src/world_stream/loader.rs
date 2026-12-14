@@ -270,7 +270,10 @@ mod tests {
         let floats = read_instances(&bytes).unwrap();
         assert_eq!(floats.len(), 18);
         assert_eq!(floats[17], 8.5);
-        assert!(read_instances(&bytes[..bytes.len() - 1]).is_none(), "cut short");
+        assert!(
+            read_instances(&bytes[..bytes.len() - 1]).is_none(),
+            "cut short"
+        );
         bytes[4] = 2;
         assert!(read_instances(&bytes).is_none(), "another version");
         assert!(read_instances(b"BIN").is_none());

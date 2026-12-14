@@ -1,0 +1,50 @@
+name: Vulkan kit (Linux, real GPU)
+
+# Optional: tools/vulkan_kit_linux.sh on the self-hosted RTX 4080, if that runner is ever online. By hand
+# only, so each run needs the owner's word. The gate of Linux's default backend is one run of the kit on
+# any real Linux GPU; the script runs by hand on any Linux PC with a GPU, without this workflow.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: vulkan-kit-linux
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kit:
+    name: Vulkan kit — RTX 4080 / Bloom's Vulkan
+    runs-on: [self-hosted, bloom-quality, linux, nvidia-rtx4080]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: linux / Bloom's Vulkan kit
+        run: |
+          status=0
+          tools/vulkan_kit_linux.sh target/vulkan-kit-linux || status=$?
+          {
+            echo "### Bloom's Vulkan kit on the RTX 4080"
+            echo
+            cat target/vulkan-kit-linux/result.txt 2>/dev/null || echo "KIT PROVED NOTHING: no result.txt (exit $status)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Upload the kit's logs and frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-kit-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/vulkan-kit-linux
+          if-no-files-found: error
+          retention-days: 30

@@ -86,3 +86,39 @@ pub fn remove_file(path: impl AsRef<Path>) -> std::io::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     std::fs::remove_file(path)
 }
+
+/// With `BLOOM_FRAME_DUMP_DIR` set, every frame a golden test captures is also
+/// written there as `<test>-<n>.png`, so two builds can be compared byte for
+/// byte (`tools/compare_frames.py`); the goldens themselves have a tolerance.
+#[cfg(target_arch = "wasm32")]
+pub fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
+    // A page has no folder: the runner takes the frame and names it as a native run would.
+    bloom_shared::web_goldens::send_frame(width, height, rgba);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn dump_frame(width: u32, height: u32, rgba: &[u8]) {
+    thread_local!(static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    let Some(dir) = std::env::var_os("BLOOM_FRAME_DUMP_DIR") else {
+        return;
+    };
+    // An app learns only at run time where it may write.
+    let home = if cfg!(target_os = "ios") {
+        std::env::var_os("HOME")
+    } else {
+        None
+    };
+    let dir = Path::new(&home.unwrap_or_default()).join(dir);
+    let index = NEXT.replace(NEXT.get() + 1);
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("unnamed").replace("::", "-");
+    create_dir_all(&dir).expect("create frame dump directory");
+    save_buffer(
+        Path::new(&dir).join(format!("{test}-{index:03}.png")),
+        rgba,
+        width,
+        height,
+        image::ColorType::Rgba8,
+    )
+    .expect("write frame dump");
+}
