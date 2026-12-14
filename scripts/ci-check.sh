@@ -82,7 +82,7 @@ lane_components() {
     full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
-    software) printf '%s\n' "vulkan-lavapipe" ;;
+    software) printf '%s\n' "vulkan-lavapipe external-backend" ;;
     hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress" ;;
     *)
       echo "unknown lane: $1" >&2
@@ -267,6 +267,8 @@ run_component() {
       # Its own job too, so a red contracts job cannot hide it.
       hr "render backend layer: no direct wgpu use outside native/shared/src/gpu; no backend names wgpu"
       python3 tools/gpu_facade.py --check
+      hr "what a backend provides: src/gpu/interface.rs against the methods the renderer calls"
+      python3 tools/gpu_interface.py --check
       ;;
     fmt)
       hr "bloom-shared: cargo fmt --check"
@@ -445,6 +447,22 @@ run_component() {
     browser-smoke)
       hr "Bloom WebGPU real-browser known-frame smoke"
       python3 tools/ci/web_smoke.py
+      ;;
+    external-backend)
+      # The seam for a backend whose source is outside this repository (docs/gpu-interface.md, "An
+      # external backend"): the stub in native/shared/tests/external_backend_stub, over the Vulkan
+      # base, built through the seam, and the golden suite on lavapipe through it, held to the
+      # list the Vulkan run is held to. The seam cannot rot without this going red.
+      hr "the golden suite through the external-backend seam (the stub over Bloom's Vulkan) on lavapipe"
+      mkdir -p vulkan-results
+      ext=0
+      BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan EXTERNAL_GOLDENS_LOG="$ROOT/vulkan-results/golden-external.log" \
+        tools/external_goldens.sh --base vulkan native/shared/tests/external_backend_stub --test-threads=2 || ext=$?
+      if [ "$ext" -eq 2 ]; then
+        return 2
+      fi
+      python3 tools/ci/golden_expected.py vulkan-results/golden-external.log \
+        native/shared/tests/golden_lavapipe_expected.txt
       ;;
     vulkan-lavapipe)
       # Bloom's Vulkan on a software Vulkan (Mesa's lavapipe) with the validation layer: the only

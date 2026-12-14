@@ -601,6 +601,45 @@ declared accesses and fails on a difference. The goldens then prove the declarat
 `ExecutableGraph` builds a closure table and looks nodes up by name every frame. It is about 20 calls a frame, not measured
 as a cost; it can become a `match` on a node enum when steps are added.
 
+## 6a. An external backend
+
+A backend whose source is outside this repository is compiled into bloom-shared like the built-in ones: concrete types,
+static dispatch, inlined as they are, nothing virtual and no crate boundary.
+
+- **Selecting it.** `--features external-backend` with `BLOOM_EXTERNAL_BACKEND=<absolute folder>`. The folder holds a
+  `mod.rs` that declares `pub mod native` with the names a built-in backend's `native` has (`Instance`, `Adapter`,
+  `Device`, `Queue`, `Buffer`, ..., `frame_ended`, `util`). `build.rs` writes `#[path = "<folder>/mod.rs"] mod external;`
+  into `$OUT_DIR/external_backend.rs`, which `src/gpu/mod.rs` includes; `gpu::` then exports `external::native::*`.
+- **What it must provide.** `src/gpu/interface.rs`: one entry per type and method the renderer uses, compiled in every
+  build and never called. A missing or mismatched method is a compile error under the entry's name: the work list.
+  `tools/gpu_interface.py --check` (the gpu-facade job) holds the list to the methods every native backend has and the
+  code outside `src/gpu` calls.
+- **A base.** With exactly one of `d3d12-backend` or `vulkan-backend`, that backend is compiled as the base: its cfg
+  (`bloom_d3d12`, `bloom_vulkan`) is set, so the code outside `gpu::` takes its paths (the prewarm threads, the planned
+  graph steps), but its types are not exported; the folder's are. The folder is a child of `gpu`, so it sees the base's
+  `native` and, through modules widened to `pub(in crate::gpu)`, the base's internal modules; items inside them keep their
+  own visibility, and widening one is a public change. The renderer still sees only what `gpu::` exports.
+  - The limit: the backend types that the shared vocabulary, descriptors and targets name are the build's, and the
+    base's code is written against them, so over a base they must stay the base's own (re-exported). Today they are 12:
+    `Buffer`, `Texture`, `TextureView`, `Sampler`, `BindGroupLayout`, `PipelineLayout`, `ShaderModule`, `PipelineCache`,
+    `QuerySet`, `SubmissionIndex`, `Tlas` and `Surface` (`descriptors.rs`, `targets.rs`, `vocab/`). The rest can be
+    wrapped. Types that hold each other can be wrapped, not swapped one at a time. With no base there is no such limit.
+  - `compile_error!` refuses two bases, and `metal-native`, `webgpu-backend` or `wgpu-backend` with `external-backend`.
+- **Linking.** The folder may hold `link.txt`, one directive a line, blank lines and `#` comments skipped:
+  `rustc-link-lib=[KIND[:MODIFIERS]=]NAME` (KIND `static`, `dylib` or `framework`) and `rustc-link-search=[KIND=]PATH`
+  (KIND `native`, `dependency`, `framework` or `all`; a relative PATH is taken from the folder). Any other line stops the
+  build with "link.txt line N is not an allowed directive", the number and never the line.
+- **What the build shows.** The folder's path, in the one line that says why the build stops, and nothing else from the
+  folder: no file names, no contents. The link file is read whole before any of it goes to cargo.
+- **The known limit.** The folder is source compiled into bloom-shared, so it cannot bring crates of its own. It has
+  bloom-shared's dependencies (naga among them); bindings come as source (generated, `extern "C"`) with `link.txt`.
+- **Proof here.** `native/shared/tests/external_backend_stub` fills the seam over the Vulkan base by re-exporting the
+  base's types. CI (`vulkan-lavapipe` job, component `external-backend`) builds through the seam and runs the golden suite
+  on lavapipe, held to `tests/golden_lavapipe_expected.txt` as the Vulkan run is. `tools/external_goldens.sh [--base
+  vulkan|d3d12] <folder>` runs the golden suite against any external backend: 0 all passed, 1 some failed, 2 with
+  `KIT PROVED NOTHING` when no test ran. The stub does not prove that a backend written from scratch fills every method;
+  `interface.rs`, compiled against every built-in backend, does.
+
 ## 7. A console API of the Vulkan/D3D12 kind
 
 From the general shape of such APIs, **not from an SDK**; no console documentation was available. Expected needs, all met above: explicit

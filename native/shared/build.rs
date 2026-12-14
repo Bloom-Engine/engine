@@ -85,6 +85,134 @@ fn default_backend() -> Option<&'static str> {
     }
 }
 
+/// The base of an external backend: `d3d12-backend` or `vulkan-backend` named with
+/// `external-backend`, or none. Its module is compiled and its cfg set, but its types are not the
+/// build's: the external folder's are. Any other backend with it, or both, is refused in
+/// `src/gpu/mod.rs`; this then answers none.
+fn external_base() -> Option<&'static str> {
+    let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
+    match (feature("D3D12_BACKEND"), feature("VULKAN_BACKEND")) {
+        (true, false) => Some("bloom_d3d12"),
+        (false, true) => Some("bloom_vulkan"),
+        _ => None,
+    }
+}
+
+/// A backend whose source is outside this repository (feature `external-backend`,
+/// docs/gpu-interface.md): `BLOOM_EXTERNAL_BACKEND` names its folder, whose `mod.rs` this crate
+/// compiles as `gpu::external` through `$OUT_DIR/external_backend.rs`. The folder may hold
+/// `link.txt`, whose link directives are passed on to cargo (`link_directive`).
+///
+/// What the build's output shows of it: the folder's path, in the one line that says why the
+/// build stops, and nothing else from the folder: no file names, no contents. The link file is
+/// read whole before any of it is passed on, and this runs last, so a build that stops shows none
+/// of its lines either.
+fn external_backend() {
+    println!("cargo:rerun-if-env-changed=BLOOM_EXTERNAL_BACKEND");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let generated = out.join("external_backend.rs");
+    if std::env::var_os("CARGO_FEATURE_EXTERNAL_BACKEND").is_none() {
+        std::fs::write(&generated, "").expect("write external_backend.rs");
+        return;
+    }
+    let stop = |why: String| -> ! {
+        eprintln!("external-backend: {why}");
+        std::process::exit(1)
+    };
+    let Some(folder) = std::env::var_os("BLOOM_EXTERNAL_BACKEND") else {
+        stop("BLOOM_EXTERNAL_BACKEND is not set: it names the backend's folder".into())
+    };
+    let folder = std::path::PathBuf::from(folder);
+    let shown = folder.display().to_string();
+    if !folder.is_absolute() {
+        stop(format!("{shown} is not an absolute path"))
+    }
+    let (Some(text), Some(module)) = (
+        folder.to_str(),
+        folder.join("mod.rs").to_str().map(String::from),
+    ) else {
+        stop(format!("{shown} is not a UTF-8 path"))
+    };
+    if !folder.join("mod.rs").is_file() {
+        stop(format!("{shown} has no mod.rs"))
+    }
+    let mut directives = Vec::new();
+    let link = folder.join("link.txt");
+    if link.exists() {
+        let Ok(lines) = std::fs::read_to_string(&link) else {
+            stop(format!("{shown}: link.txt cannot be read as text"))
+        };
+        for (index, line) in lines.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            match link_directive(line, &folder) {
+                Some(directive) => directives.push(directive),
+                None => stop(format!(
+                    "{shown}: link.txt line {} is not an allowed directive",
+                    index + 1
+                )),
+            }
+        }
+    }
+    std::fs::write(&generated, format!("#[path = {module:?}]\nmod external;\n"))
+        .expect("write external_backend.rs");
+    // A folder: cargo looks at every file in it.
+    println!("cargo:rerun-if-changed={text}");
+    for directive in directives {
+        println!("cargo:{directive}");
+    }
+}
+
+/// One line of an external backend's `link.txt` as the cargo directive it allows, or `None`:
+/// `rustc-link-lib=[KIND[:MODIFIERS]=]NAME` with KIND `static`, `dylib` or `framework`, and
+/// `rustc-link-search=[KIND=]PATH` with KIND `native`, `dependency`, `framework` or `all`, a
+/// relative PATH taken from the folder. Nothing else.
+fn link_directive(line: &str, folder: &std::path::Path) -> Option<String> {
+    if let Some(value) = line.strip_prefix("rustc-link-lib=") {
+        let name = match value.split_once('=') {
+            Some((kind, name)) => {
+                let (kind, modifiers) = kind.split_once(':').unwrap_or((kind, ""));
+                if !matches!(kind, "static" | "dylib" | "framework") {
+                    return None;
+                }
+                let modifier = |m: &str| {
+                    let m = m.strip_prefix(['+', '-'])?;
+                    matches!(m, "bundle" | "whole-archive" | "verbatim" | "as-needed").then_some(())
+                };
+                if !modifiers.is_empty() && modifiers.split(',').any(|m| modifier(m).is_none()) {
+                    return None;
+                }
+                name
+            }
+            None => value,
+        };
+        let allowed = |c: char| c.is_ascii_alphanumeric() || "_-.+".contains(c);
+        if name.is_empty() || !name.chars().all(allowed) {
+            return None;
+        }
+        return Some(format!("rustc-link-lib={value}"));
+    }
+    let value = line.strip_prefix("rustc-link-search=")?;
+    let (kind, path) = match value.split_once('=') {
+        Some((kind, path)) => (Some(kind), path),
+        None => (None, value),
+    };
+    if kind.is_some_and(|k| !matches!(k, "native" | "dependency" | "framework" | "all"))
+        || path.is_empty()
+    {
+        return None;
+    }
+    // An absolute PATH replaces the folder.
+    let path = folder.join(path);
+    let path = path.to_str()?;
+    Some(match kind {
+        Some(kind) => format!("rustc-link-search={kind}={path}"),
+        None => format!("rustc-link-search={path}"),
+    })
+}
+
 fn main() {
     // Always re-run when these change.
     println!("cargo:rerun-if-changed=build.rs");
@@ -110,7 +238,17 @@ fn main() {
     ] {
         println!("cargo:rustc-check-cfg=cfg({cfg})");
     }
-    if let Some(backend) = backend() {
+    // `bloom_external`: the backend of the build is an external one (`external_backend`), with
+    // `bloom_native`, and with its base's cfg if it has a base, so that everything outside `gpu::`
+    // that asks for the base's cfg takes the base's path.
+    println!("cargo:rustc-check-cfg=cfg(bloom_external)");
+    if std::env::var_os("CARGO_FEATURE_EXTERNAL_BACKEND").is_some() {
+        println!("cargo:rustc-cfg=bloom_native");
+        println!("cargo:rustc-cfg=bloom_external");
+        if let Some(base) = external_base() {
+            println!("cargo:rustc-cfg={base}");
+        }
+    } else if let Some(backend) = backend() {
         println!("cargo:rustc-cfg=bloom_native");
         println!("cargo:rustc-cfg={backend}");
     }
@@ -172,6 +310,13 @@ fn main() {
         println!("cargo:rustc-cfg=mobile_lights");
     }
 
+    jolt();
+    // Last: see its comment.
+    external_backend();
+}
+
+/// The Jolt shim, with the `jolt` feature.
+fn jolt() {
     if std::env::var_os("CARGO_FEATURE_JOLT").is_none() {
         return;
     }

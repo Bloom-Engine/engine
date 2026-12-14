@@ -333,25 +333,41 @@ impl DeviceExt for Device {
     }
 }
 
+/// Bloom's buffer usages and wgpu's, flag by flag.
+const BUFFER_USAGES: [(BufferUsages, ::wgpu::BufferUsages); 12] = [
+    (BufferUsages::MAP_READ, ::wgpu::BufferUsages::MAP_READ),
+    (BufferUsages::MAP_WRITE, ::wgpu::BufferUsages::MAP_WRITE),
+    (BufferUsages::COPY_SRC, ::wgpu::BufferUsages::COPY_SRC),
+    (BufferUsages::COPY_DST, ::wgpu::BufferUsages::COPY_DST),
+    (BufferUsages::INDEX, ::wgpu::BufferUsages::INDEX),
+    (BufferUsages::VERTEX, ::wgpu::BufferUsages::VERTEX),
+    (BufferUsages::UNIFORM, ::wgpu::BufferUsages::UNIFORM),
+    (BufferUsages::STORAGE, ::wgpu::BufferUsages::STORAGE),
+    (BufferUsages::INDIRECT, ::wgpu::BufferUsages::INDIRECT),
+    (
+        BufferUsages::QUERY_RESOLVE,
+        ::wgpu::BufferUsages::QUERY_RESOLVE,
+    ),
+    (BufferUsages::BLAS_INPUT, ::wgpu::BufferUsages::BLAS_INPUT),
+    (BufferUsages::TLAS_INPUT, ::wgpu::BufferUsages::TLAS_INPUT),
+];
+
 pub(super) fn buffer_usages(usage: types::BufferUsages) -> ::wgpu::BufferUsages {
-    use ::wgpu::BufferUsages as W;
-    let mut out = W::empty();
-    for (flag, theirs) in [
-        (BufferUsages::MAP_READ, W::MAP_READ),
-        (BufferUsages::MAP_WRITE, W::MAP_WRITE),
-        (BufferUsages::COPY_SRC, W::COPY_SRC),
-        (BufferUsages::COPY_DST, W::COPY_DST),
-        (BufferUsages::INDEX, W::INDEX),
-        (BufferUsages::VERTEX, W::VERTEX),
-        (BufferUsages::UNIFORM, W::UNIFORM),
-        (BufferUsages::STORAGE, W::STORAGE),
-        (BufferUsages::INDIRECT, W::INDIRECT),
-        (BufferUsages::QUERY_RESOLVE, W::QUERY_RESOLVE),
-        (BufferUsages::BLAS_INPUT, W::BLAS_INPUT),
-        (BufferUsages::TLAS_INPUT, W::TLAS_INPUT),
-    ] {
+    let mut out = ::wgpu::BufferUsages::empty();
+    for (flag, theirs) in BUFFER_USAGES {
         if usage.contains(flag) {
             out |= theirs;
+        }
+    }
+    out
+}
+
+/// wgpu's buffer usages as Bloom's: what `Buffer::usage` answers.
+pub(super) fn buffer_usages_of(usage: ::wgpu::BufferUsages) -> types::BufferUsages {
+    let mut out = types::BufferUsages::empty();
+    for (flag, theirs) in BUFFER_USAGES {
+        if usage.contains(theirs) {
+            out = out.union(flag);
         }
     }
     out
@@ -370,6 +386,7 @@ mod tests {
                 ::wgpu::BufferUsages::from_name(name),
                 "{name}"
             );
+            assert_eq!(buffer_usages_of(buffer_usages(*flag)), *flag, "{name} back");
         }
         assert!(buffer_usages(BufferUsages::empty()).is_empty());
         assert_eq!(
