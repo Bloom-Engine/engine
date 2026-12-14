@@ -144,7 +144,7 @@ mod tests {
         assert!(f.keeps(SPECULAR), "{f:?}");
         let line = f.told(SHEEN | ANISOTROPY | SPECULAR, true).unwrap();
         assert!(
-            line.starts_with("path tracing: anisotropy textures"),
+            line.ends_with("; anisotropy textures, sheen textures off in the path tracer"),
             "{line}"
         );
         assert!(
