@@ -2577,7 +2577,13 @@ impl SceneGraph {
             visible_count += 1;
         }
 
-        residency::finish_frame(&mut self.pending_blas_builds, &mut self.residency, reshow);
+        let nodes = &self.nodes;
+        residency::finish_frame(
+            &mut self.pending_blas_builds,
+            &mut self.residency,
+            reshow,
+            |h| nodes.get(h).and_then(|n| n.gpu_resource_key),
+        );
 
         // Phase 2: ensure pool is large enough. Grow with 2x + padding
         // so this branch is rare once the scene has stabilized.

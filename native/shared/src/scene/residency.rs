@@ -176,8 +176,8 @@ pub(super) fn note_reupload(node: &SceneNode, reused: bool) {
 /// and how many warm nodes are not ready. Each node is noted once a frame.
 #[derive(Default)]
 pub(super) struct Reshow {
-    urgent: Vec<f64>,
-    warm: Vec<(f64, u64)>,
+    urgent: Vec<(f64, Option<SceneGeometryKey>)>,
+    warm: Vec<(f64, u64, Option<SceneGeometryKey>)>,
     warm_pending: u32,
     budget: u64,
     uploaded: u64,
@@ -215,49 +215,75 @@ impl Reshow {
             if node.gpu_vb.is_some() && !blas_waiting {
                 node.reshown = false;
             } else if blas_waiting {
-                self.urgent.push(handle);
+                self.urgent.push((handle, node.gpu_resource_key));
             }
         } else if node.warm {
             if node.gpu_vb.is_none() {
                 self.warm_pending += 1;
             } else if blas_waiting {
                 self.warm_pending += 1;
-                self.warm
-                    .push((handle, u64::from(node.gpu_index_count / 3)));
+                self.warm.push((
+                    handle,
+                    u64::from(node.gpu_index_count / 3),
+                    node.gpu_resource_key,
+                ));
             }
         }
     }
 }
 
-/// Move `h` to position `n` of the queue; false when it is not queued (a
-/// node that took another holder's BLAS shares it and must not build it a
-/// second time) or already in the first `n`.
-fn promote_one(pending: &mut Vec<f64>, h: f64, n: usize) -> bool {
-    match pending.iter().position(|&p| p == h) {
+/// Bring `h`'s BLAS build to position `n` of the queue. A node sharing its
+/// geometry with others shares one BLAS, queued under whichever holder made
+/// it: that entry is moved instead. When no holder's entry is queued (the
+/// one that made it gave its geometry back before its build came round),
+/// `h` itself is queued, so the shared BLAS is built and every holder gets
+/// it. False when the build already leads the queue.
+fn promote_one<K: Copy + PartialEq>(
+    pending: &mut Vec<f64>,
+    h: f64,
+    key: Option<K>,
+    n: usize,
+    key_of: &impl Fn(f64) -> Option<K>,
+) -> bool {
+    let at = pending
+        .iter()
+        .position(|&p| p == h)
+        .or_else(|| key.and_then(|k| pending.iter().position(|&p| key_of(p) == Some(k))));
+    match at {
         Some(i) if i >= n => {
             let h = pending.remove(i);
             pending.insert(n, h);
             true
         }
-        _ => false,
+        Some(_) => false,
+        None => {
+            pending.insert(n, h);
+            true
+        }
     }
 }
 
 /// The urgent builds to the front of the queue, then warm ones up to the
 /// triangle budget; returns how many lead the queue.
-fn promote(pending: &mut Vec<f64>, reshow: &Reshow, budget: u64) -> usize {
+fn promote<K: Copy + PartialEq>(
+    pending: &mut Vec<f64>,
+    urgent: &[(f64, Option<K>)],
+    warm: &[(f64, u64, Option<K>)],
+    budget: u64,
+    key_of: impl Fn(f64) -> Option<K>,
+) -> usize {
     let mut n = 0;
-    for &h in &reshow.urgent {
-        if promote_one(pending, h, n) {
+    for &(h, k) in urgent {
+        if promote_one(pending, h, k, n, &key_of) {
             n += 1;
         }
     }
     let mut tris = 0u64;
-    for &(h, t) in &reshow.warm {
+    for &(h, t, k) in warm {
         if tris > 0 && tris + t > budget {
             break;
         }
-        if promote_one(pending, h, n) {
+        if promote_one(pending, h, k, n, &key_of) {
             n += 1;
             tris += t;
         }
@@ -267,21 +293,42 @@ fn promote(pending: &mut Vec<f64>, reshow: &Reshow, budget: u64) -> usize {
 
 static PREPARES: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn finish_frame(pending: &mut Vec<f64>, state: &mut State, reshow: Reshow) {
+pub(super) fn finish_frame(
+    pending: &mut Vec<f64>,
+    state: &mut State,
+    reshow: Reshow,
+    key_of: impl Fn(f64) -> Option<SceneGeometryKey>,
+) {
     PREPARES.fetch_add(1, Relaxed);
-    // (diagnostic, with BLOOM_RESHOW_PROBE: what each frame builds ahead, and any visible re-shown
-    // node whose BLAS is not queued by itself: shared with a holder whose build is still pending)
+    // (diagnostic, with BLOOM_RESHOW_PROBE: what each frame builds ahead; "visible unbuilt": a visible
+    // re-shown node whose BLAS is not among this frame's builds, which must never happen)
     let unqueued = reshow
         .urgent
         .iter()
-        .filter(|h| !pending.contains(h))
+        .filter(|(h, _)| !pending.contains(h))
         .count();
-    state.urgent = promote(pending, &reshow, reshow.budget);
+    state.urgent = promote(
+        pending,
+        &reshow.urgent,
+        &reshow.warm,
+        reshow.budget,
+        &key_of,
+    );
     if (!reshow.urgent.is_empty() || reshow.warm_pending > 0)
         && std::env::var_os("BLOOM_RESHOW_PROBE").is_some()
     {
+        let front = &pending[..state.urgent.min(pending.len())];
+        let unbuilt = reshow
+            .urgent
+            .iter()
+            .filter(|(h, k)| {
+                !front
+                    .iter()
+                    .any(|&p| p == *h || (k.is_some() && key_of(p) == *k))
+            })
+            .count();
         eprintln!(
-            "RESHOW frame {}: visible waiting {} (not queued by themselves {unqueued}), warm pending {} (BLAS {}), built ahead {}, uploaded {}",
+            "RESHOW frame {}: visible waiting {} (not queued by themselves {unqueued}, visible unbuilt {unbuilt}), warm pending {} (BLAS {}), built ahead {}, uploaded {}",
             PREPARES.load(Relaxed),
             reshow.urgent.len(),
             reshow.warm_pending,
@@ -305,40 +352,51 @@ mod tests {
         assert!(due(600, 600));
     }
 
-    fn reshow(urgent: &[f64], warm: &[(f64, u64)]) -> Reshow {
-        Reshow {
-            urgent: urgent.to_vec(),
-            warm: warm.to_vec(),
-            ..Reshow::default()
-        }
+    /// Promote with keys: handle h's geometry is key h / 10 (so 11.0 and
+    /// 12.0 share one), and the queue's entries are their own holders.
+    fn run(pending: &mut Vec<f64>, urgent: &[f64], warm: &[(f64, u64)], budget: u64) -> usize {
+        let key = |h: f64| Some((h / 10.0) as u32);
+        let urgent: Vec<_> = urgent.iter().map(|&h| (h, key(h))).collect();
+        let warm: Vec<_> = warm.iter().map(|&(h, t)| (h, t, key(h))).collect();
+        promote(pending, &urgent, &warm, budget, key)
     }
 
     #[test]
     fn urgent_builds_move_to_the_front_in_order() {
         let mut pending = vec![1.0, 2.0, 3.0, 4.0];
-        assert_eq!(promote(&mut pending, &reshow(&[4.0, 2.0, 4.0], &[]), 0), 2);
+        assert_eq!(run(&mut pending, &[4.0, 2.0, 4.0], &[], 0), 2);
         assert_eq!(pending, [4.0, 2.0, 1.0, 3.0]);
     }
 
     #[test]
-    fn a_handle_not_queued_is_not_built() {
+    fn a_shared_build_moves_its_holder_or_is_queued_once() {
+        // 12 shares 11's queued build: 11 moves to the front
+        let mut pending = vec![1.0, 2.0, 11.0];
+        assert_eq!(run(&mut pending, &[12.0], &[], 0), 1);
+        assert_eq!(pending, [11.0, 1.0, 2.0]);
+        // nobody holding 31's geometry is queued (the maker gave it back):
+        // 31 builds it itself, and 32, sharing it, is not queued twice
         let mut pending = vec![1.0, 2.0];
-        assert_eq!(promote(&mut pending, &reshow(&[9.0], &[(8.0, 1)]), 10), 0);
-        assert_eq!(pending, [1.0, 2.0]);
+        assert_eq!(run(&mut pending, &[31.0, 32.0], &[], 0), 1);
+        assert_eq!(pending, [31.0, 1.0, 2.0]);
     }
 
     #[test]
     fn warm_builds_follow_up_to_the_budget() {
         let mut pending = vec![1.0, 2.0, 3.0, 4.0, 5.0];
-        let r = reshow(&[5.0], &[(2.0, 600), (3.0, 300), (4.0, 300)]);
         // the first warm build always goes; the next only while they fit
-        assert_eq!(promote(&mut pending, &r, 800), 2);
-        assert_eq!(pending, [5.0, 2.0, 1.0, 3.0, 4.0]);
-        let mut pending = vec![1.0, 2.0, 3.0];
         assert_eq!(
-            promote(&mut pending, &reshow(&[], &[(2.0, 300), (3.0, 300)]), 800),
+            run(
+                &mut pending,
+                &[5.0],
+                &[(2.0, 600), (3.0, 300), (4.0, 300)],
+                800
+            ),
             2
         );
+        assert_eq!(pending, [5.0, 2.0, 1.0, 3.0, 4.0]);
+        let mut pending = vec![1.0, 2.0, 3.0];
+        assert_eq!(run(&mut pending, &[], &[(2.0, 300), (3.0, 300)], 800), 2);
         assert_eq!(pending, [2.0, 3.0, 1.0]);
     }
 
@@ -358,8 +416,9 @@ mod tests {
 
     #[test]
     fn warm_uploads_wait_past_the_budget() {
+        // (an empty node counts as one triangle: past a budget of 0 after the first)
         let mut r = Reshow {
-            budget: 1,
+            budget: 0,
             ..Reshow::default()
         };
         let mut node = SceneNode::new();
