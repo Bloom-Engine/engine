@@ -122,6 +122,23 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_begun_on_a_second_encoder_in_the_frame_counts_once() {
+        // The frame's encoder has a pass open while another encoder (the sky's IBL bake, a probe
+        // bake) begins and ends its own: a pass counts when it ends, whatever encoder it is on.
+        let label = "second_encoder_pass_counted_once";
+        let frame = Drawn::keeping(Some("frame_encoder_pass".into()));
+        let mut second = Drawn::keeping(Some(label.into()));
+        second.draw(&(0..3), &(0..1));
+        assert_eq!(ended_by(|| drop(second)), 1);
+        assert_eq!(ended_by(|| drop(frame)), 1);
+        let counted: Vec<_> = pass_totals()
+            .into_iter()
+            .filter(|(l, _)| &**l == label)
+            .collect();
+        assert_eq!(counted, vec![(label.into(), [1, 1, 1])]);
+    }
+
+    #[test]
     fn a_pass_brings_its_draws_and_triangles_with_it() {
         let mut pass = Drawn::keeping(None);
         pass.draw(&(0..36), &(0..2));
