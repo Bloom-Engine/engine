@@ -68,6 +68,29 @@ pub(super) struct Still {
     /// gone by the time the ray scene is built. Moved to `pose_frame` with the draws.
     pub(super) pose: Vec<[[f32; 4]; 4]>,
     pose_frame: Vec<[[f32; 4]; 4]>,
+    /// Why each decision of the tests went as it did, for their failure messages.
+    #[cfg(test)]
+    pub(super) why: Vec<&'static str>,
+}
+
+/// The first input that differs from the key, or "same".
+#[cfg(test)]
+fn differs(last: &StillKey, now: &Inputs<'_>, pose: &[[[f32; 4]; 4]]) -> &'static str {
+    if last.written != now.written {
+        "written"
+    } else if last.v_base != now.v_base || last.v_count != now.v_count {
+        "window"
+    } else if last.model != *now.model {
+        "model"
+    } else if last.pose.as_slice() != pose {
+        "pose"
+    } else if last.source != *now.source {
+        "source"
+    } else if last.geometry != *now.geometry {
+        "geometry"
+    } else {
+        "same"
+    }
 }
 
 /// Whether nothing that feeds `cs_skin` changed: the same pose, model, source, window and
@@ -158,6 +181,14 @@ impl Still {
         }
         let same = keys[at].as_ref().map(|last| unchanged(last, &now, pose));
         let kept = !off && keep(need_new, morphed, same);
+        #[cfg(test)]
+        let why = match (&keys[at], off, need_new, morphed) {
+            (_, true, _, _) => "off",
+            (_, _, true, _) => "need-new",
+            (_, _, _, true) => "morphed",
+            (None, ..) => "no-key",
+            (Some(last), ..) => differs(last, &now, pose),
+        };
         if !kept {
             if morphed {
                 // Its source changes with weights this does not see: never a key to match.
@@ -183,6 +214,8 @@ impl Still {
             }
         }
         self.pose_frame = pose_frame;
+        #[cfg(test)]
+        self.why.push(why);
         self.kept[i] = kept;
         if kept {
             SKINS_KEPT.fetch_add(1, Ordering::Relaxed);

@@ -130,12 +130,16 @@ fn frame(eng: &mut EngineState, x: f32) -> (bool, Vec<u8>) {
 /// Four frames still, then two with the joint moved.
 const MOVES: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.8, 0.8];
 
-fn run(pool: bool, keeping: bool) -> Option<Vec<(bool, Vec<u8>)>> {
+/// The frames, and why each decision went as it did.
+type Run = (Vec<(bool, Vec<u8>)>, Vec<&'static str>);
+
+fn run(pool: bool, keeping: bool) -> Option<Run> {
     let mut eng = engine()?;
     eng.renderer.set_ray_scene_skin_pool(pool);
     eng.renderer.pt_dyn_still.off = !keeping;
     cache_square(&mut eng);
-    Some(MOVES.iter().map(|&x| frame(&mut eng, x)).collect())
+    let frames = MOVES.iter().map(|&x| frame(&mut eng, x)).collect();
+    Some((frames, std::mem::take(&mut eng.renderer.pt_dyn_still.why)))
 }
 
 /// Pixels that differ by more than a few levels in any channel.
@@ -148,7 +152,7 @@ fn differing(a: &[u8], b: &[u8]) -> usize {
 }
 
 fn check(pool: bool) {
-    let (Some(keeping), Some(not)) = (run(pool, true), run(pool, false)) else {
+    let (Some((keeping, why)), Some((not, _))) = (run(pool, true), run(pool, false)) else {
         return;
     };
     let label = if pool { "pool on" } else { "pool off" };
@@ -162,7 +166,7 @@ fn check(pool: bool) {
     // A still window is kept once its geometry has settled in the megabuffer.
     assert!(
         kept[1..4].iter().any(|&k| k),
-        "{label}: a still window was never kept"
+        "{label}: a still window was never kept (why, by decision: {why:?})"
     );
     // The joint did move the square in the traced picture.
     let pixels = keeping[0].1.len() / 4;
