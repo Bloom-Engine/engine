@@ -467,7 +467,7 @@ builds and a second run of wgpu in turns, other work on the Mac at the same time
 
 ## 5c. The Metal prototype
 
-`tools/metal-prototype`, on an M1 Max, macOS. It is not part of the engine.
+`tools/metal-prototype`, on an M1 Max, macOS. It was never part of the engine, and it is gone now that Bloom's Metal is the default there (the wgpu removal); its source is in the history, last at 0ec65038. What follows is the record of what it showed.
 
 **Shaders** (`shaders <dir>`). Every WGSL module the unit and golden tests create: 149 different texts, 344 entry points (75 vertex, 175 fragment, 94 compute).
 All are translated and compiled by Metal, with direct bindings and with argument buffers. Counted per entry point, 450 groups become argument buffers and 85
