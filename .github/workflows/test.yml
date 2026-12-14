@@ -713,7 +713,7 @@ jobs:
           # minimp3's header picks NEON by __ARM_NEON or __aarch64__, which MSVC does not define on
           # ARM64 (only _M_ARM64), and then stops: "MINIMP3_ONLY_SIMD used, but SSE/NEON not
           # enabled". A game's build for this target needs the same (docs/gpu-interface.md).
-          CFLAGS_aarch64_pc_windows_msvc: /D__ARM_NEON
+          CFLAGS_aarch64_pc_windows_msvc: -D__ARM_NEON
         run: |
           ./scripts/ci-check.sh --cross --component target-check
           node tools/ci-ran.js --cross target-check
