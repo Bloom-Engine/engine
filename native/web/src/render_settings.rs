@@ -331,6 +331,40 @@ pub fn bloom_reset_temporal_history() -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_scene_covered(covered: f64) -> f64 {
+    engine().renderer.set_scene_covered(covered > 0.5);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_scene_ready() -> f64 {
+    if engine().renderer.scene_ready() {
+        1.0
+    } else {
+        0.0
+    }
+}
+#[wasm_bindgen]
+pub fn bloom_set_cover_warmup_frames(unchanged: f64, changed: f64) -> f64 {
+    engine().renderer.set_cover_warmup_frames(
+        unchanged.clamp(0.0, 600.0) as u32,
+        changed.clamp(0.0, 600.0) as u32,
+    );
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_cover_budgets(
+    blas_triangles: f64,
+    texture_chains: f64,
+    texture_bytes: f64,
+) -> f64 {
+    engine().renderer.set_cover_budgets(
+        blas_triangles.clamp(0.0, u32::MAX as f64) as u32,
+        texture_chains.clamp(0.0, 1024.0) as usize,
+        texture_bytes.clamp(0.0, (1u64 << 32) as f64) as usize,
+    );
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_occlusion_culling(on: f64) -> f64 {
     engine().renderer.occlusion.enabled = on != 0.0;
     1.0

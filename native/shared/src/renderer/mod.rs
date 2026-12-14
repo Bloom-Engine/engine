@@ -113,6 +113,7 @@ mod quality_readback;
 mod queries;
 mod recent_bind_groups;
 mod refractive_reflections;
+mod scene_cover;
 mod scene_pass;
 mod sdf_clipmap_prep;
 mod shaders;
@@ -679,6 +680,7 @@ pub struct Renderer {
     /// The game's colour grade (color_grade.rs), read by the composite.
     color_grade: color_grade::ColorGrade,
     volumetric_fog: volumetric_fog::VolumetricFog,
+    scene_cover: scene_cover::SceneCover,
     pub composite_sampler: gpu::Sampler,
     composite_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::CompositeSource::COUNT * 2],
     /// 0 = ACES (default, matches bloom-reference), 1 = AgX.
@@ -8143,6 +8145,7 @@ impl Renderer {
             tonemap_lut,
             color_grade,
             volumetric_fog: volumetric_fog::VolumetricFog::new(),
+            scene_cover: Default::default(),
             composite_sampler,
             composite_bind_group_cache: std::array::from_fn(|_| None),
             // 1 = AgX (Troy Sobotka 2022). Matches Blender 4.0+ and
