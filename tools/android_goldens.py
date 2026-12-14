@@ -2,7 +2,7 @@
 """The golden tests on an Android phone, tablet or emulator, run from this computer through adb: the test kit
 for Bloom's Vulkan backend on Android. No app is installed and no game is needed.
 
-    android_goldens.py <arm64|armv7|x86_64> [--wgpu] [--serial <adb serial>] [names of tests]
+    android_goldens.py <arm64|x86_64> [--wgpu] [--serial <adb serial>] [names of tests]
 
 Builds the golden test program for that ABI on Bloom's own Vulkan (with --wgpu: on wgpu, the reference),
 copies it with the golden pictures to a folder of its own under /data/local/tmp, runs it there, brings back
@@ -27,7 +27,6 @@ ROOT = Path(__file__).resolve().parent.parent
 SHARED = ROOT / "native" / "shared"
 ABIS = {
     "arm64": ("aarch64-linux-android", "aarch64-linux-android24-clang"),
-    "armv7": ("armv7-linux-androideabi", "armv7a-linux-androideabi24-clang"),
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android24-clang"),
 }
 ON_DEVICE = "/data/local/tmp/bloom-golden-kit"
@@ -69,7 +68,8 @@ def main():
     env = dict(os.environ, **{
         f"CC_{under}": str(tools / (clang + suffix)), f"CXX_{under}": str(tools / (clang + "++" + suffix)),
         f"AR_{under}": str(tools / "llvm-ar"), f"CARGO_TARGET_{under.upper()}_LINKER": str(tools / (clang + suffix))})
-    features = "mp3,hot-reload,models3d,image-extras," + ("wgpu-backend" if wgpu else "vulkan-backend")
+    # Bloom's Vulkan is both ABIs' default, so it is not named: the kit builds what a game gets.
+    features = "mp3,hot-reload,models3d,image-extras" + (",wgpu-backend" if wgpu else "")
     build = subprocess.run(
         ["cargo", "test", "--release", "--no-run", "--test", "golden_render", "--target", triple, "--no-default-features",
          "--features", features, "--message-format=json-render-diagnostics"], cwd=SHARED, env=env, stdout=subprocess.PIPE, text=True)
