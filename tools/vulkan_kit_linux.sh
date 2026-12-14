@@ -69,12 +69,17 @@ checked() {
 echo "== a. the golden suite on Bloom's Vulkan, ray queries required"
 ( cd "$shared" && BLOOM_FRAME_DUMP_DIR="$out/frames-vulkan" cargo test --release --features vulkan-backend \
     --test golden_render --no-fail-fast -- --test-threads=2 ) > "$out/a-golden-vulkan.log" 2>&1
+golden_status=$?
 grep -q "^test result: " "$out/a-golden-vulkan.log" || { tail -40 "$out/a-golden-vulkan.log"; nothing "the golden suite on Bloom's Vulkan printed no result (build failure?)"; }
 grep -m1 "golden adapter: " "$out/a-golden-vulkan.log"
 checked "$out/a-golden-vulkan.log" "the golden suite on Bloom's Vulkan"
 grep "^test result: " "$out/a-golden-vulkan.log"
 while read -r name; do fail "golden on Bloom's Vulkan: $name"; done \
   < <(sed -nE 's/^test (.*) \.\.\. FAILED$/\1/p' "$out/a-golden-vulkan.log")
+# A suite that died part way names no failed test: its exit code is the only sign.
+if [ "$golden_status" -ne 0 ] && ! grep -q '\.\.\. FAILED$' "$out/a-golden-vulkan.log"; then
+  fail "golden on Bloom's Vulkan: cargo exited $golden_status with no failed test named (a crash? $(grep -m1 -E 'signal:|panicked|^error' "$out/a-golden-vulkan.log" | cut -c1-160))"
+fi
 if grep -q "^skip: no GPU adapter" "$out/a-golden-vulkan.log"; then
   nothing "the golden suite found no GPU adapter on Bloom's Vulkan"
 fi
@@ -120,7 +125,9 @@ else
   echo "(numpy and Pillow are not installed: no frame comparison)"
 fi
 
-summary="golden $(grep -m1 '^test result: ' "$out/a-golden-vulkan.log" | sed 's/^test result: //;s/; finished.*//'); frames against wgpu: $frames"
+# The suite's own result line is its last: tests that run the same binary as a child process print the
+# child's line first ("1 passed; ... 105 filtered out").
+summary="golden $(grep '^test result: ' "$out/a-golden-vulkan.log" | tail -1 | sed 's/^test result: //;s/; finished.*//'); frames against wgpu: $frames"
 if [ "${#failures[@]}" -gt 0 ]; then
   printf '  %s\n' "${failures[@]}"
   echo "FAILED (${#failures[@]}): ${failures[0]}; $summary" | tee "$out/result.txt"
