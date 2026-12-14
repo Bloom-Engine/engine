@@ -242,6 +242,12 @@ impl Renderer {
     /// a colour picture by moonlight sets a half or more).
     /// 7: the widest penumbra of a local light's source, in shadow-map texels
     /// (12, the default, is the filter as it was; more is the wide filter).
+    /// 10: the angle in degrees the sun may turn from its last sky bake before
+    /// the sky re-bakes (0.02, the default); 11: the relative change of the
+    /// sun's intensity that re-bakes it (0.005, the default); 0 for both bakes
+    /// on any change (`sun_rebake.rs`). 12: the angle in degrees the light may
+    /// turn from where the shadow cascades were drawn before they are redrawn
+    /// (0.02, the default; 0 = any change; ignored with stagger).
     /// False for an unknown key.
     pub fn light_config(&mut self, key: u32, value: f32) -> bool {
         match key {
@@ -302,6 +308,15 @@ impl Renderer {
                 if level != self.shadow_map.lod_level {
                     self.shadow_map.lod_level = level;
                     self.shadow_map.invalidate();
+                }
+            }
+            10 => self.sun_rebake.set_degrees(value),
+            11 => self.sun_rebake.set_relative(value),
+            12 => {
+                self.shadow_map.light_hold_degrees = if value.is_finite() {
+                    value.clamp(0.0, 1.0)
+                } else {
+                    crate::shadows::DEFAULT_LIGHT_HOLD_DEGREES
                 }
             }
             _ => return false,

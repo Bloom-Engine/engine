@@ -20,6 +20,7 @@ import {
   setTargetFPS, getCommandLineArgs, resize,
   windowShouldClose,
   beginMode3D, endMode3D,
+  setPathTracing, isPathTracingSupported,
 } from "bloom/core";
 import { parseQualityRun, QualityRun } from "bloom/quality";
 import { genMeshCube, createMeshExplicit } from "bloom/models";
@@ -52,6 +53,9 @@ let headlessTargetZ = 0.0;
 let headlessFov = 45.0;
 let headlessResW = 512;
 let headlessResH = 512;
+// --path-tracing <1|2>: the hardware path tracer (ray queries) instead of Lumen, as bistro has it;
+// the log says whether the device can and whether the mode took.
+let pathTracingMode = 0;
 
 const argv: string[] = getCommandLineArgs();
 const qualityConfig = parseQualityRun(argv);
@@ -72,6 +76,8 @@ for (let i = 1; i < argv.length; i = i + 1) {
     headlessResW = Math.floor(parseFloat(argv[i + 1]));
     headlessResH = Math.floor(parseFloat(argv[i + 2]));
     headlessMode = true;
+  } else if (argv[i] === "--path-tracing" && i + 1 < argv.length) {
+    pathTracingMode = Math.max(0, Math.min(2, Math.floor(parseFloat(argv[i + 1]))));
   }
 }
 
@@ -222,6 +228,11 @@ for (let row = 0; row < GRID_N; row = row + 1) {
 
 // ---- Loop ----
 let headlessFrame = 0;
+if (pathTracingMode > 0) {
+  console.error("pbr-spheres: path tracing supported=" + (isPathTracingSupported() ? "yes" : "no"));
+  console.error("pbr-spheres: path tracing mode " + pathTracingMode + " on=" + (setPathTracing(pathTracingMode) ? "yes" : "no"));
+}
+
 const HEADLESS_WARMUP_FRAMES = 30;
 
 while (!windowShouldClose()) {
