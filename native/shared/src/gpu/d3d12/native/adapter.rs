@@ -280,7 +280,9 @@ fn feature<T: Default>(device: &ID3D12Device, kind: D3D12_FEATURE) -> Option<T> 
 
 fn create(loaded: &Loaded, adapter: &IDXGIAdapter1) -> Option<ID3D12Device> {
     #[cfg(test)]
-    if unsafe { adapter.GetDesc1() }.is_ok_and(|desc| software(&desc)) {
+    if unsafe { adapter.GetDesc1() }.is_ok_and(|desc| {
+        crate::test_device::warp(desc.VendorId, desc.DeviceId, &name(&desc), software(&desc))
+    }) {
         crate::test_device::warp_turn();
     }
     let mut device: Option<ID3D12Device> = None;

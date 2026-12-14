@@ -60,11 +60,24 @@ pub(crate) fn warp_turn() {
     });
 }
 
-/// Whether `adapter` is WARP, Windows' software Direct3D 12 (Bloom's backend's or wgpu's): the
-/// adapter of the Windows CI runners.
+/// Whether an adapter is WARP, Windows' software Direct3D 12: by its ids (Microsoft's vendor
+/// 0x1414, device 0x8c) or its name, not by the software flag alone. On the Windows CI runners, VMs
+/// without a GPU, DXGI lists WARP as "Microsoft Basic Render Driver" without that flag, so a test
+/// of the flag (or of a CPU device type, which follows from it) passes on a PC and misses there.
+pub(crate) fn warp(vendor: u32, device: u32, name: &str, software: bool) -> bool {
+    software || (vendor == 0x1414 && device == 0x8c) || name == "Microsoft Basic Render Driver"
+}
+
+/// Whether `adapter` is WARP (`warp`), on Direct3D 12 (Bloom's backend's or wgpu's).
 pub(crate) fn is_warp(adapter: &crate::gpu::Adapter) -> bool {
     let info = adapter.get_info();
-    info.backend == crate::gpu::Backend::Dx12 && info.device_type == crate::gpu::DeviceType::Cpu
+    info.backend == crate::gpu::Backend::Dx12
+        && warp(
+            info.vendor,
+            info.device,
+            &info.name,
+            info.device_type == crate::gpu::DeviceType::Cpu,
+        )
 }
 
 /// The virtual geometry GPU tests do not run on WARP: there one takes from 7 to 14 minutes, one

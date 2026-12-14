@@ -206,7 +206,13 @@ impl Adapter {
         #[cfg(test)]
         {
             let info = self.0.get_info();
-            if info.backend == ::wgpu::Backend::Dx12 && info.device_type == ::wgpu::DeviceType::Cpu
+            if info.backend == ::wgpu::Backend::Dx12
+                && crate::test_device::warp(
+                    info.vendor,
+                    info.device,
+                    &info.name,
+                    info.device_type == ::wgpu::DeviceType::Cpu,
+                )
             {
                 crate::test_device::warp_turn();
             }
