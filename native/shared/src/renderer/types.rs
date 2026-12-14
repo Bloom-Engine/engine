@@ -320,7 +320,20 @@ pub(super) struct LightingUniforms {
     /// the sun reaches (a), then the walls' albedo (rgb) and how much of the
     /// view they fill (a). Packed (2 KB, not 8) so the renderer stays small.
     pub(super) bounce_cells: [[u32; 4]; BOUNCE_CELLS / 2],
+    /// Room lights for this frame (`set_room_light`, opt-in; begin_frame resets
+    /// the count to 0): x = how many of `room_lights` are in use.
+    pub(super) room_count: [f32; 4],
+    /// ROOM_LIGHT_WORDS vec4s a light: the room's box (centre xyz, cos yaw;
+    /// half extents xyz, sin yaw), the sun's patch in it (centre xyz, radius
+    /// squared; its normal xyz, w unused) and what it gives (flux rgb, w = the
+    /// room's fill: irradiance per unit flux, the light the room gives back
+    /// to itself). See `room_light_irradiance` in the scene shader.
+    pub(super) room_lights: [[f32; 4]; MAX_ROOM_LIGHTS * ROOM_LIGHT_WORDS],
 }
+
+/// Room lights a frame (`set_room_light`) and the vec4 words of each.
+pub(crate) const MAX_ROOM_LIGHTS: usize = 12;
+pub(crate) const ROOM_LIGHT_WORDS: usize = 5;
 
 /// Cells in the bounce grid (16 a side).
 pub(crate) const BOUNCE_SIDE: usize = 16;
@@ -367,6 +380,8 @@ impl LightingUniforms {
             bounce_terms: [0.0; 4],
             bounce_origin: [0.0; 4],
             bounce_cells: [[0; 4]; BOUNCE_CELLS / 2],
+            room_count: [0.0; 4],
+            room_lights: [[0.0; 4]; MAX_ROOM_LIGHTS * ROOM_LIGHT_WORDS],
         }
     }
 }
