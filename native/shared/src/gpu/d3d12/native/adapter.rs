@@ -408,10 +408,11 @@ impl Adapter {
     }
 
     /// Ray queries (`rays.rs`): raytracing tier 1.1, and shaders cooked for 6.5 or later, which
-    /// `RayQuery` needs (so not in the 6.0 variant). Offered only with `BLOOM_D3D12_RAYS=1`
-    /// until the renderer's ray-query paths have run on this backend, as on Vulkan.
+    /// `RayQuery` needs (so not in the 6.0 variant). On by default since the renderer's ray-query
+    /// paths ran in a game on this backend (issue 329, A3), as on Vulkan; `BLOOM_D3D12_RAYS=0`
+    /// turns them off.
     fn rays(&self) -> bool {
-        std::env::var_os("BLOOM_D3D12_RAYS").is_some_and(|v| v == "1")
+        std::env::var("BLOOM_D3D12_RAYS").as_deref() != Ok("0")
             && self.has().rays
             && self.shader_model().0 >= 5
     }
