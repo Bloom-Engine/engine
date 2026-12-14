@@ -65,6 +65,12 @@ unsafe fn rs(obj: *mut AnyObject) -> Option<String> {
 /// The shared `BAAssetPackManager`, the framework opened on first use; None
 /// before iOS / tvOS 26.
 fn manager() -> Option<&'static AnyObject> {
+    // BackgroundAssets stops the process (a Swift fatal error, "The main bundle lacks an ID") when
+    // the program has no bundle ID: a test or tool run bare, as cargo runs Mac Catalyst's tests.
+    // An app always has one.
+    if !has_bundle_id() {
+        return None;
+    }
     static OPENED: OnceLock<bool> = OnceLock::new();
     OPENED.get_or_init(|| unsafe {
         let p = c"/System/Library/Frameworks/BackgroundAssets.framework/BackgroundAssets";
@@ -75,6 +81,20 @@ fn manager() -> Option<&'static AnyObject> {
         let m: *mut AnyObject = msg_send![cls, sharedManager];
         // the shared manager lives as long as the process
         m.as_ref()
+    }
+}
+
+fn has_bundle_id() -> bool {
+    let Some(cls) = AnyClass::get(c"NSBundle") else {
+        return false;
+    };
+    unsafe {
+        let bundle: *mut AnyObject = msg_send![cls, mainBundle];
+        let Some(bundle) = bundle.as_ref() else {
+            return false;
+        };
+        let id: *mut AnyObject = msg_send![bundle, bundleIdentifier];
+        !id.is_null()
     }
 }
 

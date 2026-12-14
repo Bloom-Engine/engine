@@ -125,7 +125,8 @@ fi
 grep -q '^golden adapter: ' "$log" || nothing "the golden suite found no GPU adapter (no 'golden adapter:' line)"
 skipped=$(grep -c '^skip: no GPU adapter' "$log")
 [ "$skipped" -eq 0 ] || nothing "$skipped golden tests were skipped for want of a GPU adapter"
-golden="$(awk '/Running tests\/golden_render.rs/ {on = 1} on && /^test result:/ {print; exit}' "$log")"
+# The suite's own result line: the last one before the next suite starts (the first is its adapter probe's).
+golden="$(awk '/Running tests\/golden_render.rs/ {on = 1; next} on && /^ +(Running|Doc-tests) / {exit} on && /^test result:/ {last = $0} END {print last}' "$log")"
 [ -n "$golden" ] || nothing "the golden suite did not run (no result line: a build error? see kit.log)"
 passed=$(echo "$golden" | sed -E 's/.* ([0-9]+) passed.*/\1/')
 [ "${passed:-0}" -gt 0 ] || nothing "no golden test passed: $golden"
@@ -133,6 +134,15 @@ frames=$(find "$out/frames" -type f | wc -l | tr -d ' ')
 [ "$frames" -gt 0 ] || nothing "no frames were captured"
 
 adapter="$(grep -m1 '^golden adapter: ' "$log" | sed 's/^golden adapter: //')"
-result="backend $backend (${selected:-wgpu})${triple:+ for $triple} on $adapter; golden: $golden; $frames frames; $(grep -c '^test result: ok' "$log") of $(grep -c '^test result:' "$log") suites ok"
+# Cargo's own list of the suites that failed: a suite that crashed prints no result line, and one with
+# its own harness may print none when it passes, so counting result lines says neither.
+started=$(grep -cE '^ +(Running|Doc-tests) ' "$log")
+failed="$(awk '/^error: [0-9]+ targets? failed:/ {on = 1; next} on && /^ +`/ {gsub(/[ `]/, ""); printf "%s ", $0; next} on {exit}' "$log")"
+if [ -n "$failed" ]; then
+  suites="$(echo $failed | wc -w | tr -d ' ') of $started suites failed: ${failed% } (kit.log says why)"
+else
+  suites="none of $started suites failed"
+fi
+result="backend $backend (${selected:-wgpu})${triple:+ for $triple} on $adapter; golden: $golden; $frames frames; $suites"
 echo "$result" | tee -a "$log" > "$out/result.txt"
 [ "$status" -eq 0 ] && exit 0 || exit 1
