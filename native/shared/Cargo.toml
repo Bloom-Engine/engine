@@ -171,10 +171,10 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_System_Threading",
 ] }
 
-# Bloom's Metal is the backend of Macs with Apple's chips, of iPhones and iPads (not their
-# simulators), and of Apple TVs and their simulator: build.rs, `default_backend`, says the same
-# targets. The crates of the `metal-native` feature, without it.
-[target.'cfg(any(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64", target_env = "", target_abi = ""), all(target_os = "tvos", target_arch = "aarch64")))'.dependencies]
+# Bloom's Metal is the backend of Macs with Apple's chips, of iPhones and iPads with their simulators
+# and Mac Catalyst on Apple's chips, and of Apple TVs and their simulator: build.rs,
+# `default_backend`, says the same targets. The crates of the `metal-native` feature, without it.
+[target.'cfg(any(all(target_os = "macos", target_arch = "aarch64", target_env = "", target_abi = ""), all(target_os = "ios", target_arch = "aarch64"), all(target_os = "tvos", target_arch = "aarch64")))'.dependencies]
 block2 = "0.6"
 objc2-metal = "0.3"
 dispatch2 = { version = "0.3", default-features = false, features = ["block2"] }
@@ -224,10 +224,10 @@ bloom-web-test-macro = { path = "web-test-macro" }
 wgpu-types = { version = "29", features = ["counters"] }
 
 # wgpu where it is still the default backend: every target `default_backend()` in build.rs answers
-# None for. The complement of its arms (Apple silicon Macs, iPhones and iPads, Apple TV, 64-bit
-# ARM Android); the web is in it because a wasm build without the `web` feature is on wgpu, which
+# None for. The complement of its arms (Apple silicon Macs, iPhones and iPads with their simulators
+# and Mac Catalyst on Apple's chips, Apple TV, 64-bit ARM Android); the web is in it because a wasm build without the `web` feature is on wgpu, which
 # a target table cannot tell apart. The two lists must agree.
-[target.'cfg(not(any(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64", target_env = "", target_abi = ""), all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "android", target_arch = "aarch64"))))'.dependencies]
+[target.'cfg(not(any(all(target_os = "macos", target_arch = "aarch64", target_env = "", target_abi = ""), all(target_os = "ios", target_arch = "aarch64"), all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "android", target_arch = "aarch64"))))'.dependencies]
 wgpu = "29"
 
 [dev-dependencies]

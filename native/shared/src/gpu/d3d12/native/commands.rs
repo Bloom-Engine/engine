@@ -14,6 +14,7 @@ use super::device::{Open, Shared};
 use super::indirect;
 use super::objects::{Group, Root, Signature, SPECIAL};
 use super::recorder::{self, write_barriers, List, Recorded, Recorder};
+use super::texture;
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
 use crate::gpu::targets::{LoadOp, RenderTargets};
 use crate::gpu::{CommandEncoderDescriptor, Extent3d, IndexFormat, QuerySetDescriptor};
@@ -275,6 +276,31 @@ impl CommandEncoder {
         let mut clears = Vec::new();
         for color in targets.color.iter().flatten() {
             let raw = color.view.raw();
+            // A clear a float cannot carry: the integers themselves, through the view for
+            // unordered access, before the target becomes one to draw to.
+            let exact = match color.load {
+                LoadOp::Clear(c) => texture::exact_clear(raw, c),
+                LoadOp::Load => None,
+            };
+            if let (Some(words), Some((slot, range))) = (exact, raw.clear.as_ref()) {
+                recorder.require(
+                    color.view.state(),
+                    raw.mips.start..raw.mips.start + 1,
+                    raw.layers.clone(),
+                    recorder::STORAGE,
+                );
+                let resource = color.view.texture().resource();
+                let list = recorder.flush_for(&[(id(resource), true)]);
+                unsafe {
+                    list.ClearUnorderedAccessViewUint(
+                        core.gpu_heap.gpu(range.start),
+                        slot.handle,
+                        resource,
+                        &words,
+                        &[],
+                    )
+                };
+            }
             recorder.require(
                 color.view.state(),
                 raw.mips.start..raw.mips.start + 1,
@@ -286,7 +312,7 @@ impl CommandEncoder {
                 .rtv
                 .expect("gpu: a view to draw to of a texture without the usage");
             colors.push(handle.handle);
-            if let LoadOp::Clear(c) = color.load {
+            if let (LoadOp::Clear(c), None) = (color.load, exact) {
                 clears.push((
                     handle.handle,
                     [c.r as f32, c.g as f32, c.b as f32, c.a as f32],

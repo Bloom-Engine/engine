@@ -57,16 +57,18 @@ fn default_backend() -> Option<&'static str> {
     // releases: both must be empty.
     let device = target("ENV").is_empty() && target("ABI").is_empty();
     match (target("OS").as_str(), target("ARCH").as_str(), device) {
-        // Macs with Apple's chips, and iPhones and iPads: Bloom's Metal (docs/gpu-interface.md,
-        // 5d). Not Intel Macs, whose GPUs nothing has run it on; not the simulators (`env` "sim"),
-        // which have their path in Bloom's Metal (`shader::FEW_SLOTS`: 31 textures a stage, every
-        // group an argument buffer, no texture or sampler arrays) but which nothing has run; not
-        // Mac Catalyst ("macabi"), which takes the device paths on the Mac's GPU (Apple silicon,
-        // or Intel for x86_64) and which nothing has run; visionOS waits for a golden run.
+        // Macs with Apple's chips: Bloom's Metal (docs/gpu-interface.md, 5d). Not Intel Macs,
+        // whose GPUs nothing has run it on. visionOS waits for its window test.
         // The dependencies come without a feature for the same targets (Cargo.toml,
         // `[target.'cfg(...)'.dependencies]`), and wgpu comes without a feature for the others
         // (the `cfg(not(any(...)))` table there); the lists must agree.
-        ("macos" | "ios", "aarch64", true) => Some("bloom_metal"),
+        ("macos", "aarch64", true) => Some("bloom_metal"),
+        // iPhones and iPads, their simulators on Apple's chips (`env` "sim": `shader::FEW_SLOTS`,
+        // 31 textures a stage) and Mac Catalyst on Apple's chips ("macabi", the device paths on
+        // the Mac's GPU): Bloom's Metal. The golden suite on an iPad Pro, on the iOS 26.5
+        // simulator and as Catalyst on an M1 Max (docs/gpu-interface.md, 5d). Not the x86_64
+        // simulator nor x86_64 Catalyst, which nothing has run.
+        ("ios", "aarch64", _) => Some("bloom_metal"),
         // Apple TV, the device and its simulator (aarch64-apple-tvos, aarch64-apple-tvos-sim):
         // Bloom's Metal. The golden suite on the tvOS 26.5 simulator, the game on an Apple TV 4K
         // (docs/gpu-interface.md, 5d); the simulator takes `shader::FEW_SLOTS` there.
