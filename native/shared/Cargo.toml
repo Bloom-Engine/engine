@@ -116,7 +116,8 @@ log = "0.4"
 raw-window-handle = "0.6"
 fontdue = "0.9"
 libc = "0.2"
-bytemuck = { version = "1", features = ["derive"] }
+# min_const_generics: Pod for arrays of any length (renderer/types.rs); wgpu turned it on before it was optional.
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 half = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 image_dds = { version = "0.7", default-features = false, features = ["ddsfile", "image"], optional = true }
