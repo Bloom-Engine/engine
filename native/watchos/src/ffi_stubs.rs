@@ -476,6 +476,7 @@
 #[no_mangle] pub extern "C" fn bloom_set_irradiance_intensity(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_bounce_light(_r: f64, _g: f64, _b: f64, _i: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_ray_scene_skin_pool(_on: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_ray_scene_skin_pool_idle_frames(_frames: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_bounce_terms(_g: f64, _w: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_bounce_grid(_data: *const u8) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fiber_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }

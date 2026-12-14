@@ -82,6 +82,12 @@ declare function bloom_set_ray_scene_skin_pool(on: number): number;
 export function setRaySceneSkinPool(on: boolean): void {
   bloom_set_ray_scene_skin_pool(on ? 1 : 0);
 }
+declare function bloom_set_ray_scene_skin_pool_idle_frames(frames: number): number;
+/** With setRaySceneSkinPool, kept until set again: a window not drawn for this many frames lets its BLAS go (300 by default;
+ *  0 = never). Drawn again, it builds a new BLAS that frame. */
+export function setRaySceneSkinPoolIdleFrames(frames: number): void {
+  bloom_set_ray_scene_skin_pool_idle_frames(frames);
+}
 declare function bloom_set_bounce_terms(ground: number, wall: number): number;
 /** Opt-in, for this frame, with a bounce grid only: the weights of the light given back by the sunlit ground (from below) and
  *  the sunlit walls (from the sides). The grid gives each surface the colours round it; setBounceLight's colour is then the
