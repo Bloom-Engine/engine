@@ -186,6 +186,9 @@ impl Renderer {
         // Whether the opaque retained nodes get their depth here, and so take
         // the depth-equal pipelines in the main pass.
         let scene_nodes_prepassed = prepass_draws && !self.dbg_skip("scene_graph");
+        let mut prepass_ran = false;
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut prepass_model_draws = 0u32;
         // Without draws and without a visibility target to clear, the prepass
         // would only clear depth: the main pass clears it instead, which on a
         // tiled GPU saves storing the depth buffer and loading it back.
@@ -193,6 +196,7 @@ impl Renderer {
             && !self.dbg_skip("prepass")
             && self.gpu_driven.visibility_raster_attachment().is_none();
         if !self.dbg_skip("prepass") && !main_pass_clears_depth {
+            prepass_ran = true;
             let prepass_ts = profiler.pass_timestamp_writes("depth_prepass");
             let color_attachments = [self.gpu_driven.visibility_raster_attachment()];
             #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
@@ -315,6 +319,7 @@ impl Renderer {
                                     gpu::IndexFormat::Uint32,
                                 );
                                 pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
+                                prepass_model_draws += 1;
                             }
                         }
                     }
@@ -341,6 +346,9 @@ impl Renderer {
         }
         self.gpu_driven
             .finish_visibility_raster_inline(inline_visibility_recorded);
+        if prepass_ran {
+            self.note_depth_prepass(scene, prepass_model_draws);
+        }
         profiler.end("depth_prepass");
 
         // #27 qualification path. This is inert unless explicitly requested
