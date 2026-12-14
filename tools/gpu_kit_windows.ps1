@@ -195,9 +195,25 @@ if ($Validation) {
 }
 
 $adapter = $adapterLine.Substring("golden adapter: ".Length)
-$suitesOk = @($text | Where-Object { $_ -like "test result: ok*" }).Count
-$suites = @($text | Where-Object { $_ -like "test result:*" }).Count
-$result = "backend $Backend ($(if ($selectedText) { $selectedText } else { 'wgpu' })) on $adapter; golden: $golden; $frames frames; $suitesOk of $suites suites ok"
+# Cargo's own list of the suites that failed: a suite that crashed prints no result line, and one with
+# its own harness may print none when it passes, so counting result lines says neither. (Before
+# this, the summary counted result lines: the Windows kit results of 13 December 2026 cannot be relied
+# on for their suite counts.)
+$started = @($text | Where-Object { $_ -cmatch "^\s+(Running|Doc-tests) " }).Count
+$failedTargets = @()
+$inList = $false
+foreach ($line in $text) {
+    if ($line -cmatch "^error: \d+ targets? failed:") { $inList = $true; continue }
+    if ($inList) {
+        if ($line -cmatch '^\s+`(.+)`') { $failedTargets += $Matches[1] } else { $inList = $false }
+    }
+}
+$suites = if ($failedTargets.Count -gt 0) {
+    "$($failedTargets.Count) of $started suites failed: $($failedTargets -join ' ') (kit.log says why)"
+} else {
+    "none of $started suites failed"
+}
+$result = "backend $Backend ($(if ($selectedText) { $selectedText } else { 'wgpu' })) on $adapter; golden: $golden; $frames frames; $suites"
 if ($Validation) { $result += "; $said validation messages" + $(if ($known) { " ($known lines on the held-back naga message)" } else { "" }) }
 Write-Host $result
 Log $result
