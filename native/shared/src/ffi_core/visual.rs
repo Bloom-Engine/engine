@@ -938,6 +938,29 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_blas_build_triangle_budget  [renderer/ray_scene_budget.rs]: triangles of new
+        // BLAS admitted to the ray scene a frame (0, the default: one BLAS a frame). An open
+        // streamed world's own budget holds until it closes.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_blas_build_triangle_budget(triangles: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_blas_build_triangle_budget", move || {
+                let eng = engine();
+                let stream = &eng.world_stream;
+                let open = stream.open.then_some(stream.config.blas_triangles);
+                let triangles = triangles.clamp(0.0, u32::MAX as f64) as u32;
+                eng.renderer.set_blas_build_triangle_budget(triangles, open);
+            })
+        }
+
+        // bloom_blas_pending  [renderer/ray_scene_budget.rs]: BLAS builds still waiting to join the
+        // ray scene, as of the last frame that built some (0: the ray scene is whole).
+        #[no_mangle]
+        pub extern "C" fn bloom_blas_pending() -> f64 {
+            $crate::ffi::guard("bloom_blas_pending", move || {
+                $crate::renderer::blas_pending() as f64
+            })
+        }
+
         // bloom_set_ssgi_radius  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_ssgi_radius(radius: f64) -> f64 {

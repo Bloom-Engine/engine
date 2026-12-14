@@ -314,24 +314,27 @@ mod window_tests {
 
 /// The ray-tracing builds since the previous printed frame (Bloom's own backends; issue 375):
 /// `  rays frames 120 meshes-built .. refitted .. scenes .. instances .. buffers-made .. bytes-made
-/// .. residency-calls .. skins-kept ..`. Counted by Bloom's Metal only so far; skins-kept, the
-/// skinned meshes kept unchanged from the frame before, is the renderer's own count
-/// (`renderer::take_skins_kept`), which the other backends print alone. wgpu prints no line.
+/// .. residency-calls .. skins-kept .. blas-pending ..`. Counted by Bloom's Metal only so far;
+/// skins-kept (the skinned meshes kept unchanged from the frame before, `renderer::take_skins_kept`)
+/// and blas-pending (the BLAS builds still waiting, `renderer::blas_pending`) are the renderer's
+/// own, which the other backends print alone. wgpu prints no line.
 #[cfg(bloom_native)]
 fn builds_now(frame: u64) -> Option<String> {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let frames = frame - LAST.swap(frame, Ordering::Relaxed);
     let b = crate::gpu::build_totals();
     let skins_kept = crate::renderer::take_skins_kept();
+    // The renderer's own: BLAS builds still waiting to join the ray scene.
+    let pending = crate::renderer::blas_pending();
     if !cfg!(bloom_metal) {
         return Some(format!(
-            "  rays frames {frames} not counted on this backend; skins-kept {}\n",
-            skins_kept
+            "  rays frames {frames} not counted on this backend; skins-kept {skins_kept} \
+             blas-pending {pending}\n"
         ));
     }
     Some(format!(
         "  rays frames {frames} meshes-built {} refitted {} scenes {} instances {} buffers-made {} \
-         bytes-made {} residency-calls {} skins-kept {}\n",
+         bytes-made {} residency-calls {} skins-kept {} blas-pending {pending}\n",
         b.meshes_built,
         b.meshes_refitted,
         b.scenes_built,

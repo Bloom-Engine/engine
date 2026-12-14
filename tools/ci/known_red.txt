@@ -13,9 +13,9 @@
 #   must end the run; "ok" must have at least <ceiling> tests passing.
 # shared-tests-windows-d3d12 (cargo test --release --features d3d12-backend on windows-latest, the
 #   shared-tests-windows-backends job): read as shared-tests-windows. None listed: green since issue 329 B1.
-file-ratchet | src/core/index.ts | 2164 | over its limit, 13 December 2026; +21 for the opt-in room light and vertex occlusion setters, PR 365; +11 for setShadowLod
+file-ratchet | src/core/index.ts | 2166 | over its limit, 13 December 2026; +21 for the opt-in room light and vertex occlusion setters, PR 365; +11 for setShadowLod; +2 for re-exporting the ray scene's BLAS budget and pending count to the /core path
 file-ratchet | native/shared/src/renderer/material_system.rs | 2372 | over its limit, 13 December 2026
-file-ratchet | native/shared/src/renderer/mod.rs | 14739 | over its limit, 13 December 2026; +18 for the opt-in sheet transmission and vertex occlusion state, PR 365; +4 for the sun re-bake threshold's module, field, default and bake record (issue 375); +19 for a still skinned mesh keeping its ray-scene geometry (its palette and morph flag on the draw and window, the skip in the BLAS list; the rest in pt_dyn_still.rs), issue 375
+file-ratchet | native/shared/src/renderer/mod.rs | 14726 | over its limit, 13 December 2026; +18 for the opt-in sheet transmission and vertex occlusion state, PR 365; +4 for the sun re-bake threshold's module, field, default and bake record (issue 375); +6 for the game's BLAS triangle budget (its field and default) and the pending BLAS count (its module and the count after the drain), issue 375
 file-ratchet | native/shared/src/scene.rs | 3253 | over its limit, 13 December 2026; +28 for lod_geometry_at, the shadow LOD's level lookup
 file-ratchet | native/shared/tests/golden_render.rs | 2256 | over its limit, 13 December 2026
 file-ratchet | native/web/src/lib.rs | 2357 | over its limit, 13 December 2026

@@ -430,6 +430,19 @@ pub fn bloom_set_ssgi_intensity(intensity: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_blas_build_triangle_budget(triangles: f64) -> f64 {
+    let eng = engine();
+    let stream = &eng.world_stream;
+    let open = stream.open.then_some(stream.config.blas_triangles);
+    let triangles = triangles.clamp(0.0, u32::MAX as f64) as u32;
+    eng.renderer.set_blas_build_triangle_budget(triangles, open);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_blas_pending() -> f64 {
+    bloom_shared::renderer::blas_pending() as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_ssgi_radius(radius: f64) -> f64 {
     engine().renderer.set_ssgi_radius(radius as f32);
     1.0

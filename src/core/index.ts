@@ -28,6 +28,8 @@ export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,
   isGamepadButtonReleasedAt, gamepadRumbleAt,
 } from './pads';
+// How fast new meshes join the ray scene (also from the package root).
+export { setBlasBuildTriangleBudget, getBlasPending } from './ray_scene';
 
 // FFI declarations
 declare function bloom_init_window(width: number, height: number, title: number, fullscreen: number): void;
