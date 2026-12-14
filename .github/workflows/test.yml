@@ -609,14 +609,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Bloom's Android targets: 64-bit ARM, and x86_64 for the emulators. Both default to
+          # Bloom's Vulkan (native/shared/build.rs, `default_backend`). 32-bit ARM and x86 are not
+          # Bloom's targets (issue 402) and have no rows.
           - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
-          - { crate: android, target: armv7-linux-androideabi, runner: ubuntu-22.04, features: "models3d,image-extras" }
           - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
-          # Bloom's own Vulkan by name on every Android target, so it keeps compiling where it is
-          # not the target's default yet (native/shared/build.rs, `default_backend`).
+          # Bloom's Vulkan by name (the feature), and wgpu by name: the reference the emulator kit
+          # compares against (tools/ci/android_emulator_kit.sh).
           - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
-          - { crate: android, target: armv7-linux-androideabi, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
-          - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
+          - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,wgpu-backend" }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
