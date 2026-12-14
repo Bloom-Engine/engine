@@ -52,6 +52,10 @@ vulkan-reference = ["wgpu-backend", "wgpu/vulkan-portability", "dep:wgpu-core", 
 d3d12-backend = ["d3d12-cook", "dep:windows"]
 # WGSL to HLSL to DXIL, for the Direct3D 12 backend and its offline cooker (src/gpu/d3d12/cook.rs).
 d3d12-cook = ["naga/wgsl-in", "naga/hlsl-out", "dep:windows"]
+# A backend whose source is outside this repository: the folder BLOOM_EXTERNAL_BACKEND names is
+# compiled into this crate as `gpu::external` (docs/gpu-interface.md, "An external backend"). Alone,
+# or with one base: d3d12-backend or vulkan-backend.
+external-backend = []
 # Tests only, with d3d12-backend: new memory is filled with garbage rather than zeroed by the
 # system, to prove that nothing reads what was never written (src/gpu/d3d12/native/uploads.rs).
 d3d12-garbage = ["d3d12-backend"]

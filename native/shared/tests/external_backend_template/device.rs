@@ -1,0 +1,96 @@
+//! The device, the queue, and error scopes.
+#![allow(unused_variables)]
+
+use super::buffer::Buffer;
+use super::commands::CommandBuffer;
+use super::texture::Texture;
+use crate::gpu::{
+    AdapterInfo, BufferDescriptor, Error, ErrorFilter, Extent3d, Features, InternalCounters,
+    Limits, PollError, PollStatus, PollType, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    TextureDescriptor, UncapturedErrorHandler,
+};
+use std::future::Ready;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub struct Device {}
+
+#[derive(Clone, Debug)]
+pub struct Queue {}
+
+/// What `Queue::submit` returns: ordered, so a wait can name the latest.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SubmissionIndex(pub u64);
+
+/// What `Device::push_error_scope` returns; `pop` ends it.
+#[derive(Debug)]
+pub struct ErrorScope {}
+
+impl ErrorScope {
+    pub fn pop(self) -> Ready<Option<Error>> {
+        todo!()
+    }
+}
+
+/// Called by the renderer once a frame has been submitted.
+pub fn frame_ended(device: &Device, queue: &Queue) {
+    todo!()
+}
+
+impl Device {
+    pub fn features(&self) -> Features {
+        todo!()
+    }
+    pub fn limits(&self) -> Limits {
+        todo!()
+    }
+    pub fn adapter_info(&self) -> AdapterInfo {
+        todo!()
+    }
+    pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
+        todo!()
+    }
+    pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
+        todo!()
+    }
+    pub fn poll(&self, until: PollType) -> Result<PollStatus, PollError> {
+        todo!()
+    }
+    pub fn push_error_scope(&self, filter: ErrorFilter) -> ErrorScope {
+        todo!()
+    }
+    pub fn on_uncaptured_error(&self, handler: Arc<dyn UncapturedErrorHandler>) {
+        todo!()
+    }
+    pub fn get_internal_counters(&self) -> InternalCounters {
+        todo!()
+    }
+    /// Whether two handles are the same device.
+    pub fn same(&self, other: &Device) -> bool {
+        todo!()
+    }
+}
+
+impl Queue {
+    pub fn submit(&self, commands: impl IntoIterator<Item = CommandBuffer>) -> SubmissionIndex {
+        todo!()
+    }
+    pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) {
+        todo!()
+    }
+    pub fn write_texture(
+        &self,
+        to: TexelCopyTextureInfo<'_>,
+        data: &[u8],
+        layout: TexelCopyBufferLayout,
+        size: Extent3d,
+    ) {
+        todo!()
+    }
+    pub fn on_submitted_work_done(&self, callback: impl FnOnce() + Send + 'static) {
+        todo!()
+    }
+    pub fn get_timestamp_period(&self) -> f32 {
+        todo!()
+    }
+}

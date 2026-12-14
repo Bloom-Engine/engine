@@ -11,7 +11,8 @@ Bloom's own since the vocabulary slices (pull requests 303 to 306), and `borrowe
 took them from wgpu, is gone. No file of the backend names wgpu; `tools/gpu_facade.py --check` fails
 if one does. wgpu is still a dependency of the crate, for the reference backend.
 
-The default followed the browser goldens and smoke runs (Chrome, Firefox) and a Safari check.
+The default (pull request 370) followed the browser goldens and smoke in Chrome in CI, and Safari and Firefox
+by hand; the evidence is the web's row in `gpu-interface.md`.
 
 **Errors.** The page keeps what the device reports in a queue of at most 64 (`bloom_gpu.js`): an error nobody
 caught, what an error scope caught ("error scope: ..."), and a pipeline that failed to compile, as

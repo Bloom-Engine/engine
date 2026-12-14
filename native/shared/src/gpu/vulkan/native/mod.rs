@@ -3,21 +3,21 @@
 //!
 //! This file is the list of names a backend has, the same as `wgpu_backend.rs`.
 
-mod adapter;
-mod buffer;
-mod commands;
-mod copies;
-mod core;
-mod counts;
-mod device;
-mod errors;
-mod memory;
-mod objects;
-mod rays;
-mod recorder;
-mod surface;
-mod texture;
-mod uploads;
+pub(in crate::gpu) mod adapter;
+pub(in crate::gpu) mod buffer;
+pub(in crate::gpu) mod commands;
+pub(in crate::gpu) mod copies;
+pub(in crate::gpu) mod core;
+pub(in crate::gpu) mod counts;
+pub(in crate::gpu) mod device;
+pub(in crate::gpu) mod errors;
+pub(in crate::gpu) mod memory;
+pub(in crate::gpu) mod objects;
+pub(in crate::gpu) mod rays;
+pub(in crate::gpu) mod recorder;
+pub(in crate::gpu) mod surface;
+pub(in crate::gpu) mod texture;
+pub(in crate::gpu) mod uploads;
 
 pub use ::naga;
 
