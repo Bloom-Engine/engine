@@ -128,6 +128,7 @@ mod ssgi_temporal_diagnostics;
 mod ssr_pass;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod ssr_temporal_diagnostics;
+mod sun_rebake;
 mod surface_profile;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod temporal_diagnostics;
@@ -1660,6 +1661,7 @@ pub struct Renderer {
     procedural_sky_enabled: bool,
     sun_direction: [f32; 3],
     sun_intensity: f32,
+    sun_rebake: sun_rebake::SunRebake,
     rayleigh_density: f32,
     aerial_strength: f32,
     mie_density: f32,
@@ -8626,6 +8628,7 @@ impl Renderer {
             procedural_sky_enabled: false,
             sun_direction: [0.0, 1.0, 0.0],
             sun_intensity: 1.0,
+            sun_rebake: Default::default(),
             rayleigh_density: 1.0,
             aerial_strength: 1.0,
             mie_density: 1.0,
@@ -11444,18 +11447,17 @@ impl Renderer {
         self.procedural_sky_enabled
     }
 
-    /// Set the sun direction (world space, points *toward* the sun)
-    /// and intensity multiplier. Triggers a sky-view LUT rebake on
-    /// the next frame; the rebake itself is a single compute dispatch
-    /// that takes ~0.1 ms on desktop GPUs.
+    /// Set the sun direction (world space, points *toward* the sun) and
+    /// intensity multiplier. The sky (its LUT, the procedural IBL and the
+    /// derived tints) re-bakes once the sun is past a threshold from its
+    /// last bake (renderer/sun_rebake.rs); the sun disk follows at once.
     pub fn set_sun_direction(&mut self, dx: f32, dy: f32, dz: f32, intensity: f32) {
         let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-6);
         let dir = [dx / len, dy / len, dz / len];
         let intensity = intensity.max(0.0);
-        // Games set the sun every frame; only a real change rebakes the sky-view LUT.
-        if dir != self.sun_direction || intensity != self.sun_intensity {
-            self.sun_direction = dir;
-            self.sun_intensity = intensity;
+        self.sun_direction = dir;
+        self.sun_intensity = intensity;
+        if self.sun_rebake.due(dir, intensity) {
             self.sky_view_dirty = true;
         }
     }
@@ -11523,6 +11525,8 @@ impl Renderer {
         // frame compute pass + 3D texture binding plumbing.
         self.update_fog_color_from_atmosphere();
 
+        self.sun_rebake
+            .baked(self.sun_direction, self.sun_intensity);
         self.sky_view_dirty = false;
     }
 

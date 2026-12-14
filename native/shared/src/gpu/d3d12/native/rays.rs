@@ -1,6 +1,6 @@
 //! Acceleration structures for ray queries (DXR 1.1, inline ray tracing: `RayQuery` in any
 //! shader). The device has them when it was made with `EXPERIMENTAL_RAY_QUERY` (`adapter.rs`:
-//! raytracing tier 1.1 and shader model 6.5 or later; offered with `BLOOM_D3D12_RAYS=1`).
+//! raytracing tier 1.1 and shader model 6.5 or later; offered unless `BLOOM_D3D12_RAYS=0`).
 //!
 //! A structure lives in a buffer of its own, made in the state Direct3D 12 keeps such buffers
 //! in for their whole life (`D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE`). Builds
