@@ -633,6 +633,10 @@ impl Device {
     }
 
     pub fn create_bind_group(&self, desc: &BindGroupDescriptor<'_>) -> BindGroup {
+        crate::gpu::limit_check::enforce(|| {
+            let layout = &desc.layout.0.entries;
+            crate::gpu::limit_check::bind_group(desc.label, layout, desc.entries, &self.limits())
+        });
         self.0.sweep();
         use BindingResource as R;
         let core = &self.0.core;

@@ -237,6 +237,10 @@ impl Device {
     }
 
     pub fn create_bind_group(&self, desc: &BindGroupDescriptor<'_>) -> BindGroup {
+        crate::gpu::limit_check::enforce(|| {
+            let layout = &desc.layout.0.entries;
+            crate::gpu::limit_check::bind_group(desc.label, layout, desc.entries, &self.limits())
+        });
         use BindingResource as R;
         let layout: &Arc<GroupLayout> = &desc.layout.0;
         let mut named: Vec<Box<dyn Any + Send + Sync>> = Vec::with_capacity(desc.entries.len());
