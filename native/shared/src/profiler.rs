@@ -222,6 +222,33 @@ fn use_completion_shares() -> bool {
     }
 }
 
+/// `BLOOM_PROFILE_GPU=serial`: the frame's graph submits and waits for the GPU before each node
+/// ([`serial_split`]), so no two passes overlap and each row is that pass's own time, the rows
+/// adding up to the frame's busy time, measured the same way on every backend (issue 375). It
+/// takes the overlap between passes away and lets caches and clocks cool between them: its rows
+/// are for comparing backends, not budgets. Off, one cached flag a frame.
+pub fn serial_passes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").is_ok_and(|v| v == "serial"))
+}
+
+/// Submits what `encoder` holds, waits until the GPU has done it, and leaves a new encoder in
+/// its place, for [`serial_passes`].
+pub fn serial_split(
+    device: &crate::gpu::Device,
+    queue: &crate::gpu::Queue,
+    encoder: &mut crate::gpu::CommandEncoder,
+) {
+    let next = device.create_command_encoder(&crate::gpu::CommandEncoderDescriptor {
+        label: Some("bloom_encoder_serial"),
+    });
+    queue.submit(std::iter::once(std::mem::replace(encoder, next).finish()));
+    let _ = device.poll(crate::gpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    });
+}
+
 struct RollingStats {
     cpu: [f64; ROLLING_FRAMES],
     gpu: [f64; ROLLING_FRAMES],

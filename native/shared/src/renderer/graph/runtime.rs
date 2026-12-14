@@ -260,6 +260,22 @@ impl<'a, Ctx> ExecutableGraph<'a, Ctx> {
         Ok(())
     }
 
+    /// As `execute`, calling `between` before each node (`BLOOM_PROFILE_GPU=serial`).
+    pub fn execute_between(
+        mut self,
+        context: &mut Ctx,
+        mut between: impl FnMut(&mut Ctx),
+    ) -> Result<(), ExecutionError> {
+        for (position, pass) in self.plan.passes.iter().enumerate() {
+            let run = self.runs[position]
+                .take()
+                .ok_or_else(|| ExecutionError::MissingBinding(pass.name.clone()))?;
+            between(context);
+            run(context);
+        }
+        Ok(())
+    }
+
     /// As `execute`, telling `mark` the name of each node before it runs.
     #[cfg(feature = "graph-check")]
     pub fn execute_checked(
