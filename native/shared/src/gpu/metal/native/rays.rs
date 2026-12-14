@@ -194,49 +194,107 @@ fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
 /// instance buffer goes back here when the command buffer that used it has finished (the
 /// encoder keeps it until then), and the next build takes the smallest one that is big enough
 /// instead of making a new buffer every frame.
+///
+/// Three kinds, each with its own list, so a small request of one kind never takes the big
+/// buffer another needs: the meshes' scratch (all of a frame's BLAS builds and refits together,
+/// whose size swings with how many meshes are built that frame), the scene's scratch, and the
+/// scene's instances. A new buffer is made at least as big as the largest of its kind so far, a
+/// quarter over what was asked: a request that swings below that high-water mark then finds a
+/// buffer, and buffers are made only while the largest request still grows. Past `KEPT` of a
+/// kind the smallest goes, so the largest are kept.
 #[derive(Default)]
 pub struct BuildMemory {
-    private: Mutex<Vec<metal::Buffer>>,
-    shared: Mutex<Vec<metal::Buffer>>,
+    kinds: [Mutex<Pool>; 3],
 }
 
-/// Buffers of each kind kept when none is in use; past this the smallest goes.
-const KEPT: usize = 8;
+/// The kinds of build memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Build {
+    MeshScratch = 0,
+    SceneScratch = 1,
+    Instances = 2,
+}
+
+impl Build {
+    fn shared(self) -> bool {
+        self == Build::Instances
+    }
+}
+
+#[derive(Default)]
+struct Pool {
+    free: Vec<metal::Buffer>,
+    /// The largest buffer made of this kind.
+    largest: usize,
+}
+
+/// Buffers of each kind kept when none is in use (frames in flight, and one to spare); past this
+/// the smallest goes.
+const KEPT: usize = 4;
+
+/// What a new buffer is made at: a quarter over the request, and no smaller than the largest so
+/// far, rounded to 64 KiB.
+fn new_size(asked: usize, largest: usize) -> usize {
+    (asked + asked / 4).max(largest).next_multiple_of(64 << 10)
+}
+
+/// Where a request is met in `free` (buffer lengths): the smallest that is big enough.
+fn fitting(free: &[usize], asked: usize) -> Option<usize> {
+    free.iter()
+        .enumerate()
+        .filter(|(_, &length)| length >= asked)
+        .min_by_key(|(_, &length)| length)
+        .map(|(i, _)| i)
+}
+
+/// Which buffer goes when `free` holds more than `KEPT`: the smallest.
+fn dropped(free: &[usize]) -> Option<usize> {
+    if free.len() <= KEPT {
+        return None;
+    }
+    (0..free.len()).min_by_key(|&i| free[i])
+}
 
 impl BuildMemory {
-    fn list(&self, shared: bool) -> std::sync::MutexGuard<'_, Vec<metal::Buffer>> {
-        let list = if shared { &self.shared } else { &self.private };
-        list.lock().unwrap_or_else(|e| e.into_inner())
+    fn pool(&self, kind: Build) -> std::sync::MutexGuard<'_, Pool> {
+        self.kinds[kind as usize]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A buffer of at least `size` bytes: a kept one, or a new one a quarter bigger (rounded to
-    /// 64 KiB), so a scene that grows a little does not make a new one every frame.
-    fn take(&self, device: &metal::Device, size: usize, shared: bool) -> metal::Buffer {
+    /// A buffer of at least `size` bytes: a kept one, or a new one (`new_size`).
+    fn take(&self, device: &metal::Device, size: usize, kind: Build) -> metal::Buffer {
         let size = size.max(16);
-        {
-            let mut list = self.list(shared);
-            let fits = list
-                .iter()
-                .enumerate()
-                .filter(|(_, b)| b.length() >= size)
-                .min_by_key(|(_, b)| b.length())
-                .map(|(i, _)| i);
-            if let Some(i) = fits {
-                return list.swap_remove(i);
+        let made = {
+            let mut pool = self.pool(kind);
+            let lengths: Vec<usize> = pool.free.iter().map(|b| b.length()).collect();
+            if let Some(i) = fitting(&lengths, size) {
+                return pool.free.swap_remove(i);
             }
-        }
-        let size = (size + size / 4).next_multiple_of(64 << 10);
+            let made = new_size(size, pool.largest);
+            pool.largest = pool.largest.max(made);
+            made
+        };
         crate::gpu::totals::count_builds(|b| {
             b.buffers_made += 1;
-            b.bytes_made += size as u64;
+            b.bytes_made += made as u64;
         });
-        let options = if shared {
+        let options = if kind.shared() {
             MTLResourceOptions::StorageModeShared
         } else {
             MTLResourceOptions::StorageModePrivate
         };
-        let buffer = device.newBufferWithLength_options(size, options);
+        let buffer = device.newBufferWithLength_options(made, options);
         buffer.expect("gpu: memory to build in").into()
+    }
+
+    fn give_back(&self, buffer: metal::Buffer, kind: Build) {
+        let mut pool = self.pool(kind);
+        pool.free.push(buffer);
+        let lengths: Vec<usize> = pool.free.iter().map(|b| b.length()).collect();
+        if let Some(i) = dropped(&lengths) {
+            pool.free.swap_remove(i);
+        }
     }
 }
 
@@ -245,18 +303,71 @@ impl BuildMemory {
 struct Lent {
     buffer: metal::Buffer,
     home: Arc<BuildMemory>,
-    shared: bool,
+    kind: Build,
 }
 
 impl Drop for Lent {
     fn drop(&mut self) {
-        let mut list = self.home.list(self.shared);
-        list.push(self.buffer.clone());
-        if list.len() > KEPT {
-            if let Some(i) = (0..list.len()).min_by_key(|&i| list[i].length()) {
-                list.swap_remove(i);
+        self.home.give_back(self.buffer.clone(), self.kind);
+    }
+}
+
+#[cfg(test)]
+mod build_memory_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_takes_the_smallest_buffer_that_fits() {
+        assert_eq!(fitting(&[100, 400, 200], 150), Some(2));
+        assert_eq!(fitting(&[100, 400, 200], 500), None);
+        assert_eq!(fitting(&[], 1), None);
+    }
+
+    #[test]
+    fn a_new_buffer_is_no_smaller_than_the_largest_so_far() {
+        let k = 64 << 10;
+        // The first: a quarter over, rounded.
+        assert_eq!(new_size(4 * k, 0), 5 * k);
+        // A smaller request after a large one: made at the high-water mark, so the next
+        // swing up to it finds a buffer.
+        assert_eq!(new_size(k, 8 * k), 8 * k);
+        // A larger one raises it.
+        assert_eq!(new_size(16 * k, 8 * k), 20 * k);
+    }
+
+    #[test]
+    fn past_the_kept_number_the_smallest_goes() {
+        assert_eq!(dropped(&[1, 2, 3, 4]), None);
+        assert_eq!(dropped(&[5, 1, 9, 7, 3]), Some(1));
+    }
+
+    /// A frame's mesh scratch swinging between small and large, three frames in flight: after
+    /// the first large request no buffer is made again.
+    #[test]
+    fn swinging_requests_stop_making_buffers_once_the_largest_was_made() {
+        let k = 64 << 10;
+        let (mut free, mut largest, mut made) = (Vec::<usize>::new(), 0, 0);
+        let mut in_flight: Vec<usize> = Vec::new();
+        for frame in 0..60 {
+            let asked = if frame % 3 == 0 { 40 * k } else { 3 * k };
+            let buffer = match fitting(&free, asked) {
+                Some(i) => free.swap_remove(i),
+                None => {
+                    let size = new_size(asked, largest);
+                    largest = largest.max(size);
+                    made += 1;
+                    size
+                }
+            };
+            in_flight.push(buffer);
+            if in_flight.len() > 3 {
+                free.push(in_flight.remove(0));
+                if let Some(i) = dropped(&free) {
+                    free.swap_remove(i);
+                }
             }
         }
+        assert!(made <= 5, "{made} buffers made");
     }
 }
 
@@ -348,13 +459,13 @@ impl CommandEncoder {
 
     /// A build buffer from the device's `BuildMemory`, kept by this encoder until its command
     /// buffer has finished and given back then.
-    fn lend(&mut self, size: usize, shared: bool) -> metal::Buffer {
+    fn lend(&mut self, size: usize, kind: Build) -> metal::Buffer {
         let home = self.shared().builds.clone();
-        let buffer = home.take(&self.shared().raw, size, shared);
+        let buffer = home.take(&self.shared().raw, size, kind);
         self.keep(Lent {
             buffer: buffer.clone(),
             home,
-            shared,
+            kind,
         });
         buffer
     }
@@ -406,7 +517,7 @@ impl CommandEncoder {
             scratch_size += size.next_multiple_of(256);
         }
         // A part for each, so they can be built side by side.
-        let scratch = self.lend(scratch_size, false);
+        let scratch = self.lend(scratch_size, Build::MeshScratch);
         let encoder = self.raw().accelerationStructureCommandEncoder();
         let encoder = encoder.expect("gpu: an encoder to build with");
         for (mesh, descriptor, refit, at) in builds {
@@ -443,7 +554,7 @@ impl CommandEncoder {
             b.scenes_built += 1;
             b.instances += descriptors.len() as u64;
         });
-        let buffer = self.lend(size, true);
+        let buffer = self.lend(size, Build::Instances);
         unsafe {
             let to = buffer.contents().as_ptr().cast::<u8>();
             std::ptr::copy_nonoverlapping(descriptors.as_ptr().cast::<u8>(), to, size);
@@ -453,7 +564,7 @@ impl CommandEncoder {
             .shared()
             .raw
             .accelerationStructureSizesWithDescriptor(&descriptor);
-        let scratch = self.lend(sizes.buildScratchBufferSize, false);
+        let scratch = self.lend(sizes.buildScratchBufferSize, Build::SceneScratch);
         let encoder = self.raw().accelerationStructureCommandEncoder();
         let encoder = encoder.expect("gpu: an encoder to build with");
         // Once for each mesh, however many instances it has and wherever they are.
