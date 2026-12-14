@@ -231,6 +231,7 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
     }
     let (frames, window) = std::mem::take(&mut *window);
     let mut out = format!("bloom pass stats: frame {frame}\n");
+    let counted = passes.is_some();
     match passes {
         None => out.push_str("  passes not counted on this backend\n"),
         Some(mut passes) => {
@@ -242,7 +243,7 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
             }
         }
     }
-    if passes.is_some() {
+    if counted {
         out.push_str(&window_lines(frames, window));
     }
     let mut gpu: Vec<_> = gpu()
