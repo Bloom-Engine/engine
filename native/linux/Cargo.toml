@@ -24,7 +24,6 @@ wgpu-backend = ["bloom-shared/wgpu-backend"]
 bloom-shared = { path = "../shared", default-features = false, features = ["mp3"] }
 image = { version = "0.25", default-features = false, features = ["hdr", "png", "jpeg"] }
 raw-window-handle = "0.6"
-wgpu = "29"
 libc = "0.2"
 arboard = "3"
 rfd = "0.15"

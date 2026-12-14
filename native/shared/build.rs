@@ -64,7 +64,8 @@ fn default_backend() -> Option<&'static str> {
         // Mac Catalyst ("macabi"), which takes the device paths on the Mac's GPU (Apple silicon,
         // or Intel for x86_64) and which nothing has run; visionOS waits for a golden run.
         // The dependencies come without a feature for the same targets (Cargo.toml,
-        // `[target.'cfg(...)'.dependencies]`); the two lists must agree.
+        // `[target.'cfg(...)'.dependencies]`), and wgpu comes without a feature for the others
+        // (the `cfg(not(any(...)))` table there); the lists must agree.
         ("macos" | "ios", "aarch64", true) => Some("bloom_metal"),
         // Apple TV, the device and its simulator (aarch64-apple-tvos, aarch64-apple-tvos-sim):
         // Bloom's Metal. The golden suite on the tvOS 26.5 simulator, the game on an Apple TV 4K

@@ -26,7 +26,7 @@ webgpu-backend = ["web"]
 # wgpu as the backend of the build, on every target: the reference. Which backend a build has without
 # it is build.rs's `backend`: a backend feature that is named, else the target's default. The test
 # features that work on wgpu imply it, so that they stay on wgpu where the default is Bloom's own.
-wgpu-backend = []
+wgpu-backend = ["dep:wgpu"]
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
 # On any backend (src/gpu/frame_buffer.rs, `check`).
 frame-buffer-check = []
@@ -102,7 +102,11 @@ half = "2"
 [dependencies]
 bloom-geometry-format = { path = "../../crates/bloom-geometry-format", optional = true }
 bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true }
-wgpu = "29"
+# wgpu: compiled only where it is the backend. By name with `wgpu-backend` (and the test features
+# that imply it), and without a name on the targets whose default is still wgpu: the table
+# `[target.'cfg(not(any(...)))'.dependencies]` below, the complement of build.rs's
+# `default_backend()`. A build on a backend of Bloom's own does not compile it.
+wgpu = { version = "29", optional = true }
 wgpu-core = { version = "29", optional = true }
 ash = { version = "0.38", optional = true }
 # Its WGSL front end is the renderer's own on every target (shader checks, mobile shading, shadows) and every
@@ -217,6 +221,13 @@ bloom-web-test-macro = { path = "web-test-macro" }
 # wgpu's own `counters` reaches wgpu-types only through wgpu-core, which a browser build has not:
 # named here so that the leak tests can count objects on Bloom's own WebGPU backend.
 wgpu-types = { version = "29", features = ["counters"] }
+
+# wgpu where it is still the default backend: every target `default_backend()` in build.rs answers
+# None for. The complement of its arms (Apple silicon Macs, iPhones and iPads, Apple TV, 64-bit
+# ARM Android); the web is in it because a wasm build without the `web` feature is on wgpu, which
+# a target table cannot tell apart. The two lists must agree.
+[target.'cfg(not(any(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64", target_env = "", target_abi = ""), all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "android", target_arch = "aarch64"))))'.dependencies]
+wgpu = "29"
 
 [dev-dependencies]
 log = "0.4"

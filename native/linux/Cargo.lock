@@ -382,7 +382,6 @@ dependencies = [
  "libc",
  "raw-window-handle",
  "rfd",
- "wgpu",
  "x11",
 ]
 
