@@ -430,16 +430,102 @@ impl OcclusionCuller {
         let tx1 = ((uv_max[0] * GRID_W as f32) as i32 + 1).clamp(0, GRID_W as i32 - 1) as usize;
         let ty0 = ((uv_min[1] * GRID_H as f32) as i32 - 1).clamp(0, GRID_H as i32 - 1) as usize;
         let ty1 = ((uv_max[1] * GRID_H as f32) as i32 + 1).clamp(0, GRID_H as i32 - 1) as usize;
-        let mut grid_max = 0.0f32;
-        for ty in ty0..=ty1 {
-            for tx in tx0..=tx1 {
-                grid_max = grid_max.max(self.grid[ty * GRID_W as usize + tx]);
+        let (mut grid_min, mut grid_max) = self.grid_range(tx0, tx1, ty0, ty1);
+
+        // The sweep above moves the occludee, not the occluders. When the eye
+        // itself has moved since the capture, a near occluder slides across
+        // the screen by up to t / (d - t) radians (t the eye's move, d the
+        // occluder's captured depth); walking past a door leaf 0.3 m away
+        // otherwise hides the whole street behind it for a frame. Widen the
+        // footprint by that parallax, taken from the nearest captured depth
+        // in it, until the nearest depth stops shrinking.
+        let t = match (eye_of(&self.grid_vp), eye_of(current_vp)) {
+            (Some(a), Some(b)) => {
+                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
             }
+            (None, None) => 0.0,
+            _ => return true,
+        };
+        if t > 1.0e-4 {
+            let mut settled = false;
+            for _ in 0..4 {
+                if t >= 0.5 * grid_min {
+                    return true;
+                }
+                // radians to uv: a generous bound (1 uv per radian is a
+                // vertical field of view of about 53 degrees or wider)
+                let m = ((t / (grid_min - t)) * PARALLAX_UV_PER_RAD * GRID_W as f32).ceil() as i32;
+                if m >= GRID_W as i32 / 2 {
+                    return true;
+                }
+                let x0 = (tx0 as i32 - m).max(0) as usize;
+                let x1 = (tx1 as i32 + m).min(GRID_W as i32 - 1) as usize;
+                let y0 = (ty0 as i32 - m).max(0) as usize;
+                let y1 = (ty1 as i32 + m).min(GRID_H as i32 - 1) as usize;
+                let (mn, mx) = self.grid_range(x0, x1, y0, y1);
+                grid_max = mx;
+                if mn >= grid_min {
+                    settled = true;
+                    break;
+                }
+                grid_min = mn;
+            }
+            if !settled {
+                return true;
+            }
+            // an occluder can also have moved up to t further from the eye
+            grid_max += t;
         }
+
         // Margin: 2% relative + 0.1 absolute absorbs depth linearization,
         // raster/AABB disagreement, and sub-grid camera motion.
         nearest <= grid_max * 1.02 + 0.1
     }
+
+    /// The nearest and farthest captured depths over a grid rectangle.
+    fn grid_range(&self, tx0: usize, tx1: usize, ty0: usize, ty1: usize) -> (f32, f32) {
+        let mut lo = f32::MAX;
+        let mut hi = 0.0f32;
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let d = self.grid[ty * GRID_W as usize + tx];
+                lo = lo.min(d);
+                hi = hi.max(d);
+            }
+        }
+        (lo, hi)
+    }
+}
+
+/// See `test_aabb`: uv per radian of parallax, a bound for any field of view
+/// of about 53 degrees or wider.
+const PARALLAX_UV_PER_RAD: f32 = 1.0;
+
+/// The eye of a perspective view-projection (vp[col][row]): the point whose
+/// clip x, y and w are all zero. None for an orthographic one (no such point).
+fn eye_of(vp: &[[f32; 4]; 4]) -> Option<[f32; 3]> {
+    let r = [0usize, 1, 3];
+    let a = |i: usize, c: usize| vp[c][r[i]] as f64;
+    let b = |i: usize| -(vp[3][r[i]] as f64);
+    let det = a(0, 0) * (a(1, 1) * a(2, 2) - a(1, 2) * a(2, 1))
+        - a(0, 1) * (a(1, 0) * a(2, 2) - a(1, 2) * a(2, 0))
+        + a(0, 2) * (a(1, 0) * a(2, 1) - a(1, 1) * a(2, 0));
+    let scale = (0..3)
+        .flat_map(|i| (0..3).map(move |c| (i, c)))
+        .map(|(i, c)| a(i, c).abs())
+        .fold(0.0f64, f64::max);
+    if scale == 0.0 || det.abs() <= 1.0e-9 * scale * scale * scale {
+        return None;
+    }
+    let mut e = [0.0f32; 3];
+    for k in 0..3 {
+        let col = |i: usize, c: usize| if c == k { b(i) } else { a(i, c) };
+        let dk = col(0, 0) * (col(1, 1) * col(2, 2) - col(1, 2) * col(2, 1))
+            - col(0, 1) * (col(1, 0) * col(2, 2) - col(1, 2) * col(2, 0))
+            + col(0, 2) * (col(1, 0) * col(2, 1) - col(1, 1) * col(2, 0));
+        e[k] = (dk / det) as f32;
+    }
+    Some(e)
 }
 
 #[derive(Clone, Copy)]
@@ -556,6 +642,58 @@ mod tests {
         c.grid_valid = true;
         c.set_enabled(false);
         assert!(c.test_aabb([-0.1, -0.1, -21.0], [0.1, 0.1, -20.0], &look_down_neg_z(),));
+    }
+
+    /// look_down_neg_z with the eye moved to z = -dz (forward).
+    fn moved_forward(dz: f32) -> [[f32; 4]; 4] {
+        let mut m = look_down_neg_z();
+        m[3][3] = -dz; // w = -(z + dz)
+        m
+    }
+
+    #[test]
+    fn eye_of_finds_the_eye() {
+        let e = eye_of(&moved_forward(0.25)).unwrap();
+        assert!(e[0].abs() < 1e-5 && e[1].abs() < 1e-5 && (e[2] + 0.25).abs() < 1e-5, "{e:?}");
+        let mut ortho = [[0.0f32; 4]; 4];
+        ortho[0][0] = 1.0;
+        ortho[1][1] = 1.0;
+        ortho[2][2] = -1.0;
+        ortho[3][3] = 1.0;
+        assert!(eye_of(&ortho).is_none());
+    }
+
+    #[test]
+    fn eye_moving_past_a_near_occluder_reveals_what_it_hid() {
+        let Some((device, _queue)) = try_device() else {
+            eprintln!("skip: no GPU adapter in this environment");
+            return;
+        };
+        let mut c = OcclusionCuller::new(&device);
+        c.grid_valid = true;
+        c.grid_vp = look_down_neg_z();
+        // A door leaf 0.3 m off filling the captured view.
+        c.grid.fill(0.3);
+        let behind = ([-0.1, -0.1, -21.0], [0.1, 0.1, -20.0]);
+        assert!(!c.test_aabb(behind.0, behind.1, &look_down_neg_z()), "still eye: hidden");
+        // The eye has stepped 0.15 m forward, beside or past the leaf: the
+        // captured grid can no longer prove the street behind it hidden.
+        assert!(c.test_aabb(behind.0, behind.1, &moved_forward(0.15)));
+
+        // A wall 10 m off: a 5 cm step keeps the box behind it culled.
+        c.grid.fill(10.0);
+        assert!(!c.test_aabb(behind.0, behind.1, &moved_forward(0.05)));
+        // A post 0.5 m off against an open sky.
+        c.grid.fill(10000.0);
+        for ty in 30..=34usize {
+            for tx in 30..=34usize {
+                c.grid[ty * GRID_W as usize + tx] = 0.5;
+            }
+        }
+        // the post hides a sliver behind it with a still eye ...
+        assert!(!c.test_aabb([-0.001, -0.001, -21.0], [0.001, 0.001, -20.0], &look_down_neg_z()));
+        // ... and stops hiding it once the eye moves 0.2 m (40% of its depth)
+        assert!(c.test_aabb([-0.001, -0.001, -21.0], [0.001, 0.001, -20.0], &moved_forward(0.2)));
     }
 
     #[test]
