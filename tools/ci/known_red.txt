@@ -13,7 +13,6 @@
 #   must end the run; "ok" must have at least <ceiling> tests passing before it does.
 file-ratchet | src/core/index.ts | 2132 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/models.rs | 2057 | over its limit, 13 December 2026
-file-ratchet | native/shared/src/models_gltf.rs | 2122 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/renderer/material_system.rs | 2372 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/renderer/mod.rs | 14698 | over its limit, 13 December 2026
 file-ratchet | native/shared/src/renderer/shaders/post.rs | 2030 | over its limit, 13 December 2026; 2030 since #362 (TAA sky depth), until the TAA shader moves out
