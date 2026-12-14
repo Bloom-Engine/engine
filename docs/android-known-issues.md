@@ -140,7 +140,9 @@ Two more things met in the same build, both about building a game from a copy of
 ## 5. What a phone needs, and what it is told when it has less (13 December 2026)
 
 Bloom's own Vulkan backend is the backend of an Android build for 64-bit ARM (`native/shared/build.rs`,
-`default_backend`); the emulators' x86 and 32-bit ARM stay on wgpu, where nothing has run it. It
+`default_backend`), and for x86_64, which is for the emulators only: CI's `android-emulator` job runs the golden
+kit there. A game for the store is built for arm64-v8a. 32-bit ARM and x86 are not Bloom's targets (14 December
+2026, issue 402): there is no OpenGL ES path on Android, and CI builds neither. It
 needs Vulkan 1.1 with a swapchain and the renderer's limits. A phone with less stops at start with one line in
 logcat, tag `BloomPanic`:
 
@@ -148,11 +150,11 @@ logcat, tag `BloomPanic`:
 
 There is no second backend behind it. wgpu, with its Vulkan and its OpenGL ES, is in a build with the feature
 `wgpu-backend` (for a game: `features = ["wgpu-backend"]` under `[native-library."@bloomengine/engine"]` in
-`perry.toml`; see section 4 for how to check that the line arrived). `adb shell setprop debug.bloom.backend
-gl|vulkan` is read by that build only.
+`perry.toml`; see section 4 for how to check that the line arrived), and since 14 December 2026 it too uses Vulkan
+only. The `debug.bloom.backend gl|vulkan` property that picked wgpu's OpenGL ES is gone; it is ignored if set.
 
-**What OpenGL ES gave on the one phone tried.** On a Pixel 4a (Adreno 618, Android 13) the wgpu build with
-`debug.bloom.backend=gl` found the adapter and stopped two seconds after start: "adapter is below Bloom's active
+**What OpenGL ES gave on the one phone tried** (before the switch was removed). On a Pixel 4a (Adreno 618,
+Android 13) the wgpu build with `debug.bloom.backend=gl` found the adapter and stopped two seconds after start: "adapter is below Bloom's active
 platform renderer contract: max_sampled_textures_per_shader_stage requires 19, adapter has 16". So on that phone
 OpenGL ES was no way to a picture before this change either. One phone, one run (the number is the driver's, not a
 race); other OpenGL ES drivers were not tried.
