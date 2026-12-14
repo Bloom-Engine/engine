@@ -118,10 +118,8 @@ pub fn bloom_scene_set_hidden_residency(frames: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
-pub fn bloom_scene_set_warm_blas_budget(triangles: f64) -> f64 {
-    engine()
-        .scene
-        .set_warm_blas_budget(triangles.max(0.0) as u64);
+pub fn bloom_scene_set_warm_budget(triangles: f64) -> f64 {
+    engine().scene.set_warm_budget(triangles.max(0.0) as u64);
     1.0
 }
 #[wasm_bindgen]

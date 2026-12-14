@@ -25,7 +25,7 @@ declare function bloom_scene_destroy_node(handle: number): void;
 declare function bloom_scene_set_visible(handle: number, visible: number): number;
 declare function bloom_scene_set_hidden_residency(frames: number): number;
 declare function bloom_scene_set_warm(handle: number, warm: number): number;
-declare function bloom_scene_set_warm_blas_budget(triangles: number): number;
+declare function bloom_scene_set_warm_budget(triangles: number): number;
 declare function bloom_scene_warm_pending(): number;
 declare function bloom_scene_set_render_layer(handle: number, layer: number): number;
 declare function bloom_scene_set_gi_only(handle: number, gi_only: number): number;
@@ -358,12 +358,13 @@ export function setSceneNodeWarm(handle: SceneNodeHandle, warm: boolean): boolea
 }
 
 /**
- * Triangles a frame of warm nodes' ray-scene (BLAS) builds, kept until set again: 120k by default, about 9 ms of GPU
- * build a frame on an M1 Max (measured on a loaded machine). Keep it low while the player watches; raise it behind a fade
- * or a full-screen card, where the frame time is not seen.
+ * Triangles a frame of warm nodes brought back after giving their geometry back (setSceneHiddenResidency): uploaded
+ * again, and built into the ray scene (BLAS). Kept until set again: 120k by default, about 9 ms of GPU build a frame on
+ * an M1 Max (measured on a loaded machine). Keep it low while the player watches; raise it behind a fade or a
+ * full-screen card, where the frame time is not seen.
  */
-export function setSceneWarmBlasBudget(triangles: number): boolean {
-  return bloom_scene_set_warm_blas_budget(Math.max(0, Math.floor(triangles))) !== 0;
+export function setSceneWarmBudget(triangles: number): boolean {
+  return bloom_scene_set_warm_budget(Math.max(0, Math.floor(triangles))) !== 0;
 }
 
 /**

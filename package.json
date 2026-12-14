@@ -3983,7 +3983,7 @@
           "returns": "f64"
         },
         {
-          "name": "bloom_scene_set_warm_blas_budget",
+          "name": "bloom_scene_set_warm_budget",
           "params": [
             "f64"
           ],

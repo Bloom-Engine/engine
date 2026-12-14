@@ -1921,7 +1921,7 @@ impl SceneGraph {
         let shared_mesh_cache = &mut self.shared_mesh_cache;
         let gpu_driven_scene_active = self.gpu_driven_scene_active;
         let hidden_residency = self.residency.hidden_frames;
-        let mut reshow = residency::Reshow::default();
+        let mut reshow = residency::Reshow::for_frame(&self.residency);
         let mut visible_count: u32 = 0;
         self.has_transparent_nodes = false;
         self.has_layered_transparent_nodes = false;
@@ -1950,6 +1950,9 @@ impl SceneGraph {
                 residency::release(node, shared_gpu_resources);
             }
             if !(node.visible || node.warm) || node.indices().is_empty() {
+                continue;
+            }
+            if !reshow.admit_upload(node) {
                 continue;
             }
             if !node.visible

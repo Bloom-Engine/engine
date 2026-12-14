@@ -44,14 +44,13 @@ macro_rules! __bloom_ffi_scene {
             })
         }
 
-        // bloom_scene_set_warm_blas_budget — triangles a frame of warm nodes'
-        // BLAS builds (low while a scene is watched, high behind a fade).
+        // bloom_scene_set_warm_budget — triangles a frame of warm nodes
+        // uploaded again and built into BLAS (low while a scene is watched,
+        // high behind a fade).
         #[no_mangle]
-        pub extern "C" fn bloom_scene_set_warm_blas_budget(triangles: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_scene_set_warm_blas_budget", move || {
-                engine()
-                    .scene
-                    .set_warm_blas_budget(triangles.max(0.0) as u64);
+        pub extern "C" fn bloom_scene_set_warm_budget(triangles: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_scene_set_warm_budget", move || {
+                engine().scene.set_warm_budget(triangles.max(0.0) as u64);
             })
         }
 
