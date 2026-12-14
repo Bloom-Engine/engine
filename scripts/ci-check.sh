@@ -80,7 +80,7 @@ done
 lane_components() {
   case "$1" in
     quick) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory" ;;
-    full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
+    full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend package-check" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows external-backend" ;;
@@ -263,6 +263,10 @@ run_component() {
       # contracts above (it used to be their last check, in their job).
       hr "file-size ratchet"
       known_red file-ratchet node tools/check-file-lines.js
+      ;;
+    package-check)
+      hr "the npm package as installed: every platform crate's manifest resolves from it"
+      tools/ci/package_check.sh
       ;;
     gpu-facade)
       # Its own job too, so a red contracts job cannot hide it.
