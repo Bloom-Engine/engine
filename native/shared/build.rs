@@ -76,8 +76,8 @@ fn default_backend() -> Option<&'static str> {
         ("android", "aarch64", _) => Some("bloom_vulkan"),
         // The browser: Bloom's WebGPU (docs/webgpu-backend.md), with the `web` feature it is built
         // on. No WebGL fallback: a browser without WebGPU gets a page that says so
-        // (native/web/bloom_glue.js, `notSupported`). Gate: the browser goldens and smoke runs
-        // (Chrome, Firefox) and a Safari check. wgpu stays the web's reference in CI by name.
+        // (native/web/bloom_glue.js, `notSupported`). Gate: the browser goldens and smoke in
+        // Chrome in CI, and Safari and Firefox by hand. wgpu stays the web's reference in CI by name.
         ("unknown", "wasm32", _) if std::env::var_os("CARGO_FEATURE_WEB").is_some() => {
             Some("bloom_webgpu")
         }
