@@ -14029,6 +14029,9 @@ impl Renderer {
             self.note_user_camera(&camera);
             self.split_note_user_camera(camera);
         }
+        let camera = self.hold_valid_camera(camera);
+        let ([pos_x, pos_y, pos_z], [target_x, target_y, target_z]) = (camera.pos, camera.target);
+        let ([up_x, up_y, up_z], fovy, projection) = (camera.up, camera.fovy, camera.projection);
         let (pw, ph) = self.pipeline_size();
         let aspect = pw as f32 / ph.max(1) as f32;
         let (near, far) = (self.camera_near, self.camera_far);
@@ -14076,7 +14079,7 @@ impl Renderer {
             [up_x, up_y, up_z],
         );
         let vp = mat4_multiply(proj, view);
-        self.note_camera_validity(&camera, &vp);
+        self.note_view_projection(&camera, &vp);
         self.current_vp_matrix = vp;
         self.current_view_matrix = view;
         self.current_proj_matrix = proj;

@@ -21,9 +21,14 @@
 //! in it, and a NaN plane fails every frustum test: the whole scene is culled
 //! and the frame draws no scene. That is warned about once too, naming the
 //! fault, and the line carries whether the view-projection is finite, the
-//! near and far planes and the fault, if any.
+//! near and far planes and the fault, if any. Such a camera is then not drawn:
+//! the last valid camera of the same view (the frame's, or one split view's) is
+//! drawn in its place, so the NaN reaches neither the frame nor the next one's
+//! motion vectors. With no valid camera yet, the camera is drawn as given. The
+//! fault stays on every faulty frame's line, so holding the camera hides
+//! nothing from the stats.
 
-use super::split_views::SplitCamera;
+use super::split_views::{SplitCamera, MAX_SPLIT_VIEWS};
 use super::Renderer;
 use crate::scene::cull_stats::SceneCullCounts;
 use std::sync::OnceLock;
@@ -44,6 +49,8 @@ pub(super) struct CullFrameStats {
     /// Why the latest camera of this frame cannot be drawn, if it cannot.
     camera_fault: Option<&'static str>,
     fault_warned: bool,
+    /// The last camera without a fault, per view: the frame's, then each split view's.
+    last_valid: [Option<SplitCamera>; MAX_SPLIT_VIEWS + 1],
 }
 
 #[derive(Clone, Copy)]
@@ -130,14 +137,8 @@ fn length(v: [f32; 3]) -> f32 {
 /// Why a camera cannot be drawn, if it cannot, checked in the order beginMode3D's math would
 /// fail: a value not finite, eye at target (look_at normalises a zero vector), up along the
 /// view direction (the side vector is zero), a field of view or ortho height that projects
-/// nothing, near not below far; last, any view-projection that still came out not finite
-/// (a zero-sized surface, an overflow).
-pub(super) fn camera_fault(
-    c: &SplitCamera,
-    near: f32,
-    far: f32,
-    vp: &[[f32; 4]; 4],
-) -> Option<&'static str> {
+/// nothing, near not below far.
+pub(super) fn input_fault(c: &SplitCamera, near: f32, far: f32) -> Option<&'static str> {
     if camera_args(c).iter().any(|v| !v.is_finite()) {
         return Some("value_not_finite");
     }
@@ -169,10 +170,23 @@ pub(super) fn camera_fault(
     if !(near > 0.0 && far > near) {
         return Some("near_not_below_far");
     }
-    if vp.iter().flatten().any(|v| !v.is_finite()) {
-        return Some("view_projection_not_finite");
-    }
     None
+}
+
+/// A camera's fault, or else a view-projection that still came out not finite (a zero-sized
+/// surface, an overflow): that one no other camera of the view would avoid.
+pub(super) fn camera_fault(
+    c: &SplitCamera,
+    near: f32,
+    far: f32,
+    vp: &[[f32; 4]; 4],
+) -> Option<&'static str> {
+    input_fault(c, near, far).or_else(|| {
+        vp.iter()
+            .flatten()
+            .any(|v| !v.is_finite())
+            .then_some("view_projection_not_finite")
+    })
 }
 
 impl Renderer {
@@ -194,31 +208,61 @@ impl Renderer {
         }
     }
 
-    /// From beginMode3D, for every camera (split views' too), with the view-projection it made.
-    pub(super) fn note_camera_validity(&mut self, camera: &SplitCamera, vp: &[[f32; 4]; 4]) {
-        let fault = camera_fault(camera, self.camera_near, self.camera_far, vp);
-        self.cull_frame_stats.camera_fault = fault;
-        let Some(fault) = fault else {
-            return;
+    /// From beginMode3D, for every camera (split views' too), before any math: the camera to
+    /// draw. A camera with a fault is replaced by its view's last valid one, if there is one.
+    pub(super) fn hold_valid_camera(&mut self, camera: SplitCamera) -> SplitCamera {
+        let view = if self.split.active {
+            1 + self.split.index as usize
+        } else {
+            0
         };
-        if !std::mem::replace(&mut self.cull_frame_stats.fault_warned, true) {
-            eprintln!(
-                "bloom: beginMode3D received a camera that cannot be drawn ({fault}): eye {:?} \
-                 target {:?} up {:?} fovy {} projection {} near {} far {}. Its view-projection \
-                 is not finite or not meaningful; with a NaN in it every scene node fails the \
-                 frustum test and the frame draws no scene while the camera lasts. Common \
-                 causes: a follow camera whose eye reached its target, an up vector along the \
-                 view direction, a field of view of 0. BLOOM_CULL_STATS=1 prints the camera's \
-                 state on every frame. (Logged once.)",
-                camera.pos,
-                camera.target,
-                camera.up,
-                camera.fovy,
-                camera.projection,
-                self.camera_near,
-                self.camera_far
-            );
+        let s = &mut self.cull_frame_stats;
+        let Some(fault) = input_fault(&camera, self.camera_near, self.camera_far) else {
+            s.camera_fault = None;
+            s.last_valid[view] = Some(camera);
+            return camera;
+        };
+        s.camera_fault = Some(fault);
+        let held = s.last_valid[view];
+        self.warn_camera_fault(fault, &camera, held.is_some());
+        held.unwrap_or(camera)
+    }
+
+    /// From beginMode3D, with the view-projection it made of the camera it drew.
+    pub(super) fn note_view_projection(&mut self, camera: &SplitCamera, vp: &[[f32; 4]; 4]) {
+        let s = &mut self.cull_frame_stats;
+        if s.camera_fault.is_some() || vp.iter().flatten().all(|v| v.is_finite()) {
+            return;
         }
+        s.camera_fault = Some("view_projection_not_finite");
+        self.warn_camera_fault("view_projection_not_finite", camera, false);
+    }
+
+    fn warn_camera_fault(&mut self, fault: &str, camera: &SplitCamera, held: bool) {
+        if std::mem::replace(&mut self.cull_frame_stats.fault_warned, true) {
+            return;
+        }
+        let instead = if held {
+            "The view's last valid camera is drawn in its place while the fault lasts."
+        } else {
+            "No valid camera came before it, so it is drawn as given: with a NaN in its \
+             view-projection every scene node fails the frustum test and the frame draws no \
+             scene."
+        };
+        eprintln!(
+            "bloom: beginMode3D received a camera that cannot be drawn ({fault}): eye {:?} \
+             target {:?} up {:?} fovy {} projection {} near {} far {}. {instead} Common causes: \
+             a follow camera whose eye reached its target, an up vector along the view \
+             direction, a field of view of 0. BLOOM_CULL_STATS=1 prints the fault on every \
+             faulty frame. (Logged once.)",
+            camera.pos,
+            camera.target,
+            camera.up,
+            camera.fovy,
+            camera.projection,
+            self.camera_near,
+            self.camera_far
+        );
     }
 
     /// From the depth prepass, when it ran this frame: what it drew.
@@ -465,5 +509,99 @@ mod tests {
         let s = &r.cull_frame_stats;
         assert_eq!((s.camera_calls, s.misuses), (1, 0));
         eng.end_frame();
+    }
+
+    /// One frame of a cube seen from `eye`, read back.
+    fn shot(eng: &mut crate::engine::EngineState, eye: [f32; 3], target: [f32; 3]) -> Vec<u8> {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        let ([ex, ey, ez], [tx, ty, tz]) = (eye, target);
+        r.begin_mode_3d(ex, ey, ez, tx, ty, tz, 0.0, 1.0, 0.0, 45.0, 0.0);
+        r.draw_cube(0.0, 0.5, 0.0, 1.0, 1.0, 1.0, 200.0, 60.0, 60.0, 255.0);
+        r.end_mode_3d();
+        r.screenshot_requested = true;
+        eng.end_frame();
+        let (_, _, rgba) = eng.renderer.screenshot_data.take().expect("no screenshot");
+        rgba
+    }
+
+    fn finite(m: &[[f32; 4]; 4]) -> bool {
+        m.iter().flatten().all(|v| v.is_finite())
+    }
+
+    /// A camera with its eye on its target, after a valid one: the valid camera is drawn, the
+    /// same frame, and nothing camera-derived turns NaN; the fault still shows. Split views
+    /// hold per view, and with no valid camera yet a faulty one is drawn as given.
+    #[test]
+    fn a_faulty_camera_after_a_valid_one_draws_the_valid_one() {
+        let Some(mut eng) = engine() else {
+            return;
+        };
+        eng.renderer.set_taa_enabled(false);
+        let (eye, origin) = ([4.0, 3.0, 6.0], [0.0; 3]);
+        // settle exposure and the frame's other per-frame state before comparing
+        for _ in 0..8 {
+            shot(&mut eng, eye, origin);
+        }
+        let valid = shot(&mut eng, eye, origin);
+        let on_target = [0.0, 0.5, 0.0];
+        let held = shot(&mut eng, on_target, on_target);
+        let r = &eng.renderer;
+        assert_eq!(r.cull_frame_stats.camera_fault, Some("eye_equals_target"));
+        assert!(r.cull_frame_stats.fault_warned);
+        assert!(finite(&r.current_vp_matrix) && finite(&r.prev_vp_matrix));
+        assert!(finite(&r.velocity_ref_vp));
+        assert!(
+            valid.chunks_exact(4).any(|p| p != &valid[..4]),
+            "the cube is drawn"
+        );
+        let diff: u64 = valid
+            .iter()
+            .zip(&held)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        let mean = diff as f64 / valid.len() as f64;
+        assert!(
+            mean < 2.0,
+            "held frame differs from the valid one by {mean}"
+        );
+        // the next valid frame clears the fault
+        shot(&mut eng, eye, origin);
+        assert_eq!(eng.renderer.cull_frame_stats.camera_fault, None);
+
+        let r = &mut eng.renderer;
+        let bad = SplitCamera {
+            pos: on_target,
+            target: on_target,
+            up: [0.0, 1.0, 0.0],
+            fovy: 45.0,
+            projection: 0.0,
+            set: true,
+        };
+        let good = SplitCamera { pos: eye, ..bad };
+        r.split.active = true;
+        r.split.index = 1;
+        assert_eq!(
+            r.hold_valid_camera(bad).pos,
+            on_target,
+            "view 1: no valid camera yet"
+        );
+        assert_eq!(r.hold_valid_camera(good).pos, eye);
+        assert_eq!(r.hold_valid_camera(bad).pos, eye, "view 1 holds its own");
+        r.split.index = 2;
+        assert_eq!(
+            r.hold_valid_camera(bad).pos,
+            on_target,
+            "view 2 holds nothing of view 1"
+        );
+        r.split.active = false;
+        r.split.index = 0;
+
+        r.cull_frame_stats.last_valid = Default::default();
+        shot(&mut eng, on_target, on_target);
+        assert!(
+            !finite(&eng.renderer.current_vp_matrix),
+            "no valid camera yet: drawn as given"
+        );
     }
 }
