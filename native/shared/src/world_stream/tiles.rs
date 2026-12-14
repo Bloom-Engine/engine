@@ -197,7 +197,10 @@ impl WorldStream {
         config: Config,
     ) {
         self.close_world(renderer, scene, models);
-        renderer.blas_build_triangle_budget = config.blas_triangles;
+        // The stream's budget while it is open, through the game's setter (one path, which a
+        // cover of the scene takes: `renderer/ray_scene_budget.rs`).
+        renderer
+            .set_blas_build_triangle_budget(renderer.blas_budget_game, Some(config.blas_triangles));
         self.config = config;
         self.open = true;
     }
