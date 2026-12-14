@@ -322,7 +322,18 @@ run_component() {
         hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
       else
         hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
-        ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+        if [ "$BLOOM_BACKEND_FEATURE" = d3d12-backend ]; then
+          # Bloom's Direct3D 12 on the runner's software adapter: red as tools/ci/known_red.txt lists it
+          # (check shared-tests-windows-d3d12), so the backend's compile is gated. The integer clears
+          # first, alone and uncaptured, as in shared-tests: the crash ends the full run before the
+          # harness prints a failed test's output. Evidence only.
+          hr "bloom-shared: integer clears on Bloom's Direct3D 12, this runner's adapter (evidence)"
+          ( cd native/shared && cargo test --release --features d3d12-backend --lib gpu::clear_tests -- --nocapture ) ||
+            echo "integer clears: failed on this runner, listed in tools/ci/known_red.txt"
+          ( cd native/shared && known_red shared-tests-windows-d3d12 cargo test --release --features d3d12-backend )
+        else
+          ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+        fi
       fi
       ;;
     wasm-check)
