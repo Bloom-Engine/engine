@@ -1,7 +1,8 @@
 //! One ray against one known triangle, and one past it: acceleration structures built and a scene
 //! bound, on whichever backend the build has (Bloom's Vulkan in a `vulkan-backend` build, where
 //! `BLOOM_VULKAN_RAYS=1` offers ray queries even on Android, where they are off by default; Bloom's
-//! Direct3D 12 in a `d3d12-backend` build, with `BLOOM_D3D12_RAYS=1`; this test sets both).
+//! Direct3D 12 in a `d3d12-backend` build, where they are on unless `BLOOM_D3D12_RAYS=0`; this
+//! test sets both to 1).
 //!
 //! Without ray queries on the adapter the test says so and passes, unless
 //! `BLOOM_REQUIRE_RAY_QUERY=1`: then it fails, so a run that was meant to trace cannot pass
