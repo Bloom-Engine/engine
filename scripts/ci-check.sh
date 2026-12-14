@@ -82,7 +82,7 @@ lane_components() {
     full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
-    software) printf '%s\n' "vulkan-lavapipe" ;;
+    software) printf '%s\n' "vulkan-lavapipe external-backend" ;;
     hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress" ;;
     *)
       echo "unknown lane: $1" >&2
@@ -267,6 +267,8 @@ run_component() {
       # Its own job too, so a red contracts job cannot hide it.
       hr "render backend layer: no direct wgpu use outside native/shared/src/gpu; no backend names wgpu"
       python3 tools/gpu_facade.py --check
+      hr "what a backend provides: src/gpu/interface.rs against the methods the renderer calls"
+      python3 tools/gpu_interface.py --check
       ;;
     fmt)
       hr "bloom-shared: cargo fmt --check"
@@ -315,14 +317,34 @@ run_component() {
       ( cd native/shared && cargo test --release --features wgpu-backend )
       ;;
     shared-tests-backend)
-      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan, and
-      # D3D12 once it is on main). Without a GPU the golden tests and the Vulkan test rig skip and say
-      # so; the build and the rest of the library suite still run on that backend.
+      # One of Bloom's backends by name, where it is not the target's default (Windows today: Vulkan and
+      # Direct3D 12). Without a GPU the golden tests and the Vulkan test rig skip and say so; the build
+      # and the rest of the library suite still run on that backend.
       if [ -z "${BLOOM_BACKEND_FEATURE:-}" ]; then
         hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
       else
         hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
-        ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+        if [ "$BLOOM_BACKEND_FEATURE" = d3d12-backend ]; then
+          # Bloom's Direct3D 12 on the runner's software adapter: red as tools/ci/known_red.txt lists it
+          # (check shared-tests-windows-d3d12), so the backend's compile is gated. The integer clears
+          # first, alone and uncaptured, as in shared-tests: the crash ends the full run before the
+          # harness prints a failed test's output. Evidence only.
+          hr "bloom-shared: integer clears on Bloom's Direct3D 12, this runner's adapter (evidence)"
+          ( cd native/shared && cargo test --release --features d3d12-backend --lib gpu::clear_tests -- --nocapture ) ||
+            echo "integer clears: failed on this runner, listed in tools/ci/known_red.txt"
+          ( cd native/shared && known_red shared-tests-windows-d3d12 cargo test --release --features d3d12-backend )
+          # The external-backend seam over the Direct3D 12 base: the stub re-exports the base's names,
+          # so this proves the seam compiles here (the run is the Vulkan base's, on lavapipe). The
+          # folder must be an absolute Windows path: cygpath gives one under Git Bash.
+          hr "bloom-shared: cargo check --features external-backend,d3d12-backend (the stub over Direct3D 12)"
+          (
+            cd native/shared
+            stub="$(cygpath -m "$PWD/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$PWD/tests/external_backend_stub_d3d12")"
+            BLOOM_EXTERNAL_BACKEND="$stub" cargo check --release --features external-backend,d3d12-backend --lib --tests
+          )
+        else
+          ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+        fi
       fi
       ;;
     wasm-check)
@@ -434,6 +456,29 @@ run_component() {
     browser-smoke)
       hr "Bloom WebGPU real-browser known-frame smoke"
       python3 tools/ci/web_smoke.py
+      ;;
+    external-backend)
+      # The seam for a backend whose source is outside this repository (docs/gpu-interface.md, "An
+      # external backend"): the stub in native/shared/tests/external_backend_stub, over the Vulkan
+      # base, built through the seam, and the golden suite on lavapipe through it, held to the
+      # list the Vulkan run is held to. The seam cannot rot without this going red.
+      # The template of an external backend with no base (native/shared/tests/external_backend_template,
+      # every body todo!()): the library and its tests must compile through it, so the shape the
+      # first private backends have is built, and the template cannot fall behind the engine.
+      hr "the no-base template through the external-backend seam: cargo check, library and tests"
+      ( cd native/shared &&
+        BLOOM_EXTERNAL_BACKEND="$ROOT/native/shared/tests/external_backend_template" \
+          cargo check --release --features external-backend --lib --tests ) || return 1
+      hr "the golden suite through the external-backend seam (the stub over Bloom's Vulkan) on lavapipe"
+      mkdir -p vulkan-results
+      ext=0
+      BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan EXTERNAL_GOLDENS_LOG="$ROOT/vulkan-results/golden-external.log" \
+        tools/external_goldens.sh --base vulkan native/shared/tests/external_backend_stub --test-threads=2 || ext=$?
+      if [ "$ext" -eq 2 ]; then
+        return 2
+      fi
+      python3 tools/ci/golden_expected.py vulkan-results/golden-external.log \
+        native/shared/tests/golden_lavapipe_expected.txt
       ;;
     vulkan-lavapipe)
       # Bloom's Vulkan on a software Vulkan (Mesa's lavapipe) with the validation layer: the only
