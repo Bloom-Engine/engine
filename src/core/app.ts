@@ -96,6 +96,12 @@ export function getMemoryFootprintMb(): number { return bloom_get_device_metric(
 export function getMemoryAvailableMb(): number { return bloom_get_device_metric(5); }
 
 /**
+ * The system's memory pressure now: 1 normal, 2 warning, 4 critical; 0 where the platform does not say. Cheap
+ * enough to log every frame: identical work can cost more while the system is short of memory.
+ */
+export function getMemoryPressure(): number { return bloom_get_device_metric(6); }
+
+/**
  * The last frame's work, for a diagnostics readout: 0 draw calls, 1 triangles (direct draws), 2 render passes,
  * 3 compute passes (Apple platforms; -1 elsewhere), 4 the CPU time of its animUpdate calls in ms, 5 how many.
  */

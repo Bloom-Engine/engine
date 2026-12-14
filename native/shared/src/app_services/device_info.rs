@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 ///
 /// For a diagnostics readout: 4 the process's memory footprint in MiB (what
 /// the system's memory limit counts), 5 the memory still available to the
-/// process in MiB before that limit (iOS, tvOS; -1 elsewhere), 10 draw calls
+/// process in MiB before that limit (iOS, tvOS; -1 elsewhere), 6 the system's memory pressure
+/// now (`kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical; 0 where the
+/// platform does not say, any backend), 10 draw calls
 /// of the last frame, 11 its triangles, 12 its render passes, 13 its compute
 /// passes (Apple platforms, counted by the patched wgpu-core; -1 elsewhere),
 /// 14 the CPU time of the last frame's `animUpdate` calls in ms (pose blend,
@@ -31,12 +33,43 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub fn device_metric(what: u32) -> f64 {
     match what {
         4 | 5 => imp::memory(what),
+        6 => memory_pressure() as f64,
         20..=28 => gpu_memory(what),
         10..=13 => frame_counter(what - 10),
         14 => ANIM_FRAME[0].load(Ordering::Relaxed) as f64 / 1.0e6,
         15 => ANIM_FRAME[1].load(Ordering::Relaxed) as f64,
         _ => imp::metric(what),
     }
+}
+
+// ---- the system's memory pressure ----------------------------------------------
+/// `kern.memorystatus_vm_pressure_level` now: 1 normal, 2 warning, 4 critical; 0 when the system
+/// does not say (another platform, or a sandbox that refuses the read).
+pub fn memory_pressure() -> u32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
+    {
+        let mut level: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        // SAFETY: a valid name and an int-sized buffer with its size.
+        let ok = unsafe {
+            libc::sysctlbyname(
+                c"kern.memorystatus_vm_pressure_level".as_ptr(),
+                (&mut level as *mut libc::c_int).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0;
+        if ok {
+            return level.max(0) as u32;
+        }
+    }
+    0
 }
 
 // ---- GPU memory by kind ----------------------------------------------------------
@@ -221,6 +254,7 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
     // Taken every frame, so a printed frame holds that frame's passes only; the window keeps them all.
     let passes = passes_now();
+    crate::gpu::memory::sample_pressure();
     let mut window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(passes) = &passes {
         window.0 += 1;
@@ -247,6 +281,9 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
         out.push_str(&window_lines(frames, window));
     }
     if let Some(line) = builds_now(frame) {
+        out.push_str(&line);
+    }
+    if let Some(line) = memory_now() {
         out.push_str(&line);
     }
     let mut gpu: Vec<_> = gpu()
@@ -339,6 +376,55 @@ fn builds_now(frame: u64) -> Option<String> {
 #[cfg(not(bloom_native))]
 fn builds_now(_frame: u64) -> Option<String> {
     None
+}
+
+/// The memory line of the pass stats (Bloom's Metal; issue 375), as the device and the system
+/// report it, in MiB: `  memory device-allocated .. recommended .. unified yes footprint ..
+/// pressure normal thermal nominal textures .. buffers .. staging .. blas .. tlas ..`. `pressure` is the highest
+/// level of any frame since the last printed one, `thermal` the worst thermal state. The kinds are Bloom's Metal's own counts
+/// (`gpu::memory`). No line where the backend does not report.
+fn memory_now() -> Option<String> {
+    use crate::gpu::memory::{self, Kind};
+    let s = memory::state()?;
+    let mib = |bytes: u64| bytes / (1 << 20);
+    let live = |kinds: &[Kind]| {
+        kinds
+            .iter()
+            .map(|k| memory::live(*k).max(0) as u64)
+            .sum::<u64>()
+    };
+    let footprint = s.footprint.map_or("unknown".into(), |b| mib(b).to_string());
+    let pressure = match s.pressure {
+        1 => "normal",
+        2 => "warning",
+        4 => "critical",
+        _ => "unknown",
+    };
+    let thermal = match s.thermal {
+        1 => "nominal",
+        2 => "fair",
+        3 => "serious",
+        4 => "critical",
+        _ => "unknown",
+    };
+    let buffers = [
+        Kind::VertexBuffer,
+        Kind::IndexBuffer,
+        Kind::UniformBuffer,
+        Kind::OtherBuffer,
+    ];
+    Some(format!(
+        "  memory device-allocated {} recommended {} unified {} footprint {footprint} pressure \
+         {pressure} thermal {thermal} textures {} buffers {} staging {} blas {} tlas {}\n",
+        mib(s.allocated),
+        mib(s.recommended),
+        if s.unified { "yes" } else { "no" },
+        mib(live(&[Kind::Texture])),
+        mib(live(&buffers)),
+        mib(live(&[Kind::Staging])),
+        mib(live(&[Kind::Blas])),
+        mib(live(&[Kind::Tlas])),
+    ))
 }
 
 fn frame_counter(i: u32) -> f64 {
