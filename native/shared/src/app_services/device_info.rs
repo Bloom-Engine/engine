@@ -246,6 +246,9 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
     if counted {
         out.push_str(&window_lines(frames, window));
     }
+    if let Some(line) = builds_now(frame) {
+        out.push_str(&line);
+    }
     let mut gpu: Vec<_> = gpu()
         .into_iter()
         .filter_map(|(label, ms)| ms.map(|ms| (label, ms)))
@@ -307,6 +310,35 @@ mod window_tests {
              \x20 window procedural_ibl_prefilter_pass passes 3 draws 3 triangles 6\n"
         );
     }
+}
+
+/// The ray-tracing builds since the previous printed frame (Bloom's own backends; issue 375):
+/// `  rays frames 120 meshes-built .. refitted .. scenes .. instances .. buffers-made .. bytes-made
+/// .. residency-calls ..`. Counted by Bloom's Metal only so far; the other backends say so, and
+/// wgpu prints no line.
+#[cfg(bloom_native)]
+fn builds_now(frame: u64) -> Option<String> {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let frames = frame - LAST.swap(frame, Ordering::Relaxed);
+    let b = crate::gpu::build_totals();
+    if !cfg!(bloom_metal) {
+        return Some("  rays not counted on this backend\n".into());
+    }
+    Some(format!(
+        "  rays frames {frames} meshes-built {} refitted {} scenes {} instances {} buffers-made {} \
+         bytes-made {} residency-calls {}\n",
+        b.meshes_built,
+        b.meshes_refitted,
+        b.scenes_built,
+        b.instances,
+        b.buffers_made,
+        b.bytes_made,
+        b.residency_calls
+    ))
+}
+#[cfg(not(bloom_native))]
+fn builds_now(_frame: u64) -> Option<String> {
+    None
 }
 
 fn frame_counter(i: u32) -> f64 {

@@ -89,8 +89,14 @@ fn name(desc: &DXGI_ADAPTER_DESC1) -> String {
     String::from_utf16_lossy(&desc.Description[..length.unwrap_or(desc.Description.len())])
 }
 
+/// WARP, Windows' software Direct3D 12. By the flag, and by WARP's ids (Microsoft's vendor 0x1414,
+/// device 0x8c): on a machine without a GPU, such as a CI runner's VM, DXGI lists WARP as
+/// "Microsoft Basic Render Driver" without the flag. It is a CPU device all the same: told as one,
+/// a GPU is picked before it and the golden suite leaves it out, as it leaves out every CPU adapter.
 fn software(desc: &DXGI_ADAPTER_DESC1) -> bool {
     desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+        || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c)
+        || name(desc) == "Microsoft Basic Render Driver"
 }
 
 /// The debug layer, when validation is asked for: `InstanceFlags::VALIDATION` (as wgpu reads
@@ -279,6 +285,10 @@ fn feature<T: Default>(device: &ID3D12Device, kind: D3D12_FEATURE) -> Option<T> 
 }
 
 fn create(loaded: &Loaded, adapter: &IDXGIAdapter1) -> Option<ID3D12Device> {
+    #[cfg(test)]
+    if unsafe { adapter.GetDesc1() }.is_ok_and(|desc| software(&desc)) {
+        crate::test_device::warp_turn();
+    }
     let mut device: Option<ID3D12Device> = None;
     match &loaded.devices {
         Some(factory) => {

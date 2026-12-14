@@ -33,6 +33,45 @@ pub fn pass_totals() -> Vec<(Box<str>, [u64; 3])> {
     std::mem::take(&mut *BY_LABEL.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// `BLOOM_PASS_STATS=1`: what building ray-tracing structures did since the previous
+/// `build_totals` (issue 375): meshes built and refitted, scenes built, their instances, the
+/// buffers made for it (scratch and instances) and their bytes, and the residency calls made
+/// for the meshes. Off, nothing is counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BuildTotals {
+    pub meshes_built: u64,
+    pub meshes_refitted: u64,
+    pub scenes_built: u64,
+    pub instances: u64,
+    pub buffers_made: u64,
+    pub bytes_made: u64,
+    pub residency_calls: u64,
+}
+
+static BUILDS: Mutex<BuildTotals> = Mutex::new(BuildTotals {
+    meshes_built: 0,
+    meshes_refitted: 0,
+    scenes_built: 0,
+    instances: 0,
+    buffers_made: 0,
+    bytes_made: 0,
+    residency_calls: 0,
+});
+
+/// Adds to the build counts, when `BLOOM_PASS_STATS` is on; off, one load of a flag.
+#[allow(dead_code)]
+pub(super) fn count_builds(add: impl FnOnce(&mut BuildTotals)) {
+    if by_label() {
+        add(&mut BUILDS.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
+/// The ray-tracing build counts since the previous call. All zero unless `BLOOM_PASS_STATS` is
+/// set.
+pub fn build_totals() -> BuildTotals {
+    std::mem::take(&mut *BUILDS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// What one render pass draws. It adds itself up when the pass ends, so that a
 /// draw costs no atomic operation.
 // Not `Default`: `..Self::default()` made a second `Drawn` that dropped at once and counted a pass

@@ -4,7 +4,7 @@
 
 use super::convert;
 use super::core::{lock, Core, Kept};
-use super::descriptors::Slot;
+use super::descriptors::{Range as Views, Slot};
 use super::recorder::{self, ImageState};
 use super::surface::Swap;
 use crate::gpu::{
@@ -46,6 +46,10 @@ pub struct RawView {
     pub uav: Option<Slot>,
     pub rtv: Option<Slot>,
     pub dsv: Option<Slot>,
+    /// Of a view to draw to of a 32-bit integer texture: a view for unordered access, in the
+    /// heap of views and its copy in the shader-visible heap, for a clear to a value a float
+    /// cannot carry (`exact_clear`).
+    pub clear: Option<(Slot, Views)>,
     pub mips: Range<u32>,
     /// Of a 3D texture: 0..1.
     pub layers: Range<u32>,
@@ -68,6 +72,10 @@ impl Drop for RawView {
             if let Some(slot) = slot {
                 heap.give_back(slot);
             }
+        }
+        if let Some((slot, range)) = self.clear.take() {
+            core.views.give_back(slot);
+            core.gpu_heap.give_back(range);
         }
         core.count(|c| &c.texture_views, -1);
     }
@@ -114,6 +122,37 @@ pub fn planes(format: TextureFormat) -> u32 {
     }
 }
 
+/// A colour format of 32-bit integers (`Some(true)` when signed). `ClearRenderTargetView` takes
+/// its colour as floats, so a clear to such an integer above 2^24 loses its low bits (123456789
+/// reads back as 123456792; issue 329). A texture of one that is drawn to is also made for
+/// unordered access, so `ClearUnorderedAccessViewUint` can clear it to the integer itself
+/// (`exact_clear`). Narrower integers all fit a float exactly.
+pub fn wide_integer(format: TextureFormat) -> Option<bool> {
+    use TextureFormat as F;
+    match format {
+        F::R32Uint | F::Rg32Uint | F::Rgba32Uint => Some(false),
+        F::R32Sint | F::Rg32Sint | F::Rgba32Sint => Some(true),
+        _ => None,
+    }
+}
+
+/// The words a render pass's clear of `view` to `color` must write, when a float clear would
+/// write others; `None` when `ClearRenderTargetView` is exact (the visibility buffer's
+/// u32::MAX is: 2^32 as a float saturates to it).
+pub fn exact_clear(view: &RawView, color: crate::gpu::Color) -> Option<[u32; 4]> {
+    let signed = wide_integer(view.format)?;
+    view.clear.as_ref()?;
+    let channels = [color.r, color.g, color.b, color.a];
+    // `as` saturates, as the clear does.
+    let word = |v: f64| match signed {
+        true => v as i32 as u32,
+        false => v as u32,
+    };
+    let words = channels.map(word);
+    let float = channels.map(|v| word(v as f32 as f64));
+    (float != words).then_some(words)
+}
+
 /// The resource's description.
 pub fn resource_desc(desc: &TextureDescriptor<'_>) -> D3D12_RESOURCE_DESC1 {
     let mut flags = D3D12_RESOURCE_FLAG_NONE;
@@ -125,7 +164,10 @@ pub fn resource_desc(desc: &TextureDescriptor<'_>) -> D3D12_RESOURCE_DESC1 {
             false => D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
         };
     }
-    if desc.usage.contains(TextureUsages::STORAGE_BINDING) {
+    let exact = desc.usage.contains(TextureUsages::RENDER_ATTACHMENT)
+        && desc.sample_count == 1
+        && wide_integer(desc.format).is_some();
+    if desc.usage.contains(TextureUsages::STORAGE_BINDING) || exact {
         flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     }
     let shown = desc.usage.contains(TextureUsages::TEXTURE_BINDING);
@@ -341,6 +383,25 @@ impl Texture {
         let depth = format.is_depth_stencil_format();
         let rtv = (attached && !depth).then(|| part.rtv(core, resource));
         let dsv = (attached && depth).then(|| part.dsv(core, resource));
+        // As `resource_desc` made it: one sample, a 32-bit integer format to draw to.
+        let exact = rtv.is_some()
+            && info.samples == 1
+            && info.usage.contains(TextureUsages::RENDER_ATTACHMENT)
+            && wide_integer(info.format).is_some()
+            && wide_integer(format).is_some();
+        let clear = exact.then(|| {
+            let slot = part.uav(core, resource);
+            let range = core.gpu_heap.take(1);
+            unsafe {
+                core.raw.CopyDescriptorsSimple(
+                    1,
+                    core.gpu_heap.cpu(range.start),
+                    slot.handle,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                )
+            };
+            (slot, range)
+        });
         let size = self.mip_size(desc.base_mip_level);
         core.count(|c| &c.texture_views, 1);
         let view = RawView {
@@ -349,6 +410,7 @@ impl Texture {
             uav,
             rtv,
             dsv,
+            clear,
             mips: part.mips.clone(),
             layers: match info.dimension {
                 TextureDimension::D3 => 0..1,
