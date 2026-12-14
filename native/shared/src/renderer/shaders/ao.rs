@@ -509,6 +509,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 ///   3 – depth_tex (Depth32Float for edge-stopping)
 ///   4 – depth sampler (non-filtering)
 pub(in crate::renderer) const SSAO_BLUR_SHADER_WGSL: &str = "
+// Sky is the cleared depth, exactly 1.0 with one ulp of slack (as TAA and the Hi-Z linearize pass
+// test it). 0.9999 also took far geometry for sky: everything past about 170 m with the
+// default near 0.01 and far 1000.
+const SKY_DEPTH: f32 = 0.99999994;
 struct SsaoBlurParams {
     // xy = texel_size (1/w, 1/h of the SSAO RT, i.e. half-res)
     // z  = depth_sigma (edge-stop threshold, ~0.01–0.1 in NDC depth)
@@ -551,7 +555,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let center_depth = textureSampleLevel(depth_tex, depth_samp, in.uv, 0u);
 
     // Sky pixels: no occlusion, no contact shadow.
-    if (center_depth >= 0.9999) {
+    if (center_depth >= SKY_DEPTH) {
         return vec4<f32>(1.0, 1.0, 0.0, 1.0);
     }
 
