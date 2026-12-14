@@ -133,7 +133,9 @@ for (const [name, workflow] of [
 
 // In test.yml a failed ci-check.sh step must not leave the next one in its job unproven (a red
 // fmt kept clippy from running for months): every ci-check.sh step after a job's first runs with
-// `if: ${{ !cancelled() }}`. quality.yml's hardware jobs are pipelines and are left out.
+// `if: ${{ !cancelled() }}`, or `if: ${{ !cancelled() && steps.<id>.outcome == 'success' }}` to skip it
+// only when a setup step it cannot run without (its packages) failed. quality.yml's hardware jobs are
+// pipelines and are left out.
 {
   const lines = testWorkflow.split("\n");
   let job = "";
@@ -151,7 +153,7 @@ for (const [name, workflow] of [
     if (seen === 1) return;
     let end = step + 1;
     while (end < lines.length && !/^      - /.test(lines[end]) && !/^  \S/.test(lines[end])) end += 1;
-    if (!lines.slice(step, end).some((stepLine) => /^\s+if: \$\{\{ !cancelled\(\) \}\}\s*$/.test(stepLine))) {
+    if (!lines.slice(step, end).some((stepLine) => /^\s+if: \$\{\{ !cancelled\(\)( && steps\.[a-z0-9_-]+\.outcome == 'success')? \}\}\s*$/.test(stepLine))) {
       console.error(`FAIL  test.yml:${index + 1}: job ${job}: a ci-check.sh step after the job's first needs if: \${{ !cancelled() }}`);
       failures += 1;
     }

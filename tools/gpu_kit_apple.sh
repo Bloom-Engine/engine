@@ -87,6 +87,14 @@ if [ -n "$triple" ]; then
   target_args=(--target "$triple")
   build_dir="$CARGO_TARGET_DIR/$triple/release/build"
 fi
+case "$triple" in
+  *-macabi)
+    # Jolt has no Mac Catalyst build (bloom-shared's build.rs stops on it): the crate's other
+    # default features, without it. The physics tests then have no Jolt.
+    target_args+=(--no-default-features)
+    features="$features,mp3,hot-reload,models3d,image-extras"
+    echo "--- Mac Catalyst: built without the jolt feature (Jolt has no Catalyst build)" >> "$log" ;;
+esac
 rm -rf target/golden-artifacts "$out/frames" "$out/differs"
 mkdir -p "$out/frames"
 echo "--- build and suites (cargo test --release --no-fail-fast --features $features ${target_args[*]:-})" >> "$log"
@@ -95,6 +103,16 @@ status=$?
 
 # The golden suite writes what differs into the crate's own target folder, whatever CARGO_TARGET_DIR is.
 [ -d target/golden-artifacts ] && mv target/golden-artifacts "$out/differs"
+
+# A build that failed ran no test: say that, not what the missing tests did not print.
+if ! grep -q 'Running tests/golden_render.rs' "$log"; then
+  first="$(grep -m1 -E '^error(\[|:)' "$log")"
+  grep -q '^error: could not compile' "$log" && nothing "the build failed (${first:-see kit.log}); kit.log has the rest"
+fi
+
+# Where Jolt came from (bloom-shared's build script says): a prebuilt folder, or the source.
+jolt="$(cat "$build_dir"/bloom-shared-*/output 2>/dev/null | grep -m1 '^bloom-shared: Jolt ')"
+echo "--- jolt: ${jolt:+${jolt#bloom-shared: }}${jolt:-none (built without the jolt feature)}" >> "$log"
 
 # What the build selected: bloom-shared's build script names Bloom's backend; wgpu has none.
 selected="$(cat "$build_dir"/bloom-shared-*/output 2>/dev/null | grep -o 'rustc-cfg=bloom_[a-z]*' | grep -v bloom_native | sort -u | sed 's/rustc-cfg=//' | tr '\n' ' ')"
@@ -107,7 +125,8 @@ fi
 grep -q '^golden adapter: ' "$log" || nothing "the golden suite found no GPU adapter (no 'golden adapter:' line)"
 skipped=$(grep -c '^skip: no GPU adapter' "$log")
 [ "$skipped" -eq 0 ] || nothing "$skipped golden tests were skipped for want of a GPU adapter"
-golden="$(awk '/Running tests\/golden_render.rs/ {on = 1} on && /^test result:/ {print; exit}' "$log")"
+# The suite's own result line: the last one before the next suite starts (the first is its adapter probe's).
+golden="$(awk '/Running tests\/golden_render.rs/ {on = 1; next} on && /^ +(Running|Doc-tests) / {exit} on && /^test result:/ {last = $0} END {print last}' "$log")"
 [ -n "$golden" ] || nothing "the golden suite did not run (no result line: a build error? see kit.log)"
 passed=$(echo "$golden" | sed -E 's/.* ([0-9]+) passed.*/\1/')
 [ "${passed:-0}" -gt 0 ] || nothing "no golden test passed: $golden"
@@ -115,6 +134,15 @@ frames=$(find "$out/frames" -type f | wc -l | tr -d ' ')
 [ "$frames" -gt 0 ] || nothing "no frames were captured"
 
 adapter="$(grep -m1 '^golden adapter: ' "$log" | sed 's/^golden adapter: //')"
-result="backend $backend (${selected:-wgpu})${triple:+ for $triple} on $adapter; golden: $golden; $frames frames; $(grep -c '^test result: ok' "$log") of $(grep -c '^test result:' "$log") suites ok"
+# Cargo's own list of the suites that failed: a suite that crashed prints no result line, and one with
+# its own harness may print none when it passes, so counting result lines says neither.
+started=$(grep -cE '^ +(Running|Doc-tests) ' "$log")
+failed="$(awk '/^error: [0-9]+ targets? failed:/ {on = 1; next} on && /^ +`/ {gsub(/[ `]/, ""); printf "%s ", $0; next} on {exit}' "$log")"
+if [ -n "$failed" ]; then
+  suites="$(echo $failed | wc -w | tr -d ' ') of $started suites failed: ${failed% } (kit.log says why)"
+else
+  suites="none of $started suites failed"
+fi
+result="backend $backend (${selected:-wgpu})${triple:+ for $triple} on $adapter; golden: $golden; $frames frames; $suites"
 echo "$result" | tee -a "$log" > "$out/result.txt"
 [ "$status" -eq 0 ] && exit 0 || exit 1
