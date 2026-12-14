@@ -1,15 +1,18 @@
 # Bloom's WebGPU backend for the browser
 
-Issue 288. Status: **both halves exist and draw the golden suite's pictures; the backend is not the
-web default yet.** It lives in `native/shared/src/gpu/webgpu/` behind the feature `webgpu-backend`;
-without that feature the browser build uses wgpu's WebGPU as before.
+Issue 288. Status: **the web's default backend** (`native/shared/build.rs`, `default_backend`, for
+wasm32 with the `web` feature). It lives in `native/shared/src/gpu/webgpu/`; the feature
+`webgpu-backend` names it, and `wgpu-backend` gives wgpu's WebGPU instead, the reference CI keeps
+compiling. A browser without WebGPU gets a page that says so (`bloom_glue.js`, `notSupported`): there is
+no WebGL fallback.
 
 **No debt to wgpu.** The shared names of `crate::gpu` (formats, descriptors, features, limits) are
 Bloom's own since the vocabulary slices (pull requests 303 to 306), and `borrowed.rs`, the one file that
 took them from wgpu, is gone. No file of the backend names wgpu; `tools/gpu_facade.py --check` fails
 if one does. wgpu is still a dependency of the crate, for the reference backend.
 
-Before it is the default: Safari and Firefox run.
+The default (pull request 370) followed the browser goldens and smoke in Chrome in CI, and Safari and Firefox
+by hand; the evidence is the web's row in `gpu-interface.md`.
 
 **Errors.** The page keeps what the device reports in a queue of at most 64 (`bloom_gpu.js`): an error nobody
 caught, what an error scope caught ("error scope: ..."), and a pipeline that failed to compile, as
@@ -97,11 +100,16 @@ wgpu's WebGPU in the same browser.
 2. **No wasm-bindgen in the backend.** Its imports are plain `extern "C"` functions of a module
    `bloom_gpu`, given by one JavaScript file. Generated bindings build every descriptor across the
    boundary, one call per field, which costs 8 to 17 % of a frame's recording.
-3. **No timestamps offered** until two reads in the renderer are asynchronous. The morph pass's timing
-   (`morph_pass.rs`) and the GPU profiler's `frame_end` (`profiler.rs`) map a buffer, poll and read at
-   once. In a browser a poll cannot wait, so the read would hit an unmapped buffer. Neither can be
-   reached today, because `native/web` requests no `TIMESTAMP_QUERY`; they would panic the day it does.
-   The third such read, `flush_sdf_cache_writes`, is compiled for wasm32 but its only call is not.
+3. **Timestamps, read later.** The backend offers `TIMESTAMP_QUERY` when the page's device has
+   "timestamp-query" (`bloom_glue.js` asks for it; `native/web` asks the device for it on this backend
+   only, `render_settings.rs::device_features`). Query sets, a pass's timestamp writes and
+   `resolve_query_set` go to the browser's own; the period is 1 ns. The two reads that mapped, polled and
+   read at once now do it a frame or more later in a browser, where a poll cannot wait: the GPU
+   profiler (`profiler.rs`) copies each frame's timestamps into a ring of three readback buffers and
+   folds in whichever the browser has mapped since; the morph pass's timing (`morph_pass.rs`) does the
+   same with its one buffer, skipping the copy while a map is outstanding. Native builds read as before.
+   `flush_sdf_cache_writes` is still compiled for wasm32 and still not called there. Not run yet: any of
+   this in a browser.
 
 ## Known differences of the browser build (on wgpu today, not caused by the backend)
 

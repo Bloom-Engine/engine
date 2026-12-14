@@ -493,6 +493,11 @@ fn insufficient_budgets_fail_without_mutating_residency() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn try_device() -> Option<(gpu::Device, gpu::Queue)> {
+    crate::test_device::found("tests.rs: no device from try_device", try_device_or_none())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn try_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
         ..gpu::InstanceDescriptor::new_without_display_handle()
@@ -510,6 +515,14 @@ fn try_device() -> Option<(gpu::Device, gpu::Queue)> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn try_traversal_device() -> Option<(gpu::Device, gpu::Queue)> {
+    crate::test_device::found(
+        "tests.rs: no device from try_traversal_device",
+        try_traversal_device_or_none(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn try_traversal_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
         ..gpu::InstanceDescriptor::new_without_display_handle()

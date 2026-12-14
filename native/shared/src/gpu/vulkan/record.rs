@@ -3,16 +3,18 @@
 //! The calls are the interface's (`wgpu_commands.rs`), on this backend's
 //! objects. A bind group may be set before the pipeline, as the interface
 //! allows and Vulkan does not: it waits in its slot and is bound, with the
-//! pipeline's layout, by the next draw or dispatch. A set that was bound stays
-//! bound across a change of pipeline, as Vulkan keeps it for compatible
-//! layouts; the engine's pipelines of one pass share their lower groups.
+//! pipeline's layout, by the next draw or dispatch. A group stays set across a
+//! change of pipeline, as the interface keeps it. Vulkan keeps a bound set valid
+//! for a pipeline whose layout matches, up to that set, the layout it was bound
+//! with; the next draw or dispatch binds again, with its pipeline's layout, every
+//! set from the first slot where the two differ (`Groups::due`).
 //!
 //! Image layouts are not this file's: the caller has every image in the layout
 //! its use here needs (`renderer/graph/steps.rs` says which).
 
 use super::group::BindGroup;
 use super::pass::{Attachment, FramebufferShape, Load, PassShape, Passes, MAX_COLOR_TARGETS};
-use super::pipeline::{ComputePipeline, RenderPipeline};
+use super::pipeline::{ComputePipeline, PipelineLayout, RenderPipeline};
 use ash::vk;
 use std::ops::Range;
 
@@ -37,7 +39,17 @@ struct Groups {
     offset_counts: [u8; MAX_GROUPS],
     /// One bit per slot that waits.
     waiting: u32,
+    /// One bit per slot that has a group.
+    held: u32,
+    /// The pipeline's layout, and its set layouts (the first `count`).
     layout: vk::PipelineLayout,
+    layouts: [vk::DescriptorSetLayout; MAX_GROUPS],
+    count: usize,
+    /// The same, of the layout the last sets were bound with. Every held set below
+    /// `bound_count` was bound with a layout that matches it up to that set.
+    bound: vk::PipelineLayout,
+    bound_layouts: [vk::DescriptorSetLayout; MAX_GROUPS],
+    bound_count: usize,
 }
 
 impl Groups {
@@ -48,7 +60,13 @@ impl Groups {
             offsets: [[0; MAX_OFFSETS]; MAX_GROUPS],
             offset_counts: [0; MAX_GROUPS],
             waiting: 0,
+            held: 0,
             layout: vk::PipelineLayout::null(),
+            layouts: [vk::DescriptorSetLayout::null(); MAX_GROUPS],
+            count: 0,
+            bound: vk::PipelineLayout::null(),
+            bound_layouts: [vk::DescriptorSetLayout::null(); MAX_GROUPS],
+            bound_count: 0,
         }
     }
 
@@ -60,12 +78,53 @@ impl Groups {
         self.offsets[slot][..offsets.len()].copy_from_slice(offsets);
         self.offset_counts[slot] = offsets.len() as u8;
         self.waiting |= 1 << slot;
+        self.held |= 1 << slot;
+    }
+
+    /// The layout of a pipeline just set. Binding a pipeline disturbs no set.
+    #[inline(always)]
+    fn use_layout(&mut self, layout: &PipelineLayout) {
+        if layout.raw != self.layout {
+            self.layout = layout.raw;
+            self.count = 0;
+            for (slot, group) in layout.groups.iter().take(MAX_GROUPS).enumerate() {
+                self.layouts[slot] = group.raw;
+                self.count = slot + 1;
+            }
+        }
+    }
+
+    /// The slots to bind now, with `layout`, and the state after binding them. A held set from
+    /// the first slot where `layout` and the layout it was bound with differ is not valid for this
+    /// pipeline (Vulkan's compatibility, compared by handle: two equal layouts made apart count as
+    /// different, which only binds again). A slot past the layout's sets waits for a pipeline
+    /// that has it; binding with a layout that has no such set disturbs it, so it waits anyway.
+    fn due(&mut self) -> u32 {
+        let mut stale = 0;
+        if self.layout != self.bound {
+            let mut same = 0;
+            while same < self.count.min(self.bound_count)
+                && self.layouts[same] == self.bound_layouts[same]
+            {
+                same += 1;
+            }
+            stale = self.held & !((1u32 << same) - 1);
+        }
+        let usable = (1u32 << self.count) - 1;
+        let due = (self.waiting | stale) & usable;
+        if due != 0 {
+            // Binding with this layout disturbs every set past its own.
+            self.waiting = (self.waiting | self.held) & !usable;
+            self.bound = self.layout;
+            self.bound_layouts = self.layouts;
+            self.bound_count = self.count;
+        }
+        due
     }
 
     #[inline(always)]
     fn flush(&mut self, device: &ash::Device, commands: vk::CommandBuffer) {
-        let mut waiting = self.waiting;
-        self.waiting = 0;
+        let mut waiting = self.due();
         while waiting != 0 {
             let slot = waiting.trailing_zeros() as usize;
             waiting &= waiting - 1;
@@ -164,7 +223,7 @@ impl<'a> RenderPass<'a> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
-        self.groups.layout = pipeline.layout.raw;
+        self.groups.use_layout(&pipeline.layout);
         unsafe {
             self.device.cmd_bind_pipeline(
                 self.commands,
@@ -334,7 +393,7 @@ impl<'a> ComputePass<'a> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
-        self.groups.layout = pipeline.layout.raw;
+        self.groups.use_layout(&pipeline.layout);
         unsafe {
             self.device.cmd_bind_pipeline(
                 self.commands,
@@ -362,5 +421,74 @@ impl<'a> ComputePass<'a> {
             self.device
                 .cmd_dispatch_indirect(self.commands, arguments, at)
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ash::vk::Handle;
+
+    /// A pipeline with these set layouts, as `use_layout` takes it.
+    fn pipeline(state: &mut Groups, raw: u64, layouts: &[u64]) {
+        state.layout = vk::PipelineLayout::from_raw(raw);
+        state.count = layouts.len();
+        for (slot, &layout) in layouts.iter().enumerate() {
+            state.layouts[slot] = vk::DescriptorSetLayout::from_raw(layout);
+        }
+    }
+
+    fn set(state: &mut Groups, slots: &[usize]) {
+        for &slot in slots {
+            state.sets[slot] = vk::DescriptorSet::from_raw(100 + slot as u64);
+            state.waiting |= 1 << slot;
+            state.held |= 1 << slot;
+        }
+    }
+
+    /// What the validation layer found on a real GPU (issue 329, B5: "statically uses descriptor
+    /// set 3, but all sets 0 to 3 are not compatible"): group 3 set once, then a pipeline whose
+    /// lower set layouts differ, and draws with only groups 0 to 2 set again.
+    #[test]
+    fn a_pipeline_with_other_lower_sets_binds_the_higher_ones_again() {
+        let mut state = Groups::new(vk::PipelineBindPoint::GRAPHICS);
+        pipeline(&mut state, 1, &[10, 11, 12, 13]);
+        set(&mut state, &[0, 1, 2, 3]);
+        assert_eq!(state.due(), 0b1111);
+        pipeline(&mut state, 2, &[10, 21, 12, 13]);
+        set(&mut state, &[1]);
+        // 0 stays valid; from 1 up they were bound with a layout that differs at 1
+        assert_eq!(state.due(), 0b1110);
+        assert_eq!(state.due(), 0);
+    }
+
+    #[test]
+    fn equal_lower_sets_keep_what_was_bound() {
+        let mut state = Groups::new(vk::PipelineBindPoint::GRAPHICS);
+        pipeline(&mut state, 1, &[10, 11, 12]);
+        set(&mut state, &[0, 1, 2]);
+        assert_eq!(state.due(), 0b111);
+        pipeline(&mut state, 2, &[10, 11, 12, 13]);
+        set(&mut state, &[3]);
+        assert_eq!(state.due(), 0b1000);
+        // a shorter layout binding nothing disturbs nothing
+        pipeline(&mut state, 3, &[10]);
+        assert_eq!(state.due(), 0);
+        pipeline(&mut state, 2, &[10, 11, 12, 13]);
+        assert_eq!(state.due(), 0);
+    }
+
+    #[test]
+    fn a_slot_past_the_layout_waits_for_a_pipeline_that_has_it() {
+        let mut state = Groups::new(vk::PipelineBindPoint::GRAPHICS);
+        pipeline(&mut state, 1, &[10, 11, 12]);
+        set(&mut state, &[0, 1, 2]);
+        assert_eq!(state.due(), 0b111);
+        // a one-set layout that binds its set: 1 and 2 are disturbed (it has no such sets)
+        pipeline(&mut state, 3, &[10]);
+        set(&mut state, &[0]);
+        assert_eq!(state.due(), 0b1);
+        pipeline(&mut state, 1, &[10, 11, 12]);
+        assert_eq!(state.due(), 0b110);
     }
 }

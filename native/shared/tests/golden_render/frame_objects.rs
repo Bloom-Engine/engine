@@ -5,6 +5,12 @@ use super::*;
 #[cfg(target_arch = "wasm32")]
 use bloom_web_test_macro::test;
 
+// A test of Bloom's own WebGPU backend only (its error text), declared here because
+// golden_render.rs is at its line limit.
+#[cfg(feature = "webgpu-backend")]
+#[path = "pipeline_error.rs"]
+mod pipeline_error;
+
 const IDENTITY: [[f32; 4]; 4] = bloom_shared::renderer::IDENTITY_MAT4;
 
 fn skinned_box(half: [f32; 3]) -> MeshData {

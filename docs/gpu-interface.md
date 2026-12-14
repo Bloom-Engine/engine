@@ -344,9 +344,9 @@ Where a build gets which backend with no feature set:
 | watchOS | none | The watchOS crate does not use bloom-shared's renderer. |
 | Android, 64-bit ARM | Bloom's Vulkan | Since 13 December 2026. A game on a Pixel 4a (Adreno 618): start, a level, home and back, a change of the surface's size, screen off and unlock, equal to wgpu in frame times (`android-known-issues.md`, section 5). The golden suite ran on that phone on 11 December, not with this commit. No Mali GPU, no second phone. |
 | Android emulators (x86), 32-bit ARM | wgpu | Never run with Bloom's Vulkan. |
-| Windows | wgpu | Not moved. The Windows kits (5f), 13 December 2026, on an AMD Radeon 760M (integrated, driver 32.0.12033.1030; Vulkan driver 24.12.1), Windows 11 build 26300: `d3d12` (PR 284), `vulkan` and `wgpu` (on Vulkan) each ran the golden suite to 99 passed and 1 failed (`ssgi_hiz_immediate_scene_produces_finite_indirect_radiance`, red on main on every backend). Each of Bloom's backends gave the frames of wgpu on the same API, but for the 5 foliage frames that never repeat (D3D12 against wgpu's DX12 with DXC; Bloom's Vulkan against wgpu's Vulkan); DX12 and Vulkan differ in 1401 of 1816 frames on wgpu itself. `d3d12 -Validation`: 0 messages (Graphics Tools). `vulkan -Validation` proved nothing (no Vulkan SDK there); `wgpu -Validation` said 0 messages without a layer, which the kit now refuses. What the runs found (an integer target cleared with float bits and dropped objects freed a level a poll on Bloom's Vulkan, the same poll fault on Bloom's D3D12, the kit's golden line) is fixed with them (issue 329). |
+| Windows | wgpu | Not moved. The Windows kits (5f), 13 December 2026, on an AMD Radeon 760M (integrated, driver 32.0.12033.1030; Vulkan driver 24.12.1), Windows 11 build 26300: `d3d12` (PR 284), `vulkan` and `wgpu` (on Vulkan) each ran the golden suite to 99 passed and 1 failed (`ssgi_hiz_immediate_scene_produces_finite_indirect_radiance`, red on main on every backend). Each of Bloom's backends gave the frames of wgpu on the same API, but for the 5 foliage frames that never repeat (D3D12 against wgpu's DX12 with DXC; Bloom's Vulkan against wgpu's Vulkan); DX12 and Vulkan differ in 1401 of 1816 frames on wgpu itself. `d3d12 -Validation`: 0 messages (Graphics Tools). `vulkan -Validation` first proved nothing (no Vulkan SDK there); rerun with the Khronos layer's nightly build from a folder (`VK_ADD_LAYER_PATH`), it found a draw with a set not bound (fixed, `gpu/vulkan/record.rs`), and after the fix: 99 passed, the same one failed, 1816 frames, 1811 of them bit-identical to wgpu's Vulkan, 0 validation messages. `wgpu -Validation` said 0 messages without a layer, which the kit now refuses. What the runs found (an integer target cleared with float bits and dropped objects freed a level a poll on Bloom's Vulkan, the same poll fault on Bloom's D3D12, the kit's golden line) is fixed with them (issue 329). |
 | Linux | wgpu | Not moved. |
-| The web | wgpu | Not moved. The checks asked for are in (below: Chrome goldens, Safari and Firefox by hand); the move waits for the flip PR and the owner's word. Bloom's WebGPU in headless Chrome on a macOS runner (macos-15), the golden suite in the browser (`tools/web_goldens_kit.sh`, run 49132050899): 99 tests pass on Bloom's backend against 97 on wgpu, none that passes on wgpu fails on ours, and 1659 of 1660 frames are bit-identical to wgpu's. The one remaining frame is within wgpu's own run-to-run noise. The two tests that fail on ours fail on wgpu too; the extra one on ours is the deliberately bad pipeline test, which exists only on Bloom's backend. Safari 27.2 on an Apple silicon Mac, by hand: the smoke page presents the known blue frame; not run: the golden suite, the 3D scene, a game. Firefox, by hand on an Apple silicon Mac: the smoke page presents the known blue frame; headless on the macOS runner it offers no WebGPU, cause not known. Not run: a phone's browser, a real game in a browser, the not-supported page in a browser without WebGPU. |
+| The web | Bloom's WebGPU | Since pull request 370. `wgpu-backend` still builds wgpu's WebGPU by name, as the web's reference: `wasm-check` compiles it, and the browser goldens build it to compare against. For a browser without WebGPU the glue puts up a page that says so, in place of the canvas; there is no WebGL fallback. Seen in headless Firefox 161 on a macOS runner (pull request 370's smoke): "This game needs WebGPU … WebGPU is there but offers no adapter". The variant for a browser with no WebGPU at all has not been seen. Chrome, in CI: headless on a macOS runner (macos-15), the golden suite in the browser (`tools/web_goldens_kit.sh`, run 49132050899): 99 tests pass on Bloom's backend against 97 on wgpu, none that passes on wgpu fails on ours, and 1659 of 1660 frames are bit-identical to wgpu's, the one remaining frame within wgpu's own run-to-run noise; on pull request 370 (run 49258873763), with the same test counts, all 1660 frames were bit-identical. The two tests that fail on ours fail on wgpu too; the extra one on ours is the deliberately bad pipeline test, which exists only on Bloom's backend. Safari 27.2 on an Apple silicon Mac, by hand: the smoke page presents the known blue frame; not run: the golden suite, the 3D scene, a game. Firefox, by hand on an Apple silicon Mac: the smoke page presents the known blue frame; headless on the macOS runner WebGPU is present in a secure page but offers no adapter (pull request 363's lines), so the smoke there does not draw. Not run: a phone's browser, a real game in a browser, the not-supported page in a browser with no WebGPU at all. |
 
 **What a game meets on Bloom's Metal that it did not on wgpu** (12 December 2026; the details are in this section and in `known-issues-macos-window.md`):
 
@@ -600,6 +600,54 @@ declared accesses and fails on a difference. The goldens then prove the declarat
 
 `ExecutableGraph` builds a closure table and looks nodes up by name every frame. It is about 20 calls a frame, not measured
 as a cost; it can become a `match` on a node enum when steps are added.
+
+## 6a. An external backend
+
+A backend whose source is outside this repository is compiled into bloom-shared like the built-in ones: concrete types,
+static dispatch, inlined as they are, nothing virtual and no crate boundary.
+
+- **Selecting it.** `--features external-backend` with `BLOOM_EXTERNAL_BACKEND=<absolute folder>`. The folder holds a
+  `mod.rs` that declares `pub mod native` with the names a built-in backend's `native` has (`Instance`, `Adapter`,
+  `Device`, `Queue`, `Buffer`, ..., `frame_ended`, `util`). `build.rs` writes `#[path = "<folder>/mod.rs"] mod external;`
+  into `$OUT_DIR/external_backend.rs`, which `src/gpu/mod.rs` includes; `gpu::` then exports `external::native::*`.
+- **Where to start.** `native/shared/tests/external_backend_template`: a backend with no base, one file per area, every
+  body `todo!()`. Copy the folder. CI compiles the library and its tests through it, so it is always complete.
+- **What it must provide.** `src/gpu/interface.rs`: one entry per type and method the engine uses, compiled in every
+  build and never called. A missing or mismatched method is a compile error under the entry's name: the work list.
+  `tools/gpu_interface.py --check` (the gpu-facade job) holds the list to the methods the code outside `src/gpu` calls
+  (the library, its tests and the platform crates):
+  - those every native backend has, listed plainly;
+  - those only some have, under the `#[cfg]` where they apply: `Adapter::is_surface_supported` and
+    `Device::on_uncaptured_error` (every backend but Metal's: the Windows and Android crates and a golden test call
+    them), `Instance::create_surface` (the browser's two backends);
+  - and, in the script's `EXCLUDED`, with why, those left out: `Device::framebuffers_made` is Vulkan's own test hook;
+    the others are names called on something else.
+- **A base.** With exactly one of `d3d12-backend` or `vulkan-backend`, that backend is compiled as the base: its cfg
+  (`bloom_d3d12`, `bloom_vulkan`) is set, so the code outside `gpu::` takes its paths (the prewarm threads, the planned
+  graph steps), but its types are not exported; the folder's are. The folder is a child of `gpu`, so it sees the base's
+  `native` and, through modules widened to `pub(in crate::gpu)`, the base's internal modules; items inside them keep their
+  own visibility, and widening one is a public change. The renderer still sees only what `gpu::` exports.
+  - The limit: the backend types that the shared vocabulary, descriptors and targets name are the build's, and the
+    base's code is written against them, so over a base they must stay the base's own (re-exported). Today they are 12:
+    `Buffer`, `Texture`, `TextureView`, `Sampler`, `BindGroupLayout`, `PipelineLayout`, `ShaderModule`, `PipelineCache`,
+    `QuerySet`, `SubmissionIndex`, `Tlas` and `Surface` (`descriptors.rs`, `targets.rs`, `vocab/`). The rest can be
+    wrapped. Types that hold each other can be wrapped, not swapped one at a time. With no base there is no such limit.
+  - `compile_error!` refuses two bases, and `metal-native`, `webgpu-backend` or `wgpu-backend` with `external-backend`.
+- **Linking.** The folder may hold `link.txt`, one directive a line, blank lines and `#` comments skipped:
+  `rustc-link-lib=[KIND[:MODIFIERS]=]NAME` (KIND `static`, `dylib` or `framework`) and `rustc-link-search=[KIND=]PATH`
+  (KIND `native`, `dependency`, `framework` or `all`; a relative PATH is taken from the folder). Any other line stops the
+  build with "link.txt line N is not an allowed directive", the number and never the line.
+- **What the build shows.** The folder's path, in the one line that says why the build stops, and nothing else from the
+  folder: no file names, no contents. The link file is read whole before any of it goes to cargo.
+- **The known limit.** The folder is source compiled into bloom-shared, so it cannot bring crates of its own. It has
+  bloom-shared's dependencies (naga among them); bindings come as source (generated, `extern "C"`) with `link.txt`.
+- **Proof here.** `native/shared/tests/external_backend_template` is built with no base (`cargo check`).
+  `native/shared/tests/external_backend_stub` fills the seam over the Vulkan base by re-exporting the base's types. CI (`vulkan-lavapipe` job, component `external-backend`) builds through the seam and runs the golden suite
+  on lavapipe, held to `tests/golden_lavapipe_expected.txt` as the Vulkan run is. `tests/external_backend_stub_d3d12` does
+  the same over the Direct3D 12 base, built (`cargo check`) on Windows in the `d3d12-backend` lane. `tools/external_goldens.sh [--base
+  vulkan|d3d12] <folder>` runs the golden suite against any external backend: 0 all passed, 1 some failed, 2 with
+  `KIT PROVED NOTHING` when no test ran. The stub does not prove that a backend written from scratch fills every method;
+  `interface.rs`, compiled against every built-in backend, does.
 
 ## 7. A console API of the Vulkan/D3D12 kind
 

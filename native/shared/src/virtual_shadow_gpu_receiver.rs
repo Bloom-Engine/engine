@@ -581,6 +581,13 @@ mod tests {
     use super::*;
 
     fn try_device() -> Option<(gpu::Device, gpu::Queue)> {
+        crate::test_device::found(
+            "virtual_shadow_gpu_receiver.rs: no device from try_device",
+            try_device_or_none(),
+        )
+    }
+
+    fn try_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
             ..gpu::InstanceDescriptor::new_without_display_handle()

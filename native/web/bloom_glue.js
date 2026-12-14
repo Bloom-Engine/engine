@@ -67,6 +67,14 @@ export async function bootBloomGame() {
   const loading = document.getElementById('loading');
   const setStatus = (text) => { if (loading) loading.textContent = text; };
 
+  // 0. WebGPU, or a page that says the browser does not have it (no WebGL fallback): the API and an
+  //    adapter, before anything is loaded. Chrome has the API even with acceleration off or the GPU
+  //    blocklisted, so the adapter is asked for too.
+  if (!navigator.gpu) notSupported('this browser has no WebGPU');
+  if (!(await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null))) {
+    notSupported('WebGPU is there but offers no adapter (hardware acceleration off, or the GPU blocklisted)');
+  }
+
   // 1. Load Bloom engine WASM.
   setStatus('Loading engine…');
   // A build with Bloom's own WebGPU backend (use_bloom_gpu.py marks it) takes the browser's device
@@ -75,10 +83,10 @@ export async function bootBloomGame() {
     const { requestBloomGpu } = await import('./pkg/bloom_gpu.js');
     const gpu = await requestBloomGpu(document.getElementById('bloom-canvas'), {
       // What native/web/src/lib.rs asks of its device; the engine refuses a device that differs.
-      features: ['texture-compression-bc'],
+      features: ['texture-compression-bc', 'timestamp-query'],
       limits: ['maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxTextureArrayLayers'],
     });
-    if (!gpu) throw new Error('This browser has no WebGPU');
+    if (!gpu) notSupported('WebGPU gave no device');
     globalThis.__bloomGpu = gpu;
     gpu.setExports(await init());
   } else {
@@ -161,6 +169,28 @@ export async function bootBloomGame() {
   setStatus('Starting game…');
   console.log('[bloom] engine + FFI ready');
   return bloomModule;
+}
+
+/** The page for a browser without WebGPU: what the game needs and what was found, in place of the canvas.
+ *  Bloom has no WebGL fallback. Throws, so the boot stops here. */
+function notSupported(found) {
+  const page = document.createElement('div');
+  page.id = 'bloom-not-supported';
+  page.setAttribute('role', 'alert');
+  page.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;'
+    + 'justify-content:center;gap:12px;padding:24px;text-align:center;font:16px/1.5 system-ui,sans-serif;'
+    + 'background:#111;color:#eee';
+  const title = document.createElement('h1');
+  title.style.cssText = 'font-size:22px;margin:0';
+  title.textContent = 'This game needs WebGPU';
+  const body = document.createElement('p');
+  body.style.cssText = 'margin:0;max-width:36em';
+  body.textContent = 'It runs in a current Chrome, Edge, Firefox or Safari with WebGPU on. Here, ' + found + '.';
+  page.append(title, body);
+  document.getElementById('bloom-canvas')?.remove();
+  document.getElementById('loading')?.remove();
+  document.body.append(page);
+  throw new Error('WebGPU not supported: ' + found);
 }
 
 /** Fetch assets_manifest.json and warm the cache, 8 files at a time. */

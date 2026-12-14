@@ -101,7 +101,9 @@ pub fn bloom_set_shadow_map_size(texels: f64) -> f64 {
 }
 #[wasm_bindgen]
 pub fn bloom_set_irradiance_volume(data: String, contact: f64) -> f64 {
-    engine().renderer.set_irradiance_volume(&data, contact != 0.) as u8 as f64
+    engine()
+        .renderer
+        .set_irradiance_volume(&data, contact != 0.) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_set_bounce_light(r: f64, g: f64, b: f64, intensity: f64) -> f64 {
@@ -129,23 +131,31 @@ pub fn bloom_set_irradiance_intensity(value: f64) -> f64 {
 }
 #[wasm_bindgen]
 pub fn bloom_set_fiber_material_profile(name: String, value: f64) -> f64 {
-    engine().renderer.set_fiber_material_profile(&name, value as f32) as u8 as f64
+    engine()
+        .renderer
+        .set_fiber_material_profile(&name, value as f32) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_set_cutout_reconstruction(value: f64) -> f64 {
-    engine().renderer.set_cutout_reconstruction(value != 0.); 1.0
+    engine().renderer.set_cutout_reconstruction(value != 0.);
+    1.0
 }
 #[wasm_bindgen]
 pub fn bloom_set_eye_material_profile(name: String, value: f64) -> f64 {
-    engine().renderer.set_eye_material_profile(&name, value as f32) as u8 as f64
+    engine()
+        .renderer
+        .set_eye_material_profile(&name, value as f32) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
-    engine().renderer.set_portrait_shadow_range(value as f32); 1.0
+    engine().renderer.set_portrait_shadow_range(value as f32);
+    1.0
 }
 #[wasm_bindgen]
 pub fn bloom_set_skin_material_profile(name: String, r: f64, g: f64, b: f64) -> f64 {
-    engine().renderer.set_skin_material_profile(&name, [r as f32, g as f32, b as f32]) as u8 as f64
+    engine()
+        .renderer
+        .set_skin_material_profile(&name, [r as f32, g as f32, b as f32]) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_set_shadow_filter_4tap(on: f64) -> f64 {
@@ -621,4 +631,15 @@ pub fn bloom_add_point_light_with_shadow(
         b as f32,
         intensity as f32,
     ))
+}
+
+/// What the engine asks of its device, of what the adapter has: BC compression (cooked BC7
+/// textures upload compressed, else they are decoded on the CPU), and on Bloom's own WebGPU
+/// backend GPU timestamps, which the profiler and the morph pass read a frame or more later
+/// (docs/webgpu-backend.md). wgpu's build asks for no timestamps: its reads would wait.
+pub(crate) fn device_features(has: crate::gpu::Features) -> crate::gpu::Features {
+    let asked = crate::gpu::Features::TEXTURE_COMPRESSION_BC;
+    #[cfg(feature = "webgpu-backend")]
+    let asked = asked | crate::gpu::Features::TIMESTAMP_QUERY;
+    has & asked
 }

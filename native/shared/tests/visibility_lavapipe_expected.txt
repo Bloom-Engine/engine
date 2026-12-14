@@ -8,4 +8,4 @@
 #   2. The shaders' own buffer and image bounds clamps ("checks InShader"): same crash.
 #   3. Binding-array indices clamped too ("binding-array indices clamped in shaders"): same crash.
 # wgpu crashes the same way. A real GPU (issue 329, task 5) is the next evidence.
-visibility_shading_matches_forward_reference | SIGSEGV at 0x410c8 in JIT shader code in the visibility shading pass on lavapipe (Mesa 25.2.8); identical on wgpu, so not the backend; cause not known; llvmpipe JIT suspected (CI ruled out the three checks above), 13 December 2026 |  | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8
+visibility_shading_matches_forward_reference | SIGSEGV at 0x410c8 in JIT shader code in the visibility shading pass on lavapipe (Mesa 25.2.8); identical on wgpu, so not the backend; passes on a real GPU (AMD Radeon 760M, our Vulkan, 13 December 2026); crashes on lavapipe on Linux (Mesa 25.2.8) and Windows (26.2.6); llvmpipe JIT; llvmpipe JIT suspected (CI ruled out the three checks above), 13 December 2026 |  | bloom: FATAL SIGSEGV (signal 11) at address 0x410c8

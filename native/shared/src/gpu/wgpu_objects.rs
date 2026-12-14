@@ -81,6 +81,12 @@ impl Buffer {
         self.0.size()
     }
 
+    /// Bloom's usages, as every backend answers (not wgpu's, which the `Deref` would give).
+    #[inline(always)]
+    pub fn usage(&self) -> super::BufferUsages {
+        super::wgpu_device::buffer_usages_of(self.0.usage())
+    }
+
     #[inline(always)]
     pub fn slice(&self, range: impl RangeBounds<u64>) -> BufferSlice<'_> {
         let from = match range.start_bound() {

@@ -1,0 +1,3 @@
+# The link directives an external backend may give (build.rs, `link_directive`): this one only
+# shows that the file is read. A relative path is taken from this folder.
+rustc-link-search=native=.

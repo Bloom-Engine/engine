@@ -109,6 +109,10 @@ mod tests {
     }
 
     fn device() -> Option<(gpu::Device, gpu::Queue)> {
+        crate::test_device::found("tonemap_lut.rs: no device from device", device_or_none())
+    }
+
+    fn device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
             ..gpu::InstanceDescriptor::new_without_display_handle()

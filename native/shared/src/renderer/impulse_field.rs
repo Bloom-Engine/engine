@@ -314,6 +314,13 @@ mod tests {
     /// test then skips gracefully (matches the "skipped on adapters
     /// without storage textures" doc-comment contract).
     fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
+        crate::test_device::found(
+            "impulse_field.rs: no device from try_create_device",
+            try_create_device_or_none(),
+        )
+    }
+
+    fn try_create_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
             ..gpu::InstanceDescriptor::new_without_display_handle()

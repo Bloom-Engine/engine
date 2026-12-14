@@ -14,7 +14,8 @@ default = ["jolt", "models3d", "image-extras"]
 jolt = ["bloom-shared/jolt"]
 models3d = ["bloom-shared/models3d"]
 image-extras = ["bloom-shared/image-extras"]
-# Bloom's own WebGPU backend in place of wgpu's (docs/webgpu-backend.md). Being brought up.
+# Bloom's own WebGPU backend (docs/webgpu-backend.md): the web's default (bloom-shared's build.rs), so
+# naming it changes nothing; kept for the tools and scripts that name it.
 webgpu-backend = ["bloom-shared/webgpu-backend"]
 # wgpu as the backend whatever the target's default is (native/shared/build.rs, `backend`).
 wgpu-backend = ["bloom-shared/wgpu-backend"]
