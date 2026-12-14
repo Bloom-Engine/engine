@@ -1,0 +1,25 @@
+# The checks that are red on main, and exactly how: tools/ci-known-red.js holds a run of one of them to
+# this list (scripts/ci-check.sh calls it for the checks named here). The check passes "red as listed" only
+# when its failures are the ones below and none has grown past its ceiling. A failure not listed, or past
+# its ceiling, fails it as new; a listed one that is gone fails it too, until its line is taken out (in the
+# same change as the fix). A check that passes outright while it has lines here fails: take them all out.
+#
+# <check> | <what> | <ceiling, or -> | <why>
+#
+# file-ratchet (tools/check-file-lines.js): a file over its limit, at most <ceiling> lines.
+# fmt (cargo fmt --check, bloom-shared): a file rustfmt would change, in at most <ceiling> places. None listed:
+#   main is formatted since #356.
+# shared-tests-windows (cargo test --release on windows-latest): "FAILED <test>" must fail; "crash <code>"
+#   must end the run; "ok" must have at least <ceiling> tests passing before it does.
+file-ratchet | src/core/index.ts | 2132 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/models.rs | 2057 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/models_gltf.rs | 2122 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/renderer/material_system.rs | 2372 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/renderer/mod.rs | 14698 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/renderer/shaders/post.rs | 2005 | over its limit, 13 December 2026
+file-ratchet | native/shared/src/scene.rs | 3225 | over its limit, 13 December 2026
+file-ratchet | native/shared/tests/golden_render.rs | 2256 | over its limit, 13 December 2026
+file-ratchet | native/web/src/lib.rs | 2357 | over its limit, 13 December 2026
+shared-tests-windows | FAILED renderer::visibility_buffer::tests::gpu_raster_ids_faces_and_reconstruction_match_the_cpu_oracle | - | Windows GPU worker, issue 329 B1
+shared-tests-windows | crash 0xc0000005 | - | STATUS_ACCESS_VIOLATION after that test, issue 329 B1
+shared-tests-windows | ok | 560 | tests passing before the crash: 580 to 584 in three runs (tests run in parallel, so the count at the crash varies), 13 December 2026
