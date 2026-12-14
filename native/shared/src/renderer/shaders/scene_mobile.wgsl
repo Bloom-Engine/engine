@@ -116,7 +116,8 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let em_tex_sample = textureSample(em_tex, em_samp, emissive_uv);
     let emissive = srgb_to_linear_v(em_tex_sample.rgb) * material.emissive.rgb;
     let sampled_occlusion = textureSample(occ_tex, occ_samp, occlusion_uv).r;
-    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w);
+    let vertex_occlusion = select(1.0, clamp(in.color.a, 0.0, 1.0), lighting.bounce_terms.z > 0.5 && material.metal_rough.w == 0.0);
+    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion;
 
     // --- Direct lighting ---
     let v = normalize(lighting.camera_pos.xyz - in.world_pos);
@@ -125,6 +126,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse * occlusion;
     }
     lit += bounce_irradiance(in.world_pos, n) * light_diffuse * occlusion;
+    if (lighting.room_count.x > 0.5) {
+        lit += room_light_irradiance(in.world_pos, n, in.clip_position.xy) * light_diffuse / PI;
+    }
     let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);
     let direct_shadow = mix(0.03, 1.0, shadow_factor);
     let legacy_dir = normalize(lighting.light_dir.xyz);
@@ -215,7 +219,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
     let vel = (curr_ndc - prev_ndc) * 0.5;
     let non_opaque_alpha = select(base_alpha, 1.0, alpha_cutoff > 0.0);
-    var out_alpha = select(in.color.a, non_opaque_alpha, alpha_cutoff != 0.0);
+    var out_alpha = select(select(in.color.a, 1.0, lighting.bounce_terms.z > 0.5), non_opaque_alpha, alpha_cutoff != 0.0);
     if (BLOOM_DETAILED_SURFACE && strand_strength == 2.0 && alpha_cutoff < 0.0) {
         out_alpha *= ribbon_coverage(in.uv, fwidth(in.uv.x));
     }

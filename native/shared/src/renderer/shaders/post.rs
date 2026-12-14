@@ -244,6 +244,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 ";
 
 pub(in crate::renderer) const SSS_SHADER_WGSL: &str = "
+// Sky is the cleared depth, exactly 1.0 with one ulp of slack (as TAA and the Hi-Z linearize pass
+// test it). 0.9999 also took far geometry for sky: everything past about 170 m with the
+// default near 0.01 and far 1000.
+const SKY_DEPTH: f32 = 0.99999994;
 struct SssParams {
     /// x = strength (0 = off, 1 = full blend), y = width (screen-space
     /// blur radius in UV units, e.g. 0.01), z = falloff (bilateral
@@ -298,7 +302,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // geometry to scatter through. This also avoids depth-edge halos
     // at the horizon.
     let center_depth = textureSampleLevel(depth_tex, depth_samp, in.uv, 0u);
-    if (center_depth >= 0.9999) {
+    if (center_depth >= SKY_DEPTH) {
         return center_color;
     }
 

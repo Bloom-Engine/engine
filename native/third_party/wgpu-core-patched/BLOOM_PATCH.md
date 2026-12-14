@@ -47,6 +47,14 @@ here), the render passes and the compute passes begun. They are added to in `src
 (`command_encoder_begin_compute_pass`), one relaxed atomic add each. Bloom reads them once a frame
 (`app_services::device_info::frame_counters_mark`) for an on-device diagnostics readout (`getFrameCounter`).
 
+## Render passes by label (2026-12-14)
+
+`src/command/mod.rs`: with `BLOOM_PASS_STATS` set, the encoder's render-pass dispatch (`ArcCommand::RunRenderPass`)
+keeps each pass's draws and triangles under its label, `[passes, draws, triangles]`, as the growth of the counters
+above while the pass is encoded (Bloom encodes on one thread). `bloom_wgpu_pass_stats` hands them out and empties the
+list; `app_services::device_info::pass_stats_mark` prints them in the same format as Bloom's own backends
+(`gpu/totals.rs`). Off, a pass costs one cached check.
+
 ## What wgpu tracks, read from outside (2026-12-10)
 
 Two features that only test builds of `bloom-shared` turn on. With neither, this crate is as before.

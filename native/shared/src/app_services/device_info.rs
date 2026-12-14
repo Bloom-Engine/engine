@@ -135,6 +135,109 @@ pub fn frame_counters_mark() {
     }
 }
 
+/// The render passes since the previous call, by label: `[passes, draws, triangles]`. `None`
+/// where no counter keeps them (wgpu off Apple platforms).
+#[cfg(bloom_native)]
+fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
+    let list = crate::gpu::pass_totals();
+    Some(
+        list.into_iter()
+            .map(|(label, counts)| (label.into(), counts))
+            .collect(),
+    )
+}
+#[cfg(all(
+    not(bloom_native),
+    any(target_os = "macos", target_os = "ios", target_os = "tvos")
+))]
+fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
+    use std::ffi::c_void;
+    extern "C" {
+        fn bloom_wgpu_pass_stats(
+            each: unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u64),
+            context: *mut c_void,
+        );
+    }
+    unsafe extern "C" fn each(
+        context: *mut c_void,
+        label: *const u8,
+        len: usize,
+        counts: *const u64,
+    ) {
+        let list = unsafe { &mut *context.cast::<Vec<(String, [u64; 3])>>() };
+        let label = unsafe { std::slice::from_raw_parts(label, len) };
+        let counts = unsafe { std::slice::from_raw_parts(counts, 3) };
+        list.push((
+            String::from_utf8_lossy(label).into_owned(),
+            [counts[0], counts[1], counts[2]],
+        ));
+    }
+    let mut list: Vec<(String, [u64; 3])> = Vec::new();
+    unsafe { bloom_wgpu_pass_stats(each, (&mut list as *mut Vec<(String, [u64; 3])>).cast()) };
+    Some(list)
+}
+#[cfg(not(any(
+    bloom_native,
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos"
+)))]
+fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
+    None
+}
+
+/// `BLOOM_PASS_STATS=1`: once every 120 frames, one frame's render passes by label, then the
+/// profiler's GPU time by its own labels (rolling averages, when timestamps are on), in one format
+/// on every backend so two runs' logs diff line for line:
+///
+/// ```text
+/// bloom pass stats: frame 240
+///   pass shadow_cascade passes 4 draws 2512 triangles 15600000
+///   gpu shadow_pass 6.12 ms
+/// ```
+///
+/// Bloom's own backends count a pass when it ends, the patched wgpu-core when its encoder is
+/// finished, which is after this frame's mark: a wgpu frame's rows are the frame before.
+/// Called by the engine once a frame, after the frame is recorded and the profiler has read its
+/// timestamps (`Engine`'s frame, after `Profiler::frame_end`); `gpu` is asked only on a printing
+/// frame.
+pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static FRAME: AtomicU64 = AtomicU64::new(0);
+    if !*ON
+        .get_or_init(|| std::env::var("BLOOM_PASS_STATS").is_ok_and(|v| !v.is_empty() && v != "0"))
+    {
+        return;
+    }
+    let frame = FRAME.fetch_add(1, Ordering::Relaxed);
+    // Taken every frame, so a printed frame holds that frame's passes only.
+    let passes = passes_now();
+    if frame % 120 != 0 {
+        return;
+    }
+    let mut out = format!("bloom pass stats: frame {frame}\n");
+    match passes {
+        None => out.push_str("  passes not counted on this backend\n"),
+        Some(mut passes) => {
+            passes.sort_by(|a, b| a.0.cmp(&b.0));
+            for (label, [count, draws, triangles]) in passes {
+                out.push_str(&format!(
+                    "  pass {label} passes {count} draws {draws} triangles {triangles}\n"
+                ));
+            }
+        }
+    }
+    let mut gpu: Vec<_> = gpu()
+        .into_iter()
+        .filter_map(|(label, ms)| ms.map(|ms| (label, ms)))
+        .collect();
+    gpu.sort_by(|a, b| a.0.cmp(b.0));
+    for (label, ms) in gpu {
+        out.push_str(&format!("  gpu {label} {ms:.2} ms\n"));
+    }
+    print!("{out}");
+}
+
 fn frame_counter(i: u32) -> f64 {
     if counters_now().is_none() {
         return -1.0;

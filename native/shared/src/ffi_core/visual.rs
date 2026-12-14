@@ -385,6 +385,65 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_room_box(
+            index: f64,
+            cx: f64,
+            cy: f64,
+            cz: f64,
+            yaw: f64,
+            hx: f64,
+            hy: f64,
+            hz: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_set_room_box", move || {
+                if !(index >= 0.0) {
+                    return 0.0;
+                }
+                engine()
+                    .renderer
+                    .set_room_box(index as usize, [cx, cy, cz], yaw, [hx, hy, hz]) as u8
+                    as f64
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_room_patch(
+            index: f64,
+            px: f64,
+            py: f64,
+            pz: f64,
+            radius: f64,
+            nx: f64,
+            ny: f64,
+            nz: f64,
+            r: f64,
+            g: f64,
+            b: f64,
+            fill: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_set_room_patch", move || {
+                if !(index >= 0.0) {
+                    return 0.0;
+                }
+                engine().renderer.set_room_patch(
+                    index as usize,
+                    [px, py, pz],
+                    radius,
+                    [nx, ny, nz],
+                    [r, g, b],
+                    fill,
+                ) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_vertex_occlusion(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_vertex_occlusion", move || {
+                engine().renderer.set_vertex_occlusion(on != 0.0);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_bounce_grid(data: *const u8) -> f64 {
             $crate::ffi::guard("bloom_set_bounce_grid", move || {
                 engine()
@@ -991,6 +1050,15 @@ macro_rules! __bloom_ffi_visual {
         // Mark a cached model as a plant so the wind bends it. amount ~1.0 for a
         // tree. The engine used to sway alpha-cut materials only, so leaf cards
         // fluttered and every trunk stood rigid.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_sheet_transmission(model: f64, amount: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_model_sheet_transmission", move || {
+                engine()
+                    .renderer
+                    .set_model_sheet_transmission(model.to_bits(), amount as f32);
+            })
+        }
+
         #[no_mangle]
         pub extern "C" fn bloom_set_model_foliage_wind(model: f64, amount: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_model_foliage_wind", move || {

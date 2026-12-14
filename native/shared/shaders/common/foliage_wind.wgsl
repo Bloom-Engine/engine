@@ -175,6 +175,14 @@ fn foliage_wind_world(rel: vec3<f32>, model_origin: vec3<f32>,
 //   amount 20 .. 30   STRETCHED (an awning sagging between its ties): the belly
 //                     rises and falls along the frame's own normal with the gust
 //                     and ripples cross it.
+//   amount 30 .. 40   HEAVY HANGING (opt-in, `setModelClothWindHeavy`: wet washing,
+//                     a blanket, a rug on a line): it does not stream out like a
+//                     flag. It swings as a pendulum of its own length, its angle
+//                     bounded (tan rises with the load but never past about 50
+//                     degrees), the length along it kept (the lower edge rises on
+//                     a circle, never stretches), and it billows: the gust fills it
+//                     unevenly across its width, a belly that grows and falls back
+//                     with the gusts, the hem lagging behind the top.
 //   The fraction above the ten is the cloth's own give (1 ordinary).
 //
 // `origin` and `up_w` are the model matrix's columns 3 and 1. They come as two vectors
@@ -183,8 +191,9 @@ fn foliage_wind_world(rel: vec3<f32>, model_origin: vec3<f32>,
 // function's parameter is handed on to a second function (docs/android-known-issues.md).
 fn cloth_wind_world(local_pos: vec3<f32>, rel: vec3<f32>, origin: vec3<f32>, up_w: vec3<f32>,
                     wind: vec4<f32>, code: f32) -> vec3<f32> {
-    let stretched = code >= 10.0;
-    let give  = code - select(0.0, 10.0, stretched);
+    let heavy = code >= 20.0;
+    let stretched = code >= 10.0 && !heavy;
+    let give  = code - select(select(0.0, 10.0, stretched), 20.0, heavy);
     let s = clamp(wind.z, 0.0, 1.5);
     let t = wind.w;
     var d2 = wind.xy;
@@ -207,6 +216,23 @@ fn cloth_wind_world(local_pos: vec3<f32>, rel: vec3<f32>, origin: vec3<f32>, up_
     let rip  = fw_noise2(rp + wp.y * 1.9) * 2.0 - 1.0;
     let rip2 = fw_noise2(rp * 1.7 + 31.0 - wp.y * 1.3) * 2.0 - 1.0;
 
+    if (heavy) {
+        // the swing: a bounded angle (load 1 about 30 degrees, a storm about 50), slower and heavier the longer the cloth
+        // (the offset is `hw`, never `o`: gpu_driven.rs patches the scene shader's text where it returns `o`)
+        let swing = load * (0.75 + 0.35 * slow) + 0.25 * load * rip;
+        let ang = atan(0.65 * swing);
+        // the hem lags the top: the angle grows down the cloth a little (a curve, not a board)
+        let k = clamp(depth / 1.2, 0.0, 1.0);
+        let a2 = ang * (0.8 + 0.3 * k);
+        var hw = dir * (depth * sin(a2));
+        hw.y = depth * (1.0 - cos(a2));
+        // the billow: across its width (the side) the gust fills it unevenly, a belly downwind in the middle of the drop
+        let belly = sin(3.14159 * k) * depth * load * (0.10 + 0.08 * rip) * (0.6 + 0.4 * rip2);
+        hw = hw + dir * belly * cos(a2) - vec3<f32>(0.0, belly * sin(a2), 0.0);
+        // a little sideways twist with the eddies, and the breath on a still night
+        hw = hw + side * (depth * 0.12 * load * rip2) + dir * (0.006 * min(depth, 1.0) * rip2);
+        return hw;
+    }
     if (stretched) {
         let lift = depth * (load * (0.5 + 1.5 * slow) + 0.9 * load * rip + 0.012 * rip2);
         return up_w / max(sc, 1e-6) * lift + dir * (0.35 * depth * load);

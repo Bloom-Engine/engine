@@ -283,6 +283,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 ";
 
 const APPLY_WGSL: &str = "
+// Sky is the cleared depth, exactly 1.0 with one ulp of slack (as TAA and the Hi-Z linearize pass
+// test it). 0.9999 also took far geometry for sky: everything past about 170 m with the
+// default near 0.01 and far 1000.
+const SKY_DEPTH: f32 = 0.99999994;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var volume_tex: texture_3d<f32>;
 @group(0) @binding(3) var lin_samp: sampler;
@@ -300,7 +304,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let depth = textureLoad(depth_tex, vec2<i32>(frag.xy), 0);
     // The sky and anything past the range get the whole column.
     var view_depth = p.depth.y;
-    if (depth < 0.9999) {
+    if (depth < SKY_DEPTH) {
         view_depth = clamp(p.lin.y / (depth + p.lin.x), p.depth.x, p.depth.y);
     }
     // Slices as cells: texel k holds the column up to the FAR side of slice k.
@@ -974,6 +978,14 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sky is the cleared depth here as in the other passes (shaders/sky_depth_tests.rs).
+    #[test]
+    fn apply_takes_sky_as_the_cleared_depth() {
+        assert!(APPLY_WGSL.contains("const SKY_DEPTH: f32 = 0.99999994;"));
+        assert!(APPLY_WGSL.contains("if (depth < SKY_DEPTH) {"));
+        assert!(!APPLY_WGSL.contains("0.9999)"));
+    }
 
     #[test]
     fn params_match_the_wgsl_layout() {

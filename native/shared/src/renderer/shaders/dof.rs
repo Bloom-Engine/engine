@@ -18,6 +18,10 @@
 //!   weight compared values in different units.
 
 pub(in crate::renderer) const DOF_SHADER_WGSL: &str = "
+// Sky is the cleared depth, exactly 1.0 with one ulp of slack (as TAA and the Hi-Z linearize pass
+// test it). 0.9999 also took far geometry for sky: everything past about 170 m with the
+// default near 0.01 and far 1000.
+const SKY_DEPTH: f32 = 0.99999994;
 struct DofParams {
     // x = focus distance, y = aperture (circle scale), z = max radius (fraction of
     // the frame's height), w unused
@@ -53,7 +57,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 // Distance from the camera along its view axis, positive. The sky is far.
 fn view_distance(uv: vec2<f32>) -> f32 {
     let d = textureSampleLevel(depth_tex, depth_samp, uv, 0u);
-    if (d >= 0.9999) {
+    if (d >= SKY_DEPTH) {
         return 1000.0;
     }
     return u.proj.y / (d + u.proj.x);
