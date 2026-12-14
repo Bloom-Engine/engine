@@ -180,7 +180,6 @@ dependencies = [
  "bloom-shared",
  "image",
  "raw-window-handle",
- "wgpu",
  "windows 0.58.0",
 ]
 

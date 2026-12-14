@@ -285,6 +285,64 @@ class DevTools:
                 return message.get("result", {})
 
 
+class Bidi(DevTools):
+    """Firefox, through WebDriver BiDi, behind the two DevTools calls the check makes
+    (Runtime.evaluate, Page.captureScreenshot). Firefox has no DevTools protocol."""
+
+    def __init__(self, port: int, url: str, timeout: float):
+        super().__init__(f"ws://127.0.0.1:{port}/session", timeout, origin=False)
+        self.bidi("session.new", {"capabilities": {}})
+        contexts = self.bidi("browsingContext.getTree", {}).get("contexts") or []
+        if not contexts:
+            raise ConnectionError("Firefox has no browsing context")
+        self.context = contexts[0]["context"]
+        self.bidi("browsingContext.navigate", {"context": self.context, "url": url, "wait": "complete"})
+
+    def bidi(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        return super().call(method, params)
+
+    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        params = params or {}
+        if method in ("Page.enable", "Runtime.enable"):
+            return {}
+        if method == "Page.captureScreenshot":
+            return self.bidi("browsingContext.captureScreenshot", {"context": self.context})
+        if method == "Runtime.evaluate":
+            # BiDi gives values in its own typed form: the page gives JSON text instead, which is
+            # what returnByValue gives on Chrome.
+            expression = f"(async () => JSON.stringify(await ({params['expression']})))()"
+            answer = self.bidi(
+                "script.evaluate",
+                {
+                    "expression": expression,
+                    "target": {"context": self.context},
+                    "awaitPromise": True,
+                    "resultOwnership": "none",
+                },
+            )
+            if answer.get("type") == "exception":
+                text = answer.get("exceptionDetails", {}).get("text", "exception")
+                raise RuntimeError(f"Runtime.evaluate failed: {text}")
+            value = answer.get("result", {})
+            return {"result": {"value": json.loads(value["value"]) if value.get("type") == "string" else None}}
+        raise RuntimeError(f"{method} has no BiDi form here")
+
+
+def is_firefox(browser: str) -> bool:
+    return "firefox" in Path(browser).name.lower() or "firefox" in browser.lower()
+
+
+# Firefox's profile: WebGPU on, as Chrome's --enable-unsafe-webgpu --ignore-gpu-blocklist.
+FIREFOX_PREFS = """
+user_pref("dom.webgpu.enabled", true);
+user_pref("gfx.webgpu.ignore-blocklist", true);
+user_pref("dom.webgpu.workers.enabled", true);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("remote.active-protocols", 1);
+"""
+
+
 def paeth(a: int, b: int, c: int) -> int:
     estimate = a + b - c
     distances = (abs(estimate - a), abs(estimate - b), abs(estimate - c))
@@ -489,12 +547,14 @@ def main() -> int:
         default=str(REPO_ROOT / "target" / "ci" / "web-smoke"),
     )
     parser.add_argument("--timeout", type=float, default=45.0)
+    # A package of another build, e.g. one with Bloom's own WebGPU backend (use_bloom_gpu.py).
+    parser.add_argument("--package", default=str(REPO_ROOT / "native" / "web" / "pkg"))
     args = parser.parse_args()
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     for sequence_dir in ("native", "fractional", "fractional-no-taa"):
         shutil.rmtree(out_dir / sequence_dir, ignore_errors=True)
-    package_dir = REPO_ROOT / "native" / "web" / "pkg"
+    package_dir = Path(args.package).resolve()
     required = [package_dir / "bloom_web.js", package_dir / "bloom_web_bg.wasm"]
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
@@ -508,6 +568,7 @@ def main() -> int:
     if browser is None:
         print("FAIL: Chrome/Chromium is required for the web browser smoke")
         return 2
+    firefox = is_firefox(browser)
 
     site = out_dir / "site"
     if site.exists():
@@ -536,8 +597,18 @@ def main() -> int:
     # No copy of Chrome.app for code signing (macOS): Chrome leaves one in the
     # user's cache folder at every start, about 30 MB each.
     command = [browser, "--headless=new", "--disable-features=MacAppCodeSignClone"]
+    if firefox:
+        Path(profile, "user.js").write_text(FIREFOX_PREFS, encoding="utf-8")
+        command = [
+            browser,
+            "--headless",
+            "--no-remote",
+            f"--profile={profile}",
+            f"--remote-debugging-port={debug_port}",
+            "--window-size=320,240",
+        ]
     command.extend(
-        [
+        [] if firefox else [
             "--no-sandbox",
             "--disable-dev-shm-usage",
             "--disable-gpu-sandbox",
@@ -545,7 +616,7 @@ def main() -> int:
             "--ignore-gpu-blocklist",
         ]
     )
-    if sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux") and not firefox:
         # Hosted Linux runners have no display GPU. These are Chromium's own
         # WebGPU SwiftShader test switches: explicitly select the software
         # adapter and initialize ANGLE for canvas/compositor interop.
@@ -557,7 +628,7 @@ def main() -> int:
             ]
         )
     command.extend(
-        [
+        [] if firefox else [
             "--remote-allow-origins=*",
             f"--remote-debugging-port={debug_port}",
             "--window-size=320,240",
@@ -588,11 +659,25 @@ def main() -> int:
                 stderr=stderr,
             )
         deadline = time.monotonic() + args.timeout
-        target = devtools_target(debug_port, url, deadline)
-        if target is None:
-            failures.append("DevTools did not expose the Bloom smoke page")
+        if firefox:
+            target = None
+            while time.monotonic() < deadline and devtools is None:
+                try:
+                    devtools = Bidi(debug_port, url, args.timeout)
+                except OSError:
+                    time.sleep(0.25)
+                except RuntimeError as error:
+                    failures.append(f"Firefox's WebDriver BiDi refused: {error}")
+                    break
+            if devtools is None:
+                failures.append("Firefox's WebDriver BiDi did not answer")
         else:
-            devtools = DevTools(target, args.timeout)
+            target = devtools_target(debug_port, url, deadline)
+            if target is None:
+                failures.append("DevTools did not expose the Bloom smoke page")
+            else:
+                devtools = DevTools(target, args.timeout)
+        if devtools is not None:
             devtools.call("Page.enable")
             devtools.call("Runtime.enable")
             while time.monotonic() < deadline:
