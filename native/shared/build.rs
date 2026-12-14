@@ -366,11 +366,27 @@ fn build_jolt() {
         if let Some(prebuilt_dir) = find_prebuilt_dir(&manifest_dir, &target_os, &target_arch)
             .filter(|dir| prebuilt_has_the_shim(dir, &shim_dir, &target_os))
         {
+            // In the build script's output, so a run can say where its Jolt came from.
+            println!(
+                "bloom-shared: Jolt prebuilt from {}",
+                prebuilt_dir.display()
+            );
             link_prebuilt(&prebuilt_dir, &target_os);
             emit_cxx_runtime_link(&target_os);
             return;
         }
     }
+    // The source build below compiles for iOS, not for Mac Catalyst, and the linker refuses an
+    // iOS object in a Catalyst program: say so here rather than there.
+    if apple_variant() == "macabi" {
+        eprintln!(
+            "bloom-shared: Jolt has no Mac Catalyst build. Build without the `jolt` feature \
+             (--no-default-features with the features wanted), or give BLOOM_JOLT_PREBUILT_DIR a \
+             folder with an <os>-<arch>-macabi archive."
+        );
+        std::process::exit(1);
+    }
+    println!("bloom-shared: Jolt from source ({})", shim_dir.display());
 
     if !shim_dir.join("CMakeLists.txt").exists() {
         panic!(
@@ -405,11 +421,8 @@ fn build_jolt() {
     // Apple simulators share target_os/target_arch with the device (only the
     // "sim" ABI tells them apart), so they need their own cache: a shared one
     // hands simulator objects to a device link and ld rejects the platform.
-    let sim_suffix = if std::env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim") {
-        "-sim"
-    } else {
-        ""
-    };
+    // "sim" in `target_env` or `target_abi` (`apple_variant`); Catalyst stopped above.
+    let sim_suffix = if apple_variant() == "sim" { "-sim" } else { "" };
     let dst = shim_dir
         .join("build")
         .join(format!("{}-{}{}", target_os, target_arch, sim_suffix));
@@ -505,10 +518,13 @@ fn find_prebuilt_dir(
     // jolt-prebuilt ships a separate `<os>-<arch>-sim` archive built for the
     // simulator platform; without this suffix we'd link the device archive
     // into a simulator build and ld would reject the platform mismatch.
-    let sim_suffix = if std::env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim") {
-        "-sim"
-    } else {
-        ""
+    // Today's Rust says "sim" (and Mac Catalyst's "macabi") in `target_env`, some older releases in
+    // `target_abi`: either one. A Catalyst build takes a `-macabi` archive, which the package does
+    // not ship today (`build_jolt` then stops with what to do), never the iOS device one.
+    let sim_suffix = match apple_variant().as_str() {
+        "sim" => "-sim",
+        "macabi" => "-macabi",
+        _ => "",
     };
     // The package names Windows as Node does (`win32-x64`, release.yml's matrix); Rust's
     // `windows-x64` is still taken, after it, for archives staged by hand.
@@ -540,6 +556,17 @@ fn find_prebuilt_dir(
         }
     }
     None
+}
+
+/// An Apple simulator ("sim") or Mac Catalyst ("macabi"), or "" for anything else: `target_env`
+/// on today's Rust, `target_abi` on some older releases.
+#[cfg(feature = "jolt")]
+fn apple_variant() -> String {
+    let get = |key: &str| std::env::var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
+    [get("ENV"), get("ABI")]
+        .into_iter()
+        .find(|v| v == "sim" || v == "macabi")
+        .unwrap_or_default()
 }
 
 /// Iterator over every ancestor `node_modules/` reachable from
