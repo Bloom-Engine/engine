@@ -208,7 +208,9 @@ fn build_jolt() {
     // when prebuilts are present, useful for hacking on the C++ shim.
     let from_source = std::env::var_os("BLOOM_JOLT_FROM_SOURCE").is_some();
     if !from_source {
-        if let Some(prebuilt_dir) = find_prebuilt_dir(&manifest_dir, &target_os, &target_arch) {
+        if let Some(prebuilt_dir) = find_prebuilt_dir(&manifest_dir, &target_os, &target_arch)
+            .filter(|dir| prebuilt_has_the_shim(dir, &shim_dir, &target_os))
+        {
             link_prebuilt(&prebuilt_dir, &target_os);
             emit_cxx_runtime_link(&target_os);
             return;
@@ -353,19 +355,21 @@ fn find_prebuilt_dir(
     } else {
         ""
     };
-    let target_token = format!("{}-{}{}", target_os, arch_token, sim_suffix);
+    // The package names Windows as Node does (`win32-x64`, release.yml's matrix); Rust's
+    // `windows-x64` is still taken, after it, for archives staged by hand.
+    let mut tokens = vec![format!("{}-{}{}", target_os, arch_token, sim_suffix)];
+    if target_os == "windows" {
+        tokens.insert(0, format!("win32-{}{}", arch_token, sim_suffix));
+    }
 
-    let candidates = std::iter::empty::<std::path::PathBuf>()
+    let roots = std::env::var_os("BLOOM_JOLT_PREBUILT_DIR")
+        .map(std::path::PathBuf::from)
+        .into_iter()
         .chain(
-            std::env::var_os("BLOOM_JOLT_PREBUILT_DIR")
-                .map(|v| std::path::PathBuf::from(v).join(&target_token)),
-        )
-        .chain(walk_up_for_node_modules(manifest_dir).map(|nm| {
-            nm.join("@bloomengine")
-                .join("jolt-prebuilt")
-                .join("lib")
-                .join(&target_token)
-        }));
+            walk_up_for_node_modules(manifest_dir)
+                .map(|nm| nm.join("@bloomengine").join("jolt-prebuilt").join("lib")),
+        );
+    let candidates = roots.flat_map(|root| tokens.iter().map(move |token| root.join(token)));
 
     let (lib_prefix, lib_ext) = if target_os == "windows" {
         ("", "lib")
@@ -402,6 +406,68 @@ fn walk_up_for_node_modules(
         }
         None
     })
+}
+
+/// Whether the prebuilt shim archive exports every function the shim's header declares. A
+/// prebuilt package older than the shim (0.4.1 lacks `bj_bodies_set_linked_group` and
+/// `bj_constraint_swing_twist`) would otherwise link the engine into undefined symbols; this
+/// says which are missing and the build falls back to the source.
+#[cfg(feature = "jolt")]
+fn prebuilt_has_the_shim(
+    dir: &std::path::Path,
+    shim_dir: &std::path::Path,
+    target_os: &str,
+) -> bool {
+    let header = shim_dir.join("include").join("bloom_jolt.h");
+    println!("cargo:rerun-if-changed={}", header.display());
+    let Ok(header) = std::fs::read_to_string(&header) else {
+        // No shim source to compare with (nor to build from): take the prebuilt.
+        return true;
+    };
+    let archive = if target_os == "windows" {
+        "bloom_jolt.lib"
+    } else {
+        "libbloom_jolt.a"
+    };
+    let Ok(archive) = std::fs::read(dir.join(archive)) else {
+        return false;
+    };
+    let identifier = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    // `bj_name(` in the header; in the archive's symbol table the name ends at a byte that
+    // cannot continue it (Mach-O puts `_` before it, which the search allows).
+    let mut declared: Vec<&str> = header
+        .match_indices("bj_")
+        .filter(|&(at, _)| at == 0 || !identifier(header.as_bytes()[at - 1]))
+        .filter_map(|(at, _)| {
+            let name = &header[at..];
+            let end = name.bytes().position(|b| !identifier(b))?;
+            name[end..]
+                .trim_start()
+                .starts_with('(')
+                .then(|| &name[..end])
+        })
+        .collect();
+    declared.sort_unstable();
+    declared.dedup();
+    let exported = |name: &str| {
+        let name = name.as_bytes();
+        archive
+            .windows(name.len() + 1)
+            .any(|w| w[..name.len()] == *name && !identifier(w[name.len()]))
+    };
+    let missing: Vec<&str> = declared
+        .iter()
+        .copied()
+        .filter(|name| !exported(name))
+        .collect();
+    if !missing.is_empty() {
+        println!(
+            "cargo:warning=the prebuilt Jolt in {} is older than the shim (it lacks {}): building Jolt from source",
+            dir.display(),
+            missing.join(", ")
+        );
+    }
+    missing.is_empty()
 }
 
 #[cfg(feature = "jolt")]
