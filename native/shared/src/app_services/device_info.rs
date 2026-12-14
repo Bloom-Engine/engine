@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 ///
 /// For a diagnostics readout: 4 the process's memory footprint in MiB (what
 /// the system's memory limit counts), 5 the memory still available to the
-/// process in MiB before that limit (iOS, tvOS; -1 elsewhere), 10 draw calls
+/// process in MiB before that limit (iOS, tvOS; -1 elsewhere), 6 the system's memory pressure
+/// now (`kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical; 0 where the
+/// platform does not say, any backend), 10 draw calls
 /// of the last frame, 11 its triangles, 12 its render passes, 13 its compute
 /// passes (Apple platforms, counted by the patched wgpu-core; -1 elsewhere),
 /// 14 the CPU time of the last frame's `animUpdate` calls in ms (pose blend,
@@ -31,12 +33,43 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub fn device_metric(what: u32) -> f64 {
     match what {
         4 | 5 => imp::memory(what),
+        6 => memory_pressure() as f64,
         20..=28 => gpu_memory(what),
         10..=13 => frame_counter(what - 10),
         14 => ANIM_FRAME[0].load(Ordering::Relaxed) as f64 / 1.0e6,
         15 => ANIM_FRAME[1].load(Ordering::Relaxed) as f64,
         _ => imp::metric(what),
     }
+}
+
+// ---- the system's memory pressure ----------------------------------------------
+/// `kern.memorystatus_vm_pressure_level` now: 1 normal, 2 warning, 4 critical; 0 when the system
+/// does not say (another platform, or a sandbox that refuses the read).
+pub fn memory_pressure() -> u32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
+    {
+        let mut level: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        // SAFETY: a valid name and an int-sized buffer with its size.
+        let ok = unsafe {
+            libc::sysctlbyname(
+                c"kern.memorystatus_vm_pressure_level".as_ptr(),
+                (&mut level as *mut libc::c_int).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0;
+        if ok {
+            return level.max(0) as u32;
+        }
+    }
+    0
 }
 
 // ---- GPU memory by kind ----------------------------------------------------------
