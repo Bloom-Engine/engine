@@ -89,6 +89,11 @@ pub struct Core {
     closed: AtomicBool,
     /// Encoders and command buffers not submitted. They may name what is on the list.
     pub open: AtomicUsize,
+    /// The debug layer's message callback of this device (`adapter.rs`, `listen`), taken back
+    /// when the device goes. The layer's report of what is alive when the process ends goes to
+    /// every callback still registered, so one left behind by each device dropped repeated it
+    /// once a device: 90 copies of one live device's report at the end of the golden suite.
+    pub listener: Option<(Com<ID3D12InfoQueue1>, u32)>,
 }
 
 impl std::fmt::Debug for Core {
@@ -138,6 +143,7 @@ impl Core {
             list: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
             open: AtomicUsize::new(0),
+            listener: None,
         }
     }
 
@@ -175,6 +181,9 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         drop(self.take());
+        if let Some((queue, cookie)) = self.listener.take() {
+            let _ = unsafe { queue.UnregisterMessageCallback(cookie) };
+        }
     }
 }
 
