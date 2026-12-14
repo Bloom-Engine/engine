@@ -31,7 +31,6 @@ bloom-shared = { path = "../shared", default-features = false, features = ["mp3"
 # codec set: HDR env maps + PNG/JPEG textures.
 image = { version = "0.25", default-features = false, features = ["hdr", "png", "jpeg"] }
 raw-window-handle = "0.6"
-wgpu = "29"
 libc = "0.2"
 ndk = "0.9"
 oboe = "0.6"
