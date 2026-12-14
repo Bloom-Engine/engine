@@ -437,6 +437,13 @@ run_component() {
       # external backend"): the stub in native/shared/tests/external_backend_stub, over the Vulkan
       # base, built through the seam, and the golden suite on lavapipe through it, held to the
       # list the Vulkan run is held to. The seam cannot rot without this going red.
+      # The template of an external backend with no base (native/shared/tests/external_backend_template,
+      # every body todo!()): the library and its tests must compile through it, so the shape the
+      # first private backends have is built, and the template cannot fall behind the engine.
+      hr "the no-base template through the external-backend seam: cargo check, library and tests"
+      ( cd native/shared &&
+        BLOOM_EXTERNAL_BACKEND="$ROOT/native/shared/tests/external_backend_template" \
+          cargo check --release --features external-backend --lib --tests ) || return 1
       hr "the golden suite through the external-backend seam (the stub over Bloom's Vulkan) on lavapipe"
       mkdir -p vulkan-results
       ext=0

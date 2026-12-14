@@ -4,10 +4,11 @@
     python3 tools/gpu_interface.py           print the pairs (type, method) the list must hold, and how it differs
     python3 tools/gpu_interface.py --check   exit 1 if the list and the pairs differ (CI, the gpu-facade job)
 
-The pairs: every `pub fn` in an inherent `impl` of a type each of Bloom's four native backends exports (Metal,
-Vulkan, Direct3D 12, WebGPU: the names in its `native/mod.rs`), that all four have, and whose name is called
-anywhere outside native/shared/src/gpu (`.name(` or `::name(`), less the names in `EXCLUDED`. The list:
-interface.rs's `mod <type>` blocks, one function per method, named as the method.
+The pairs: every `pub fn` in an inherent `impl` of a type one of Bloom's four native backends exports (Metal, Vulkan,
+Direct3D 12, WebGPU: the names in its `native/mod.rs`) whose name is called anywhere outside native/shared/src/gpu
+(`.name(` or `::name(`: the library, its tests, the platform crates), less the pairs in `EXCLUDED`. A pair all four
+have must be in the list as it is; a pair only some have must be in it under a `#[cfg(...)]` that says where it
+applies. The list: interface.rs's `mod <type>` blocks, one function per method, named as the method.
 
 So a renderer change that starts calling a backend method the list lacks fails, and so does a list entry nothing
 calls. This checks names; Rust checks the types, by compiling the list against every backend.
@@ -26,10 +27,15 @@ INTERFACE = GPU / "interface.rs"
 SEARCHED = ROOT / "native"
 NOT_SEARCHED = ("native/shared/src/gpu/", "native/third_party/", "native/tvos/metal-patched/")
 
-# A name is taken as called if anything outside the folder calls it, so a name the renderer calls on something else
-# keeps its pair in: that only makes the list ask more of a backend, never less. Nothing is left out today; a name
-# that must be goes here, with its reason.
-EXCLUDED = {}
+# A name is taken as called if anything outside the folder calls it, so a name called on something else keeps its pair
+# in: that only makes the list ask more of a backend, never less. A pair that must be left out goes here, with why.
+EXCLUDED = {
+    ("Device", "framebuffers_made"): "Vulkan's own test hook, called only by tests/vulkan_surface.rs",
+    ("Buffer", "destroy"): "WebGPU's alone; the one call (tests/framebuffer_lifetimes.rs) is on wgpu's own objects",
+    ("Texture", "destroy"): "WebGPU's alone; the one call (tests/framebuffer_lifetimes.rs) is on wgpu's own objects",
+    ("RenderPipeline", "get_bind_group_layout"): "WebGPU's alone; the calls are on compute pipelines, listed there",
+    ("ErrorScope", "pop"): "the scope's type is not exported by every backend; device::push_error_scope's entry pops it",
+}
 
 
 def code_tokens(path):
@@ -120,10 +126,11 @@ def snake(name):
 
 
 def listed():
-    """(type, method) for every function in interface.rs's `mod <type>` blocks, by the module's snake-case name."""
+    """{(type, method): under a cfg} for every function in interface.rs's `mod <type>` blocks, by the module's
+    snake-case name."""
     src, code = code_tokens(INTERFACE)
     text = lambda t: src[t[1]:t[2]]
-    pairs, i = set(), 0
+    pairs, i = {}, 0
     while i < len(code):
         if text(code[i]) == "mod" and i + 2 < len(code) and text(code[i + 2]) == "{":
             module = text(code[i + 1])
@@ -132,7 +139,14 @@ def listed():
                 t = text(code[k])
                 depth += (t == "{") - (t == "}")
                 if depth == 1 and t == "fn":
-                    pairs.add((module, text(code[k + 1])))
+                    # `#[cfg(...)]` just before the function (and before `unsafe`, if any)
+                    back = k - 1
+                    while back > 0 and text(code[back]) in ("unsafe", "pub"):
+                        back -= 1
+                    cfg = text(code[back]) == "]" and any(
+                        text(code[n]) == "cfg" and text(code[n - 1]) == "[" for n in range(max(back - 40, 0), back)
+                    )
+                    pairs[(module, text(code[k + 1]))] = cfg
                 k += 1
             i = k
         else:
@@ -150,23 +164,45 @@ def main():
             return 1
         per_backend.append(methods(backend, types))
     common = set.intersection(*per_backend)
+    some = set.union(*per_backend) - common
     called = called_names()
-    wanted = {(t, m) for t, m in common if m in called and m not in EXCLUDED}
-    if len(wanted) < 20:
-        print(f"gpu_interface: only {len(wanted)} pairs found: the parse is broken")
+    for pair in EXCLUDED:
+        if pair not in common | some:
+            print(f"gpu_interface: EXCLUDED names {pair[0]}::{pair[1]}, which no backend has: take it out")
+            return 1
+    every = {(t, m) for t, m in common if m in called and (t, m) not in EXCLUDED}
+    only = {(t, m) for t, m in some if m in called and (t, m) not in EXCLUDED}
+    if len(every) < 20:
+        print(f"gpu_interface: only {len(every)} pairs found: the parse is broken")
         return 1
-    want = {(snake(t), m) for t, m in wanted}
     have = listed()
-    missing, extra = sorted(want - have), sorted(have - want)
+    problems = []
+    for t, m in sorted(every):
+        key = (snake(t), m)
+        if key not in have:
+            problems.append(f"interface.rs lacks {key[0]}::{m}, which the code outside gpu/ calls and every backend has")
+        elif have[key]:
+            problems.append(f"interface.rs lists {key[0]}::{m} under a cfg, but every backend has it: list it plainly")
+    for t, m in sorted(only):
+        key = (snake(t), m)
+        if key not in have:
+            problems.append(f"interface.rs lacks {key[0]}::{m}, which the code outside gpu/ calls and some backends have: "
+                            "list it under the cfg it applies under, or put it in EXCLUDED with why")
+        elif not have[key]:
+            problems.append(f"interface.rs lists {key[0]}::{m} plainly, but not every backend has it: give it its cfg")
+    wanted = {(snake(t), m) for t, m in every | only}
+    for module, m in sorted(set(have) - wanted):
+        problems.append(f"interface.rs lists {module}::{m}, which the code outside gpu/ does not call or no backend has")
     if not check:
-        for t, m in sorted(wanted):
+        for t, m in sorted(every):
             print(f"{t}::{m}")
-    for t, m in missing:
-        print(f"gpu_interface: interface.rs lacks {t}::{m}, which the renderer calls and every backend has")
-    for t, m in extra:
-        print(f"gpu_interface: interface.rs lists {t}::{m}, which the renderer does not call or a backend lacks")
-    print(f"gpu_interface: {len(want)} pairs, {len(missing)} missing, {len(extra)} extra")
-    return 1 if missing or extra else 0
+        for t, m in sorted(only):
+            print(f"{t}::{m} (some backends)")
+    for problem in problems:
+        print(f"gpu_interface: {problem}")
+    print(f"gpu_interface: {len(every)} pairs every backend has, {len(only)} under a cfg, {len(EXCLUDED)} excluded, "
+          f"{len(problems)} problem(s)")
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
