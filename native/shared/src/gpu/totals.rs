@@ -35,7 +35,9 @@ pub fn pass_totals() -> Vec<(Box<str>, [u64; 3])> {
 
 /// What one render pass draws. It adds itself up when the pass ends, so that a
 /// draw costs no atomic operation.
-#[derive(Debug, Default)]
+// Not `Default`: `..Self::default()` made a second `Drawn` that dropped at once and counted a pass
+// that never was, so every render pass counted twice (PR 379 to the fix).
+#[derive(Debug)]
 pub(super) struct Drawn {
     draws: u64,
     triangles: u64,
@@ -46,9 +48,14 @@ pub(super) struct Drawn {
 impl Drawn {
     /// A pass's counts, kept under its label too when `BLOOM_PASS_STATS` asks for that.
     pub fn labelled(label: Option<&str>) -> Self {
+        Self::keeping(by_label().then(|| label.unwrap_or("(no label)").into()))
+    }
+
+    fn keeping(label: Option<Box<str>>) -> Self {
         Self {
-            label: by_label().then(|| label.unwrap_or("(no label)").into()),
-            ..Self::default()
+            draws: 0,
+            triangles: 0,
+            label,
         }
     }
 
@@ -70,6 +77,8 @@ impl Drop for Drawn {
         TOTALS[0].fetch_add(self.draws, Relaxed);
         TOTALS[1].fetch_add(self.triangles, Relaxed);
         TOTALS[2].fetch_add(1, Relaxed);
+        #[cfg(test)]
+        tests::ENDED_HERE.with(|n| n.set(n.get() + 1));
         if let Some(label) = self.label.take() {
             let mut list = BY_LABEL.lock().unwrap_or_else(|e| e.into_inner());
             let counts = [1, self.draws, self.triangles];
@@ -78,5 +87,46 @@ impl Drop for Drawn {
                 None => list.push((label, counts)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        // The passes this thread ended: TOTALS is shared with whatever else the suite runs.
+        pub(super) static ENDED_HERE: Cell<u64> = const { Cell::new(0) };
+    }
+
+    fn ended_by(make: impl FnOnce()) -> u64 {
+        let before = ENDED_HERE.with(Cell::get);
+        make();
+        ENDED_HERE.with(Cell::get) - before
+    }
+
+    #[test]
+    fn one_pass_counts_once_with_pass_stats_on_and_off() {
+        // Off: no label kept. On: the label kept.
+        for label in [None, Some("shadow_pass".into())] {
+            assert_eq!(
+                ended_by(|| drop(Drawn::keeping(label.clone()))),
+                1,
+                "{label:?}"
+            );
+        }
+        // And as the backends make it, whatever BLOOM_PASS_STATS says in this run.
+        assert_eq!(ended_by(|| drop(Drawn::labelled(Some("hdr")))), 1);
+        assert_eq!(ended_by(|| drop(Drawn::labelled(None))), 1);
+    }
+
+    #[test]
+    fn a_pass_brings_its_draws_and_triangles_with_it() {
+        let mut pass = Drawn::keeping(None);
+        pass.draw(&(0..36), &(0..2));
+        pass.indirect();
+        assert_eq!((pass.draws, pass.triangles), (2, 24));
+        assert_eq!(ended_by(|| drop(pass)), 1);
     }
 }

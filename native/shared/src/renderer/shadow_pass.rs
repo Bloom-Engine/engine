@@ -1082,112 +1082,126 @@ impl Renderer {
                             static_entries.len(),
                         );
                     }
-                    let (static_buffer, static_bind_group, static_base) =
-                        match (is_far, self.shadow_map.far_state.uniforms.as_ref()) {
-                            (true, Some(far_uniforms)) => {
-                                (&far_uniforms.0, &far_uniforms.1, 0usize)
-                            }
-                            _ => (
-                                &self.shadow_map.uniform_buffer,
-                                &self.shadow_map.uniform_bind_group,
-                                cascade_base,
-                            ),
-                        };
-                    let mut uniform_data: Vec<u8> = vec![0u8; stride * static_entries.len().max(1)];
-                    for (slot, &ei) in static_entries.iter().enumerate() {
-                        let uniforms = crate::shadows::ShadowUniforms {
-                            light_vp: cascade_vp,
-                            model: shadow_nodes[ei].transform,
-                            misc: [
-                                joint_pages::joint_offset_in_page(shadow_nodes[ei].joint_offset),
-                                0.0,
-                                shadow_nodes[ei].foliage,
-                                0.0,
-                            ],
-                            wind: self.lighting_uniforms.wind,
-                        };
-                        let off = slot * stride;
-                        uniform_data
-                            [off..off + std::mem::size_of::<crate::shadows::ShadowUniforms>()]
-                            .copy_from_slice(bytemuck::bytes_of(&uniforms));
-                    }
-                    // Each cascade owns its own slice of the uniform buffer —
-                    // all write_buffer calls execute at submit, BEFORE any of
-                    // the encoded passes run, so sharing one region would
-                    // leave every cascade rendering with the last cascade's
-                    // matrices (the no-near-shadows bug).
-                    if !static_entries.is_empty() {
-                        self.queue.write_buffer(
-                            static_buffer,
-                            static_base as u64,
-                            &uniform_data[..static_entries.len() * stride],
-                        );
-                    }
-                    {
-                        let shadow_ts = profiler.pass_timestamp_writes("shadow_pass");
-                        let mut shadow_pass = encoder.begin_render(&gpu::RenderTargets {
-                            label: Some("shadow_pass_static"),
-                            color: &[],
-                            depth: Some(gpu::DepthTarget::new(
-                                &self.shadow_map.static_depth_views[cascade],
-                                gpu::LoadOp::Clear(1.0),
-                                gpu::StoreOp::Store,
-                            )),
-                            timestamps: shadow_ts,
-                        });
-
-                        // Pipeline kind per caster: 0 opaque, 1 cutout, 2 skinned.
-                        // Only switch when the kind changes.
-                        let mut cur_kind: Option<(u8, VertexLayout)> = None;
-                        for (slot, &ei) in static_entries.iter().enumerate() {
-                            let entry = &shadow_nodes[ei];
-                            let offset = (static_base + slot * stride) as u32;
-                            let kind: u8 = if entry.skinned {
-                                2
-                            } else if entry.cutout_idx >= 0 {
-                                1
-                            } else {
-                                0
+                    // A cache that holds only the clear stays as it is while there is still
+                    // nothing to draw into it: no pass (issue 375, the empty cascades under a
+                    // full-screen card).
+                    let keep_clear = static_entries.is_empty()
+                        && self.shadow_map.static_cache_clear[cascade]
+                        && !self.shadow_map.always_fresh;
+                    if !keep_clear {
+                        let (static_buffer, static_bind_group, static_base) =
+                            match (is_far, self.shadow_map.far_state.uniforms.as_ref()) {
+                                (true, Some(far_uniforms)) => {
+                                    (&far_uniforms.0, &far_uniforms.1, 0usize)
+                                }
+                                _ => (
+                                    &self.shadow_map.uniform_buffer,
+                                    &self.shadow_map.uniform_bind_group,
+                                    cascade_base,
+                                ),
                             };
-                            if cur_kind != Some((kind, entry.layout)) {
-                                shadow_pass
-                                    .set_pipeline(self.shadow_caster_pipeline(kind, entry.layout));
-                                cur_kind = Some((kind, entry.layout));
-                            }
-                            shadow_pass.set_bind_group(0, static_bind_group, &[offset]);
-                            if kind == 1 {
-                                shadow_pass.set_bind_group(
-                                    1,
-                                    cutout_bgs[entry.cutout_idx as usize],
-                                    &[],
-                                );
-                            } else if kind == 2 {
-                                shadow_pass.set_bind_group(
-                                    1,
-                                    self.joint_page_bind_group(joint_pages::joint_page_of(
-                                        entry.joint_offset,
-                                    )),
-                                    &[],
-                                );
-                            }
-                            shadow_pass.set_vertex_buffer(0, shadow_vbs[entry.vb_idx].slice(..));
-                            bind_skin_zero(
-                                &mut shadow_pass,
-                                entry.layout,
-                                1,
-                                self.gpu_driven.skin_zero(),
-                            );
-                            shadow_pass.set_index_buffer(
-                                shadow_ibs[entry.ib_idx].slice(..),
-                                gpu::IndexFormat::Uint32,
-                            );
-                            shadow_pass.draw_indexed(
-                                entry.index_start..entry.index_start + entry.index_count,
-                                entry.base_vertex,
-                                0..1,
+                        let mut uniform_data: Vec<u8> =
+                            vec![0u8; stride * static_entries.len().max(1)];
+                        for (slot, &ei) in static_entries.iter().enumerate() {
+                            let uniforms = crate::shadows::ShadowUniforms {
+                                light_vp: cascade_vp,
+                                model: shadow_nodes[ei].transform,
+                                misc: [
+                                    joint_pages::joint_offset_in_page(
+                                        shadow_nodes[ei].joint_offset,
+                                    ),
+                                    0.0,
+                                    shadow_nodes[ei].foliage,
+                                    0.0,
+                                ],
+                                wind: self.lighting_uniforms.wind,
+                            };
+                            let off = slot * stride;
+                            uniform_data
+                                [off..off + std::mem::size_of::<crate::shadows::ShadowUniforms>()]
+                                .copy_from_slice(bytemuck::bytes_of(&uniforms));
+                        }
+                        // Each cascade owns its own slice of the uniform buffer —
+                        // all write_buffer calls execute at submit, BEFORE any of
+                        // the encoded passes run, so sharing one region would
+                        // leave every cascade rendering with the last cascade's
+                        // matrices (the no-near-shadows bug).
+                        if !static_entries.is_empty() {
+                            self.queue.write_buffer(
+                                static_buffer,
+                                static_base as u64,
+                                &uniform_data[..static_entries.len() * stride],
                             );
                         }
+                        {
+                            let shadow_ts = profiler.pass_timestamp_writes("shadow_pass");
+                            let mut shadow_pass = encoder.begin_render(&gpu::RenderTargets {
+                                label: Some("shadow_pass_static"),
+                                color: &[],
+                                depth: Some(gpu::DepthTarget::new(
+                                    &self.shadow_map.static_depth_views[cascade],
+                                    gpu::LoadOp::Clear(1.0),
+                                    gpu::StoreOp::Store,
+                                )),
+                                timestamps: shadow_ts,
+                            });
+
+                            // Pipeline kind per caster: 0 opaque, 1 cutout, 2 skinned.
+                            // Only switch when the kind changes.
+                            let mut cur_kind: Option<(u8, VertexLayout)> = None;
+                            for (slot, &ei) in static_entries.iter().enumerate() {
+                                let entry = &shadow_nodes[ei];
+                                let offset = (static_base + slot * stride) as u32;
+                                let kind: u8 = if entry.skinned {
+                                    2
+                                } else if entry.cutout_idx >= 0 {
+                                    1
+                                } else {
+                                    0
+                                };
+                                if cur_kind != Some((kind, entry.layout)) {
+                                    shadow_pass.set_pipeline(
+                                        self.shadow_caster_pipeline(kind, entry.layout),
+                                    );
+                                    cur_kind = Some((kind, entry.layout));
+                                }
+                                shadow_pass.set_bind_group(0, static_bind_group, &[offset]);
+                                if kind == 1 {
+                                    shadow_pass.set_bind_group(
+                                        1,
+                                        cutout_bgs[entry.cutout_idx as usize],
+                                        &[],
+                                    );
+                                } else if kind == 2 {
+                                    shadow_pass.set_bind_group(
+                                        1,
+                                        self.joint_page_bind_group(joint_pages::joint_page_of(
+                                            entry.joint_offset,
+                                        )),
+                                        &[],
+                                    );
+                                }
+                                shadow_pass
+                                    .set_vertex_buffer(0, shadow_vbs[entry.vb_idx].slice(..));
+                                bind_skin_zero(
+                                    &mut shadow_pass,
+                                    entry.layout,
+                                    1,
+                                    self.gpu_driven.skin_zero(),
+                                );
+                                shadow_pass.set_index_buffer(
+                                    shadow_ibs[entry.ib_idx].slice(..),
+                                    gpu::IndexFormat::Uint32,
+                                );
+                                shadow_pass.draw_indexed(
+                                    entry.index_start..entry.index_start + entry.index_count,
+                                    entry.base_vertex,
+                                    0..1,
+                                );
+                            }
+                        }
                     }
+                    self.shadow_map.static_cache_clear[cascade] = static_entries.is_empty();
                     self.shadow_map.rendered_cascade_sig[cascade] = cascade_sigs[cascade];
                     if is_far {
                         let state = &mut self.shadow_map.far_state;
@@ -1196,6 +1210,16 @@ impl Renderer {
                         state.last_casters = static_entries.len();
                         state.redraws += 1;
                     }
+                }
+
+                // A live layer that holds only the clear, from a clear cache with no
+                // dynamic caster since, needs neither the copy nor a pass.
+                if !dyn_now
+                    && !self.shadow_map.always_fresh
+                    && self.shadow_map.static_cache_clear[cascade]
+                    && self.shadow_map.live_layer_clear[cascade]
+                {
+                    continue;
                 }
 
                 // Refresh the live texture from the static cache, then draw
@@ -1362,6 +1386,8 @@ impl Renderer {
                     }
                 }
                 self.shadow_map.had_dynamic[cascade] = dyn_now;
+                self.shadow_map.live_layer_clear[cascade] =
+                    self.shadow_map.static_cache_clear[cascade] && !dyn_now;
                 self.shadow_map.live_cascade_generation[cascade] =
                     self.shadow_map.live_cascade_generation[cascade].wrapping_add(1);
             }
@@ -1754,3 +1780,7 @@ impl Renderer {
         profiler.end("shadow_pass");
     }
 }
+
+#[cfg(test)]
+#[path = "shadow_empty_cascade_tests.rs"]
+mod empty_cascade_tests;

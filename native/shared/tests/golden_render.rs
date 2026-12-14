@@ -536,8 +536,11 @@ fn render(
 /// Where `tests/` is. On a device (`tools/device_goldens.py`, `tools/android_goldens.py`) beside the program.
 fn root() -> std::path::PathBuf {
     // On Android the test program is run from a folder it was pushed to with `tests/` beside it
-    // (`tools/android_goldens.py`).
-    if cfg!(any(target_os = "ios", target_os = "android")) {
+    // (`tools/android_goldens.py`), and on iOS from an app with them inside
+    // (`tools/device_goldens.py`). Not Mac Catalyst: `target_os` "ios" too, but cargo runs it on
+    // the Mac from its own folder, like a Mac build.
+    let catalyst = cfg!(any(target_env = "macabi", target_abi = "macabi"));
+    if cfg!(any(target_os = "ios", target_os = "android")) && !catalyst {
         let app = std::env::current_exe().expect("the app");
         return app.parent().expect("its folder").to_owned();
     }

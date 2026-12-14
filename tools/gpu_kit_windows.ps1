@@ -137,6 +137,13 @@ if ($cfg) {
 }
 
 $text = Get-Content -Path $log
+# A build that failed ran no test: say that, not what the missing tests did not print.
+if (-not ($text | Where-Object { $_ -match "Running tests[\\/]golden_render\.rs" })) {
+    if ($text | Where-Object { $_ -like "error: could not compile*" }) {
+        $first = $text | Where-Object { $_ -match "^error(\[|:)" } | Select-Object -First 1
+        Nothing "the build failed ($(if ($first) { $first } else { 'see kit.log' })); kit.log has the rest"
+    }
+}
 $adapterLine = $text | Where-Object { $_ -like "golden adapter: *" } | Select-Object -First 1
 if (-not $adapterLine) { Nothing "the golden suite found no GPU adapter (no 'golden adapter:' line)" }
 $skipped = @($text | Where-Object { $_ -like "skip: no GPU adapter*" }).Count
@@ -195,9 +202,22 @@ if ($Validation) {
 }
 
 $adapter = $adapterLine.Substring("golden adapter: ".Length)
-$suitesOk = @($text | Where-Object { $_ -like "test result: ok*" }).Count
-$suites = @($text | Where-Object { $_ -like "test result:*" }).Count
-$result = "backend $Backend ($(if ($selectedText) { $selectedText } else { 'wgpu' })) on $adapter; golden: $golden; $frames frames; $suitesOk of $suites suites ok"
+# Cargo's own list of the suites that failed: a suite that crashed prints no result line, and one with
+# its own harness may print none when it passes, so counting result lines says neither.
+$started = @($text | Where-Object { $_ -match "^\s+(Running|Doc-tests) " }).Count
+$failed = @()
+$on = $false
+foreach ($line in $text) {
+    if ($line -match "^error: \d+ targets? failed:") { $on = $true; continue }
+    if ($on -and $line -match "^\s+``(.+)``") { $failed += $Matches[1]; continue }
+    if ($on) { $on = $false }
+}
+$suites = if ($failed.Count -gt 0) {
+    "$($failed.Count) of $started suites failed: $($failed -join ' ') (kit.log says why)"
+} else {
+    "none of $started suites failed"
+}
+$result = "backend $Backend ($(if ($selectedText) { $selectedText } else { 'wgpu' })) on $adapter; golden: $golden; $frames frames; $suites"
 if ($Validation) { $result += "; $said validation messages" + $(if ($known) { " ($known lines on the held-back naga message)" } else { "" }) }
 Write-Host $result
 Log $result
