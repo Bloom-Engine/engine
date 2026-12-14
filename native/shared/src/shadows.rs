@@ -91,13 +91,11 @@ struct ShadowUniforms {
 
 @group(0) @binding(0) var<uniform> shadow_u: ShadowUniforms;
 
+// Only what the shader reads. The pipeline's vertex layout still describes the whole vertex;
+// an input declared and not read may still be fetched (a fixed-function vertex fetch, as on
+// Bloom's Metal), so each shadow shader declares only its own (issue 375).
 struct ShadowVertexInput {
     @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) color: vec4<f32>,
-    @location(3) uv: vec2<f32>,
-    @location(4) joints: vec4<f32>,
-    @location(5) weights: vec4<f32>,
 };
 
 @vertex
@@ -135,13 +133,11 @@ struct CutoutUniforms {
 @group(1) @binding(1) var base_samp: sampler;
 @group(1) @binding(2) var<uniform> cut: CutoutUniforms;
 
+// Only what the shader reads (the layout describes the whole vertex, as above).
 struct ShadowVertexInput {
     @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) uv: vec2<f32>,
-    @location(4) joints: vec4<f32>,
-    @location(5) weights: vec4<f32>,
 };
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -268,11 +264,9 @@ struct ShadowUniforms {
 struct JointMatrices { matrices: array<mat4x4<f32>, 1024> };
 @group(1) @binding(0) var<uniform> joints: JointMatrices;
 
+// Only what the shader reads (the layout describes the whole vertex, as above).
 struct ShadowVertexInput {
     @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) color: vec4<f32>,
-    @location(3) uv: vec2<f32>,
     @location(4) joints: vec4<f32>,
     @location(5) weights: vec4<f32>,
 };
