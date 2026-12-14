@@ -301,12 +301,7 @@ run_component() {
     shared-tests)
       hr "bloom-shared: cargo test --release"
       if [ "$host_crate" = windows ]; then
-        # The integer-clear test first, alone and uncaptured: in the full run the crash below ends the
-        # process before the harness prints a failed test's output, so its values and adapter would not
-        # be seen. Evidence only; the full run holds it to tools/ci/known_red.txt.
-        hr "bloom-shared: integer clears on this runner's adapter (evidence)"
-        ( cd native/shared && cargo test --release --lib gpu::clear_tests -- --nocapture ) ||
-          echo "integer clears: failed on this runner, listed in tools/ci/known_red.txt"
+        # wgpu on the runner's software adapter (WARP): red as tools/ci/known_red.txt lists it.
         ( cd native/shared && known_red shared-tests-windows cargo test --release )
       else
         ( cd native/shared && cargo test --release )
@@ -326,14 +321,8 @@ run_component() {
       else
         hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
         if [ "$BLOOM_BACKEND_FEATURE" = d3d12-backend ]; then
-          # Bloom's Direct3D 12 on the runner's software adapter: red as tools/ci/known_red.txt lists it
-          # (check shared-tests-windows-d3d12), so the backend's compile is gated. The integer clears
-          # first, alone and uncaptured, as in shared-tests: the crash ends the full run before the
-          # harness prints a failed test's output. Evidence only.
-          hr "bloom-shared: integer clears on Bloom's Direct3D 12, this runner's adapter (evidence)"
-          ( cd native/shared && cargo test --release --features d3d12-backend --lib gpu::clear_tests -- --nocapture ) ||
-            echo "integer clears: failed on this runner, listed in tools/ci/known_red.txt"
-          ( cd native/shared && known_red shared-tests-windows-d3d12 cargo test --release --features d3d12-backend )
+          # Bloom's Direct3D 12 on the runner's software adapter (WARP): green, every suite (issue 329, B1).
+          ( cd native/shared && cargo test --release --features d3d12-backend )
           # The external-backend seam over the Direct3D 12 base: the stub re-exports the base's names,
           # so this proves the seam compiles here (the run is the Vulkan base's, on lavapipe). The
           # folder must be an absolute Windows path: cygpath gives one under Git Bash.
