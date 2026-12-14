@@ -23,6 +23,5 @@ shared-tests-windows | FAILED renderer::visibility_buffer::tests::gpu_raster_ids
 shared-tests-windows | FAILED gpu::clear_tests::integer_targets_are_cleared_to_their_integers | - | Windows runner's adapter (wgpu); the values: the evidence run before the suite, issue 329 B1
 shared-tests-windows | crash 0xc0000005 | - | STATUS_ACCESS_VIOLATION after that test, issue 329 B1
 shared-tests-windows | ok | 560 | tests passing before the crash: 580 to 584 in three runs (tests run in parallel, so the count at the crash varies), 13 December 2026
-shared-tests-windows-d3d12 | FAILED gpu::clear_tests::integer_targets_are_cleared_to_their_integers | - | Bloom's Direct3D 12 on the runner's software adapter; the values: the evidence run before the suite, issue 329
 shared-tests-windows-d3d12 | crash 0xc0000005 | - | STATUS_ACCESS_VIOLATION during the library suite, the same code as shared-tests-windows; which test is not known (no FAILED line before it), issue 329
 shared-tests-windows-d3d12 | ok | 560 | tests passing before the crash: 589 in the first run (tests run in parallel, so the count at the crash varies), 14 December 2026
