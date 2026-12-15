@@ -342,6 +342,19 @@ const PLAZA: Shot = Shot {
 /// Renders `frames` frames of `shot` with the sun toward `sun` and the manual exposure
 /// `exposure`; the centre's mean display value (all channels).
 fn measure(eng: &mut EngineState, shot: Shot, sun: [f64; 3], exposure: f32, frames: u32) -> f64 {
+    let (w, h, out) = frame(eng, shot, sun, exposure, frames);
+    let m = centre_mean(w, h, &out);
+    (m[0] + m[1] + m[2]) / 3.0
+}
+
+/// As [`measure`], the last frame itself (RGBA8 display values).
+fn frame(
+    eng: &mut EngineState,
+    shot: Shot,
+    sun: [f64; 3],
+    exposure: f32,
+    frames: u32,
+) -> (u32, u32, Vec<u8>) {
     eng.renderer.set_manual_exposure(exposure);
     let draw = move |eng: &mut EngineState| {
         let r = &mut eng.renderer;
@@ -351,9 +364,7 @@ fn measure(eng: &mut EngineState, shot: Shot, sun: [f64; 3], exposure: f32, fram
         r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
         r.set_directional_light(sun[0], sun[1], sun[2], 255.0, 244.0, 230.0, 3.0);
     };
-    let (w, h, out) = render(eng, frames, draw);
-    let m = centre_mean(w, h, &out);
-    (m[0] + m[1] + m[2]) / 3.0
+    render(eng, frames, draw)
 }
 
 /// (a) Everything shut: inside, the light must be at most 1e-3 of the plaza's. Measured on
@@ -508,5 +519,70 @@ fn traced_room_light_door_toggle_settles() {
     assert!(
         shut_99.is_some() && open_99.is_some(),
         "the light does not settle within 120 frames"
+    );
+}
+
+/// The root-mean-square difference of two frames' display values (all channels, 0..1).
+fn rms_difference(a: &[u8], b: &[u8]) -> f64 {
+    let (mut sum, mut n) = (0.0f64, 0.0f64);
+    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        for c in 0..3 {
+            let d = (pa[c] as f64 - pb[c] as f64) / 255.0;
+            sum += d * d;
+            n += 1.0;
+        }
+    }
+    (sum / n).sqrt()
+}
+
+/// (e) A camera cut: settled on one view of the lit room (door open), the camera jumps to the
+/// opposite corner, where the history holds nothing. Each frame after the cut is compared with
+/// that view settled (120 frames on); reported is the frame from which the difference stays
+/// under 2 % RMS. The gate: within 30 frames (ROOMLIGHT 3 expects about 8-15).
+#[test]
+fn traced_room_light_camera_cut_settles() {
+    let name = "traced_room_light_camera_cut_settles";
+    let _guard = lock_rt_goldens();
+    let Some(mut eng) = room_engine(name) else {
+        return;
+    };
+    add_plaza(&mut eng);
+    let room = add_room(&mut eng, 0.0, true, true);
+    eng.scene.set_visible(room.door_leaf, false);
+    eng.scene.set_visible(room.shutter, true);
+    let sun = sun_toward(SUN_ELEVATION_DEG, 0.0);
+    let exposure = 8.0;
+    // From the north-west corner, looking at the door wall and the sun's patch.
+    let cut_to = Shot {
+        eye: [-1.6, 1.4, 1.6],
+        at: [1.5, 0.6, -1.5],
+    };
+    let run = |eng: &mut EngineState| -> Vec<f64> {
+        frame(eng, INSIDE, sun, exposure, 120);
+        let after: Vec<Vec<u8>> = (0..40)
+            .map(|_| frame(eng, cut_to, sun, exposure, 1).2)
+            .collect();
+        let settled = frame(eng, cut_to, sun, exposure, 120).2;
+        // the settled view's own frame-to-frame change, for scale
+        let next = frame(eng, cut_to, sun, exposure, 1).2;
+        eprintln!(
+            "camera cut: settled frame to next, RMS {:.4}",
+            rms_difference(&next, &settled)
+        );
+        after.iter().map(|f| rms_difference(f, &settled)).collect()
+    };
+    let rms = run(&mut eng);
+    let level = 0.02;
+    let settled_at = (0..rms.len()).find(|&i| rms[i..].iter().all(|&v| v < level));
+    let shown = rms
+        .iter()
+        .take(16)
+        .map(|v| format!("{v:.3}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    eprintln!("camera cut: RMS against the settled view, first frames {shown}; under {level} from frame {settled_at:?}");
+    assert!(
+        settled_at.is_some_and(|f| f <= 30),
+        "the light does not settle within 30 frames of a camera cut: {settled_at:?}"
     );
 }

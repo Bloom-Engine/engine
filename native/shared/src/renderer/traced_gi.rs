@@ -57,6 +57,34 @@ impl Renderer {
         let t = &self.ssgi_rt_textures[0];
         (t.width(), t.height())
     }
+
+    /// Whether the camera jumped since the traced diffuse's last frame: more than a metre, or a
+    /// turn of more than about 30 degrees (the view rotations' Frobenius distance over 0.7). A
+    /// cut leaves the history nothing of the new view, and the kernel's reprojection, neighbour
+    /// seeding and surface-flip paths would borrow the old view's light for texels that only
+    /// line up by screen position and depth: a shut room seen after the plaza kept the plaza's
+    /// light for tens of frames. So a cut resets it (ROOMLIGHT 3: about 8-15 noisy frames).
+    pub(super) fn traced_gi_camera_cut(&mut self) -> bool {
+        let pos = self.current_camera_pos;
+        let v = self.current_view_matrix;
+        let rot = [
+            [v[0][0], v[0][1], v[0][2]],
+            [v[1][0], v[1][1], v[1][2]],
+            [v[2][0], v[2][1], v[2][2]],
+        ];
+        let cut = match self.pt_gi_prev_cam.replace((pos, rot)) {
+            None => false,
+            Some((p, r)) => {
+                let moved: f32 = (0..3).map(|i| (pos[i] - p[i]).powi(2)).sum();
+                let turned: f32 = (0..3)
+                    .flat_map(|i| (0..3).map(move |j| (i, j)))
+                    .map(|(i, j)| (rot[i][j] - r[i][j]).powi(2))
+                    .sum();
+                moved > 1.0 || turned > 0.49
+            }
+        };
+        cut
+    }
 }
 
 /// The path tracer's sky for the traced diffuse (bindings 23 and 24 of its group): the
