@@ -234,8 +234,7 @@ impl Device {
             .query_type(ty)
             .query_count(desc.count);
         let raw = unsafe { core.raw.create_query_pool(&info, None) }.expect("gpu: a query pool");
-        let written =
-            occlusion.then(|| std::sync::Mutex::new(vec![false; desc.count as usize].into()));
+        let written = occlusion.then(|| crate::gpu::queries::Written::new(desc.count));
         QuerySet(super::core::Kept::new(
             core,
             RawQuerySet(core.clone(), raw, written),
