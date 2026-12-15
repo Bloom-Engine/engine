@@ -36,6 +36,12 @@ impl Life {
         self.0.store(INVALID, Release);
     }
 
+    /// Invalid from the start: its creation was refused, and it may stand in with another format
+    /// or size (`feature_check::instead`), so no command may name it, with or without `Full`.
+    pub fn invalid(&self) -> bool {
+        self.0.load(Acquire) == INVALID
+    }
+
     /// Destroyed or invalid: it may not be used.
     pub fn destroyed(&self) -> bool {
         self.0.load(Acquire) != ALIVE
@@ -44,7 +50,7 @@ impl Life {
     /// Why it may not be used, for messages: "<what> is destroyed".
     pub fn why(&self) -> &'static str {
         match self.0.load(Acquire) {
-            INVALID => "is invalid (made with a feature the device was not asked for)",
+            INVALID => "is invalid (its creation was refused)",
             _ => "is destroyed",
         }
     }

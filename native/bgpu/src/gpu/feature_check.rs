@@ -76,8 +76,13 @@ pub(crate) fn size(limits: &crate::gpu::Limits, desc: &TextureDescriptor<'_>) ->
         D::D2 => (limits.max_texture_dimension_2d, [width, height, 1], depth),
         D::D3 => (limits.max_texture_dimension_3d, [width, height, depth], 1),
     };
+    let storage = desc
+        .usage
+        .contains(crate::gpu::TextureUsages::STORAGE_BINDING);
     let wrong = if width == 0 || height == 0 || depth == 0 {
         format!("a size of 0 ({width}x{height}x{depth})")
+    } else if desc.dimension == D::D1 && (height, depth) != (1, 1) {
+        format!("a 1D texture of {width}x{height}x{depth}: height and depth must be 1")
     } else if sides.iter().any(|&n| n > side) {
         format!("{width}x{height}x{depth}, past the side of {side}")
     } else if layers > limits.max_texture_array_layers {
@@ -87,6 +92,10 @@ pub(crate) fn size(limits: &crate::gpu::Limits, desc: &TextureDescriptor<'_>) ->
         format!("{} mips, which its size has not", desc.mip_level_count)
     } else if !matches!(desc.sample_count, 1 | 4) {
         format!("{} samples, not 1 or 4", desc.sample_count)
+    } else if desc.sample_count == 4
+        && (desc.dimension != D::D2 || desc.mip_level_count != 1 || depth != 1 || storage)
+    {
+        "4 samples, and not 2D of one mip and one layer without storage".into()
     } else {
         return None;
     };
@@ -110,45 +119,89 @@ pub(crate) fn unmapped(
 pub(crate) const INSTEAD: TextureFormat = TextureFormat::Rgba8Unorm;
 
 /// What stands for a depth or stencil texture that may not be made: every backend has it, with a
-/// depth view, so a pass that attaches it as depth still begins.
+/// What stands for a depth texture that may not be made: every backend has it, with a depth view,
+/// so a pass that attaches it as depth still begins.
 pub(crate) const INSTEAD_DEPTH: TextureFormat = TextureFormat::Depth32Float;
 
-/// What stands for a texture that may not be made: `INSTEAD` (`INSTEAD_DEPTH` for depth and
-/// stencil), at `desc`'s size so that views of it stay in range; or one texel of one mip and one
-/// sample, when `small` (the device refused even that) or when `desc`'s size breaks `size`'s rules,
-/// which a driver may answer by ending the program (Metal does on a side of 0). Either is made
-/// invalid.
+/// What stands for a depth-and-stencil or stencil texture: the same, with a stencil aspect, so a
+/// stencil view and a pipeline with stencil match it (32-bit depth and 8-bit stencil everywhere).
+pub(crate) const INSTEAD_STENCIL: TextureFormat = TextureFormat::Depth24PlusStencil8;
+
+/// What stands for a texture that may not be made, made invalid: `INSTEAD`, `INSTEAD_DEPTH` or
+/// `INSTEAD_STENCIL`, fitted to `size`'s rules (which a driver may answer by ending the program, as
+/// Metal does on a side of 0). It keeps `desc`'s size, mips and layers where they fit, so that
+/// views and copies of it stay in range as they would be in `desc`; past them, the most there may
+/// be. `small` (the device refused even that, so memory): each side the least its mips need.
 pub(crate) fn instead<'a>(
     limits: &crate::gpu::Limits,
     desc: &TextureDescriptor<'a>,
     small: bool,
 ) -> TextureDescriptor<'a> {
-    let small = small || size(limits, desc).is_some();
-    let format = match desc.format.is_depth_stencil_format() {
-        true => INSTEAD_DEPTH,
-        false => INSTEAD,
+    use crate::gpu::{TextureDimension as D, TextureUsages};
+    let format = match (
+        desc.format.is_depth_stencil_format(),
+        desc.format.has_stencil_aspect(),
+    ) {
+        (false, _) => INSTEAD,
+        (true, false) => INSTEAD_DEPTH,
+        (true, true) => INSTEAD_STENCIL,
     };
-    let fits = TextureDescriptor {
-        format,
-        view_formats: &[],
-        ..*desc
-    };
-    if !small {
-        return fits;
+    let mut usage = desc.usage;
+    if format != INSTEAD {
+        // No backend has storage of depth.
+        usage.set(TextureUsages::STORAGE_BINDING, false);
     }
-    let layers = match desc.dimension {
-        crate::gpu::TextureDimension::D2 => desc.size.depth_or_array_layers.clamp(1, 6),
-        _ => 1,
+    let side = match desc.dimension {
+        D::D1 => limits.max_texture_dimension_1d,
+        D::D2 => limits.max_texture_dimension_2d,
+        D::D3 => limits.max_texture_dimension_3d,
+    }
+    .max(1);
+    let multisampled = desc.sample_count == 4
+        && desc.dimension == D::D2
+        && !usage.contains(TextureUsages::STORAGE_BINDING);
+    let most_mips = match desc.dimension {
+        D::D1 => 1,
+        _ => 32 - side.leading_zeros(),
+    };
+    let mips = match multisampled {
+        true => 1,
+        false => desc.mip_level_count.clamp(1, most_mips),
+    };
+    // A side so long that the mips fit, and no longer than the limit.
+    let least = 1u32 << (mips - 1);
+    let fit = |n: u32| match small {
+        true => least,
+        false => n.clamp(least, side),
+    };
+    let size = desc.size;
+    let layers = match multisampled {
+        true => 1,
+        false => size
+            .depth_or_array_layers
+            .clamp(1, limits.max_texture_array_layers.max(1)),
+    };
+    let (width, height, depth) = match desc.dimension {
+        D::D1 => (fit(size.width), 1, 1),
+        D::D2 => (fit(size.width), fit(size.height), layers),
+        D::D3 => (
+            fit(size.width),
+            fit(size.height),
+            fit(size.depth_or_array_layers),
+        ),
     };
     TextureDescriptor {
         size: crate::gpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: layers,
+            width,
+            height,
+            depth_or_array_layers: depth,
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        ..fits
+        mip_level_count: mips,
+        sample_count: if multisampled { 4 } else { 1 },
+        format,
+        usage,
+        view_formats: &[],
+        ..*desc
     }
 }
 

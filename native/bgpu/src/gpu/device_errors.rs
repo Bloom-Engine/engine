@@ -104,6 +104,10 @@ pub enum Validation {
     /// and bound in one pass. A recording error makes its command buffer invalid, and a submit with
     /// one submits nothing. What a WebGPU-API program turns on. On the web the browser checks all
     /// of WebGPU whatever this says.
+    ///
+    /// Set it before the device makes anything: what was made or recorded before is not tracked
+    /// (a bind group's buffers and textures, an encoder's uses), so a `destroy` after it may free
+    /// memory those still name.
     Full,
 }
 
@@ -230,6 +234,12 @@ impl DeviceErrors {
         life: &crate::gpu::life::Life,
         what: impl FnOnce() -> String,
     ) -> bool {
+        // Always: what stands for it may have another format or size, so a command that names it
+        // could reach past its memory.
+        if life.invalid() {
+            self.recording(invalid, format!("{} {}", what(), life.why()));
+            return false;
+        }
         if !self.full() {
             return true;
         }

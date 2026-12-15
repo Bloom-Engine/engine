@@ -208,6 +208,22 @@ impl CommandEncoder {
         upscaler: &mut PlatformUpscaler,
         inputs: &PlatformUpscaleInputs<'_>,
     ) {
+        // A destroyed or invalid input or output: not recorded (`DeviceErrors::uses`).
+        let textures = [
+            Some(inputs.color),
+            Some(inputs.depth),
+            Some(inputs.motion),
+            inputs.reactive,
+            inputs.exposure,
+            Some(inputs.output),
+        ];
+        for texture in textures.into_iter().flatten() {
+            if !self.named(texture.life(), || {
+                "a texture of the platform upscaler".into()
+            }) {
+                return;
+            }
+        }
         let desc = upscaler.desc;
         let check = |texture: &Texture, usage: TextureUsages, what: &str| {
             assert!(

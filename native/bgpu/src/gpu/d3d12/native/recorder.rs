@@ -393,6 +393,8 @@ pub struct Recorder {
     pass: Vec<Use>,
     /// Why these commands may not be submitted (`Validation::Full`).
     pub invalid: crate::gpu::device_errors::Invalid,
+    /// The buffers and textures they name (`Validation::Full`, `life.rs`).
+    pub lives: crate::gpu::life::Uses,
 }
 
 /// What a recorder leaves to be submitted.
@@ -402,6 +404,8 @@ pub struct Recorded {
     tracked: Vec<Tracked>,
     /// Why they may not be submitted (`Validation::Full`).
     pub invalid: crate::gpu::device_errors::Invalid,
+    /// What they name: one destroyed by the submit makes them refused.
+    pub lives: crate::gpu::life::Uses,
 }
 
 impl Recorder {
@@ -423,6 +427,7 @@ impl Recorder {
             unknown: false,
             pass: Vec::new(),
             invalid: Default::default(),
+            lives: Default::default(),
         }
     }
 
@@ -675,6 +680,7 @@ impl Recorder {
             done: self.done,
             tracked: self.tracked,
             invalid: self.invalid,
+            lives: self.lives,
         }
     }
 }

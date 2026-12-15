@@ -74,6 +74,29 @@ fn family(device: &metal::Device, apple: MTLGPUFamily) -> bool {
     device.supportsFamily(apple)
 }
 
+/// Whether the GPU has `format` at all: Metal ends the program on a texture of one it has not, so
+/// `create_texture` refuses it first, with or without `Validation::Full`. HDR ASTC needs an
+/// Apple6 GPU; ASTC, ETC2 and EAC an Apple GPU; BC the device's word.
+pub(super) fn has_format(device: &metal::Device, format: crate::gpu::TextureFormat) -> bool {
+    use crate::gpu::{AstcChannel, TextureFormat as F};
+    if crate::gpu::metal::convert::try_format(format).is_none() {
+        return false;
+    }
+    let name = format!("{format:?}");
+    match format {
+        F::Astc {
+            channel: AstcChannel::Hdr,
+            ..
+        } => family(device, MTLGPUFamily::Apple6),
+        F::Astc { .. } => family(device, MTLGPUFamily::Apple2),
+        _ if name.starts_with("Etc2") || name.starts_with("Eac") => {
+            family(device, MTLGPUFamily::Apple2)
+        }
+        _ if name.starts_with("Bc") => device.supportsBCTextureCompression(),
+        _ => true,
+    }
+}
+
 impl Adapter {
     pub(super) fn raw(&self) -> &metal::Device {
         &self.0
@@ -99,6 +122,11 @@ impl Adapter {
         );
         out.set(
             Features::TEXTURE_COMPRESSION_ASTC,
+            family(device, MTLGPUFamily::Apple2),
+        );
+        // Every Apple GPU has ETC2 and EAC; Macs with other GPUs have none.
+        out.set(
+            Features::TEXTURE_COMPRESSION_ETC2,
             family(device, MTLGPUFamily::Apple2),
         );
         out.set(
