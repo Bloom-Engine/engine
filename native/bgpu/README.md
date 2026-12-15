@@ -151,7 +151,7 @@ Two older switches, the `InstanceFlags` from wgpu, overlap with `debug`:
 |---|---|---|
 | `BGPU_VALIDATION` (`InstanceFlags::VALIDATION`) | `BGPU_DEBUG_LAYER` (`Diagnostics::layer`) | Either turns on Direct3D 12's debug layer. `VALIDATION` also turns on Vulkan's validation layer. |
 | `BGPU_DEBUG` (`InstanceFlags::DEBUG`) | none | Vulkan's debug messages and labels. |
-| `BGPU_GPU_BASED_VALIDATION` (`InstanceFlags::GPU_BASED_VALIDATION`) | `BGPU_GPU_VALIDATION` (`Diagnostics::gpu_validation`) | Only the second is read: Direct3D 12's GPU-based validation, with its debug layer. |
+| `BGPU_GPU_BASED_VALIDATION` (`InstanceFlags::GPU_BASED_VALIDATION`) | `BGPU_GPU_VALIDATION` (`Diagnostics::gpu_validation`) | Either turns on Direct3D 12's GPU-based validation, with its debug layer. |
 
 ```rust
 let mut options = gpu::Options::default();

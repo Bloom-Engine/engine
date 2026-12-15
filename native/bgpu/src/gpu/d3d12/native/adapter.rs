@@ -164,7 +164,8 @@ fn debug_layer(
     };
     unsafe { debug.EnableDebugLayer() };
     let gpu = options.debug.gpu_validation;
-    if gpu.unwrap_or(false) {
+    // wgpu's flag says the same, until the flags go.
+    if gpu.unwrap_or(false) || flags.contains(InstanceFlags::GPU_BASED_VALIDATION) {
         unsafe { debug.SetEnableGPUBasedValidation(true) };
     }
     (true, factory)
