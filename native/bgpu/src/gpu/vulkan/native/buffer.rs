@@ -75,6 +75,8 @@ pub(super) struct Info {
     shared: Weak<Shared>,
     size: u64,
     usage: BufferUsages,
+    /// For messages (`Buffer::name`).
+    label: Option<Box<str>>,
     map: Arc<Mapping>,
 }
 
@@ -135,6 +137,7 @@ impl Buffer {
                 shared: Arc::downgrade(shared),
                 size: desc.size,
                 usage: desc.usage,
+                label: desc.label.map(Into::into),
                 map: Arc::new(Mapping::new(desc.mapped_at_creation, host, desc.size)),
             }),
         )
@@ -192,7 +195,7 @@ impl Buffer {
         let (from, to) = if from <= to && to <= self.1.size {
             (from, to)
         } else {
-            self.invalid(format!("slice: {from}..{to} of {self:?}"));
+            self.invalid(format!("slice: {from}..{to} of {}", self.name()));
             let from = from.min(self.1.size);
             (from, to.clamp(from, self.1.size))
         };
@@ -211,6 +214,14 @@ impl Buffer {
             if let Some(shared) = self.1.shared.upgrade() {
                 Queue(shared).write_buffer(self, 0, &bytes);
             }
+        }
+    }
+
+    /// Its label, or its size, for messages: not its handles.
+    pub(super) fn name(&self) -> String {
+        match &self.1.label {
+            Some(label) => format!("buffer {label:?}"),
+            None => format!("an unlabeled buffer of {} bytes", self.1.size),
         }
     }
 
@@ -286,7 +297,8 @@ impl<'a> BufferSlice<'a> {
         if state != BufferMapState::Mapped {
             let buffer = self.buffer;
             buffer.invalid(format!(
-                "{buffer:?} is {state:?}, not mapped: it cannot be mapped to {to}"
+                "{} is {state:?}, not mapped: it cannot be mapped to {to}",
+                buffer.name()
             ));
             return None;
         }

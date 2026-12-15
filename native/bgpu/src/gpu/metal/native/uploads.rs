@@ -137,7 +137,10 @@ impl Queue {
         }
         let size = data.len() as u64;
         if !crate::gpu::device_errors::fits(offset, size, buffer.size()) {
-            let message = format!("write_buffer: {size} bytes at {offset} of {buffer:?}");
+            let message = format!(
+                "write_buffer: {size} bytes at {offset} of {}",
+                buffer.name()
+            );
             return self.0.errors.invalid(message);
         }
         crate::gpu::totals::uploaded(true, data.len());
