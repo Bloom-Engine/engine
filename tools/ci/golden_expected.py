@@ -24,6 +24,10 @@ def failures(log):
     """Each failing test and the first line of its message."""
     text = open(log, encoding="utf-8", errors="replace").read()
     failed = set(re.findall(r"^test (\S+) \.\.\. FAILED$", text, re.M))
+    # With --nocapture a test's own output can come between its name and its verdict, so the names may be only
+    # in cargo's closing list: "failures:", then one indented name a line, before the result line.
+    for block in re.findall(r"^failures:\n((?:    \S+\n)+)\ntest result:", text, re.M):
+        failed |= set(block.split())
     said = {name: message for name, message in re.findall(r"^thread '([^']+)' \(\d+\) panicked at [^\n]*\n([^\n]*)", text, re.M)}
     if not re.search(r"^test result: \w+\. \d+ passed", text, re.M):
         sys.exit("KIT PROVED NOTHING: the log has no result line of the golden tests")

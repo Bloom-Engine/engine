@@ -870,7 +870,8 @@ jobs:
   # runtime rather than a native Jolt static lib.
   # ---------------------------------------------------------------------------
   # The Android golden kit on an x86_64 emulator (KVM), Bloom's Vulkan against the stored pictures
-  # (tools/ci/android_emulator_kit.sh). Not gating: its line goes to the job summary. On pushes to
+  # (tools/ci/android_emulator_kit.sh), held to native/shared/tests/golden_android_emulator_expected.txt
+  # (issue 443): a test joining or leaving the list fails the job. Its line goes to the job summary. On pushes to
   # main and on pull requests that touch Android or Bloom's Vulkan.
   android-emulator:
     runs-on: ubuntu-24.04
