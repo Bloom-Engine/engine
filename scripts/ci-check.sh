@@ -781,10 +781,11 @@ run_component() {
         echo "the ray query test made the validation layer speak (above)" >&2
         return 1
       fi
-      # The cook proof (RFC 0004 step 4a): the requests one golden test records on Bloom's Vulkan,
-      # cooked by the old cooker (the ignored test at 64e47b40) and by bloom-cook shaders in this
-      # job, must make the same pack, byte for byte (tools/cook_proof.sh, tools/pack_compare.py).
-      hr "the cook proof on Bloom's Vulkan: the old cooker and bloom-cook shaders, the same pack"
+      # The cook check (RFC 0004 step 4c): the requests one golden test records on Bloom's Vulkan,
+      # cooked twice by bloom-cook shaders: every one cooks, and the packs are the same bytes
+      # (tools/cook_proof.sh, tools/pack_compare.py). Until 4c it compared against the old cooker,
+      # whose packs were the same bytes (main, run 49586372582).
+      hr "the cook check on Bloom's Vulkan: bloom-cook shaders cooks every request, the same pack twice"
       if ! command -v spirv-val >/dev/null 2>&1; then
         echo "KIT PROVED NOTHING: spirv-val is not installed (package spirv-tools), so nothing was cooked" >&2
         return 2
@@ -806,23 +807,20 @@ run_component() {
       tools/cook_proof.sh vulkan vulkan-results/cook-requests vulkan-results/cook-proof \
         > vulkan-results/cook-proof.log 2>&1 || cook_status=$?
       grep -E "requests|^packs|differ|identical" vulkan-results/cook-proof.log | tail -8 || true
-      # 3: only the cooker's version and the keys differ, the modules are the same bytes: what
-      # a change of vulkan/cook.rs since the old cooker (RFC 0004 step 4b, part 2) gives.
-      if [ "$cook_status" -eq 3 ]; then
-        echo "the cook proof: the same modules; the cooker's version and so the keys changed since 64e47b40"
-      elif [ "$cook_status" -ne 0 ]; then
+      if [ "$cook_status" -ne 0 ]; then
         tail -40 vulkan-results/cook-proof.log
-        echo "the cook proof failed: the packs differ or a cook failed (above)" >&2
+        echo "the cook check failed: a request did not cook, or two cooks differ (above)" >&2
         return 1
       fi
       ;;
     cook-proof-d3d12)
-      # RFC 0004 step 4a's proof on Direct3D 12: the shader requests golden_shapes_2d makes on
-      # Bloom's Direct3D 12 (WARP on a runner), cooked by the old cooker (the ignored test at
-      # 64e47b40) and by `bloom-cook shaders --target d3d12`, must make the same pack, byte for
-      # byte (tools/cook_proof.ps1, tools/pack_compare.py). The golden picture is not judged here:
-      # the requests are recorded as the pipelines are made. DXC: BLOOM_DXC_DIR (the job fetches
-      # the official release, pinned).
+      # The cook check on Direct3D 12 (RFC 0004 step 4c): the shader requests golden_shapes_2d
+      # makes on Bloom's Direct3D 12 (WARP on a runner), cooked twice by `bloom-cook shaders
+      # --target d3d12`: every one cooks with DXC, and the packs are the same bytes
+      # (tools/cook_proof.ps1, tools/pack_compare.py). Until 4c it compared against the old
+      # cooker, whose packs were the same bytes (main, run 49586372582). The golden picture is
+      # not judged here: the requests are recorded as the pipelines are made. DXC: BLOOM_DXC_DIR
+      # (the job fetches the official release, pinned).
       if [ "$host_crate" != "windows" ]; then
         echo "KIT PROVED NOTHING: cook-proof-d3d12 runs on Windows (this is $host_os)" >&2
         return 2
@@ -849,18 +847,12 @@ run_component() {
         return 2
       fi
       echo "$count requests recorded"
-      hr "the old cooker and bloom-cook shaders, the same pack"
-      local cook_status=0
+      hr "bloom-cook shaders cooks every request, the same pack twice"
       powershell -NoProfile -ExecutionPolicy Bypass -File tools/cook_proof.ps1 \
-        "$proof/requests" "$proof/packs" || cook_status=$?
-      # 3: only the cooker's version and the keys differ, the modules are the same bytes: what
-      # a change of d3d12/cook.rs since the old cooker (RFC 0004 step 4b, part 2) gives.
-      if [ "$cook_status" -eq 3 ]; then
-        echo "the cook proof: the same modules; the cooker's version and so the keys changed since 64e47b40"
-      elif [ "$cook_status" -ne 0 ]; then
-        echo "the cook proof failed: the packs differ or a cook failed (above)" >&2
+        "$proof/requests" "$proof/packs" || {
+        echo "the cook check failed: a request did not cook, or two cooks differ (above)" >&2
         return 1
-      fi
+      }
       ;;
     vulkan-lavapipe-windows)
       # Bloom's Vulkan on Windows on Mesa's lavapipe (mesa-dist-win, VK_DRIVER_FILES) with the

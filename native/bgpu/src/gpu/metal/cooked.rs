@@ -332,7 +332,6 @@ pub fn pack(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     /// The options of the in-process compiler and of the offline one are the same list: a
     /// change to either changes this file and so the cooker's version.
@@ -348,33 +347,4 @@ mod tests {
         let b = request(source, "k", Stage::Compute, (3, 1));
         let text = cooked::hash(source.as_bytes());
         assert_ne!(a.key(text, &[]), b.key(text, &[]));
-    }
-
-    /// Compiles the Metal requests of one folder or several, comma-separated (`BLOOM_COOK_RECORD`
-    /// of metal-native runs wrote them) with `gpu::cook::pack`, as `bloom-cook shaders --target
-    /// metal` does:
-    ///
-    /// `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked: no names of people, computers or folders, it ships>" [BLOOM_COOK_SYSTEMS=macos,ios,tvos,visionos]
-    /// cargo test --release --features metal-native --lib metal::cooked::tests::pack_requests -- --ignored --nocapture`
-    #[test]
-    #[ignore = "needs BLOOM_COOK_REQUESTS, BLOOM_COOK_PACK and Xcode's Metal toolchain"]
-    fn pack_requests() {
-        let from = std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS");
-        let to = PathBuf::from(std::env::var("BLOOM_COOK_PACK").expect("BLOOM_COOK_PACK"));
-        let run = std::env::var("BLOOM_COOK_ABOUT").expect("BLOOM_COOK_ABOUT: which run asked");
-        let target = crate::gpu::cook::CookTarget::Metal {
-            systems: std::env::var("BLOOM_COOK_SYSTEMS").ok(),
-            salt: std::env::var("BLOOM_MTL_COOK_SALT").ok(),
-        };
-        let folders: Vec<&str> = from.split(',').collect();
-        let requests = crate::gpu::cook::requests_in(&folders).unwrap();
-        let mut out = std::fs::File::create(&to).unwrap();
-        let summary = crate::gpu::cook::pack(&target, &requests, &run, &mut out).unwrap();
-        println!("{}; pack {}", summary.said, to.display());
-        for line in &summary.refused {
-            println!("  {line}");
-        }
-        let refused = summary.refused.len();
-        assert!(refused == 0, "{refused} libraries were refused");
-    }
-}
+    }}

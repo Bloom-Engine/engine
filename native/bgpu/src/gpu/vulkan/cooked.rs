@@ -1,6 +1,6 @@
 //! Vulkan's part of the cooked shaders (`gpu/cooked.rs`): a request as SPIR-V, the variants a
-//! Vulkan device may want, and the offline step that makes a pack (`pack_requests`, a test
-//! run by hand, below).
+//! Vulkan device may want, and the offline step that makes a pack (`pack`, which `gpu::cook::pack`
+//! and so `bloom-cook shaders --target vulkan` call).
 //!
 //! The variants are those of `cook.rs`: bounds checked in the shader or by the device, and
 //! workgroup memory zeroed by the shader, by the driver, or not (MoltenVK cannot translate the
@@ -253,7 +253,6 @@ pub fn pack(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     /// The canary cooks: a cooker whose canary fails would still have a version, a useless one.
     #[test]
@@ -279,31 +278,4 @@ mod tests {
             variant(Checks::InShader, Zeroing::ByDevice)
         );
         println!("cooker {:02x?}", cooker());
-    }
-
-    /// Cooks the requests of a folder (`BLOOM_COOK_RECORD` of a run wrote it) with
-    /// `gpu::cook::pack`, as `bloom-cook shaders --target vulkan` does:
-    ///
-    /// `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked: no names of people, computers or folders, it ships>" [BLOOM_COOK_VARIANTS=checked,robust,checked-zero,robust-zero,checked-zero-device,robust-zero-device]
-    /// cargo test --release --features vulkan-backend --lib pack_requests -- --ignored --nocapture`
-    #[test]
-    #[ignore = "needs BLOOM_COOK_REQUESTS, BLOOM_COOK_PACK and spirv-val"]
-    fn pack_requests() {
-        let from =
-            PathBuf::from(std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS"));
-        let to = PathBuf::from(std::env::var("BLOOM_COOK_PACK").expect("BLOOM_COOK_PACK"));
-        let run = std::env::var("BLOOM_COOK_ABOUT").expect("BLOOM_COOK_ABOUT: which run asked");
-        let target = crate::gpu::cook::CookTarget::Vulkan {
-            variants: std::env::var("BLOOM_COOK_VARIANTS").ok(),
-        };
-        let requests = crate::gpu::cook::requests_in(&[from]).unwrap();
-        let mut out = std::fs::File::create(&to).unwrap();
-        let summary = crate::gpu::cook::pack(&target, &requests, &run, &mut out).unwrap();
-        println!("{}; pack {}", summary.said, to.display());
-        for line in &summary.refused {
-            println!("  {line}");
-        }
-        let refused = summary.refused.len();
-        assert!(refused == 0, "{refused} modules were refused");
-    }
-}
+    }}

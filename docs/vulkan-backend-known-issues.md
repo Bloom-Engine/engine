@@ -282,11 +282,11 @@ and `native/bgpu/src/gpu/vulkan/cooked.rs` (Vulkan's part). How to make and use 
    for is written there once, as a request: the WGSL, the stage, the entry point, the constants, the lengths of
    the layout's arrays, the backend's tag and a field of its own. Tests and games record the same way, and
    several processes may share the folder.
-2. Cook: `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked>" cargo test
-   --release --features vulkan-backend --lib pack_requests -- --ignored --nocapture`. Each request is cooked in
+2. Cook: `cargo run --release --manifest-path tools/bloom-cook/Cargo.toml --features shader-cook -- shaders
+   --target vulkan --requests <folder> --out <file> --about "<which run asked>"`. Each request is cooked in
    four variants (bounds checked in the shader or by the device, workgroup memory zeroed by the shader or not),
    so one pack serves every Vulkan device; `spirv-val` judges every module; a refused module fails the step.
-   The text of `BLOOM_COOK_ABOUT` ships with the game: no names of people, computers or folders in it.
+   The text of `--about` ships with the game: no names of people, computers or folders in it.
 3. Use: `BLOOM_COOKED_SHADERS=<file>` for the engine's tests and runs (`native/shared/src/gpu_env.rs` makes it
    the option `shaders.pack`; bgpu reads no variable), `Instance::use_shader_pack`, or
    `gpu::use_cooked_shaders(path)` from an app before its first pipeline (it returns the number of modules, or `None` with no file there). A pack that cannot be read,
