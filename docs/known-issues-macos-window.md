@@ -25,7 +25,7 @@ Now and then a game starts, macOS reports its window as not visible for the whol
   3 s while it is ordered in, not minimised and the app is not hidden, the backend asks the window server once a second which window is
   at five points of ours (`windowNumberAtPoint:belowWindowWithWindowNumber:`); if ours is the front one at any of them, it draws. It logs
   once when that happens: `bloom: window reported not visible for … s while in front of all others at a sampled point: drawing anyway`.
-  A window really covered, minimised or hidden behaves as before (`native/shared/src/gpu/metal/native/surface.rs`, `Surface::hidden`).
+  A window really covered, minimised or hidden behaves as before (`native/bgpu/src/gpu/metal/native/surface.rs`, `Surface::hidden`).
   Proof (11 December): of 76 forced starts, all drew; in 2 the rule fired, `occlusionState` stayed `0x2000` to the end of the run,
   and the backend drew from 2 s after the firing on. Minimised or hidden, it asks for no more drawables and uses no more CPU than
   before the change.

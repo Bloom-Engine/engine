@@ -386,6 +386,13 @@ macro_rules! __bloom_ffi_scene {
             })
         }
 
+        #[no_mangle]
+        pub extern "C" fn bloom_scene_set_indirect_occlusion(handle: f64, occlusion: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_scene_set_indirect_occlusion", move || {
+                engine().scene.set_indirect_occlusion(handle, occlusion as f32);
+            })
+        }
+
         // bloom_scene_set_material_pbr  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_scene_set_material_pbr(

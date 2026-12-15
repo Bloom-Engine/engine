@@ -197,6 +197,11 @@ struct SsrParams {
     /// roughness×6 mip ramp), y = env intensity, z = step curve,
     /// w = weather cloud cover (negative = unset).
     params2: vec4<f32>,
+    /// The camera's world position (xyz) and w = how many room boxes follow
+    /// (the scene's room lights this frame, set_room_box; 0 = none).
+    cam_rooms: vec4<f32>,
+    /// Two words a room: centre xyz + cos yaw, half extents xyz + sin yaw.
+    rooms: array<vec4<f32>, 24>,
 };
 
 @group(0) @binding(0) var<uniform> u: SsrParams;
@@ -254,6 +259,25 @@ fn env_fallback(r_view: vec3<f32>, roughness: f32) -> vec3<f32> {
     let closed = smoothstep(0.45, 0.95, u.params2.w);
     let luminance = dot(env, vec3<f32>(0.2126, 0.7152, 0.0722));
     return mix(env, vec3<f32>(0.96, 0.98, 1.04) * luminance * 0.8, closed);
+}
+
+/// 1 outdoors, 0 inside one of the scene's room boxes (set_room_box): a
+/// miss there is the room's own dark, not the sky, which reaches an indoor
+/// floor only through its door and windows (the scene shader occludes its
+/// own sky specular there by the vertex occlusion).
+fn env_outdoors(view_pos: vec3<f32>) -> f32 {
+    let count = min(i32(u.cam_rooms.w), 12);
+    if (count <= 0) { return 1.0; }
+    let p = (u.inv_view_rot * vec4<f32>(view_pos, 0.0)).xyz + u.cam_rooms.xyz;
+    for (var i = 0; i < count; i++) {
+        let b0 = u.rooms[i * 2];
+        let b1 = u.rooms[i * 2 + 1];
+        let d = p - b0.xyz;
+        let lx = b0.w * d.x - b1.w * d.z;
+        let lz = b1.w * d.x + b0.w * d.z;
+        if (abs(lx) <= b1.x && abs(d.y) <= b1.y && abs(lz) <= b1.z) { return 0.0; }
+    }
+    return 1.0;
 }
 
 /// Match the scene material path's continuous HDR specular compression.
@@ -373,7 +397,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (r.z > 0.0) {
         let fb = compress_environment_specular(
             env_fallback(r, roughness) * fresnel,
-        ) * roughness_fade * u.params.x;
+        ) * roughness_fade * u.params.x * env_outdoors(view_pos);
         let fb_safe = select(vec3<f32>(0.0), fb, fb == fb);
         return vec4<f32>(fb_safe, 0.0);
     }
@@ -457,7 +481,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // March left the screen or found nothing — env fallback (EN-021).
         let fb = compress_environment_specular(
             env_fallback(r, roughness) * fresnel,
-        ) * roughness_fade * u.params.x;
+        ) * roughness_fade * u.params.x * env_outdoors(view_pos);
         let fb_safe = select(vec3<f32>(0.0), fb, fb == fb);
         return vec4<f32>(fb_safe, 0.0);
     }

@@ -1,4 +1,4 @@
-//! The surface of Bloom's own Vulkan backend (`src/gpu/vulkan/native/surface.rs`), on a Mac over MoltenVK:
+//! The surface of Bloom's own Vulkan backend (`native/bgpu/src/gpu/vulkan/native/surface.rs`), on a Mac over MoltenVK:
 //! frames are taken, drawn and presented through four sizes, a window without size has no swapchain, a view
 //! may outlive its swapchain and its surface, and a steady scene makes no framebuffer although the engine
 //! asks for a view of the image every frame.

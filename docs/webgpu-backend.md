@@ -1,7 +1,7 @@
 # Bloom's WebGPU backend for the browser
 
-Issue 288. Status: **the web's default backend** (`native/shared/build.rs`, `default_backend`, for
-wasm32 with the `web` feature). It lives in `native/shared/src/gpu/webgpu/`; the feature
+Issue 288. Status: **the web's default backend** (`native/bgpu/build.rs`, `default_backend`, for
+wasm32 with the `web` feature). It lives in `native/bgpu/src/gpu/webgpu/`; the feature
 `webgpu-backend` names it. wgpu's WebGPU, the reference CI kept compiling, is gone (issue 402). A browser without WebGPU gets a page that says so (`bloom_glue.js`, `notSupported`): there is
 no WebGL fallback.
 
@@ -23,7 +23,7 @@ acting on a failed pipeline (skipping its draws). Not run yet: any of this in a 
 
 - `js/bloom_gpu.js`: the table of the browser's objects and the imports, one call per command,
   descriptors assembled there from words. `js/smoke` checks it by itself from a wasm module without the
-  engine (`python3 native/shared/src/gpu/webgpu/js/smoke/run.py`).
+  engine (`python3 native/bgpu/src/gpu/webgpu/js/smoke/run.py`).
 - `native/`: the backend's types. Objects are handles into that table. The page makes the browser's
   device before the engine starts and gives it to `createBloomGpu`.
 - As run (Chrome 158 headless, Apple GPU): `tools/web_goldens.py build own --features webgpu-backend`,

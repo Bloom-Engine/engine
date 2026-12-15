@@ -54,6 +54,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f09c37bc0e9f0924b7dae9988265ef3c76c88538f41a3b06caf4bed07cee5226"
 
 [[package]]
+name = "bgpu"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "dispatch2",
+ "libc",
+ "log",
+ "naga",
+ "objc2",
+ "objc2-foundation",
+ "objc2-metal",
+ "objc2-quartz-core",
+ "raw-window-handle",
+ "raw-window-metal",
+ "web-sys",
+ "windows",
+]
+
+[[package]]
 name = "bincode"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -140,13 +160,13 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "astc-decode",
+ "bgpu",
  "block2",
  "bloom-geometry-format",
  "bloom-scene-format",
  "bloom-web-test-macro",
  "bytemuck",
  "cmake",
- "dispatch2",
  "earcutr",
  "fontdue",
  "gltf",
@@ -160,17 +180,12 @@ dependencies = [
  "naga",
  "notify",
  "objc2",
- "objc2-foundation",
- "objc2-metal",
- "objc2-quartz-core",
  "pollster",
  "raw-window-handle",
- "raw-window-metal",
  "serde_json",
  "sha2",
  "web-sys",
  "web-time",
- "windows",
 ]
 
 [[package]]

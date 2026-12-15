@@ -1513,6 +1513,12 @@ pub fn bloom_scene_update_geometry(
 }
 
 #[wasm_bindgen]
+pub fn bloom_scene_set_indirect_occlusion(handle: f64, occlusion: f64) -> f64 {
+    engine().scene.set_indirect_occlusion(handle, occlusion as f32);
+    1.0
+}
+
+#[wasm_bindgen]
 pub fn bloom_scene_set_material_color(handle: f64, r: f64, g: f64, b: f64, a: f64) -> f64 {
     engine()
         .scene

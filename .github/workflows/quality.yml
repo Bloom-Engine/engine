@@ -135,6 +135,14 @@ jobs:
           ./scripts/ci-check.sh --hardware --component virtual-geometry-stress
           node tools/ci-ran.js --hardware virtual-geometry-stress
 
+      - name: A BLOOM_HEADLESS=1 run writes its capture
+        if: always() && inputs.suite != 'virtual-geometry'
+        env:
+          BLOOM_HEADLESS_CAPTURE_OUT: tools/quality/out/ci-headless-capture
+        run: |
+          ./scripts/ci-check.sh --hardware --component headless-capture
+          node tools/ci-ran.js --hardware headless-capture
+
       - name: Hard-gate the constrained tier
         if: always() && inputs.suite != 'virtual-geometry'
         env:

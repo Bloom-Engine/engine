@@ -6,12 +6,12 @@
 //!
 //! How it is compiled: build.rs makes this file `gpu::external`, and `gpu::` exports
 //! `external::native::*`. The names in `native` below are the ones every backend has (the same as
-//! a built-in backend's `native/mod.rs`); `src/gpu/interface.rs` lists the methods the engine
+//! a built-in backend's `native/mod.rs`); `native/bgpu/src/gpu/interface.rs` lists the methods the engine
 //! calls on them, and a missing or mismatched one fails there first, under its own name.
 //!
-//! What a backend can use: bloom-shared's own items through `crate::` (the vocabulary through
-//! `crate::gpu`, `crate::gpu::totals`, the cooked shader packs) and bloom-shared's dependencies
-//! (naga among them); no crates of its own. Libraries to link go in `link.txt` beside this file.
+//! What a backend can use: bgpu's own items through `crate::` (the vocabulary through
+//! `crate::gpu`, `crate::gpu::totals`, the cooked shader packs) and bgpu's dependencies
+//! (naga among them); no crates of its own. It is compiled into bgpu (native/bgpu/build.rs). Libraries to link go in `link.txt` beside this file.
 //!
 //! One file per area: `adapter.rs` (instance, adapter, device and queue requests), `device.rs`
 //! (device, queue, error scopes), `buffer.rs`, `texture.rs`, `objects.rs` (shaders, samplers,

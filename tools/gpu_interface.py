@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""What a GPU backend must provide: the list in native/shared/src/gpu/interface.rs, kept to what the renderer uses.
+"""What a GPU backend must provide: the list in native/bgpu/src/gpu/interface.rs, kept to what the renderer uses.
 
     python3 tools/gpu_interface.py           print the pairs (type, method) the list must hold, and how it differs
     python3 tools/gpu_interface.py --check   exit 1 if the list and the pairs differ (CI, the gpu-facade job)
 
 The pairs: every `pub fn` in an inherent `impl` of a type one of Bloom's four native backends exports (Metal, Vulkan,
-Direct3D 12, WebGPU: the names in its `native/mod.rs`) whose name is called anywhere outside native/shared/src/gpu
+Direct3D 12, WebGPU: the names in its `native/mod.rs`) whose name is called anywhere outside native/bgpu/src/gpu
 (`.name(` or `::name(`: the library, its tests, the platform crates), less the pairs in `EXCLUDED`. A pair all four
 have must be in the list as it is; a pair only some have must be in it under a `#[cfg(...)]` that says where it
 applies. The list: interface.rs's `mod <type>` blocks, one function per method, named as the method.
@@ -21,11 +21,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gpu_facade import tokenize  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-GPU = ROOT / "native/shared/src/gpu"
+GPU = ROOT / "native/bgpu/src/gpu"
 BACKENDS = ("metal/native", "vulkan/native", "d3d12/native", "webgpu/native")
 INTERFACE = GPU / "interface.rs"
 SEARCHED = ROOT / "native"
-NOT_SEARCHED = ("native/shared/src/gpu/", "native/third_party/")
+NOT_SEARCHED = ("native/bgpu/src/gpu/", "native/third_party/")
 
 # A name is taken as called if anything outside the folder calls it, so a name called on something else keeps its pair
 # in: that only makes the list ask more of a backend, never less. A pair that must be left out goes here, with why.
