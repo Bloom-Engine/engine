@@ -35,7 +35,7 @@ It describes the code on main at 904509a6. Nothing here is a plan.
   - Probes, SSGI and traced GI reach skin the same way.
   - There is no diffusion pass, no transmission and no skin-specific occlusion.
 
-### The terminator stripe (hand-over bug 1), a lead and not a verified cause
+### The terminator stripe, a lead and not a verified cause
 
 In full light, `n·l = 1`, the profile's diffuse per channel is `1 / (1 + w)`, which is bluer
 than the albedo: red 0.65, green 0.81, blue 0.89.
@@ -78,8 +78,8 @@ Things to check first:
   LUT), SSGI (`ssgi_pass.rs`), and probes.
 - **Traced GI:** `traced_gi.rs` and the `traced_diffuse` switch in `core.rs`. When traced GI is
   on, IBL diffuse is replaced by the traced result, which is also Lambert for skin.
-- **Room light (traced indoor GI):** on engine main, but not yet bound to TypeScript.
-  bloom-backend is adding the binding. A diffusion pass for skin should take its input after all
+- **Room light (traced indoor GI):** on engine main, bound to TypeScript as `setTracedGi` and
+  `tracedGiActive`. A diffusion pass for skin should take its input after all
   indirect terms are summed, not only after direct light.
 
 ## Hooks a new lane will need
@@ -92,5 +92,5 @@ Things to check first:
   matching. A real permutation, a `#define` through `shader_include.rs`, would be safer before
   more skin terms are added.
 - **The goldens.** Tests for the skin profile, if any, belong under `tests/` beside
-  `skin_boundary` and `skin_profile`. The game's `people_defects.jpg` probe, with
-  `--off skin` and `--noshadows`, is the current reference.
+  `skin_boundary` and `skin_profile`. The current reference is a game's close-up with the skin
+  profile and the shadows each turned off in turn.

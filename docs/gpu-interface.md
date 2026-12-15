@@ -438,7 +438,7 @@ builds and a second run of wgpu in turns, other work on the Mac at the same time
   main pass's end it is 700 us against 970 in the third workload, and 3,330 against 3,420 in the game. **Compare spans, not passes, when passes overlap.**
 - The GPU's clock follows the load of the machine: one binary against itself gave -38% before the tool kept the GPU busy between frames. Never compare runs made one after the other.
 
-**The real game.** One Night in Bethlehem, a snapshot of its source of 10 December, M1 Max, a real window, 2560x1440 pixels.
+**The real game.** A game built on Bloom, a snapshot of its source of 10 December, M1 Max, a real window, 2560x1440 pixels.
 - Five scenes (`noroom`, `wolf`, `star`, `hill`, `journey`), 1,800 to 2,400 frames each, four pictures each. The game is not deterministic: two wgpu runs never give the same picture. Native differs from wgpu by about as much as
   wgpu from itself. API validation is silent.
 - GPU time per frame, the same frames of each run, runs in turns: `noroom` at medium 7.80 ms on wgpu, 7.63 on Metal (-2.2%, wgpu again +0.3%). `hill` at high 47.1 and 46.9 (-0.4%, +1.0%), which is the same.

@@ -1,8 +1,13 @@
 fn main() {
-    let data = std::fs::read(
-        "/Users/amlug/projects/bloom/engine/examples/renderer-test/assets/DamagedHelmet.glb",
-    )
-    .unwrap();
+    // the helmet in this checkout's renderer-test example, or the file named on the command line
+    let path = std::env::args().nth(1).unwrap_or_else(|| {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/renderer-test/assets/DamagedHelmet.glb"
+        )
+        .into()
+    });
+    let data = std::fs::read(path).unwrap();
     let gltf = gltf::Gltf::from_slice(&data).unwrap();
     let mut buffer_data: Vec<Vec<u8>> = Vec::new();
     for buffer in gltf.buffers() {

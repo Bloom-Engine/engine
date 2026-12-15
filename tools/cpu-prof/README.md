@@ -6,7 +6,7 @@ Scripts behind the measurements of 10 December 2026 for the render backend layer
 | Device | Capture | Attribute |
 |---|---|---|
 | Mac | `mac/run.sh` (takes the game lock; `sample`) | `mac/attr.py`, `mac/incl.py`, `mac/ops.py` |
-| iPad | `ios/ios_dev.py` builds and signs "Bethlehem Probe"; Instruments Time Profiler through `xctrace`, exported to XML | `ios/ipad_attr.py`, `ios/ipad_game.py` |
+| iPad | `ios/ios_dev.py` builds and signs a probe app; Instruments Time Profiler through `xctrace`, exported to XML | `ios/ipad_attr.py`, `ios/ipad_game.py` |
 | Android | `android/android_prof.sh <name> <seconds>` (simpleperf; the game on screen, phone unlocked) | `android/android_attr.py` |
 
 Wall-clock numbers depend on what else the Mac is doing. `tools/render-perf` reports the engine's recording and
