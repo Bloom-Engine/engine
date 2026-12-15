@@ -208,7 +208,7 @@ impl Device {
     /// Why `desc` may not be made. A format this backend has none of: always (never a panic). With
     /// `Validation::Full`, a format of a feature the device was not asked for.
     fn refused(&self, desc: &TextureDescriptor<'_>) -> Option<String> {
-        let has = |format| crate::gpu::metal::convert::try_format(format).is_some();
+        let has = |format| super::adapter::has_format(&self.0.raw, format);
         let size = || crate::gpu::feature_check::size(&self.0.limits, desc);
         crate::gpu::feature_check::unmapped(has, desc)
             .or_else(size)

@@ -353,6 +353,16 @@ impl Device {
 }
 
 impl CommandEncoder {
+    /// A command names `life` (`DeviceErrors::uses`): whether it may be recorded.
+    fn named(&mut self, life: &crate::gpu::life::Life, what: impl FnOnce() -> String) -> bool {
+        let errors = &self.shared.errors;
+        let recorder = self
+            .recorder
+            .as_mut()
+            .expect("gpu: an encoder not finished");
+        errors.uses(&mut recorder.invalid, &mut recorder.lives, life, what)
+    }
+
     pub(super) fn recorder(&mut self) -> &mut Recorder {
         self.recorder
             .as_mut()
@@ -371,6 +381,17 @@ impl CommandEncoder {
 
     #[inline]
     pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
+        // A destroyed or invalid target: an error, and the commands are not submitted (under
+        // `Full`); the pass is recorded all the same, as on Metal.
+        for color in targets.color.iter().flatten() {
+            self.named(color.view.texture().life(), || "a texture drawn to".into());
+            if let Some(to) = color.resolve_target {
+                self.named(to.texture().life(), || "a texture resolved to".into());
+            }
+        }
+        if let Some(depth) = &targets.depth {
+            self.named(depth.view.texture().life(), || "a depth texture".into());
+        }
         let core = self.shared.core.clone();
         let recorder = self
             .recorder
@@ -607,6 +628,9 @@ impl CommandEncoder {
         if size == 0 {
             return;
         }
+        if !self.named(from.life(), || from.name()) || !self.named(to.life(), || to.name()) {
+            return;
+        }
         let uses = [(id(&from.raw().raw.0), false), (id(&to.raw().raw.0), true)];
         let list = self.recorder().flush_for(&uses);
         unsafe { list.CopyBufferRegion(&to.raw().raw.0, to_at, &from.raw().raw.0, from_at, size) };
@@ -618,6 +642,11 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
+        if !self.named(from.buffer.life(), || from.buffer.name())
+            || !self.named(to.texture.life(), || "a texture copied to".into())
+        {
+            return;
+        }
         let buffer = from.buffer.raw().raw.0.clone();
         self.recorder()
             .buffer_to_texture(&buffer, from.layout, &to, size);
@@ -629,6 +658,11 @@ impl CommandEncoder {
         to: TexelCopyBufferInfo<'_>,
         size: Extent3d,
     ) {
+        if !self.named(from.texture.life(), || "a texture copied from".into())
+            || !self.named(to.buffer.life(), || to.buffer.name())
+        {
+            return;
+        }
         let buffer = to.buffer.raw().raw.0.clone();
         self.recorder()
             .texture_to_buffer(&from, &buffer, to.layout, size);
@@ -640,13 +674,18 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
+        if !self.named(from.texture.life(), || "a texture copied from".into())
+            || !self.named(to.texture.life(), || "a texture copied to".into())
+        {
+            return;
+        }
         self.recorder().texture_to_texture(&from, &to, size);
     }
 
     /// Fill with zeros, to the end if there is no size.
     pub fn clear_buffer(&mut self, buffer: &Buffer, at: u64, size: Option<u64>) {
         let size = size.unwrap_or(buffer.size() - at);
-        if size == 0 {
+        if size == 0 || !self.named(buffer.life(), || buffer.name()) {
             return;
         }
         let shared = self.shared.clone();
@@ -668,7 +707,7 @@ impl CommandEncoder {
 
     /// The queries of `range`, 8 bytes each, into `to` from `at`.
     pub fn resolve_query_set(&mut self, set: &QuerySet, range: Range<u32>, to: &Buffer, at: u64) {
-        if range.is_empty() {
+        if range.is_empty() || !self.named(to.life(), || to.name()) {
             return;
         }
         // Occlusion queries no pass has written are 0: resolving them is undefined.

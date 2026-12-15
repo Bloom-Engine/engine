@@ -383,3 +383,67 @@ fn an_uncaught_error_under_full_is_printed_and_never_a_panic() {
     assert!(refuses(&device, || device.create_texture(&nv12)));
     eprintln!("uncaught: ok");
 }
+
+#[test]
+fn a_copy_into_an_invalid_texture_is_an_error_at_any_validation() {
+    let Some((device, queue)) = super::resolve_tests::device() else {
+        return;
+    };
+    // At `Default`, with a scope: the copy is an error and is not recorded, as what stands for the
+    // texture has another format, and the copy could reach past it.
+    let made = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let texture = device.create_texture(&texture_desc(F::NV12, 4, 4));
+    assert!(pollster::block_on(made.pop()).is_some(), "NV12 is refused");
+    let buffer = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("copied from"),
+        size: 256 * 4,
+        usage: gpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let copied = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("into an invalid texture"),
+    });
+    encoder.copy_buffer_to_texture(
+        gpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: gpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: Some(4),
+            },
+        },
+        gpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
+        },
+        gpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    assert!(
+        pollster::block_on(copied.pop()).is_some(),
+        "the copy is refused"
+    );
+    eprintln!("invalid copy: ok");
+}
+
+#[test]
+fn timestamps_without_the_feature_are_an_error_and_never_a_panic() {
+    let Some((device, _queue)) = super::resolve_tests::device() else {
+        return;
+    };
+    device.set_validation(gpu::Validation::Full);
+    let set = gpu::QuerySetDescriptor {
+        label: Some("timestamps"),
+        ty: gpu::QueryType::Timestamp,
+        count: 2,
+    };
+    assert!(refuses(&device, || device.create_query_set(&set)));
+    eprintln!("timestamps refused: ok");
+}
