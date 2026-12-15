@@ -3,7 +3,7 @@
 use super::copies::{copy_extent, Image};
 use super::fresh::{First, FirstUses};
 use super::queue::{Open, Shared};
-use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
+use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, Texture};
 use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
 use crate::gpu::targets::MAX_COLOR_TARGETS;
 use crate::gpu::totals::Drawn;
@@ -126,6 +126,12 @@ impl CommandEncoder {
     /// Keeps it until these commands are done.
     pub(super) fn keep<T: Send + Sync + 'static>(&mut self, object: T) {
         self.kept.push(Box::new(object));
+    }
+
+    /// A texture's first use in these commands, for work encoded outside Bloom's own encoders
+    /// (the platform upscaler).
+    pub(super) fn first_use(&mut self, texture: &Texture, first: First) {
+        self.fresh.add(texture, first);
     }
 
     fn blit(&mut self) -> &Blit {

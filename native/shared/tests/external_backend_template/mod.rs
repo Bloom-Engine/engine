@@ -16,7 +16,7 @@
 //! One file per area: `adapter.rs` (instance, adapter, device and queue requests), `device.rs`
 //! (device, queue, error scopes), `buffer.rs`, `texture.rs`, `objects.rs` (shaders, samplers,
 //! bind groups, pipelines), `commands.rs` (encoders and passes), `rays.rs`, `surface.rs`,
-//! `uploads.rs` (`util::DeviceExt`).
+//! `uploads.rs` (`util::DeviceExt`), `upscaler.rs` (the platform upscaler: none until it offers one).
 
 mod adapter;
 mod buffer;
@@ -27,6 +27,7 @@ mod rays;
 mod surface;
 mod texture;
 mod uploads;
+mod upscaler;
 
 pub mod native {
     pub use ::naga;
@@ -42,6 +43,7 @@ pub mod native {
     pub use super::rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
     pub use super::surface::{CurrentSurfaceTexture, Surface, SurfaceTexture};
     pub use super::texture::{Texture, TextureView};
+    pub use super::upscaler::PlatformUpscaler;
 
     pub mod util {
         // `external::native::util` in `gpu`: three levels up is `gpu`.

@@ -18,6 +18,7 @@ pub(in crate::gpu) mod recorder;
 pub(in crate::gpu) mod surface;
 pub(in crate::gpu) mod texture;
 pub(in crate::gpu) mod uploads;
+mod upscaler;
 
 pub use ::naga;
 
@@ -32,6 +33,7 @@ pub use objects::{
 pub use rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
 pub use surface::{CurrentSurfaceTexture, Surface, SurfaceTexture};
 pub use texture::{Texture, TextureView};
+pub use upscaler::PlatformUpscaler;
 
 pub mod util {
     pub use super::super::super::types::BufferInitDescriptor;

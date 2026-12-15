@@ -133,6 +133,8 @@ mod wgpu_rays;
 #[cfg(not(bloom_native))]
 mod wgpu_textures;
 #[cfg(not(bloom_native))]
+mod wgpu_upscaler;
+#[cfg(not(bloom_native))]
 mod wgpu_vocab;
 pub use descriptors::*;
 // A backend whose source is outside this repository (feature `external-backend`): build.rs writes
@@ -227,10 +229,11 @@ pub use vocab::{
     ComputePassDescriptor, ComputePassTimestampWrites, CoreCounters, CreateBlasDescriptor,
     CreateTlasDescriptor, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType,
     DisplayHandle, Dx12BackendOptions, Dx12Compiler, Error, ErrorFilter, ErrorSource,
-    ExperimentalFeatures, Extent3d, Face, Features, FilterMode, FrontFace, HalCounters,
+    ExperimentalFeatures, Extent2d, Extent3d, Face, Features, FilterMode, FrontFace, HalCounters,
     IndexFormat, InstanceDescriptor, InstanceFlags, InternalCounter, InternalCounters, Limits,
     MapMode, MemoryHints, MipmapFilterMode, MultisampleState, Origin3d, PipelineCompilationOptions,
-    PipelineStatisticsTypes, PollError, PollStatus, PollType, PolygonMode, PowerPreference,
+    PipelineStatisticsTypes, PlatformUpscaleInputs, PlatformUpscalerDescriptor,
+    PlatformUpscalerLimits, PollError, PollStatus, PollType, PolygonMode, PowerPreference,
     PresentMode, PrimitiveState, PrimitiveTopology, QuerySetDescriptor, QueryType,
     RenderPassTimestampWrites, RequestAdapterError, RequestAdapterOptions, SamplerBindingType,
     SamplerBorderColor, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages,

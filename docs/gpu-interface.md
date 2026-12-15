@@ -583,6 +583,28 @@ discrete GPU is read over PCIe at each draw; wgpu keeps them in GPU memory. Corr
 storage are used, textures always private), but it may be slower there. To be measured with the game on an Intel Mac,
 not changed before.
 
+## 5g. The platform upscaler
+
+An optional capability of the interface (RFC 0003, `docs/rfc/0003-platform-upscaler.md`): `Adapter::platform_upscaler_limits`,
+`Device::create_platform_upscaler`, `CommandEncoder::platform_upscale` (its own step between passes), with the vocabulary in
+`src/gpu/vocab/upscaler.rs`. A backend without one declares `pub enum PlatformUpscaler {}`: the limits are `None`, nothing is
+made, and the renderer's `Option<PlatformUpscaler>` compiles to nothing. **Opt-in, and nothing in the renderer uses it yet**
+(the wiring and the switch are the RFC's second PR). `BLOOM_PLATFORM_UPSCALER=off` hides it.
+
+| Backend, OS | Upscaler | Run |
+|---|---|---|
+| Bloom's Metal, macOS 14 and later | MetalFX's temporal scaler (`MTLFXTemporalScaler`), opened at run time (dlopen), never linked | **Only an M1 Max has run it** (`tests/platform_upscaler.rs`). No other Apple GPU, no Intel or AMD Mac |
+| Bloom's Metal, macOS 13 | none: MetalFX has the scaler from 13.0, but the scale-range queries Bloom needs are 14.0, so the limits are `None` | compiled, never run |
+| Bloom's Metal, iOS / iPadOS 17 and later | the same scaler (the headers: 16.0, scale queries 17.0, reactive mask 17.4) | **compiled, never run**: no iPhone or iPad has run it |
+| Bloom's Metal, iOS 16 | none (no scale queries) | compiled, never run |
+| Bloom's Metal, tvOS 27.1 and later | the same scaler (the headers: everything at tvOS 27.1) | **compiled, never run** |
+| Bloom's Metal, tvOS before 27.1 | none (no MetalFX scaler) | compiled, never run |
+| Bloom's Metal, visionOS | none: the headers mark the temporal scaler unavailable | compiled, never run |
+| Bloom's Metal, every simulator | none: the simulator SDKs ship no MetalFX | compiled, never run |
+| Bloom's Vulkan, Bloom's Direct3D 12, Bloom's WebGPU, wgpu, the external template | none (`pub enum PlatformUpscaler {}`) | the test asserts `None` where it runs |
+
+Whether `supportsDevice:` accepts a GPU is MetalFX's call at run time; the headers list no GPU families.
+
 ## 6. What the graph hands over
 
 ```rust
