@@ -67,6 +67,8 @@ mod error_scope_tests;
 mod layout_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod resolve_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod stencil_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 mod cooked;
 #[cfg(any(

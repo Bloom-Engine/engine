@@ -50,6 +50,8 @@ pub struct RenderPass {
     fill: MTLTriangleFillMode,
     clip: MTLDepthClipMode,
     depth: *const Built,
+    /// It has a stencil target: `set_stencil_reference` has something to set.
+    stencil: bool,
 }
 
 #[derive(Debug)]
@@ -69,8 +71,10 @@ impl RenderPass {
         label: Option<&str>,
         color: &[Option<Target<'_, crate::gpu::Color>>],
         depth: Option<Target<'_, f32>>,
+        stencil: Option<Target<'_, u32>>,
         timestamps: Option<Timestamps<'_>>,
     ) -> Self {
+        let has_stencil = stencil.is_some();
         fn load<V>(load: &LoadOp<V>) -> MTLLoadAction {
             match load {
                 LoadOp::Clear(_) => MTLLoadAction::Clear,
@@ -118,6 +122,15 @@ impl RenderPass {
                     to.setClearDepth(depth.into());
                 }
             }
+            if let Some(target) = stencil {
+                let to = out.stencilAttachment();
+                to.setTexture(Some(target.texture));
+                to.setLoadAction(load(&target.load));
+                to.setStoreAction(store(target.store));
+                if let LoadOp::Clear(value) = target.load {
+                    to.setClearStencil(value);
+                }
+            }
             if let Some(times) = timestamps {
                 let to = out.sampleBufferAttachments();
                 unsafe {
@@ -150,6 +163,16 @@ impl RenderPass {
             fill: MTLTriangleFillMode::Fill,
             clip: MTLDepthClipMode::Clip,
             depth: std::ptr::null(),
+            stencil: has_stencil,
+        }
+    }
+
+    /// Kept by the encoder across pipelines, 0 at first, as WebGPU's. Without a stencil target
+    /// there is nothing it would be compared with.
+    #[inline]
+    pub fn set_stencil_reference(&mut self, reference: u32) {
+        if self.stencil {
+            self.encoder.setStencilReferenceValue(reference);
         }
     }
 

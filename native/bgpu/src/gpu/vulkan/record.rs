@@ -31,6 +31,14 @@ pub struct Target {
     pub store: bool,
 }
 
+/// The stencil of a depth target whose format has one.
+#[derive(Clone, Copy)]
+pub struct Stencil {
+    /// `None` loads it.
+    pub clear: Option<u32>,
+    pub store: bool,
+}
+
 /// The groups set and not yet bound.
 struct Groups {
     bind_point: vk::PipelineBindPoint,
@@ -158,7 +166,7 @@ impl<'a> RenderPass<'a> {
         commands: vk::CommandBuffer,
         passes: &mut Passes,
         colors: &[Option<Target>],
-        depth: Option<(Target, f32)>,
+        depth: Option<(Target, f32, Option<Stencil>)>,
         (width, height, layers): (u32, u32, u32),
         samples: u32,
     ) -> Self {
@@ -170,10 +178,21 @@ impl<'a> RenderPass<'a> {
                 Load::Load
             },
             store: target.store,
+            stencil: None,
         };
         let mut shape = PassShape {
             colors: [None; MAX_COLOR_TARGETS],
-            depth: depth.as_ref().map(|(target, _)| attachment(target)),
+            depth: depth.as_ref().map(|(target, _, stencil)| Attachment {
+                stencil: stencil.map(|stencil| {
+                    let load = if stencil.clear.is_some() {
+                        Load::Clear
+                    } else {
+                        Load::Load
+                    };
+                    (load, stencil.store)
+                }),
+                ..attachment(target)
+            }),
             samples,
         };
         let mut views = [vk::ImageView::null(); MAX_COLOR_TARGETS + 1];
@@ -188,11 +207,11 @@ impl<'a> RenderPass<'a> {
                 attachments += 1;
             }
         }
-        if let Some((target, value)) = &depth {
+        if let Some((target, value, stencil)) = &depth {
             views[MAX_COLOR_TARGETS] = target.view;
             clears[attachments].depth_stencil = vk::ClearDepthStencilValue {
                 depth: *value,
-                stencil: 0,
+                stencil: stencil.and_then(|stencil| stencil.clear).unwrap_or(0),
             };
             attachments += 1;
         }
@@ -218,7 +237,20 @@ impl<'a> RenderPass<'a> {
         };
         pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, width, height);
+        // Dynamic in every pipeline, so it holds across them; 0 at first, as WebGPU's.
+        if let Some((_, _, Some(_))) = depth {
+            pass.set_stencil_reference(0);
+        }
         pass
+    }
+
+    #[inline(always)]
+    pub fn set_stencil_reference(&mut self, reference: u32) {
+        let faces = vk::StencilFaceFlags::FRONT_AND_BACK;
+        unsafe {
+            self.device
+                .cmd_set_stencil_reference(self.commands, faces, reference)
+        };
     }
 
     #[inline(always)]

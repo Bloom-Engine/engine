@@ -121,8 +121,17 @@ impl CommandEncoder {
             } else {
                 record[2] = 2;
             }
-            // The stencil is kept as it is: the renderer's targets say nothing about it.
-            record[6] = if format.has_stencil_aspect() { 0 } else { 2 };
+            // 6: the format has no such aspect.
+            if format.has_stencil_aspect() {
+                let (load, store) = depth.stencil_ops();
+                record[6] = load_of(&load);
+                record[7] = store_of(store);
+                if let LoadOp::Clear(value) = load {
+                    record[8] = value;
+                }
+            } else {
+                record[6] = 2;
+            }
         }
         for (target, words) in targets.color.iter().zip(record[10..].chunks_exact_mut(8)) {
             let Some(target) = target else { continue };

@@ -30,6 +30,10 @@ pub fn format(format: TextureFormat) -> MTLPixelFormat {
         T::Rg11b10Ufloat => M::RG11B10Float,
         T::Depth16Unorm => M::Depth16Unorm,
         T::Depth32Float => M::Depth32Float,
+        // "24plus" is a least: Apple silicon has no 24-bit depth with stencil (wgpu does the same).
+        T::Depth24Plus => M::Depth32Float,
+        T::Depth24PlusStencil8 | T::Depth32FloatStencil8 => M::Depth32Float_Stencil8,
+        T::Stencil8 => M::Stencil8,
         T::Bc7RgbaUnorm => M::BC7_RGBAUnorm,
         T::Bc7RgbaUnormSrgb => M::BC7_RGBAUnorm_sRGB,
         T::Astc { block, channel } => astc(block, channel),
@@ -82,6 +86,20 @@ pub fn texture_type(dimension: TextureViewDimension, multisampled: bool) -> MTLT
         (TextureViewDimension::Cube, _) => MTLTextureType::TypeCube,
         (TextureViewDimension::CubeArray, _) => MTLTextureType::TypeCubeArray,
         (TextureViewDimension::D3, _) => MTLTextureType::Type3D,
+    }
+}
+
+pub fn stencil_operation(operation: crate::gpu::StencilOperation) -> MTLStencilOperation {
+    use crate::gpu::StencilOperation as S;
+    match operation {
+        S::Keep => MTLStencilOperation::Keep,
+        S::Zero => MTLStencilOperation::Zero,
+        S::Replace => MTLStencilOperation::Replace,
+        S::Invert => MTLStencilOperation::Invert,
+        S::IncrementClamp => MTLStencilOperation::IncrementClamp,
+        S::DecrementClamp => MTLStencilOperation::DecrementClamp,
+        S::IncrementWrap => MTLStencilOperation::IncrementWrap,
+        S::DecrementWrap => MTLStencilOperation::DecrementWrap,
     }
 }
 

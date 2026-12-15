@@ -50,17 +50,46 @@ impl<'a> ColorTarget<'a> {
     }
 }
 
+/// A depth, stencil or depth-and-stencil target. `load` and `store` are of the depth; of a format
+/// without depth they are not used.
 #[derive(Clone, Copy, Debug)]
 pub struct DepthTarget<'a> {
     pub view: &'a TextureView,
     pub load: LoadOp<f32>,
     pub store: StoreOp,
+    /// Of the stencil, of a format that has one. `None` follows the depth's load: a clear of the
+    /// depth clears the stencil to 0, a load loads it; it is stored (`stencil_ops`).
+    pub stencil: Option<(LoadOp<u32>, StoreOp)>,
 }
 
 impl<'a> DepthTarget<'a> {
     #[inline(always)]
     pub fn new(view: &'a TextureView, load: LoadOp<f32>, store: StoreOp) -> Self {
-        Self { view, load, store }
+        Self {
+            view,
+            load,
+            store,
+            stencil: None,
+        }
+    }
+
+    /// The stencil's load and store.
+    #[inline(always)]
+    pub fn with_stencil(self, load: LoadOp<u32>, store: StoreOp) -> Self {
+        Self {
+            stencil: Some((load, store)),
+            ..self
+        }
+    }
+
+    /// The stencil's load and store as the backends apply them: `stencil`, or what follows from
+    /// the depth's load.
+    #[inline(always)]
+    pub fn stencil_ops(&self) -> (LoadOp<u32>, StoreOp) {
+        self.stencil.unwrap_or(match self.load {
+            LoadOp::Clear(_) => (LoadOp::Clear(0), StoreOp::Store),
+            LoadOp::Load => (LoadOp::Load, StoreOp::Store),
+        })
     }
 }
 

@@ -5,7 +5,7 @@ use super::fresh::{First, FirstUses};
 use super::queue::{Open, Shared};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, Texture};
 use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
-use crate::gpu::targets::MAX_COLOR_TARGETS;
+use crate::gpu::targets::{DepthTarget, LoadOp, StoreOp, MAX_COLOR_TARGETS};
 use crate::gpu::totals::Drawn;
 use crate::gpu::ComputePassDescriptor;
 use crate::gpu::Extent3d;
@@ -167,10 +167,11 @@ impl CommandEncoder {
             let color = targets.color.iter().flatten();
             let color =
                 color.map(|target| (target.view, matches!(target.load, crate::gpu::LoadOp::Load)));
-            let depth = targets.depth.as_ref();
-            for (view, loads) in
-                color.chain(depth.map(|t| (t.view, matches!(t.load, crate::gpu::LoadOp::Load))))
-            {
+            let depth = targets.depth.as_ref().map(|t| {
+                let (load, _) = depth_and_stencil(t);
+                (t.view, matches!(load, crate::gpu::LoadOp::Load))
+            });
+            for (view, loads) in color.chain(depth) {
                 if loads {
                     super::unwritten::read(view.raw(), "loaded by");
                 }
@@ -198,8 +199,8 @@ impl CommandEncoder {
             }
         }
         if let Some(target) = &targets.depth {
-            self.fresh
-                .add_target(target.view, target.load, target.store);
+            let (load, store) = depth_and_stencil(target);
+            self.fresh.add_target(target.view, load, store);
         }
         for (slot, target) in color.iter_mut().zip(targets.color) {
             *slot = target.as_ref().map(|target| Target {
@@ -209,11 +210,32 @@ impl CommandEncoder {
                 resolve: target.resolve_target.map(|view| view.raw()),
             });
         }
-        let depth = targets.depth.as_ref().map(|target| Target {
+        let format = targets
+            .depth
+            .as_ref()
+            .map(|target| target.view.texture().format());
+        let depth = targets
+            .depth
+            .as_ref()
+            .filter(|_| format.is_some_and(|f| f.has_depth_aspect()));
+        let depth = depth.map(|target| Target {
             texture: target.view.raw(),
             load: target.load,
             store: target.store,
             resolve: None,
+        });
+        let stencil = targets
+            .depth
+            .as_ref()
+            .filter(|_| format.is_some_and(|f| f.has_stencil_aspect()));
+        let stencil = stencil.map(|target| {
+            let (load, store) = target.stencil_ops();
+            Target {
+                texture: target.view.raw(),
+                load,
+                store,
+                resolve: None,
+            }
         });
         let times = targets.timestamps.as_ref().map(|times| metal::Timestamps {
             samples: &times.query_set.0 .0,
@@ -221,7 +243,7 @@ impl CommandEncoder {
             end: times.end_of_pass_write_index,
         });
         let color = &color[..targets.color.len()];
-        let pass = metal::RenderPass::begin(&self.raw, targets.label, color, depth, times);
+        let pass = metal::RenderPass::begin(&self.raw, targets.label, color, depth, stencil, times);
         let drawn = targets.color.iter().flatten().map(|target| target.view);
         let drawn = drawn.chain(targets.depth.as_ref().map(|target| target.view));
         let check =
@@ -395,6 +417,11 @@ impl RenderPass<'_> {
     }
 
     #[inline(always)]
+    pub fn set_stencil_reference(&mut self, reference: u32) {
+        self.0.set_stencil_reference(reference);
+    }
+
+    #[inline(always)]
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
         self.0.set_scissor_rect(x, y, w, h);
     }
@@ -485,5 +512,30 @@ impl ComputePass<'_> {
     #[inline(always)]
     pub fn dispatch_workgroups_indirect(&mut self, arguments: &Buffer, at: u64) {
         self.0.dispatch_workgroups_indirect(arguments.raw(), at);
+    }
+}
+
+/// What a pass does to a depth target as a whole: it loads it if its depth or its stencil loads,
+/// clears it if all of what it has clears, and keeps it if either is stored.
+fn depth_and_stencil(target: &DepthTarget<'_>) -> (LoadOp<f32>, StoreOp) {
+    let format = target.view.texture().format();
+    let (stencil_load, stencil_store) = target.stencil_ops();
+    let stencil_load = match stencil_load {
+        LoadOp::Clear(_) => LoadOp::Clear(0.0),
+        LoadOp::Load => LoadOp::Load,
+    };
+    match (format.has_depth_aspect(), format.has_stencil_aspect()) {
+        (_, false) => (target.load, target.store),
+        (false, true) => (stencil_load, stencil_store),
+        (true, true) => (
+            match (target.load, stencil_load) {
+                (LoadOp::Clear(value), LoadOp::Clear(_)) => LoadOp::Clear(value),
+                _ => LoadOp::Load,
+            },
+            match (target.store, stencil_store) {
+                (StoreOp::Discard, StoreOp::Discard) => StoreOp::Discard,
+                _ => StoreOp::Store,
+            },
+        ),
     }
 }

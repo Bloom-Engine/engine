@@ -151,15 +151,32 @@ impl RenderPipeline {
         }
 
         let depth = source.depth.as_ref().map(|depth| {
-            assert!(
-                !depth.stencil.is_enabled() && !depth.format.has_stencil_aspect(),
-                "gpu: no native stencil yet"
-            );
-            out.setDepthAttachmentPixelFormat(convert::format(depth.format));
+            if depth.format.has_depth_aspect() {
+                out.setDepthAttachmentPixelFormat(convert::format(depth.format));
+            }
+            if depth.format.has_stencil_aspect() {
+                out.setStencilAttachmentPixelFormat(convert::format(depth.format));
+            }
             let state = MTLDepthStencilDescriptor::new();
             state
                 .setDepthCompareFunction(convert::compare(depth.depth_compare.unwrap_or_default()));
             state.setDepthWriteEnabled(depth.depth_write_enabled.unwrap_or_default());
+            // Without stencil, the descriptor is the depth's alone, as before stencil was added.
+            if depth.stencil.is_enabled() {
+                let stencil = &depth.stencil;
+                let face = |face: &crate::gpu::StencilFaceState| {
+                    let to = MTLStencilDescriptor::new();
+                    to.setStencilCompareFunction(convert::compare(face.compare));
+                    to.setStencilFailureOperation(convert::stencil_operation(face.fail_op));
+                    to.setDepthFailureOperation(convert::stencil_operation(face.depth_fail_op));
+                    to.setDepthStencilPassOperation(convert::stencil_operation(face.pass_op));
+                    to.setReadMask(stencil.read_mask);
+                    to.setWriteMask(stencil.write_mask);
+                    to
+                };
+                state.setFrontFaceStencil(Some(&face(&stencil.front)));
+                state.setBackFaceStencil(Some(&face(&stencil.back)));
+            }
             let state = device.newDepthStencilStateWithDescriptor(&state);
             (state.expect("gpu: a depth state").into(), depth.bias)
         });

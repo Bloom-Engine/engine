@@ -308,12 +308,27 @@ impl CommandEncoder {
             });
         }
         let depth = targets.depth.as_ref().map(|depth| {
+            let format = depth.view.raw().format;
             let (clear, value) = match depth.load {
                 LoadOp::Clear(value) => (Some(vk::ClearColorValue::default()), value),
                 LoadOp::Load => (None, 0.0),
             };
+            let stencil = format.has_stencil_aspect().then(|| {
+                let (load, store) = depth.stencil_ops();
+                record::Stencil {
+                    clear: match load {
+                        LoadOp::Clear(value) => Some(value),
+                        LoadOp::Load => None,
+                    },
+                    store: store == StoreOp::Store,
+                }
+            });
             let layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            (target(depth.view, clear, depth.store, layout), value)
+            (
+                target(depth.view, clear, depth.store, layout),
+                value,
+                stencil,
+            )
         });
         let colors = &colors[..targets.color.len()];
         let mut passes = super::core::lock(&core.passes);
@@ -552,6 +567,12 @@ impl RenderPass<'_> {
     #[inline(always)]
     pub fn set_viewport(&mut self, x: f32, y: f32, w: f32, h: f32, near: f32, far: f32) {
         self.pass.set_viewport(x, y, w, h, near, far);
+    }
+
+    /// 0 at first, as WebGPU's. Without a stencil target it is not used.
+    #[inline(always)]
+    pub fn set_stencil_reference(&mut self, reference: u32) {
+        self.pass.set_stencil_reference(reference);
     }
 
     #[inline(always)]

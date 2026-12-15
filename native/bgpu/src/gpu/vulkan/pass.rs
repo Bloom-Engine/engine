@@ -30,6 +30,8 @@ pub struct Attachment {
     pub load: Load,
     /// `false`: the contents may be thrown away after the pass.
     pub store: bool,
+    /// Of a format with stencil: the stencil's load and store. `None`: no stencil, not used.
+    pub stencil: Option<(Load, bool)>,
 }
 
 /// What a render pass object is made from.
@@ -90,8 +92,15 @@ impl Passes {
                 } else {
                     vk::AttachmentStoreOp::DONT_CARE
                 })
-                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
-                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .stencil_load_op(match attachment.stencil {
+                    Some((Load::Clear, _)) => vk::AttachmentLoadOp::CLEAR,
+                    Some((Load::Load, _)) => vk::AttachmentLoadOp::LOAD,
+                    None => vk::AttachmentLoadOp::DONT_CARE,
+                })
+                .stencil_store_op(match attachment.stencil {
+                    Some((_, true)) => vk::AttachmentStoreOp::STORE,
+                    _ => vk::AttachmentStoreOp::DONT_CARE,
+                })
                 .initial_layout(layout)
                 .final_layout(layout)
         };
@@ -220,6 +229,7 @@ mod tests {
                 format,
                 load: Load::Clear,
                 store: true,
+                stencil: None,
             })
         };
         let mut shape = PassShape {

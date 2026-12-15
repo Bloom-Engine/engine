@@ -205,6 +205,8 @@ pub struct RenderPass<'encoder> {
     check: Option<crate::gpu::usage_check::Pass>,
     /// Multisampled targets to resolve when the pass has ended.
     resolves: Vec<Resolve>,
+    /// It has a stencil target.
+    stencil: bool,
 }
 
 /// A multisampled target and where it is resolved to.
@@ -414,8 +416,20 @@ impl CommandEncoder {
             let handle = raw
                 .dsv
                 .expect("gpu: a depth view of a texture without the usage");
+            // A clear of the depth, of the stencil, or both, in one call; the stencil's follows
+            // the depth's unless said (`DepthTarget::stencil_ops`).
+            let mut flags = D3D12_CLEAR_FLAGS(0);
+            let (mut value, mut stencil_value) = (0.0, 0);
+            if let (true, LoadOp::Clear(depth)) = (raw.format.has_depth_aspect(), depth.load) {
+                flags |= D3D12_CLEAR_FLAG_DEPTH;
+                value = depth;
+            }
             let stencil = raw.format.has_stencil_aspect();
-            (handle.handle, depth.load, stencil)
+            if let (true, (LoadOp::Clear(clear), _)) = (stencil, depth.stencil_ops()) {
+                flags |= D3D12_CLEAR_FLAG_STENCIL;
+                stencil_value = clear as u8;
+            }
+            (handle.handle, flags, value, stencil_value, stencil)
         });
         recorder.begin_pass();
         let tape = &mut recorder.tape;
@@ -427,15 +441,18 @@ impl CommandEncoder {
                 .map(|index| (t.query_set.clone(), index))
         });
         tape.targets(&colors, depth.as_ref().map(|(handle, ..)| *handle));
+        let stencil = depth.as_ref().is_some_and(|(.., stencil)| *stencil);
+        if stencil {
+            // The list may carry another pass's: 0 at first, as WebGPU's.
+            tape.stencil_reference(0);
+        }
         for (handle, value) in &clears {
             tape.clear_color(*handle, *value);
         }
-        if let Some((handle, LoadOp::Clear(value), stencil)) = depth {
-            let flags = match stencil {
-                true => D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
-                false => D3D12_CLEAR_FLAG_DEPTH,
-            };
-            tape.clear_depth(handle, flags, value);
+        if let Some((handle, flags, value, stencil_value, _)) = depth {
+            if flags.0 != 0 {
+                tape.clear_depth(handle, flags, value, stencil_value);
+            }
         }
         let (width, height) = extent;
         tape.viewport(D3D12_VIEWPORT {
@@ -455,6 +472,7 @@ impl CommandEncoder {
         RenderPass {
             check: crate::gpu::usage_check::Pass::new(targets.label, parts),
             resolves,
+            stencil,
             recorder,
             number: PASSES.fetch_add(1, Relaxed),
             stamp,
@@ -711,6 +729,14 @@ impl RenderPass<'_> {
             MaxDepth: far,
         };
         self.recorder.tape.viewport(viewport);
+    }
+
+    /// 0 at first, as WebGPU's. Without a stencil target it is not used.
+    #[inline(always)]
+    pub fn set_stencil_reference(&mut self, reference: u32) {
+        if self.stencil {
+            self.recorder.tape.stencil_reference(reference);
+        }
     }
 
     #[inline(always)]

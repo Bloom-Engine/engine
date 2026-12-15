@@ -41,6 +41,8 @@ differences:
 - **Render passes.** A pass begins with `encoder.begin_render(&RenderTargets { .. })`, built from
   `ColorTarget::new(view, load, store)` and `DepthTarget`. There is no default store operation. A
   multisampled target resolves with `.with_resolve_target(&view)` (WebGPU's `resolveTarget`).
+  A depth target's stencil takes its own load and store with `.with_stencil(load, store)`; left
+  unsaid it follows the depth's load and is stored.
 - **Fewer checks than WebGPU.** bgpu validates what keeps the GPU safe (limits, usage conflicts within a pass)
   and leaves the rest to the program. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's promises on top.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`
@@ -55,8 +57,7 @@ differences:
 - **What is missing**, RFC 0004 sections 6 and 8:
   - `map_async` that waits only for the buffer's own last use;
   - errors from recording commands (today most are panics);
-  - automatic layouts for render pipelines;
-  - render bundles, occlusion queries, the blend constant, `destroy()`, and stencil on Metal.
+  - render bundles, occlusion queries, the blend constant, and `destroy()`.
 
 ## A triangle
 
