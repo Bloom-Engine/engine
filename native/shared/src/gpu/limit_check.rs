@@ -7,12 +7,18 @@
 //! limits are higher than what was asked for), so the bug ships and shows on the first device
 //! whose limits are the asked-for ones. The browser's WebGPU validates layouts itself.
 //!
+//! A bind group's buffer ranges are checked too: inside their buffer, past the layout's minimum
+//! size, under the device's largest binding of their kind, at an offset its alignment allows.
+//!
 //! On in debug builds, and in release with `BLOOM_GPU_CHECK=1` (CI's test runs set it);
 //! `BLOOM_GPU_CHECK=0` turns it off in debug. A layout beyond a limit panics, naming the
 //! layout, the limit and both numbers, as wgpu's validation does. Counted as wgpu counts: per
 //! shader stage, an array's elements against the binding-array limits instead of the kind's.
 
-use super::{BindGroupLayoutEntry, BindingType, BufferBindingType, Limits, ShaderStages};
+use super::{
+    BindGroupEntry, BindGroupLayoutEntry, BindingResource, BindingType, BufferBindingType, Limits,
+    ShaderStages,
+};
 
 /// Whether layouts are checked in this process.
 pub(crate) fn on() -> bool {
@@ -214,6 +220,85 @@ pub(crate) fn pipeline<'a>(
         .map_or(Ok(()), |over| Err(refuse("pipeline layout", label, over)))
 }
 
+/// A buffer range of a bind group: (binding, offset, the range's size or none for the rest, the
+/// buffer's size).
+type Range = (u32, u64, Option<u64>, u64);
+
+/// A bind group's buffer ranges against their layout and the device's limits.
+pub(crate) fn bind_group(
+    label: Option<&str>,
+    layout: &[BindGroupLayoutEntry],
+    entries: &[BindGroupEntry<'_>],
+    limits: &Limits,
+) -> Result<(), String> {
+    let ranges = entries.iter().filter_map(|entry| match &entry.resource {
+        BindingResource::Buffer(b) => Some((
+            entry.binding,
+            b.offset,
+            b.size.map(|s| s.get()),
+            b.buffer.size(),
+        )),
+        _ => None,
+    });
+    buffer_ranges(label, layout, ranges, limits)
+}
+
+fn buffer_ranges(
+    label: Option<&str>,
+    layout: &[BindGroupLayoutEntry],
+    ranges: impl Iterator<Item = Range>,
+    limits: &Limits,
+) -> Result<(), String> {
+    let name = label.unwrap_or("(unlabeled)");
+    for (binding, offset, size, buffer) in ranges {
+        let Some(BindingType::Buffer {
+            ty,
+            min_binding_size,
+            ..
+        }) = layout.iter().find(|e| e.binding == binding).map(|e| e.ty)
+        else {
+            continue;
+        };
+        let (kind, largest, align) = match ty {
+            BufferBindingType::Uniform => (
+                "uniform",
+                limits.max_uniform_buffer_binding_size,
+                limits.min_uniform_buffer_offset_alignment,
+            ),
+            BufferBindingType::Storage { .. } => (
+                "storage",
+                limits.max_storage_buffer_binding_size,
+                limits.min_storage_buffer_offset_alignment,
+            ),
+        };
+        let at = format!("gpu: bind group `{name}` binding {binding}");
+        if offset > buffer || size.is_some_and(|size| offset + size > buffer) {
+            return Err(format!(
+                "{at} binds bytes {offset}..{} of a buffer of {buffer}",
+                size.map_or(buffer, |size| offset + size)
+            ));
+        }
+        let size = size.unwrap_or(buffer - offset);
+        if size > largest {
+            return Err(format!(
+                "{at} binds {size} bytes of a {kind} buffer; the device was opened with {largest} \
+                 (BLOOM_GPU_CHECK, gpu/limit_check.rs)"
+            ));
+        }
+        if align > 0 && offset % align as u64 != 0 {
+            return Err(format!(
+                "{at} binds a {kind} buffer at offset {offset}; the device's alignment is {align}"
+            ));
+        }
+        if let Some(least) = min_binding_size.filter(|least| size < least.get()) {
+            return Err(format!(
+                "{at} binds {size} bytes; its layout asks for at least {least}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Panics with the message when checks are on and the result is a refusal.
 pub(crate) fn enforce(result: impl FnOnce() -> Result<(), String>) {
     if on() {
@@ -304,5 +389,52 @@ mod tests {
         );
         let err = group(Some("g"), &[storage(4, ShaderStages::COMPUTE)], &l).unwrap_err();
         assert!(err.contains("opened with 4"), "{err}");
+    }
+
+    #[test]
+    fn a_buffer_range_past_the_largest_binding_of_its_kind_is_refused_with_both_numbers() {
+        // EN-070: 256 MiB of joint matrices bound as storage on a device with the default 128 MiB.
+        let layout = [storage(0, ShaderStages::VERTEX)];
+        let l = Limits::default();
+        let big = 256 << 20;
+        let err = buffer_ranges(
+            Some("joint_bg"),
+            &layout,
+            [(0, 0, None, big)].into_iter(),
+            &l,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("`joint_bg` binding 0 binds 268435456 bytes"),
+            "{err}"
+        );
+        assert!(err.contains(&format!(
+            "opened with {}",
+            l.max_storage_buffer_binding_size
+        )));
+        let fits = [(0, 0, Some(1024), big)];
+        assert!(buffer_ranges(None, &layout, fits.into_iter(), &l).is_ok());
+    }
+
+    #[test]
+    fn a_range_outside_its_buffer_misaligned_or_under_the_layout_minimum_is_refused() {
+        let mut entry = storage(0, ShaderStages::COMPUTE);
+        entry.ty = BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: std::num::NonZeroU64::new(64),
+        };
+        let l = Limits::default();
+        let check = |range: Range| buffer_ranges(None, &[entry], [range].into_iter(), &l);
+        assert!(check((0, 0, Some(64), 256)).is_ok());
+        assert!(check((0, 256, Some(64), 256))
+            .unwrap_err()
+            .contains("bytes 256..320"));
+        assert!(check((0, 4, Some(64), 256))
+            .unwrap_err()
+            .contains("alignment"));
+        assert!(check((0, 0, Some(32), 256))
+            .unwrap_err()
+            .contains("at least 64"));
     }
 }

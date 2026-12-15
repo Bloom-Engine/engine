@@ -153,6 +153,9 @@ pub struct BindGroupLayout(Arc<GroupLayout>);
 pub struct BindGroup(
     pub(super) Kept<metal::BindGroup>,
     pub(super) Option<Arc<FreshGroup>>,
+    /// Its label and the parts of textures it shows, while the checks are on
+    /// (gpu/usage_check.rs).
+    pub(super) Option<Arc<(Option<Box<str>>, Vec<crate::gpu::usage_check::Part>)>>,
 );
 
 #[derive(Clone, Debug)]
@@ -244,6 +247,10 @@ impl Device {
     }
 
     pub fn create_bind_group(&self, desc: &BindGroupDescriptor<'_>) -> BindGroup {
+        crate::gpu::limit_check::enforce(|| {
+            let layout = &desc.layout.0.entries;
+            crate::gpu::limit_check::bind_group(desc.label, layout, desc.entries, &self.limits())
+        });
         use BindingResource as R;
         let mut fresh = Vec::new();
         for entry in desc.entries {
@@ -255,6 +262,15 @@ impl Device {
             let textures = views.iter().map(|view| view.texture());
             fresh.extend(textures.filter(|texture| texture.is_fresh()).cloned());
         }
+        let shown = crate::gpu::limit_check::on().then(|| {
+            let views = desc.entries.iter().flat_map(|entry| match &entry.resource {
+                R::TextureView(view) => std::slice::from_ref(view),
+                R::TextureViewArray(views) => *views,
+                _ => &[],
+            });
+            let parts = views.map(|view| view.part(false)).collect();
+            Arc::new((crate::gpu::usage_check::label(desc.label), parts))
+        });
         let entries = desc.entries.iter().map(|entry| {
             let resource = match &entry.resource {
                 R::Buffer(binding) => Resource::Buffer {
@@ -283,6 +299,7 @@ impl Device {
         BindGroup(
             Kept::with(&self.0.list, group, with),
             FreshGroup::new(fresh),
+            shown,
         )
     }
 

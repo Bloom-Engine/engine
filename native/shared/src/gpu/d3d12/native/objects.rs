@@ -230,6 +230,22 @@ pub struct Shown {
     pub whole: bool,
 }
 
+impl Shown {
+    /// The part of its texture it shows (gpu/usage_check.rs).
+    pub fn part(&self) -> crate::gpu::usage_check::Part {
+        let (mips, layers) = match self.whole {
+            true => (0..self.image.mips, 0..self.image.layers),
+            false => (self.mips.clone(), self.layers.clone()),
+        };
+        let texture = Arc::as_ptr(&self.image) as usize;
+        crate::gpu::usage_check::Part {
+            texture,
+            mips,
+            layers,
+        }
+    }
+}
+
 pub struct Group {
     pub layout: Arc<GroupLayout>,
     /// The table's first descriptor for shaders.
@@ -244,6 +260,8 @@ pub struct Group {
     pub uses: Box<[recorder::Use]>,
     /// The pass that last asked for the layouts of `shown`.
     pub pass: AtomicU64,
+    /// Its label while the checks are on (gpu/usage_check.rs).
+    pub label: Option<Box<str>>,
     core: Arc<Core>,
     _named: Vec<Box<dyn Any + Send + Sync>>,
 }
@@ -633,6 +651,10 @@ impl Device {
     }
 
     pub fn create_bind_group(&self, desc: &BindGroupDescriptor<'_>) -> BindGroup {
+        crate::gpu::limit_check::enforce(|| {
+            let layout = &desc.layout.0.entries;
+            crate::gpu::limit_check::bind_group(desc.label, layout, desc.entries, &self.limits())
+        });
         self.0.sweep();
         use BindingResource as R;
         let core = &self.0.core;
@@ -796,6 +818,7 @@ impl Device {
             shown: shown.into(),
             uses: uses.into(),
             pass: AtomicU64::new(0),
+            label: crate::gpu::usage_check::label(desc.label),
             core: core.clone(),
             _named: named,
         };
