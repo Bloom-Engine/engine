@@ -42,6 +42,7 @@ switch ($Backend) {
     default { [Console]::Error.WriteLine($usage); exit 2 }
 }
 if (-not $Out) { [Console]::Error.WriteLine($usage); exit 2 }
+if ($CookProof -and $Backend -ne "d3d12") { [Console]::Error.WriteLine("-CookProof is for d3d12"); exit 2 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -109,11 +110,7 @@ $env:CARGO_TARGET_DIR = Join-Path $root "target\gpu-kit-$Backend"
 $env:BLOOM_FRAME_DUMP_DIR = Join-Path $Out "frames"
 if ($Validation) { $env:BGPU_VALIDATION = "1" }
 $requests = Join-Path $Out "requests"
-if ($CookProof) {
-    if ($Backend -ne "d3d12") { [Console]::Error.WriteLine("-CookProof is for d3d12"); exit 2 }
-    if (Test-Path $requests) { Remove-Item -Recurse -Force $requests }
-    $env:BLOOM_COOK_RECORD = $requests
-}
+if ($CookProof -and (Test-Path $requests)) { Remove-Item -Recurse -Force $requests }
 foreach ($old in @("target\golden-artifacts", (Join-Path $Out "frames"), (Join-Path $Out "differs"))) {
     if (Test-Path $old) { Remove-Item -Recurse -Force $old }
 }
@@ -121,8 +118,12 @@ New-Item -ItemType Directory -Force -Path $env:BLOOM_FRAME_DUMP_DIR | Out-Null
 Log "--- build and suites (cargo test --release --no-fail-fast --features $features)"
 # Through cmd, so the output is the tools' own bytes (PowerShell 5's redirection would write UTF-16).
 $cargoLog = Join-Path $Out "cargo.txt"
+# -CookProof: the suites record their shader requests, for this command only (an early exit below
+# must not leave later runs in the session recording).
+if ($CookProof) { $env:BLOOM_COOK_RECORD = $requests }
 & cmd /c "cargo test --release --no-fail-fast --features $features -- --test-threads=2 > `"$cargoLog`" 2>&1"
 $status = $LASTEXITCODE
+if ($CookProof) { Remove-Item Env:BLOOM_COOK_RECORD }
 Get-Content -Path $cargoLog -Encoding utf8 | Add-Content -Path $log -Encoding utf8
 Remove-Item $cargoLog
 
@@ -234,7 +235,6 @@ if ($Validation) {
     if ($alive) { $result += "; $alive device(s) alive at the end (the golden suite keeps its ray-query device)" }
 }
 if ($CookProof) {
-    Remove-Item Env:BLOOM_COOK_RECORD
     Set-Location $root
     $proof = & powershell -ExecutionPolicy Bypass -File (Join-Path $root "tools\cook_proof.ps1") $requests (Join-Path $Out "cook-proof") 2>&1
     $proofStatus = $LASTEXITCODE

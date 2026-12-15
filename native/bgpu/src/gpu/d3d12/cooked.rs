@@ -1,5 +1,5 @@
 //! Direct3D 12's part of the cooked shaders (`gpu/cooked.rs`): a request as DXIL, and the
-//! offline step that makes a pack (`pack_requests`, a test run by hand, below).
+//! offline step that makes a pack (`pack`, through `gpu::cook::pack`).
 //!
 //! A request names its shader model in its own bytes (`cook::Own`), so the variant is part of
 //! the request; the offline step cooks each request in every shader model asked for.
@@ -55,7 +55,7 @@ struct V { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32>, @locatio
 
 /// The cooker's version, part of every key: a hash of `cook.rs` as compiled into this build
 /// and of the HLSL this build's naga writes for `CANARY`. DXC's version is not in it: a game
-/// that runs from a pack has no DXC to ask. It is in the pack's text (`pack_requests`), and
+/// that runs from a pack has no DXC to ask. It is in the pack's text (`pack`), and
 /// `EXTRA` is raised by hand when a pack must be cooked again for it.
 fn cooker() -> &'static [u8; 17] {
     static COOKER: std::sync::OnceLock<[u8; 17]> = std::sync::OnceLock::new();

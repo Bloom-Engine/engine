@@ -8,35 +8,49 @@
 #
 # The request folder: a run on Bloom's Direct3D 12 with BLOOM_COOK_RECORD=<folder>, for example in
 # native\shared: cargo test --release --test golden_render -- golden_shapes_2d
+# tools\gpu_kit_windows.ps1 d3d12 <folder> -CookProof records one and runs this.
 param(
     [Parameter(Mandatory = $true)][string]$Requests,
     [Parameter(Mandatory = $true)][string]$Out
 )
-$ErrorActionPreference = "Stop"
+# Not "Stop": under Windows PowerShell 5.1 a native tool's stderr line ("Compiling ...") is an error
+# record when the output is redirected. Every native command's exit code is checked instead, and the
+# tools run through cmd so their stderr is plain text.
+$ErrorActionPreference = "Continue"
+function Fail([string]$why) { Write-Output "cook proof failed: $why"; exit 1 }
+if (-not (Test-Path $Requests)) { Fail "no folder $Requests" }
 $Requests = (Resolve-Path $Requests).Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $root = (Get-Location).Path
 $main = Join-Path $Out "main-worktree"
-git fetch -q origin main
-git worktree add -q --detach $main origin/main
+& cmd /c "git fetch -q origin main 2>&1"
+if ($LASTEXITCODE -ne 0) { Fail "git fetch ($LASTEXITCODE)" }
+if (Test-Path $main) { & cmd /c "git worktree remove --force `"$main`" 2>&1" }
+& cmd /c "git worktree add -q --detach `"$main`" origin/main 2>&1"
+if ($LASTEXITCODE -ne 0) { Fail "git worktree add ($LASTEXITCODE)" }
+$code = 1
 try {
     Write-Output "== main's ignored test"
     $env:BLOOM_COOK_REQUESTS = $Requests
     $env:BLOOM_COOK_PACK = Join-Path $Out "main.pack"
     $env:BLOOM_COOK_ABOUT = "cook proof"
-    Push-Location (Join-Path $main "native\bgpu")
-    & cargo test --release --lib d3d12::cooked::tests::pack_requests -- --ignored --nocapture
+    Set-Location (Join-Path $main "native\bgpu")
+    & cmd /c "cargo test --release --features d3d12-backend --lib d3d12::cooked::tests::pack_requests -- --ignored --nocapture 2>&1"
     $tested = $LASTEXITCODE
-    Pop-Location
-    if ($tested -ne 0) { throw "main's ignored test failed ($tested)" }
+    Set-Location $root
+    if ($tested -ne 0) { Fail "main's ignored test ($tested)" }
     Write-Output "== this checkout's bloom-cook shaders"
     $pack = Join-Path $Out "bloom-cook.pack"
-    & cargo run --release --manifest-path tools\bloom-cook\Cargo.toml -- shaders --target d3d12 --requests $Requests --out $pack --about "cook proof"
-    if ($LASTEXITCODE -ne 0) { throw "bloom-cook shaders failed ($LASTEXITCODE)" }
-    & python tools\pack_compare.py (Join-Path $Out "main.pack") $pack
-    exit $LASTEXITCODE
+    & cmd /c "cargo run --release --manifest-path tools\bloom-cook\Cargo.toml --features d3d12-backend -- shaders --target d3d12 --requests `"$Requests`" --out `"$pack`" --about `"cook proof`" 2>&1"
+    if ($LASTEXITCODE -ne 0) { Fail "bloom-cook shaders ($LASTEXITCODE)" }
+    & cmd /c "python tools\pack_compare.py `"$(Join-Path $Out 'main.pack')`" `"$pack`" 2>&1"
+    $code = $LASTEXITCODE
 } finally {
     Set-Location $root
-    git worktree remove --force $main
+    foreach ($name in @("BLOOM_COOK_REQUESTS", "BLOOM_COOK_PACK", "BLOOM_COOK_ABOUT")) {
+        Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+    }
+    & cmd /c "git worktree remove --force `"$main`" 2>&1"
 }
+exit $code
