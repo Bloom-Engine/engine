@@ -12,9 +12,12 @@ use std::sync::{Arc, Mutex};
 /// by numbers Metal does not follow, so they must be made resident some other way:
 ///
 /// - **A residency set** (macOS 15, iOS, tvOS and visionOS 18 / 2 and later): the scene's meshes
-///   are in one `MTLResidencySet` on the queue, so every command buffer has them, and a pass
-///   names nothing. The set changes only when a mesh enters or leaves the scene. This is what
-///   wgpu does too (once per command buffer there).
+///   are in one `MTLResidencySet` on the queue, so every command buffer has them. The set changes
+///   only when a mesh enters or leaves the scene. A set makes the meshes resident, but Metal's
+///   hazard tracking orders passes only by what each pass names: a trace pass that named only
+///   `all` was not ordered after the refit of a mesh under it, nor that refit after the trace
+///   before it, and frames in flight traced a mesh between two refits (`tests/refit_ordering.rs`).
+///   So a pass still names the meshes, in one `useResources` call.
 /// - **Before those systems**, or with `Lacking::residency_sets`: every compute pass that
 ///   binds the scene names each mesh (`useResource`), once per mesh.
 #[derive(Debug)]
@@ -145,6 +148,7 @@ impl Scene {
         encoder.useResource_usage(ProtocolObject::from_ref(&*self.all), reads);
         if self.residency.is_some() {
             self.commit();
+            self.order(encoder);
             return;
         }
         let meshes = self.meshes.lock().unwrap_or_else(|e| e.into_inner());
@@ -158,6 +162,25 @@ impl Scene {
                 #[cfg(test)]
                 self.named.fetch_add(1, Relaxed);
             }
+        }
+    }
+
+    /// With a residency set: every mesh named to the pass in one call, so hazard tracking orders
+    /// the pass after the refits and builds of the meshes it reads, and the next ones after it.
+    fn order(&self, encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>) {
+        let meshes = self.meshes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut told = std::collections::HashSet::new();
+        let mut all: Vec<std::ptr::NonNull<ProtocolObject<dyn MTLResource>>> = Vec::new();
+        for mesh in meshes.iter().flatten() {
+            let pointer: *const AccelerationStructure = &**mesh;
+            if told.insert(pointer) {
+                all.push(std::ptr::NonNull::from(ProtocolObject::from_ref(&***mesh)));
+            }
+        }
+        if let Some(first) = std::ptr::NonNull::new(all.as_mut_ptr()) {
+            // The meshes stay alive under the lock for the call; Metal retains what it tracks.
+            unsafe { encoder.useResources_count_usage(first, all.len(), MTLResourceUsage::Read) };
+            crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
         }
     }
 
