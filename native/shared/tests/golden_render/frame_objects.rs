@@ -261,26 +261,68 @@ fn split_views_draw_every_material_draw_from_its_own_slot() {
     }
 }
 
-/// Issue 430's probe, run by hand (`tools/war_probe.sh`): is a refit of a skinned mesh ordered after
-/// the previous frame's trace through it? On Metal with a residency set, trace passes name the
-/// TLAS but not the meshes, and hazard tracking orders encoders only by what they name.
+/// Issue 430: a skinned mesh's refit must be ordered after the previous frame's trace through it.
+/// On Metal with a residency set, trace passes name the TLAS but not the meshes, and hazard
+/// tracking orders encoders only by what they name; other backends order it with their barriers.
 ///
 /// Twelve skinned boxes change pose every frame (a stretch and a shear by joint, never rigid, so
 /// every frame refits every one) under the realtime path tracer (mode 2), whose history carries a
 /// corrupted frame into the later ones. Three headless frames are in flight, so frame N's trace
-/// can overlap frame N+1's refit. The last frame's hash is printed: across runs it must match that of
-/// the serialized arm (`WAR_PROBE_WAIT=1`: each frame waits for the device first) and of the
-/// named-meshes arm (`BLOOM_METAL_RESIDENCY_SET=0`).
+/// can overlap frame N+1's refit. The same frames are drawn again with each frame waiting for the
+/// device first (no overlap): the two pictures must agree. With every pose held they must not, or
+/// the refitted boxes are not in the picture and the check sees nothing.
+/// `tools/war_probe.sh` runs it many times, also with `BLOOM_METAL_RESIDENCY_SET=0`.
 #[test]
-#[ignore = "a probe for issue 430: tools/war_probe.sh runs it in its three arms"]
-fn probe_refit_after_trace_is_ordered() {
-    const FRAMES: u32 = 40;
-    const BOXES: u64 = 12;
+fn a_refit_is_ordered_after_the_previous_trace() {
     let _guard = lock_rt_goldens();
-    let Some((mut eng, _)) = try_engine_rt().expect("ray-query device") else {
-        eprintln!("skip: no ray-query adapter");
+    let Some(overlapped) = refit_frames(false, false) else {
+        skip_rt_golden(
+            "a_refit_is_ordered_after_the_previous_trace",
+            "no-non-cpu-ray-query-adapter",
+        );
         return;
     };
+    let waited = refit_frames(true, false).unwrap();
+    let still = refit_frames(false, true).unwrap();
+    let differ = |a: &[u8], b: &[u8]| {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 8))
+            .count()
+    };
+    let pixels = overlapped.len() / 4;
+    let (race, posed) = (differ(&overlapped, &waited), differ(&waited, &still));
+    eprintln!(
+        "war-check: hash {:016x}, {race} of {pixels} px differ from the waited frames, \
+         {posed} from the held poses",
+        fnv(&overlapped)
+    );
+    assert!(
+        posed > pixels / 100,
+        "the refitted boxes are not in the picture: {posed} px"
+    );
+    assert!(
+        race <= pixels / 1000,
+        "frames in flight differ from waited frames in {race} px: a refit overlapped a trace"
+    );
+}
+
+// FNV-1a: stable across runs and builds, unlike the standard library's hasher.
+fn fnv(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The frames of `a_refit_is_ordered_after_the_previous_trace`; `None` without a ray-query device.
+fn refit_frames(wait: bool, still: bool) -> Option<Vec<u8>> {
+    const BOXES: u64 = 12;
+    // `WAR_PROBE_FRAMES`: another frame count, for trying the check longer or shorter.
+    let frames: u32 = std::env::var("WAR_PROBE_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let (mut eng, _) = try_engine_rt().expect("ray-query device")?;
     let (floor_v, floor_i) = cube_verts(0.5, [0.6, 0.6, 0.6, 1.0]);
     let floor = eng.scene.create_node();
     eng.scene.update_geometry(floor, floor_v, floor_i);
@@ -299,9 +341,8 @@ fn probe_refit_after_trace_is_ordered() {
     eng.renderer.set_path_tracing(2);
     eng.renderer.set_path_tracing_seed(0);
     eng.renderer.reset_path_tracing_history(0);
-    let wait = std::env::var("WAR_PROBE_WAIT").is_ok_and(|v| v == "1");
     let mut frame = 0u32;
-    let (_, _, data) = render(&mut eng, FRAMES, |eng| {
+    let (_, _, data) = render(&mut eng, frames, |eng| {
         if wait {
             let _ = eng.renderer.device.poll(gpu::PollType::Wait {
                 submission_index: None,
@@ -310,7 +351,11 @@ fn probe_refit_after_trace_is_ordered() {
         }
         draw_pt_static_frame(eng);
         for k in 0..BOXES {
-            let phase = frame as f32 * 0.7 + k as f32;
+            let phase = if still {
+                k as f32
+            } else {
+                frame as f32 * 0.7 + k as f32
+            };
             let mut pose = IDENTITY;
             pose[1][1] = 1.0 + 0.3 * phase.sin();
             pose[1][0] = 0.4 * phase.cos();
@@ -323,13 +368,5 @@ fn probe_refit_after_trace_is_ordered() {
         }
         frame += 1;
     });
-    // FNV-1a: stable across runs and builds, unlike the standard library's hasher.
-    let hash = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
-    });
-    let mean = data.iter().map(|&b| b as f64).sum::<f64>() / data.len() as f64;
-    eprintln!(
-        "war-probe hash {hash:016x} mean {mean:.3} frames {FRAMES} residency_set={} wait={wait}",
-        std::env::var("BLOOM_METAL_RESIDENCY_SET").unwrap_or_else(|_| "default".into()),
-    );
+    Some(data)
 }
