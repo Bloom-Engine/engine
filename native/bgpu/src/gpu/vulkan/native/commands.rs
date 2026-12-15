@@ -342,7 +342,7 @@ impl CommandEncoder {
             samples = view.texture().sample_count();
             record::Target {
                 view: raw.raw,
-                format: convert::format(raw.format),
+                format: core.depth.format(raw.format),
                 clear,
                 store: store == StoreOp::Store,
             }
@@ -510,6 +510,13 @@ impl CommandEncoder {
         {
             return;
         }
+        if let Some(why) = crate::gpu::copy_check::refused(to.texture.format(), to.aspect) {
+            let invalid = &mut self.recorder.as_mut().expect("gpu: an encoder").invalid;
+            return self
+                .shared
+                .errors
+                .recording(invalid, format!("copy_buffer_to_texture: {why}"));
+        }
         self.recorder()
             .buffer_to_texture(from.buffer.raw().raw, from.layout, &to, size);
     }
@@ -525,6 +532,13 @@ impl CommandEncoder {
             || !self.named(buffer.life(), || buffer.name())
         {
             return;
+        }
+        if let Some(why) = crate::gpu::copy_check::refused(from.texture.format(), from.aspect) {
+            let invalid = &mut self.recorder.as_mut().expect("gpu: an encoder").invalid;
+            return self
+                .shared
+                .errors
+                .recording(invalid, format!("copy_texture_to_buffer: {why}"));
         }
         self.recorder()
             .texture_to_buffer(&from, to.buffer.raw().raw, to.layout, size);

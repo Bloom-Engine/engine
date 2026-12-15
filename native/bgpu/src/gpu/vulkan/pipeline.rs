@@ -84,6 +84,7 @@ impl RenderPipeline {
         device: ash::Device,
         pass_of: impl FnOnce(&PassShape) -> vk::RenderPass,
         source: &RenderPipelineSource<'_>,
+        depth_formats: convert::DepthFormats,
     ) -> Self {
         // Any pass of these formats will do for making it: this one loads and stores all.
         let compatible = |format| {
@@ -100,7 +101,7 @@ impl RenderPipeline {
             depth: source
                 .depth_stencil
                 .as_ref()
-                .and_then(|d| compatible(convert::format(d.format))),
+                .and_then(|d| compatible(depth_formats.format(d.format))),
             samples: source.multisample.count,
         };
         for (slot, target) in shape.colors.iter_mut().zip(source.targets) {
@@ -440,6 +441,7 @@ mod tests {
                 multisample: crate::gpu::MultisampleState::default(),
                 targets: &[Some(crate::gpu::TextureFormat::Rgba8Unorm.into())],
             },
+            convert::DepthFormats::PREFERRED,
         );
 
         let mut shape = PassShape {

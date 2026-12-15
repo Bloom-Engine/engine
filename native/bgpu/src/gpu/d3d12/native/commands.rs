@@ -650,6 +650,11 @@ impl CommandEncoder {
         {
             return;
         }
+        if let Some(why) = crate::gpu::copy_check::refused(to.texture.format(), to.aspect) {
+            let invalid = &mut self.recorder.as_mut().expect("gpu: an encoder").invalid;
+            let why = format!("copy_buffer_to_texture: {why}");
+            return self.shared.errors.recording(invalid, why);
+        }
         let buffer = from.buffer.raw().raw.0.clone();
         self.recorder()
             .buffer_to_texture(&buffer, from.layout, &to, size);
@@ -665,6 +670,11 @@ impl CommandEncoder {
             || !self.named(to.buffer.life(), || to.buffer.name())
         {
             return;
+        }
+        if let Some(why) = crate::gpu::copy_check::refused(from.texture.format(), from.aspect) {
+            let invalid = &mut self.recorder.as_mut().expect("gpu: an encoder").invalid;
+            let why = format!("copy_texture_to_buffer: {why}");
+            return self.shared.errors.recording(invalid, why);
         }
         let buffer = to.buffer.raw().raw.0.clone();
         self.recorder()

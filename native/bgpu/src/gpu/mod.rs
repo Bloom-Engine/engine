@@ -134,6 +134,11 @@ mod owned;
 #[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12, bloom_webgpu))]
 #[cfg_attr(any(bloom_webgpu, bloom_d3d12, bloom_external), allow(dead_code))]
 mod life;
+// WebGPU's rule for the aspect of a copy between a texture and a buffer, on every native backend.
+// Used by Vulkan and Direct3D 12 (compiled as a base too, with `d3d12-backend`); not yet Metal.
+#[cfg(any(bloom_native, feature = "d3d12-backend"))]
+#[cfg_attr(not(any(bloom_vulkan, feature = "d3d12-backend")), allow(dead_code))]
+mod copy_check;
 // WebGPU's feature checks at creation, with `Validation::Full`.
 #[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12))]
 #[cfg_attr(bloom_external, allow(dead_code))]
