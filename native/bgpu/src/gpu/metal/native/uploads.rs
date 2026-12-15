@@ -209,13 +209,13 @@ impl Device {
     /// `Validation::Full`, a format of a feature the device was not asked for.
     fn refused(&self, desc: &TextureDescriptor<'_>) -> Option<String> {
         let has = |format| crate::gpu::metal::convert::try_format(format).is_some();
-        crate::gpu::feature_check::unmapped(has, desc).or_else(|| {
-            let full = self.0.errors.full();
-            let size = || crate::gpu::feature_check::size(&self.0.limits, desc);
-            full.then(|| {
-                size().or_else(|| crate::gpu::feature_check::texture(self.0.features, desc))
-            })?
-        })
+        let size = || crate::gpu::feature_check::size(&self.0.limits, desc);
+        crate::gpu::feature_check::unmapped(has, desc)
+            .or_else(size)
+            .or_else(|| {
+                let full = self.0.errors.full();
+                full.then(|| crate::gpu::feature_check::texture(self.0.features, desc))?
+            })
     }
 
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
@@ -224,7 +224,7 @@ impl Device {
         let refused = self.refused(desc);
         let fits = refused.as_ref().map(|why| {
             self.0.errors.invalid(why.clone());
-            instead(desc, false)
+            instead(&self.0.limits, desc, false)
         });
         let wanted = fits.as_ref().unwrap_or(desc);
         // One Metal does not make, even with the feature (`try_new`): an error unless one was
@@ -241,8 +241,8 @@ impl Device {
                     );
                     self.0.errors.invalid(why);
                 }
-                let texture = Texture::try_new(&self.0, &instead(desc, false))
-                    .unwrap_or_else(|| Texture::new(&self.0, &instead(desc, true)));
+                let texture = Texture::try_new(&self.0, &instead(&self.0.limits, desc, false))
+                    .unwrap_or_else(|| Texture::new(&self.0, &instead(&self.0.limits, desc, true)));
                 (texture, true)
             }
         };
@@ -307,7 +307,11 @@ impl DeviceExt for Device {
         // Data that cannot be written: an error, and an invalid texture, unwritten.
         if let Some(why) = crate::gpu::feature_check::with_data(desc, data.len()) {
             self.0.errors.invalid(why);
-            let texture = self.create_texture(&crate::gpu::feature_check::instead(desc, false));
+            let texture = self.create_texture(&crate::gpu::feature_check::instead(
+                &self.0.limits,
+                desc,
+                false,
+            ));
             texture.life().invalidate();
             return texture;
         }

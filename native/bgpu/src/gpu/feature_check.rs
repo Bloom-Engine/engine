@@ -62,10 +62,10 @@ pub(crate) fn texture(features: Features, desc: &TextureDescriptor<'_>) -> Optio
     ))
 }
 
-/// Why a texture of `desc` is past the device's `limits` or WebGPU's rules on sizes (checked with
-/// `Validation::Full`): a side of 0 or past the dimension's limit, more layers than the limit, more
-/// mips than the size has, or a sample count other than 1 or 4. Asked before the driver, which may
-/// refuse such a texture by ending the program.
+/// Why a texture of `desc` is past the device's `limits` or WebGPU's rules on sizes: a side of 0
+/// or past the dimension's limit, more layers than the limit, more mips than the size has, or a
+/// sample count other than 1 or 4. Checked always, before the driver, which may end the program on
+/// such a texture (Metal does on a side of 0).
 pub(crate) fn size(limits: &crate::gpu::Limits, desc: &TextureDescriptor<'_>) -> Option<String> {
     use crate::gpu::TextureDimension as D;
     let label = desc.label.unwrap_or("(unlabeled)");
@@ -114,10 +114,16 @@ pub(crate) const INSTEAD: TextureFormat = TextureFormat::Rgba8Unorm;
 pub(crate) const INSTEAD_DEPTH: TextureFormat = TextureFormat::Depth32Float;
 
 /// What stands for a texture that may not be made: `INSTEAD` (`INSTEAD_DEPTH` for depth and
-/// stencil), at `desc`'s size so that views of it stay in range; or, `small`, one texel of one mip
-/// and one sample, for when the device refuses even that (the size was what it refused). Either is
-/// made invalid.
-pub(crate) fn instead<'a>(desc: &TextureDescriptor<'a>, small: bool) -> TextureDescriptor<'a> {
+/// stencil), at `desc`'s size so that views of it stay in range; or one texel of one mip and one
+/// sample, when `small` (the device refused even that) or when `desc`'s size breaks `size`'s rules,
+/// which a driver may answer by ending the program (Metal does on a side of 0). Either is made
+/// invalid.
+pub(crate) fn instead<'a>(
+    limits: &crate::gpu::Limits,
+    desc: &TextureDescriptor<'a>,
+    small: bool,
+) -> TextureDescriptor<'a> {
+    let small = small || size(limits, desc).is_some();
     let format = match desc.format.is_depth_stencil_format() {
         true => INSTEAD_DEPTH,
         false => INSTEAD,

@@ -233,13 +233,14 @@ impl Device {
     /// cannot make even with it (its format properties).
     fn refused(&self, desc: &TextureDescriptor<'_>) -> Option<String> {
         let has = |format| crate::gpu::vulkan::convert::try_format(format).is_some();
-        crate::gpu::feature_check::unmapped(has, desc).or_else(|| {
-            let full = self.0.errors.full();
-            let size = || crate::gpu::feature_check::size(&self.0.limits, desc);
-            let lacks =
-                || size().or_else(|| crate::gpu::feature_check::texture(self.0.features, desc));
-            full.then(|| lacks().or_else(|| Texture::unmakeable(&self.0.core, desc)))?
-        })
+        let size = || crate::gpu::feature_check::size(&self.0.limits, desc);
+        crate::gpu::feature_check::unmapped(has, desc)
+            .or_else(size)
+            .or_else(|| {
+                let full = self.0.errors.full();
+                let lacks = || crate::gpu::feature_check::texture(self.0.features, desc);
+                full.then(|| lacks().or_else(|| Texture::unmakeable(&self.0.core, desc)))?
+            })
     }
 
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
@@ -249,10 +250,10 @@ impl Device {
         let instead = refused.as_ref().map(|why| {
             use crate::gpu::feature_check::instead;
             self.0.errors.invalid(why.clone());
-            let fits = instead(desc, false);
+            let fits = instead(&self.0.limits, desc, false);
             match Texture::unmakeable(&self.0.core, &fits) {
                 None => fits,
-                Some(_) => instead(desc, true),
+                Some(_) => instead(&self.0.limits, desc, true),
             }
         });
         let desc = instead.as_ref().unwrap_or(desc);
@@ -318,7 +319,11 @@ impl DeviceExt for Device {
         // Data that cannot be written: an error, and an invalid texture, unwritten.
         if let Some(why) = crate::gpu::feature_check::with_data(desc, data.len()) {
             self.0.errors.invalid(why);
-            let texture = self.create_texture(&crate::gpu::feature_check::instead(desc, false));
+            let texture = self.create_texture(&crate::gpu::feature_check::instead(
+                &self.0.limits,
+                desc,
+                false,
+            ));
             texture.life().invalidate();
             return texture;
         }
