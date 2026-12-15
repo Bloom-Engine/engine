@@ -79,7 +79,8 @@ impl Uses {
 }
 
 /// The lives of the buffers and textures `desc` names, for its bind group (`Validation::Full`).
-#[cfg(not(any(bloom_webgpu, bloom_external)))]
+/// Also under an external backend: the base it is built over calls it.
+#[cfg(not(bloom_webgpu))]
 pub(crate) fn lives(desc: &crate::gpu::BindGroupDescriptor<'_>) -> Box<[Life]> {
     use crate::gpu::BindingResource as R;
     let mut lives = Vec::new();
