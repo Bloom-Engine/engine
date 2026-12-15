@@ -1,5 +1,6 @@
-//! The device check a game's Activity asks before it starts the game: `nativeDeviceUnsupported`
-//! (bloom-shared `device_verdict`). On a refusal it gets a short text to show and the game never
+//! The device check an Activity asks before it starts the game: `nativeDeviceUnsupported` from a
+//! game's own shell, `perry_device_unsupported_reason` from Perry's own Activity (bloom-shared
+//! `device_verdict`). On a refusal it gets a short text to show and the game never
 //! starts. That is a clean stop with one sentence in logcat (tag `BloomEngine`) where the panic in
 //! `bloom_init_window` would be. A reference screen for the shell is
 //! `docs/android/BloomDeviceCheck.kt`; docs/android-known-issues.md, section 5, has the contract.
@@ -90,4 +91,33 @@ pub unsafe extern "C" fn Java_com_bloomengine_game_BloomGameBridge_nativeDeviceU
         None => std::ptr::null_mut(),
         Some(found) => new_string(env, found),
     }
+}
+
+/// The text under "<App> can't run on this device" for a refusal that found `found`.
+fn reason_text(found: &str) -> String {
+    format!("It needs a phone or tablet with Vulkan 1.1 graphics. This device has: {found}.")
+}
+
+/// Perry's own Activity asks this before it runs the app (PerryTS/perry#16843, `device_check.rs`
+/// in perry-ui-android): NULL to start, else the reason it shows under "<App> can't run on this
+/// device". The text lives as long as the process, as that contract asks.
+static REASON: OnceLock<Option<CString>> = OnceLock::new();
+
+#[no_mangle]
+pub unsafe extern "C" fn perry_device_unsupported_reason(
+    files_dir: *const c_char,
+    build: *const c_char,
+) -> *const c_char {
+    let text = |p: *const c_char| match p.is_null() {
+        true => String::new(),
+        false => CStr::from_ptr(p).to_string_lossy().into_owned(),
+    };
+    let reason = REASON.get_or_init(|| {
+        verdict(&text(files_dir), &text(build))
+            .found()
+            .map(|found| CString::new(reason_text(found)).unwrap_or_default())
+    });
+    reason
+        .as_ref()
+        .map_or(std::ptr::null(), |text| text.as_ptr())
 }

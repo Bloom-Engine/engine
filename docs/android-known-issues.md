@@ -180,6 +180,11 @@ stops with the panic above, as before. `docs/android/BloomDeviceCheck.kt` is a r
 shell, with the two lines the shell needs. The screen says: "<App> can't run on this device", "It needs a phone or
 tablet with Vulkan 1.1 graphics. This device has: <found>.", then a Close button.
 
+An app that runs through Perry's own Activity (`perry run android`, Perry's template) gets the same check without a
+shell of its own, once Perry has PerryTS/perry#16843. The engine exports `perry_device_unsupported_reason(files_dir,
+build)`, and Perry's Activity shows "<App> can't run on this device" with the text "It needs a phone or tablet with
+Vulkan 1.1 graphics. This device has: <found>." and a Close button. Without that Perry, the symbol is unused.
+
 The check refuses, in this order:
 1. no Vulkan loader;
 2. a loader below 1.1 (`vkEnumerateInstanceVersion`; a loader without it is 1.0);
