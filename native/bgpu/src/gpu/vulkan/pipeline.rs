@@ -66,6 +66,8 @@ pub struct RenderPipeline {
     pub layout: Arc<PipelineLayout>,
     /// It blends with the blend constant (`targets::uses_blend_constant`).
     pub blend_constant: bool,
+    /// The aspects it writes (`targets::writes`).
+    pub writes: [bool; 2],
 }
 
 fn module(device: &ash::Device, words: &[u32]) -> vk::ShaderModule {
@@ -280,6 +282,10 @@ impl RenderPipeline {
             raw,
             layout: source.layout.clone(),
             blend_constant: crate::gpu::targets::uses_blend_constant(source.targets),
+            writes: crate::gpu::targets::writes(
+                source.depth_stencil.as_ref(),
+                source.primitive.cull_mode,
+            ),
         }
     }
 }

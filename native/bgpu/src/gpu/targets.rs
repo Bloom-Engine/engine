@@ -58,7 +58,8 @@ pub struct DepthTarget<'a> {
     pub load: LoadOp<f32>,
     pub store: StoreOp,
     /// Of the stencil, of a format that has one. `None` follows the depth's load: a clear of the
-    /// depth clears the stencil to 0, a load loads it; it is stored (`stencil_ops`).
+    /// depth clears the stencil to 0, a load (or a read-only depth) loads it; it is stored
+    /// (`stencil_ops`).
     pub stencil: Option<(LoadOp<u32>, StoreOp)>,
     /// WebGPU's `depthReadOnly`: the pass tests against the depth and does not write it, and may
     /// sample it. It is loaded and kept, whatever `load` and `store` say.
@@ -130,7 +131,8 @@ impl<'a> DepthTarget<'a> {
         if self.stencil_read_only {
             return (LoadOp::Load, StoreOp::Store);
         }
-        self.stencil.unwrap_or(match self.load {
+        // Unsaid, it follows what the depth does: loaded when the depth is read-only.
+        self.stencil.unwrap_or(match self.depth_ops().0 {
             LoadOp::Clear(_) => (LoadOp::Clear(0), StoreOp::Store),
             LoadOp::Load => (LoadOp::Load, StoreOp::Store),
         })
@@ -150,6 +152,48 @@ pub struct RenderTargets<'a> {
 }
 
 pub(super) const MAX_COLOR_TARGETS: usize = 8;
+
+impl DepthTarget<'_> {
+    /// The aspects (depth, stencil) the pass holds read-only, of those its format has.
+    #[cfg_attr(bloom_webgpu, allow(dead_code))]
+    pub(crate) fn read_only_aspects(&self) -> [bool; 2] {
+        let format = self.view.texture().format();
+        [
+            self.depth_read_only && format.has_depth_aspect(),
+            self.stencil_read_only && format.has_stencil_aspect(),
+        ]
+    }
+}
+
+/// The aspects (depth, stencil) a pipeline writes, by WebGPU's rule: what a pass that holds
+/// one read-only refuses (`writes_read_only`).
+#[cfg_attr(bloom_webgpu, allow(dead_code))]
+pub(crate) fn writes(
+    state: Option<&crate::gpu::DepthStencilState>,
+    cull_mode: Option<crate::gpu::Face>,
+) -> [bool; 2] {
+    state.map_or([false; 2], |state| {
+        [
+            !state.is_depth_read_only(),
+            !state.is_stencil_read_only(cull_mode),
+        ]
+    })
+}
+
+/// What `set_pipeline` reports when a pipeline writes an aspect the pass holds read-only, as
+/// WebGPU does (the browser checks it on the web). The pipeline is not set.
+#[cfg_attr(bloom_webgpu, allow(dead_code))]
+pub(crate) fn writes_read_only(pass: [bool; 2], pipeline: [bool; 2]) -> Option<String> {
+    let aspect = match (pass[0] && pipeline[0], pass[1] && pipeline[1]) {
+        (true, true) => "depth and stencil",
+        (true, false) => "depth",
+        (false, true) => "stencil",
+        (false, false) => return None,
+    };
+    Some(format!(
+        "set_pipeline: the pipeline writes the {aspect}, which the pass holds read-only"
+    ))
+}
 
 /// Whether a pipeline of these targets blends with the blend constant: where a pass sets it to
 /// WebGPU's 0 before that pipeline draws, if the pass has not set it. Other pipelines leave it

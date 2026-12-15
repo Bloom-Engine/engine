@@ -490,6 +490,8 @@ pub struct RawRender {
     pub strides: Vec<u32>,
     /// It blends with the blend constant (`targets::uses_blend_constant`).
     pub blend_constant: bool,
+    /// The aspects it writes (`targets::writes`).
+    pub writes: [bool; 2],
 }
 
 pub struct RawCompute {
@@ -1247,6 +1249,7 @@ fn render_state(
                 .as_ref()
                 .map_or(&[], |fragment| fragment.targets),
         ),
+        writes: crate::gpu::targets::writes(desc.depth_stencil.as_ref(), primitive.cull_mode),
     })
 }
 

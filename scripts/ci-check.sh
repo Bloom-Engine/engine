@@ -581,6 +581,10 @@ run_component() {
         || { echo "KIT PROVED NOTHING: the blend-constant test did not reach its end" >&2; return 2; }
       grep -q "^read-only depth: ok$" vulkan-results/integer-clears.log \
         || { echo "KIT PROVED NOTHING: the read-only depth test did not reach its end" >&2; return 2; }
+      grep -q "^read-only depth: unsaid stencil: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the unsaid-stencil test did not reach its end" >&2; return 2; }
+      grep -q "^read-only depth: writes refused: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the read-only writes test did not reach its end" >&2; return 2; }
       if grep -q "gpu validation:" vulkan-results/integer-clears.log; then
         echo "the validation layer spoke during the integer clears" >&2
         return 1
