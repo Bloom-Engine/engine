@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# The Android golden kit (tools/android_goldens.py) on an x86_64 emulator, Bloom's Vulkan and wgpu's, and their
-# frames against each other. Writes android-results/ and one line to android-results/result.txt and, in CI, to
-# the job summary.
+# The Android golden kit (tools/android_goldens.py) on an x86_64 emulator: the golden tests on Bloom's Vulkan,
+# each against its stored picture (the gate in native/shared/tests/golden_render.rs, the same for every backend;
+# issue 402 took out the second run on wgpu). Writes android-results/ and one line to android-results/result.txt
+# and, in CI, to the job summary.
 #
-# Exit 0: both ran and the comparison is written (a finding on Bloom's backend does not gate: the line says it),
-# or the emulator has no Vulkan 1.1 and the kit's log holds Bloom's "below the minimum" sentence.
+# Exit 0: it ran (tests that fail by their pictures do not gate: the line says how many), or the emulator has no
+# Vulkan 1.1 and the kit's log holds Bloom's "below the minimum" sentence.
 # Exit 2: KIT PROVED NOTHING (no emulator; no adapter and no such sentence; nothing drawn).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -37,12 +38,4 @@ if [ "$status" -ge 2 ]; then
   summary "Bloom's Vulkan: $vulkan (and no \"below Bloom's minimum\" sentence in its log)"
   exit 2
 fi
-python3 tools/android_goldens.py x86_64 --wgpu || true
-reference="$(cat android-results/x86_64-wgpu/result.txt 2>/dev/null || echo 'KIT PROVED NOTHING: no result.txt')"
-frames="no comparison"
-if [ -d android-results/x86_64-wgpu/frames ] && [ -d android-results/x86_64-vulkan/frames ]; then
-  python3 tools/compare_frames.py android-results/x86_64-wgpu/frames android-results/x86_64-vulkan/frames \
-    > android-results/frames.txt 2>&1 || true
-  frames="$(head -1 android-results/frames.txt)"
-fi
-summary "Bloom's Vulkan: $vulkan | wgpu: $reference | frames, wgpu against Bloom's: $frames"
+summary "Bloom's Vulkan: $vulkan"
