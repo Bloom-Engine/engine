@@ -668,9 +668,10 @@ static dispatch, inlined as they are, nothing virtual and no crate boundary.
   `tools/gpu_interface.py --check` (the gpu-facade job) holds the list to the methods the code outside `native/bgpu/src/gpu` calls
   (the library, its tests and the platform crates):
   - those every native backend has, listed plainly;
-  - those only some have, under the `#[cfg]` where they apply: `Adapter::is_surface_supported` and
-    `Device::on_uncaptured_error` (every backend but Metal's: the Windows and Android crates and a golden test call
-    them), `Instance::create_surface` (the browser's two backends);
+  - those only some have, under the `#[cfg]` where they apply: `Adapter::is_surface_supported` (every backend but
+    Metal's: the Windows and Android crates call it), `Instance::create_surface` (the browser's two backends).
+    `Device::on_uncaptured_error` is listed plainly since every backend has it (Metal's came with
+    `gpu/device_errors.rs`);
   - and, in the script's `EXCLUDED`, with why, those left out: `Device::framebuffers_made` is Vulkan's own test hook;
     the others are names called on something else.
 - **A base.** With exactly one of `d3d12-backend` or `vulkan-backend`, that backend is compiled as the base: its cfg
