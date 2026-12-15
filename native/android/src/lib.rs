@@ -1,3 +1,5 @@
+mod device_check;
+
 use bloom_shared::audio::{parse_mp3, parse_ogg, parse_wav};
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
