@@ -763,16 +763,24 @@ run_component() {
       fi
       # Ray queries on Bloom's Vulkan (on by default off Android; the golden suite above runs its
       # ray-query paths): one ray against a known triangle and one past it, validation layer on.
+      # With it, bgpu's refit ordering (a refit after the trace before it, with frames in flight,
+      # with and without residency sets) and its device negotiation (native/bgpu/tests).
       # BGPU_REQUIRE_RAY_QUERY=1 makes a device without them a failure (native/bgpu/tests).
       hr "a ray against a known triangle on Bloom's Vulkan, validation layer on"
       (
         cd native/bgpu
         BGPU_REQUIRE_RAY_QUERY=1 BGPU_INFO=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 BGPU_BACKEND=vulkan \
-          cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture \
+          cargo test --release --features vulkan-backend --test ray_query_trace \
+            --test refit_ordering --test device_negotiation -- --nocapture \
           > ../../vulkan-results/ray-query-native.log 2>&1 \
           || { tail -80 ../../vulkan-results/ray-query-native.log; exit 1; }
       )
-      grep -E "^test result|^ray query trace:|bloom vulkan: the driver has" vulkan-results/ray-query-native.log
+      grep -E "^test result|^ray query trace:|^refit ordering|^device negotiation|bloom vulkan: the driver has" \
+        vulkan-results/ray-query-native.log
+      for line in "^refit ordering, residency sets" "^refit ordering, no residency sets" "^device negotiation: ray queries"; do
+        grep -q "$line" vulkan-results/ray-query-native.log \
+          || { echo "KIT PROVED NOTHING: '$line' is not in the ray query run's log" >&2; return 2; }
+      done
       if ! grep -q "bloom vulkan: validation layer on" vulkan-results/ray-query-native.log; then
         echo "KIT PROVED NOTHING: the ray query test ran without the validation layer" >&2
         return 2
@@ -892,11 +900,17 @@ run_component() {
       (
         cd native/bgpu
         BGPU_REQUIRE_RAY_QUERY=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 \
-          cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture \
+          cargo test --release --features vulkan-backend --test ray_query_trace \
+            --test refit_ordering --test device_negotiation -- --nocapture \
           > ../../vulkan-results/ray-query-native.log 2>&1 \
           || { tail -80 ../../vulkan-results/ray-query-native.log; exit 1; }
       )
-      grep -E "^test result|^ray query trace:|bloom vulkan: the driver has" vulkan-results/ray-query-native.log
+      grep -E "^test result|^ray query trace:|^refit ordering|^device negotiation|bloom vulkan: the driver has" \
+        vulkan-results/ray-query-native.log
+      for line in "^refit ordering, residency sets" "^refit ordering, no residency sets" "^device negotiation: ray queries"; do
+        grep -q "$line" vulkan-results/ray-query-native.log \
+          || { echo "KIT PROVED NOTHING: '$line' is not in the ray query run's log" >&2; return 2; }
+      done
       if ! grep -q "bloom vulkan: validation layer on" vulkan-results/ray-query-native.log; then
         echo "KIT PROVED NOTHING: the ray query test ran without the validation layer" >&2
         return 2
