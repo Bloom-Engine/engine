@@ -130,6 +130,19 @@ pub fn attach_headless_engine(
     width: u32,
     height: u32,
 ) -> Result<EngineState, String> {
+    attach_headless_engine_scaled(backends, width, height, width, height)
+}
+
+/// [`attach_headless_engine`] with a logical (points) size apart from the pixels drawn: a host
+/// with a hidden window (macOS `BLOOM_HEADLESS=1`) draws at the window's backing scale, as the
+/// visible window would, without a surface the window system may refuse to hand drawables for.
+pub fn attach_headless_engine_scaled(
+    backends: gpu::Backends,
+    logical_w: u32,
+    logical_h: u32,
+    physical_w: u32,
+    physical_h: u32,
+) -> Result<EngineState, String> {
     // The flags from the environment (WGPU_VALIDATION, WGPU_DEBUG), as the golden suite takes
     // them: a headless test asked for the validation layer gets it. WGPU_BACKEND, when set, names
     // the backends instead of `backends`, as in the golden suite: on Windows `PRIMARY` holds DX12
@@ -139,7 +152,14 @@ pub fn attach_headless_engine(
         ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
     });
     let (_adapter, device, queue, negotiation) = request_device(&instance, None)?;
-    let mut renderer = Renderer::new_headless(device, queue, width.max(1), height.max(1));
+    let mut renderer = Renderer::new_headless_scaled(
+        device,
+        queue,
+        physical_w.max(1),
+        physical_h.max(1),
+        logical_w.max(1),
+        logical_h.max(1),
+    );
     renderer.set_device_negotiation_report(negotiation.report_json());
     Ok(EngineState::new(renderer))
 }
