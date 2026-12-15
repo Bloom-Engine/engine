@@ -4,6 +4,7 @@
 //! ```text
 //! bloom-cook shaders --target vulkan|metal|d3d12 --requests <folder>[,<folder>...] \
 //!     --out <pack> --about "<which run asked>" [--variants L] [--systems L] [--models L] [--salt S]
+//!     [--dxc-folder <folder>]
 //! ```
 //!
 //! A run with `BLOOM_COOK_RECORD=<folder>` records the requests. `--about` ships in the pack: no
@@ -19,6 +20,7 @@ pub fn shaders_command(args: &[String]) -> Result<String, String> {
     let mut target = None;
     let (mut requests, mut out, mut about) = (None, None, None);
     let (mut variants, mut systems, mut models, mut salt) = (None, None, None, None);
+    let mut dxc_folder = None;
     let mut at = 0;
     while at < args.len() {
         let value = || {
@@ -35,6 +37,7 @@ pub fn shaders_command(args: &[String]) -> Result<String, String> {
             "--systems" => systems = Some(value()?),
             "--models" => models = Some(value()?),
             "--salt" => salt = Some(value()?),
+            "--dxc-folder" => dxc_folder = Some(PathBuf::from(value()?)),
             other => return Err(format!("shaders: unknown argument {other}")),
         }
         at += 2;
@@ -42,7 +45,7 @@ pub fn shaders_command(args: &[String]) -> Result<String, String> {
     let target = match target.as_deref() {
         Some("vulkan") => CookTarget::Vulkan { variants },
         Some("metal") => CookTarget::Metal { systems, salt },
-        Some("d3d12") => CookTarget::D3d12 { models },
+        Some("d3d12") => CookTarget::D3d12 { models, dxc_folder },
         _ => return Err("shaders: --target vulkan, metal or d3d12".into()),
     };
     let requests = requests.ok_or("shaders: --requests <folder>")?;

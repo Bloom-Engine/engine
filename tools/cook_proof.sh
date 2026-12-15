@@ -14,7 +14,8 @@
 #
 # Metal's cooker version is a hash of metal/cooked.rs, which step 4a changes (the offline step moved
 # out of its tests), so Metal's packs differ in that version and so in every key; the script then
-# says whether that is all.
+# says whether that is all. Exit: pack_compare's (0 the same bytes, 3 only the cooker's version and
+# the keys differ, 1 anything else).
 set -euo pipefail
 backend="${1:?vulkan or metal}"
 requests="$(cd "${2:?a folder of .request files}" && pwd)"

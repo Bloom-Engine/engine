@@ -7,7 +7,8 @@ Exit 0 and "packs: identical (<sha256>)" when the bytes are the same. Otherwise 
 differ: the text, the backend's section, the cooker's version, the variants, the modules (by entry
 point name and bytes) and their keys. A key is a hash of the request and of the cooker's version,
 so a new cooker version changes every key and nothing else: "only the cooker's version and the
-keys differ" says the modules themselves are the same bytes. Exit 1 when anything differs.
+keys differ" says the modules themselves are the same bytes, exit 3. Exit 1 when anything else
+differs.
 """
 import hashlib
 import struct
@@ -80,6 +81,7 @@ def main():
     print(f"packs differ: {', '.join(differ)}")
     if set(differ) <= {"cooker's version", "keys"}:
         print("only the cooker's version and the keys differ: the modules are the same bytes")
+        return 3
     return 1
 
 

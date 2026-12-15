@@ -477,13 +477,13 @@ mod dxc {
         text.encode_utf16().chain([0]).collect()
     }
 
-    /// The folders `dxcompiler.dll` is looked for in: `BLOOM_DXC_DIR`, the program's folder,
+    /// The folders `dxcompiler.dll` is looked for in: the option `dxc_folder`, the program's folder,
     /// the system's search path, then the newest Windows SDK's, in the folder of the program's
     /// own architecture (DXC is a DLL: an ARM64 program cannot load the x64 one).
     fn candidates() -> Vec<Option<std::path::PathBuf>> {
         let mut all = Vec::new();
-        if let Some(folder) = std::env::var_os("BLOOM_DXC_DIR") {
-            all.push(Some(folder.into()));
+        if let Some(folder) = crate::gpu::vocab::dxc_folder() {
+            all.push(Some(folder));
         }
         if let Some(folder) = std::env::current_exe()
             .ok()
@@ -553,7 +553,11 @@ mod dxc {
                         version: (major, minor),
                     });
                 }
-                Err("no dxcompiler.dll (BLOOM_DXC_DIR names its folder)".into())
+                Err(concat!(
+                    "no dxcompiler.dll (the option dxc_folder names its folder: ",
+                    "BGPU_DXC_FOLDER, or BLOOM_DXC_DIR through the engine)"
+                )
+                .into())
             })
             .as_ref()
             .map_err(Clone::clone)

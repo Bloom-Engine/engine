@@ -19,6 +19,8 @@
 //! | `BLOOM_D3D12_HLSL_ON_ERROR` (set) | `debug.hlsl_on_error` |
 //! | `BLOOM_D3D12_AGILITY` (a folder), `BLOOM_D3D12_AGILITY_VERSION` | `agility` |
 //! | `BLOOM_COOK_CHECKS=checked` | `debug.shader_checks` |
+//! | `BLOOM_COOK_ARRAY_CHECKS=checked` | `debug.array_checks` |
+//! | `BLOOM_DXC_DIR` (a folder) | `dxc_folder` |
 //! | `BLOOM_COOK_RECORD` (a folder) | `shaders.record` |
 //! | `BLOOM_COOKED_SHADERS` (a file) | `shaders.pack` |
 //! | `BLOOM_COOK_STRICT` (set) | `shaders.strict` |
@@ -106,6 +108,8 @@ pub fn options_from(d3d12: bool, var: impl Fn(&str) -> Option<String>) -> gpu::O
             agility
         });
     options.debug.shader_checks = is(var("BLOOM_COOK_CHECKS"), "checked");
+    options.debug.array_checks = is(var("BLOOM_COOK_ARRAY_CHECKS"), "checked");
+    options.dxc_folder = var("BLOOM_DXC_DIR").map(std::path::PathBuf::from);
     options.shaders.record = var("BLOOM_COOK_RECORD").map(std::path::PathBuf::from);
     options.shaders.pack = var("BLOOM_COOKED_SHADERS").map(std::path::PathBuf::from);
     options.shaders.strict = set(var("BLOOM_COOK_STRICT"));
@@ -252,6 +256,13 @@ mod tests {
             let checks = |value| with(d3d12, &[("BLOOM_COOK_CHECKS", value)]).debug;
             assert_eq!(checks("checked").shader_checks, Some(true));
             assert_eq!(checks("1").shader_checks, None);
+            let arrays = |value| with(d3d12, &[("BLOOM_COOK_ARRAY_CHECKS", value)]).debug;
+            assert_eq!(arrays("checked").array_checks, Some(true));
+            assert_eq!(arrays("on").array_checks, None);
+            assert_eq!(
+                with(d3d12, &[("BLOOM_DXC_DIR", "dxc")]).dxc_folder,
+                Some(PathBuf::from("dxc"))
+            );
             let shaders = |name, value| with(d3d12, &[(name, value)]).shaders;
             assert_eq!(
                 shaders("BLOOM_COOK_RECORD", "requests").record,

@@ -192,8 +192,12 @@ pub enum CookTarget {
         salt: Option<String>,
     },
     /// DXIL. `models`: the minor numbers of the shader models 6.x; the lowest and the highest
-    /// by default.
-    D3d12 { models: Option<String> },
+    /// by default. `dxc_folder`: where DXC is (`Options::dxc_folder`), else where an instance
+    /// said, the program's folder, the system's search path and the newest Windows SDK.
+    D3d12 {
+        models: Option<String>,
+        dxc_folder: Option<std::path::PathBuf>,
+    },
 }
 
 /// What `pack` did.
@@ -255,7 +259,10 @@ pub fn pack(
         CookTarget::Metal { systems, salt } => {
             metal(requests, systems.as_deref(), salt.as_deref(), about)?
         }
-        CookTarget::D3d12 { models } => d3d12(requests, models.as_deref(), about)?,
+        CookTarget::D3d12 { models, dxc_folder } => {
+            super::vocab::set_dxc_folder(dxc_folder.as_deref());
+            d3d12(requests, models.as_deref(), about)?
+        }
     };
     out.write_all(&bytes)
         .map_err(|error| CookError::Io(format!("the pack: {error}")))?;

@@ -31,8 +31,9 @@ pub use instance::*;
 pub use limits::*;
 #[allow(unused_imports)] // Some are read by some backends only.
 pub(crate) use options::{
-    apply as apply_options, BARRIER_CHECKS, CHECKS, HLSL_ON_ERROR, NO_PLATFORM_UPSCALER,
-    NO_RESIDENCY_SETS, PASS_STATS, SHADERS_STRICT, SHADER_CHECKS,
+    apply as apply_options, dxc_folder, set_dxc_folder, ARRAY_CHECKS, BARRIER_CHECKS, CHECKS,
+    HLSL_ON_ERROR, NO_PLATFORM_UPSCALER, NO_RESIDENCY_SETS, PASS_STATS, SHADERS_STRICT,
+    SHADER_CHECKS,
 };
 pub use options::{Agility, CookedShaders, Diagnostics, Lacking, Options};
 pub use passes::*;

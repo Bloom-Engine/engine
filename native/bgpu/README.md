@@ -149,8 +149,10 @@ A program says what it wants on the instance, in `InstanceDescriptor::options` (
   queries, shader model 6.x, residency sets, the platform upscaler.
 - `debug` (`Diagnostics`): limit checks, Direct3D 12's debug layer, GPU-based validation and barrier checks,
   info and surface logs, per-pass counts, the HLSL of a refused shader, shaders that keep their own bounds
-  checks (`shader_checks`, Vulkan).
+  checks (`shader_checks`, Vulkan), binding-array indices clamped in shaders (`array_checks`, Vulkan).
 - `agility`: the Agility SDK Direct3D 12 makes devices with.
+- `dxc_folder`: where Direct3D 12 finds DXC (`dxcompiler.dll`), before the program's folder, the system's
+  search path and the newest Windows SDK.
 - `shaders` (`CookedShaders`): a folder to record the shader requests in, a pack of cooked shaders to use, and
   whether a shader missing from it is an error (`strict`). See "Cooked shaders" below.
 
@@ -179,7 +181,7 @@ literal without it.
 `InstanceDescriptor::with_env()` adds what they say to what the program did not.
 
 **Process-wide.** The limit checks, the per-pass counts, the barrier checks, the HLSL on error, the shader checks,
-residency sets, the platform upscaler and all of `shaders` are read where no device is at hand, so they hold for the whole process.
+residency sets, the platform upscaler, the array checks, `dxc_folder` and all of `shaders` are read where no device is at hand, so they hold for the whole process.
 `Instance::new` sets them, before any backend's; a second instance that says otherwise is a logged warning, and the
 later word holds. A change holds for what is made or checked afterwards.
 
@@ -205,9 +207,9 @@ Both hold for the whole process, as the options do.
 
 ## Environment variables
 
-bgpu reads no `BLOOM_*` variable for these options; what an option does not say is bgpu's default. Some behaviour
-is still switched by `BLOOM_*` variables (binding-array clamps in cooked SPIR-V, where DXC is found).
-RFC 0004 section 2 turns them into options and APIs, one step at a time.
+bgpu reads no `BLOOM_*` variable; what an option does not say is bgpu's default. The `BGPU_*` variables are read
+only by `Options::from_env` and `InstanceDescriptor::with_env`, for a program that asks for them, and the
+`BGPU_MEASURE_*` ones only with the `measure` feature.
 
 ## Licence
 
