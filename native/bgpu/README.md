@@ -44,8 +44,7 @@ differences:
   A depth target's stencil takes its own load and store with `.with_stencil(load, store)`; left
   unsaid it follows the depth's load and is stored. A pass with occlusion queries begins with
   `encoder.begin_render_occluded(&targets, &query_set)`. A depth target a pass tests against without
-  writing is `.read_only_depth()` (and `.read_only_stencil()`); on Vulkan and Metal the pass may sample
-  it too.
+  writing is `.read_only_depth()` (and `.read_only_stencil()`); the pass may sample it too.
 - **Fewer checks than WebGPU.** bgpu validates what keeps the GPU safe (limits, usage conflicts within a pass)
   and leaves the rest to the program. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's promises on top.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`

@@ -1,10 +1,9 @@
 //! A read-only depth target (`DepthTarget::read_only_depth`, WebGPU's `depthReadOnly`), through
 //! the facade only. A depth texture is cleared to 0.6 and stored; a second pass holds it read-only,
 //! with a clear to 1 that must not happen, and draws the left half at depth 0.25 (passes Less) and
-//! the right half at 0.75 (fails). On Vulkan and Metal the fragment shader samples the same depth
-//! texture in that pass and writes it to red: the left half is (153, 255, 0, 255), the right half
-//! the clear colour. Direct3D 12 cannot sample it in the pass yet: there the group that shows it
-//! is a validation error, and a flat colour is drawn instead.
+//! the right half at 0.75 (fails). The fragment shader samples the same depth texture in that pass
+//! and writes it to red: the left half is (153, 255, 0, 255), the right half the clear colour, and
+//! no validation error. On Direct3D 12 the texture is in DIRECT_QUEUE_GENERIC_READ for that pass.
 
 use super::resolve_tests::{device, read, target};
 use crate::gpu;
@@ -24,9 +23,6 @@ const SHADER: &str = "
 @fragment fn sampled(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(textureLoad(depth, vec2<i32>(at.xy), 0), 1.0, 0.0, 1.0);
 }
-@fragment fn flat() -> @location(0) vec4<f32> {
-    return vec4<f32>(0.6, 1.0, 0.0, 1.0);
-}
 ";
 
 #[test]
@@ -34,7 +30,6 @@ fn a_read_only_depth_target_is_tested_against_kept_and_sampled() {
     let Some((device, queue)) = device() else {
         return;
     };
-    let d3d12 = cfg!(bloom_d3d12);
     let depth = device.create_texture(&gpu::TextureDescriptor {
         label: Some("read-only depth"),
         size: gpu::Extent3d {
@@ -86,7 +81,7 @@ fn a_read_only_depth_target_is_tested_against_kept_and_sampled() {
             cache: None,
         })
     };
-    let (sampled, flat) = (pipeline("sampled"), pipeline("flat"));
+    let sampled = pipeline("sampled");
     let group = device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("read-only depth"),
         layout: &sampled.get_bind_group_layout(0),
@@ -126,21 +121,15 @@ fn a_read_only_depth_target_is_tested_against_kept_and_sampled() {
             depth: Some(depth),
             timestamps: None,
         });
-        pass.set_pipeline(if d3d12 { &flat } else { &sampled });
+        pass.set_pipeline(&sampled);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..12, 0..1);
     }
     let error = pollster::block_on(scope.pop());
-    match d3d12 {
-        true => eprintln!(
-            "read-only depth: sampled in the pass: {}",
-            error.expect("an error")
-        ),
-        false => assert!(
-            error.is_none(),
-            "sampling a read-only depth target: {error:?}"
-        ),
-    }
+    assert!(
+        error.is_none(),
+        "sampling a read-only depth target: {error:?}"
+    );
     let (bytes, row) = read(&device, &queue, encoder, &colour);
     for y in 0..SIZE {
         for x in 0..SIZE {
