@@ -93,12 +93,16 @@ mod cooked;
 mod d3d12;
 mod descriptors;
 mod frame_buffer;
+// The instance of every backend, with the options set first.
+mod instance;
+pub use instance::Instance;
 // Layouts checked against the limits the device was opened with, by Bloom's own backends.
 #[cfg_attr(
     not(any(bloom_metal, bloom_vulkan, feature = "d3d12-backend")),
     allow(dead_code)
 )]
 mod limit_check;
+mod measure;
 // A buffer's mapping state, and mapping when made, on the native backends.
 #[cfg_attr(not(any(bloom_metal, bloom_vulkan, bloom_d3d12)), allow(dead_code))]
 mod mapping;

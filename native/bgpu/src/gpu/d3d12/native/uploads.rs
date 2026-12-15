@@ -9,7 +9,7 @@
 //! With the feature `d3d12-garbage`, new memory is filled with a pattern when it is made, by
 //! the commands that go first in the next submission: a texture or buffer that is used before
 //! it is zeroed or written shows the pattern, and the golden frames say so. The proof that
-//! zeroing is complete. That it would show: with `BLOOM_D3D12_SKIP_ZEROING=1` as well, no
+//! zeroing is complete. That it would show: with `BGPU_MEASURE_SKIP_ZEROING=1` as well, no
 //! zero is written, on purpose.
 
 use super::buffer::{self, Heap, RawBuffer};
@@ -139,12 +139,12 @@ impl Staging {
     }
 }
 
-/// With `d3d12-garbage` and `BLOOM_D3D12_SKIP_ZEROING=1`: zeros are not written, so the
+/// With `d3d12-garbage` and `BGPU_MEASURE_SKIP_ZEROING=1`: zeros are not written, so the
 /// garbage shows wherever zeroing was needed.
 fn skipping_zeros() -> bool {
     static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(feature = "d3d12-garbage")
-        && *SKIP.get_or_init(|| std::env::var("BLOOM_D3D12_SKIP_ZEROING").as_deref() == Ok("1"))
+        && *SKIP.get_or_init(|| crate::gpu::measure::var("SKIP_ZEROING").as_deref() == Some("1"))
 }
 
 /// Where in the buffer of zeros a fill copies from: the zeros, or with `d3d12-garbage` the

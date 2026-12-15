@@ -185,12 +185,12 @@ fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
 
 /// Whether Metal takes the newer usage hints: `PreferFastIntersection` and `MinimizeMemory`
 /// (`MTLAccelerationStructure.h`: macOS 26, iOS 26; not listed for tvOS or visionOS, so not
-/// asked there). `BLOOM_METAL_AS_HINTS=0` leaves them off, for comparing with and without.
+/// asked there). `BGPU_MEASURE_AS_HINTS=0` leaves them off, for comparing with and without.
 fn hints() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         objc2::available!(macos = 26.0, ios = 26.0)
-            && std::env::var("BLOOM_METAL_AS_HINTS").map_or(true, |v| v.trim() != "0")
+            && crate::gpu::measure::var("AS_HINTS").map_or(true, |v| v.trim() != "0")
     })
 }
 

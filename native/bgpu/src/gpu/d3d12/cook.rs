@@ -584,7 +584,7 @@ mod dxc {
     /// at exit). As many are made as compile at once.
     static COMPILERS: std::sync::Mutex<Vec<Compiler>> = std::sync::Mutex::new(Vec::new());
 
-    /// How many compile at once (`BLOOM_D3D12_DXC_AT_ONCE` sets another number). Each compile
+    /// How many compile at once (`BGPU_MEASURE_DXC_AT_ONCE` sets another number). Each compile
     /// holds tens of MiB while it runs. On `bloom-render-perf`'s static-ultra (AMD Radeon 760M),
     /// compiling in the process, the peak of private memory and the time to 60 frames were:
     /// 1 at once 1035-1055 MiB, 4.2-5.5 s; 2 at once 1066-1074 MiB, 2.8 s; 4 at once
@@ -604,8 +604,7 @@ mod dxc {
             let mut count = count.lock().unwrap_or_else(|e| e.into_inner());
             static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
             let limit = *LIMIT.get_or_init(|| {
-                std::env::var("BLOOM_D3D12_DXC_AT_ONCE")
-                    .ok()
+                crate::gpu::measure::var("DXC_AT_ONCE")
                     .and_then(|v| v.parse().ok())
                     .filter(|&n| n > 0)
                     .unwrap_or(AT_ONCE)

@@ -40,6 +40,8 @@ d3d12-garbage = ["d3d12-backend"]
 # as `gpu::external` (docs/gpu-interface.md, "An external backend"). Alone, or with d3d12-backend or
 # vulkan-backend as its base.
 external-backend = []
+# Measurement only, never for a build to keep: reads the BGPU_MEASURE_* variables (src/gpu/measure.rs).
+measure = []
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame (src/gpu/frame_buffer.rs).
 frame-buffer-check = []
 # The golden tests in a browser: a wait on the device suspends until the page reports the GPU done.

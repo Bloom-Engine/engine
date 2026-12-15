@@ -116,13 +116,13 @@ impl std::fmt::Debug for Core {
 /// the first render pass of a frame, whatever its pipeline and groups (the validation layer has
 /// nothing to say about the same commands on other drivers). wgpu never meets it: each of its
 /// passes has a command buffer of its own. So for Qualcomm's drivers, all of them until one is
-/// known to be free of it. `BLOOM_VULKAN_DISPATCH_APART=1` or `=0` decides for any driver, to
+/// known to be free of it. `BGPU_MEASURE_DISPATCH_APART=1` or `=0` decides for any driver, to
 /// run this path where it is not needed and to try a driver without it.
 fn dispatch_apart(instance: &ash::Instance, physical: vk::PhysicalDevice) -> bool {
     const QUALCOMM: u32 = 0x5143;
-    match std::env::var("BLOOM_VULKAN_DISPATCH_APART").as_deref() {
-        Ok("1") => true,
-        Ok("0") => false,
+    match crate::gpu::measure::var("DISPATCH_APART").as_deref() {
+        Some("1") => true,
+        Some("0") => false,
         _ => unsafe { instance.get_physical_device_properties(physical) }.vendor_id == QUALCOMM,
     }
 }

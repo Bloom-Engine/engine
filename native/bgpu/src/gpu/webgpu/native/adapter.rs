@@ -29,8 +29,7 @@ impl std::fmt::Display for RequestDeviceError {
 impl std::error::Error for RequestDeviceError {}
 
 impl Instance {
-    pub fn new(desc: InstanceDescriptor) -> Self {
-        crate::gpu::vocab::apply_options(&desc.options);
+    pub fn new(_: InstanceDescriptor) -> Self {
         Self(())
     }
 

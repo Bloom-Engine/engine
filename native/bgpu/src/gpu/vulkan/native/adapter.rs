@@ -153,7 +153,6 @@ fn not_found() -> RequestAdapterError {
 
 impl Instance {
     pub fn new(desc: InstanceDescriptor) -> Self {
-        crate::gpu::vocab::apply_options(&desc.options);
         let vulkan = desc.backends.contains(Backends::VULKAN);
         let loaded = vulkan.then(|| load(desc.flags, desc.options));
         Self(loaded.flatten().map(Arc::new))
@@ -271,9 +270,9 @@ impl Adapter {
     /// Whether the driver can zero workgroup memory (`VK_KHR_zero_initialize_workgroup_memory`,
     /// core in Vulkan 1.3), as wgpu-hal has it do. The shader's own zeroing is a loop of
     /// stores and a barrier in every dispatch that has workgroup memory, which costs time
-    /// (`cook::Zeroing`). `BLOOM_VULKAN_ZERO_IN_SHADER=1` keeps the shader's, to compare.
+    /// (`cook::Zeroing`). `BGPU_MEASURE_ZERO_IN_SHADER=1` keeps the shader's, to compare.
     fn zero_by_device(&self) -> bool {
-        if std::env::var("BLOOM_VULKAN_ZERO_IN_SHADER").as_deref() == Ok("1") {
+        if crate::gpu::measure::var("ZERO_IN_SHADER").as_deref() == Some("1") {
             return false;
         }
         let name = ash::khr::zero_initialize_workgroup_memory::NAME;
