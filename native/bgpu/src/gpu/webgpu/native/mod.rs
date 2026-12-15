@@ -19,7 +19,7 @@ mod upscaler;
 pub use adapter::{Adapter, Instance, RequestDeviceError};
 pub use buffer::{Buffer, BufferSlice};
 pub use commands::{CommandBuffer, CommandEncoder, ComputePass, QuerySet, RenderPass};
-pub use device::{frame_ended, Device, ErrorScope, Queue, SubmissionIndex};
+pub use device::{frame_ended, CarriedErrorScopes, Device, ErrorScope, Queue, SubmissionIndex};
 pub use objects::{
     BindGroup, BindGroupLayout, ComputePipeline, PipelineCache, PipelineLayout, RenderPipeline,
     Sampler, ShaderModule,

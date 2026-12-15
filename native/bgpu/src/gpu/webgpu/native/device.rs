@@ -38,6 +38,17 @@ pub struct SubmissionIndex(());
 #[derive(Debug)]
 pub struct ErrorScope(bool);
 
+/// On the web the scopes are the browser's, and a page makes its pipelines on its own thread:
+/// carried scopes only run the work.
+#[derive(Clone, Debug)]
+pub struct CarriedErrorScopes(());
+
+impl CarriedErrorScopes {
+    pub fn run<R>(&self, work: impl FnOnce() -> R) -> R {
+        work()
+    }
+}
+
 impl ErrorScope {
     pub fn pop(mut self) -> Ready<Option<super::Error>> {
         self.0 = true;
@@ -122,6 +133,11 @@ impl Device {
         };
         unsafe { imports::error_scope_push(filter) };
         ErrorScope(false)
+    }
+
+    /// As on the native backends; a page has one thread (`CarriedErrorScopes`).
+    pub fn carry_error_scopes(&self) -> CarriedErrorScopes {
+        CarriedErrorScopes(())
     }
 
     /// The handler hears, at the end of a frame (`frame_ended`): an error nobody caught, what an
