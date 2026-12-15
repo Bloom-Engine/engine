@@ -69,3 +69,81 @@ fn a_shader_made_on_a_worker_for_the_caller_fails_into_the_callers_scope() {
     );
     eprintln!("error scopes: carried to a worker: ok");
 }
+
+/// Runs `misuse` in a validation scope: it must report there, not panic.
+fn caught<R>(device: &gpu::Device, what: &str, misuse: impl FnOnce() -> R) -> R {
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let made = misuse();
+    let error = pollster::block_on(scope.pop());
+    let error = error.unwrap_or_else(|| panic!("{what}: no validation error"));
+    eprintln!("error scopes: {what}: {error}");
+    made
+}
+
+const COMPUTE: &str = "
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@compute @workgroup_size(1) fn main() { data[0] = 1u; }
+";
+
+#[test]
+fn misuse_is_a_validation_error_not_a_panic() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let buffer = |usage| {
+        device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("misused"),
+            size: 64,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let storage = buffer(gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST);
+    caught(&device, "a slice past the end", || {
+        let _ = storage.slice(32..96);
+    });
+    caught(&device, "write_buffer past the end", || {
+        queue.write_buffer(&storage, 60, &[0; 8])
+    });
+
+    let readback = buffer(gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST);
+    let zeros = caught(&device, "get_mapped_range, not mapped", || {
+        readback.slice(..).get_mapped_range().to_vec()
+    });
+    assert_eq!(zeros, vec![0; 64]);
+    let upload = buffer(gpu::BufferUsages::MAP_WRITE | gpu::BufferUsages::COPY_SRC);
+    caught(&device, "get_mapped_range_mut, not mapped", || {
+        upload.slice(..).get_mapped_range_mut()[0] = 7
+    });
+
+    caught(&device, "an occlusion query set", || {
+        device.create_query_set(&gpu::QuerySetDescriptor {
+            label: Some("occlusion"),
+            ty: gpu::QueryType::Occlusion,
+            count: 4,
+        })
+    });
+
+    let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
+        label: Some("misuse compute"),
+        source: gpu::ShaderSource::Wgsl(COMPUTE.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
+        label: Some("misuse compute"),
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    // A group the layout leaves out is an empty layout, and no error.
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let _ = pipeline.get_bind_group_layout(1);
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "group 1, left out: {error:?}");
+    let past = device.limits().max_bind_groups;
+    caught(&device, "a group past max_bind_groups", || {
+        pipeline.get_bind_group_layout(past)
+    });
+    eprintln!("error scopes: misuse: ok");
+}

@@ -236,6 +236,11 @@ impl DeviceErrors {
     }
 }
 
+/// Whether `size` bytes at `offset` lie within `whole`, without overflowing.
+pub(crate) fn fits(offset: u64, size: u64, whole: u64) -> bool {
+    offset.checked_add(size).is_some_and(|end| end <= whole)
+}
+
 /// Catches the first error of its kind on its device and thread, until it is popped or dropped.
 #[derive(Debug)]
 pub struct ErrorScope {

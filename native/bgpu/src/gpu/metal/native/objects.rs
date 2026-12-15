@@ -12,6 +12,7 @@ use crate::gpu::HalCounters;
 use crate::gpu::{BindGroupLayoutDescriptor, BufferMapState, MapMode};
 use crate::gpu::{BindGroupLayoutEntry, SamplerDescriptor};
 use objc2_metal::*;
+use std::borrow::Cow;
 use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::Arc;
 
@@ -90,10 +91,14 @@ impl Buffer {
             Bound::Excluded(to) => *to,
             Bound::Unbounded => self.1.size,
         };
-        assert!(
-            from <= to && to <= self.1.size,
-            "gpu: {from}..{to} of {self:?}"
-        );
+        // Past the buffer: a validation error, and the part that is in it.
+        let (from, to) = if from <= to && to <= self.1.size {
+            (from, to)
+        } else {
+            self.invalid(format!("slice: {from}..{to} of {self:?}"));
+            let from = from.min(self.1.size);
+            (from, to.clamp(from, self.1.size))
+        };
         BufferSlice {
             buffer: self,
             offset: from,
@@ -108,6 +113,11 @@ impl Buffer {
         if let Some(bytes) = self.1.map.unmap() {
             Queue(self.1.shared.clone()).write_buffer(self, 0, &bytes);
         }
+    }
+
+    /// A validation error of this buffer's device.
+    fn invalid(&self, message: String) {
+        self.1.shared.errors.invalid(message);
     }
 
     /// Where the buffer's mapping is (WebGPU's `mapState`).
@@ -140,43 +150,53 @@ impl<'a> BufferSlice<'a> {
         }));
     }
 
-    /// After `map_async` has called back, or on a buffer mapped when made.
+    /// After `map_async` has called back, or on a buffer mapped when made. Otherwise a validation
+    /// error, and zeros.
     pub fn get_mapped_range(&self) -> Mapped<'a> {
-        let start = self.start("read");
-        Mapped(unsafe { std::slice::from_raw_parts(start, self.size as usize) })
+        Mapped(match self.start("read") {
+            Some(start) => {
+                Cow::Borrowed(unsafe { std::slice::from_raw_parts(start, self.size as usize) })
+            }
+            None => Cow::Owned(vec![0; self.size as usize]),
+        })
     }
 
     /// To write: a buffer with `MAP_WRITE` after `map_async` has called back, or one mapped when
-    /// made.
+    /// made. Otherwise a validation error, and bytes that go nowhere.
     pub fn get_mapped_range_mut(&self) -> MappedMut<'a> {
-        let start = self.start("write");
-        unsafe { MappedMut::new(start, self.size) }
+        match self.start("write") {
+            Some(start) => unsafe { MappedMut::new(start, self.size) },
+            None => MappedMut::nowhere(self.size),
+        }
     }
 
     /// The first byte of the slice in shared storage, or in the CPU's copy of a buffer mapped when
     /// made.
-    fn start(&self, to: &str) -> *mut u8 {
+    fn start(&self, to: &str) -> Option<*mut u8> {
         if let Some(start) = self.buffer.1.map.made_bytes(self.offset, self.size) {
-            return start;
+            return Some(start);
         }
         let state = self.buffer.1.map.state();
-        assert!(
-            state == BufferMapState::Mapped,
-            "gpu: a buffer that is {state:?}, not mapped, cannot be mapped to {to}"
-        );
+        if state != BufferMapState::Mapped {
+            let buffer = self.buffer;
+            buffer.invalid(format!(
+                "{buffer:?} is {state:?}, not mapped: it cannot be mapped to {to}"
+            ));
+            return None;
+        }
         let start = self.buffer.0.contents().as_ptr().cast::<u8>();
-        unsafe { start.add(self.offset as usize) }
+        Some(unsafe { start.add(self.offset as usize) })
     }
 }
 
 /// Bytes of a buffer the GPU is done with.
 #[derive(Debug)]
-pub struct Mapped<'a>(&'a [u8]);
+pub struct Mapped<'a>(Cow<'a, [u8]>);
 
 impl Deref for Mapped<'_> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        self.0
+        &self.0
     }
 }
 
@@ -205,6 +225,9 @@ pub struct RenderPipeline(pub(super) Kept<metal::RenderPipeline>);
 pub struct ComputePipeline(
     pub(super) Kept<metal::ComputePipeline>,
     Arc<[Option<Arc<GroupLayout>>]>,
+    /// For `get_bind_group_layout`'s empty layouts. Not counted: an object must not keep its
+    /// device's owner alive from the list of dropped objects.
+    std::sync::Weak<Shared>,
 );
 
 #[derive(Clone, Debug)]
@@ -214,9 +237,23 @@ pub struct Sampler(metal::Sampler);
 pub type SamplerKey = SamplerDescriptor<'static>;
 
 impl ComputePipeline {
+    /// The layout of group `index`, as WebGPU's `getBindGroupLayout`: an empty one for a group its
+    /// layout leaves out. At the device's `max_bind_groups` or past it, a validation error, and an
+    /// empty layout.
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
-        let layout = self.1[index as usize].clone();
-        BindGroupLayout(layout.expect("gpu: a group of the layout"))
+        if let Some(Some(layout)) = self.1.get(index as usize) {
+            return BindGroupLayout(layout.clone());
+        }
+        let device = Device(self.2.upgrade().expect("gpu: the pipeline's device"));
+        let groups = device.0.limits.max_bind_groups;
+        if index >= groups {
+            let message = format!("get_bind_group_layout({index}): the device has {groups} groups");
+            device.0.errors.invalid(message);
+        }
+        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[],
+        })
     }
 }
 
@@ -423,7 +460,11 @@ impl Device {
         );
         check(&self.0, desc.label, built);
         let with = self.0.count(|c| &c.compute_pipelines, None);
-        ComputePipeline(Kept::with(&self.0.list, pipeline, with), layouts)
+        ComputePipeline(
+            Kept::with(&self.0.list, pipeline, with),
+            layouts,
+            Arc::downgrade(&self.0),
+        )
     }
 
     fn layouts_of(&self, used: Vec<(u32, BindGroupLayoutEntry)>) -> Vec<Option<Arc<GroupLayout>>> {

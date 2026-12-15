@@ -229,11 +229,15 @@ impl Device {
     }
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
-        assert!(
-            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
-            "gpu: only timestamp queries on Direct3D 12, not {:?}",
-            desc.ty
-        );
+        // Made as timestamps all the same, so what uses it records harmlessly.
+        if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) {
+            let ty = desc.ty;
+            let message = format!(
+                "query set {:?}: {ty:?} queries are not supported",
+                desc.label
+            );
+            self.0.errors.invalid(message);
+        }
         let core = &self.0.core;
         let heap = D3D12_QUERY_HEAP_DESC {
             Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
