@@ -553,7 +553,11 @@ mod dxc {
                         version: (major, minor),
                     });
                 }
-                Err("no dxcompiler.dll (the option dxc_folder names its folder)".into())
+                Err(concat!(
+                    "no dxcompiler.dll (the option dxc_folder names its folder: ",
+                    "BGPU_DXC_FOLDER, or BLOOM_DXC_DIR through the engine)"
+                )
+                .into())
             })
             .as_ref()
             .map_err(Clone::clone)

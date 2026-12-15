@@ -225,6 +225,8 @@ jobs:
           if (-not $dll) { Write-Error "DXC: no x64 dxcompiler.dll in $asset"; exit 1 }
           Write-Host "DXC ${version}: $($dll.DirectoryName)"
           "BLOOM_DXC_DIR=$($dll.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # bgpu's own name for it: what does not go through the engine's gpu_env sees it too.
+          "BGPU_DXC_FOLDER=$($dll.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: software / cook-proof-d3d12
         run: |
