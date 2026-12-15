@@ -3,6 +3,8 @@
 # tools/ci/golden_expected.py: a test leaving or joining this list fails the job, a measured test must fail with
 # the numbers recorded here (within the script's margin), and a test with words must fail with them.
 # Recorded from run 49500778183 (09a76f5f); runs 49488835776 and 49483507335 failed the same 35 with the same numbers.
+# frame_objects::a_refit_is_ordered_after_the_previous_trace added from run 49510089570 (f3757526): a ray-query
+# test that merged after the list was recorded (#441).
 # None fails against a stored picture. Two kinds (issue 443):
 #   - ray queries are off on Android by default, and these tests fail where they should skip;
 #   - temporal tests (TAA, the fractional and half-scale upscalers, SSGI) that miss bounds measured in the same run;
@@ -15,6 +17,7 @@ fractional_dynamic::fractional_refractive_motion_tracks_native_and_fresh_recover
 fractional_dynamic::fractional_skinned_motion_tracks_native_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 0.499813 0.583145 0.991505
 fractional_dynamic::fractional_textured_rigid_motion_tracks_native_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 0.523392 0.595612 0.989137
 frame_objects::a_dynamic_slot_traces_the_model_it_holds_now | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+frame_objects::a_refit_is_ordered_after_the_previous_trace | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
 golden_pt_progressive | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
 golden_pt_realtime_motion | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
 layered_pbr_motion::base_normal_minification_preserves_response_without_motion_sparkle | temporal bound missed on SwiftShader, issue 443 | 1.0140792375551355 0.0001673755513547574 1.4062795368620038 0.00021660365469439193
