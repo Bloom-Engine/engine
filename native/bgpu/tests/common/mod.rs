@@ -32,29 +32,38 @@ pub fn proved_nothing(what: &str) {
     eprintln!("skip: {what}; the test proved nothing");
 }
 
-/// The adapter and its device, on the backend the build and `BGPU_BACKEND` choose, with
-/// `features` where the adapter has them. None after `proved_nothing` without an adapter.
-pub fn device(features: gpu::Features) -> Option<(gpu::Adapter, gpu::Device, gpu::Queue)> {
+/// The adapter on the backend the build and `BGPU_BACKEND` choose, its instance made from the
+/// environment and then `edit`. None after `proved_nothing` without one; on a macOS CI runner,
+/// which always has Metal, a failure.
+pub fn adapter_with(edit: impl FnOnce(&mut gpu::InstanceDescriptor)) -> Option<gpu::Adapter> {
     let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle_from_env();
     descriptor.flags = descriptor.flags.with_env();
-    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..descriptor
-    });
-    let adapter = match pollster::block_on(
-        instance.request_adapter(&gpu::RequestAdapterOptions::default()),
-    ) {
-        Ok(adapter) => adapter,
+    descriptor.backends = gpu::Backends::from_env().unwrap_or(gpu::Backends::all());
+    edit(&mut descriptor);
+    let instance = gpu::Instance::new(descriptor);
+    let options = gpu::RequestAdapterOptions::default();
+    match pollster::block_on(instance.request_adapter(&options)) {
+        Ok(adapter) => Some(adapter),
         Err(_) => {
-            // A macOS CI runner always has a GPU (Metal), so none there is a failure.
             assert!(
                 std::env::var_os("CI").is_none() || !cfg!(target_os = "macos"),
                 "no device on a macOS CI runner"
             );
             proved_nothing("no GPU adapter");
-            return None;
+            None
         }
-    };
+    }
+}
+
+/// `adapter_with` the instance as the environment makes it.
+pub fn adapter() -> Option<gpu::Adapter> {
+    adapter_with(|_| {})
+}
+
+/// The adapter and its device, on the backend the build and `BGPU_BACKEND` choose, with
+/// `features` where the adapter has them. None after `proved_nothing` without an adapter.
+pub fn device(features: gpu::Features) -> Option<(gpu::Adapter, gpu::Device, gpu::Queue)> {
+    let adapter = self::adapter()?;
     let info = adapter.get_info();
     eprintln!(
         "adapter: {} ({:?}), driver {}",

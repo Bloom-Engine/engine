@@ -11,10 +11,6 @@ mod common;
 
 use bgpu::gpu;
 
-fn adapter() -> Option<gpu::Adapter> {
-    common::device(gpu::Features::empty()).map(|(adapter, _, _)| adapter)
-}
-
 fn request(
     adapter: &gpu::Adapter,
     desc: &gpu::DeviceDescriptor<'_>,
@@ -26,7 +22,7 @@ fn request(
 /// too, the least any of bgpu's adapters has.
 #[test]
 fn a_request_within_the_adapter_gets_at_least_what_it_asked() {
-    let Some(adapter) = adapter() else {
+    let Some(adapter) = common::adapter() else {
         return;
     };
     let limits = adapter.limits();
@@ -54,7 +50,7 @@ fn a_request_within_the_adapter_gets_at_least_what_it_asked() {
 /// One limit past the adapter's is refused, and the refusal names it.
 #[test]
 fn a_limit_past_the_adapter_is_refused_by_name() {
-    let Some(adapter) = adapter() else {
+    let Some(adapter) = common::adapter() else {
         return;
     };
     let mut asked = adapter.limits();
@@ -77,7 +73,7 @@ fn a_limit_past_the_adapter_is_refused_by_name() {
 /// A feature the adapter lacks is refused, and the refusal names it.
 #[test]
 fn a_feature_the_adapter_lacks_is_refused_by_name() {
-    let Some(adapter) = adapter() else {
+    let Some(adapter) = common::adapter() else {
         return;
     };
     let lacking = gpu::Features::all() - adapter.features();
@@ -128,7 +124,7 @@ fn feature_names() -> [(&'static str, gpu::Features); 4] {
 #[test]
 fn ray_queries_are_granted_with_the_least_counts_every_api_promises() {
     let required = std::env::var("BGPU_REQUIRE_RAY_QUERY").as_deref() == Ok("1");
-    let Some(adapter) = adapter() else {
+    let Some(adapter) = common::adapter() else {
         return;
     };
     let info = adapter.get_info();

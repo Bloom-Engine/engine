@@ -93,17 +93,10 @@ fn a_refit_is_ordered_after_the_previous_trace_without_residency_sets() {
 
 fn refits_are_ordered(lacking_residency_sets: Option<bool>, what: &str) {
     let required = std::env::var("BGPU_REQUIRE_RAY_QUERY").as_deref() == Ok("1");
-    let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle_from_env();
-    descriptor.flags = descriptor.flags.with_env();
-    descriptor.options.lacking.residency_sets = lacking_residency_sets;
-    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..descriptor
-    });
-    let found =
-        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()));
-    let Ok(adapter) = found else {
-        common::proved_nothing("no GPU adapter");
+    let edit = |descriptor: &mut gpu::InstanceDescriptor| {
+        descriptor.options.lacking.residency_sets = lacking_residency_sets;
+    };
+    let Some(adapter) = common::adapter_with(edit) else {
         return;
     };
     let info = adapter.get_info();
