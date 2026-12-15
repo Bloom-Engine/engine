@@ -944,6 +944,12 @@ pub fn bloom_load_model(_path: f64) -> f64 {
     0.0
 }
 
+/// No file system to warm on the web: models come as bytes.
+#[wasm_bindgen]
+pub fn bloom_prefetch_model(_path: f64) -> f64 {
+    0.0
+}
+
 // Virtual geometry needs the visibility-shading path, which the web
 // renderer does not start: every call reports that nothing was done.
 #[wasm_bindgen]

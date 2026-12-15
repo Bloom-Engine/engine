@@ -1192,6 +1192,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_prefetch_model",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_draw_model",
           "params": [
             "f64",
