@@ -89,44 +89,8 @@ jobs:
           name: shared-tests-${{ runner.os }}
 
   # ---------------------------------------------------------------------------
-  # The reference: on macOS the default backend is Bloom's Metal, so shared-tests
-  # above runs it there. This runs the same tests on wgpu (feature wgpu-backend)
-  # so the reference the native backends are compared with keeps working.
-  # ---------------------------------------------------------------------------
-  shared-tests-reference:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            native/shared/target
-          key: ${{ runner.os }}-shared-reference-${{ hashFiles('native/shared/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-shared-reference-
-
-      - name: full / shared-tests-reference
-        run: |
-          ./scripts/ci-check.sh --full --component shared-tests-reference
-          node tools/ci-ran.js --full shared-tests-reference
-
-      - name: Upload failure evidence
-        if: failure()
-        uses: ./.github/actions/upload-ci-failure
-        with:
-          name: shared-tests-reference
-
-  # ---------------------------------------------------------------------------
   # The backends on Windows that are not its default (Bloom's Direct3D 12, which
-  # shared-tests runs), by name: Bloom's Vulkan, and wgpu, the reference. The
+  # shared-tests runs), by name: Bloom's Vulkan (wgpu's row went with issue 402, step 2). The
   # runner has only Microsoft's software adapters, so the golden tests and the
   # Vulkan test rig skip and say so; tools/gpu_kit_windows.ps1 runs them on a
   # machine with a GPU.
@@ -135,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [vulkan-backend, wgpu-backend]
+        feature: [vulkan-backend]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -192,7 +156,7 @@ jobs:
       - name: The Windows kit stops by itself without a GPU
         shell: pwsh
         run: |
-          foreach ($backend in @("d3d12", "vulkan", "wgpu")) {
+          foreach ($backend in @("d3d12", "vulkan")) {
             & powershell -NoProfile -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 $backend "target\ci\kit-$backend"
             $code = $LASTEXITCODE
             $result = Get-Content "target\ci\kit-$backend\result.txt"
@@ -760,40 +724,31 @@ jobs:
       matrix:
         include:
           # Each row of `rows`: crate, target, features (none: the crate's defaults off).
-          # Mac Catalyst is the iOS crate. Every row is on its default, Bloom's Metal; the device, the
-          # simulator and Catalyst on Apple's chips also on wgpu by name, the reference. The x86_64
-          # simulator and x86_64 Catalyst are proven by this compile only (docs/gpu-interface.md, 5d).
+          # Mac Catalyst is the iOS crate. Every row is on its default, Bloom's Metal (wgpu's rows went
+          # with issue 402, step 2). The x86_64 simulator and x86_64 Catalyst are proven by this compile only (docs/gpu-interface.md, 5d).
           - group: ios-watchos
             targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-ios-macabi,x86_64-apple-ios-macabi,aarch64-apple-watchos,aarch64-apple-watchos-sim
             rows: |
               ios aarch64-apple-ios models3d,image-extras
               ios aarch64-apple-ios-sim models3d,image-extras
-              ios aarch64-apple-ios-sim wgpu-backend,models3d,image-extras
               ios x86_64-apple-ios models3d,image-extras
               ios aarch64-apple-ios-macabi models3d,image-extras
-              ios aarch64-apple-ios-macabi wgpu-backend,models3d,image-extras
               ios x86_64-apple-ios-macabi models3d,image-extras
               watchos aarch64-apple-watchos
               watchos aarch64-apple-watchos-sim
-          # The tvOS and visionOS crates on their default, Bloom's Metal (device and simulator), and on
-          # wgpu by name, the reference (docs/gpu-interface.md, 5d).
+          # The tvOS and visionOS crates on their default, Bloom's Metal (device and simulator).
           - group: tvos-visionos
             targets: aarch64-apple-tvos,aarch64-apple-tvos-sim,aarch64-apple-visionos,aarch64-apple-visionos-sim
             rows: |
               tvos aarch64-apple-tvos models3d,image-extras
               tvos aarch64-apple-tvos-sim models3d,image-extras
-              tvos aarch64-apple-tvos wgpu-backend,models3d,image-extras
-              tvos aarch64-apple-tvos-sim wgpu-backend,models3d,image-extras
               visionos aarch64-apple-visionos models3d,image-extras
               visionos aarch64-apple-visionos-sim models3d,image-extras
-              visionos aarch64-apple-visionos wgpu-backend,models3d,image-extras
-              visionos aarch64-apple-visionos-sim wgpu-backend,models3d,image-extras
-          # The frame-buffer check compiles on Bloom's Metal and on wgpu.
+          # The frame-buffer check compiles on Bloom's Metal.
           - group: shared-macos
             targets: aarch64-apple-darwin
             rows: |
               shared aarch64-apple-darwin frame-buffer-check,models3d,image-extras
-              shared aarch64-apple-darwin frame-buffer-check,wgpu-backend,models3d,image-extras
           # bloom-shared on Bloom's Metal where nothing runs it on a GPU: the Intel targets on their
           # default (their only proof is this compile: no Intel hardware in the loop), and visionOS on
           # its default (docs/gpu-interface.md, "Test kits").

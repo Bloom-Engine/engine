@@ -3,22 +3,22 @@
 # folder. Anyone can run it on any Mac and send the folder back; it says by itself when it proved
 # nothing. docs/gpu-interface.md, "Test kits".
 #
-#   tools/gpu_kit_apple.sh <metal|wgpu> <folder> [--target <triple>]
+#   tools/gpu_kit_apple.sh metal <folder> [--target <triple>]
 #
-#   metal   Bloom's Metal (the feature metal-native, so it runs where Metal is not the default yet)
-#   wgpu    the wgpu backend (wgpu-backend), the reference on the same GPU while wgpu exists
+#   metal   Bloom's Metal (the feature metal-native). wgpu, the former reference, has no mode since
+#           issue 402 (step 2): a run is judged by the golden suite against the stored pictures.
 #   --target  a target whose tests run on the Mac itself: aarch64-apple-ios-macabi or
 #             x86_64-apple-ios-macabi (Mac Catalyst). Without it, the Mac's own target.
 #
 # Needs: macOS 13 or later, Xcode's command line tools (xcode-select --install), CMake, Rust stable,
 # the repository cloned with --recurse-submodules, and about 15 GB free. Writes into <folder>:
 #   kit.log      the machine (system, GPUs, the one Metal picks), the build, both suites
-#   frames/      every frame the golden suite captured (tools/compare_frames.py compares two kits)
+#   frames/      every frame the golden suite captured (tools/compare_frames.py compares two runs)
 #   differs/     the golden tests whose frames differ from the repository's, with their pictures
 #   result.txt   one line: what the run proved, or "KIT PROVED NOTHING: <why>"
 # Exit code: 0 when everything ran, 1 when tests failed (the run still counts), 2 when it proved nothing.
 set -u
-usage="usage: tools/gpu_kit_apple.sh <metal|wgpu> <folder> [--target <triple>]"
+usage="usage: tools/gpu_kit_apple.sh metal <folder> [--target <triple>]"
 backend="${1:-}"
 out="${2:-}"
 triple=""
@@ -29,7 +29,6 @@ elif [ "$#" -ne 2 ]; then
 fi
 case "$backend" in
   metal) features="metal-native"; cfg="bloom_metal" ;;
-  wgpu) features="wgpu-backend"; cfg="" ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
 [ -n "$out" ] || { echo "$usage" >&2; exit 2; }
@@ -114,14 +113,10 @@ fi
 jolt="$(cat "$build_dir"/bloom-shared-*/output 2>/dev/null | grep -m1 '^bloom-shared: Jolt ')"
 echo "--- jolt: ${jolt:+${jolt#bloom-shared: }}${jolt:-none (built without the jolt feature)}" >> "$log"
 
-# What the build selected: bloom-shared's build script names Bloom's backend; wgpu has none.
+# What the build selected: bloom-shared's build script names Bloom's backend.
 selected="$(cat "$build_dir"/bloom-shared-*/output 2>/dev/null | grep -o 'rustc-cfg=bloom_[a-z]*' | grep -v bloom_native | sort -u | sed 's/rustc-cfg=//' | tr '\n' ' ')"
-echo "--- selected backend cfg: ${selected:-none (wgpu)}" >> "$log"
-if [ -n "$cfg" ]; then
-  [ "${selected% }" = "$cfg" ] || nothing "built for '${selected:-wgpu}', not $cfg"
-else
-  [ -z "$selected" ] || nothing "built for '$selected', not wgpu"
-fi
+echo "--- selected backend cfg: ${selected:-none}" >> "$log"
+[ "${selected% }" = "$cfg" ] || nothing "built for '${selected:-none}', not $cfg"
 grep -q '^golden adapter: ' "$log" || nothing "the golden suite found no GPU adapter (no 'golden adapter:' line)"
 skipped=$(grep -c '^skip: no GPU adapter' "$log")
 [ "$skipped" -eq 0 ] || nothing "$skipped golden tests were skipped for want of a GPU adapter"
@@ -143,6 +138,6 @@ if [ -n "$failed" ]; then
 else
   suites="none of $started suites failed"
 fi
-result="backend $backend (${selected:-wgpu})${triple:+ for $triple} on $adapter; golden: $golden; $frames frames; $suites"
+result="backend $backend (${selected% })${triple:+ for $triple} on $adapter; golden: $golden; $frames frames; $suites"
 echo "$result" | tee -a "$log" > "$out/result.txt"
 [ "$status" -eq 0 ] && exit 0 || exit 1

@@ -80,7 +80,7 @@ done
 lane_components() {
   case "$1" in
     quick) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory" ;;
-    full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-reference shared-tests-backend package-check" ;;
+    full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-backend package-check" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows external-backend" ;;
@@ -321,26 +321,14 @@ run_component() {
         ( cd native/shared && cargo test --release )
       fi
       ;;
-    shared-tests-reference)
-      # wgpu, the reference, where the default is Bloom's own backend (macOS), so it does not rot.
-      hr "bloom-shared: cargo test --release --features wgpu-backend"
-      ( cd native/shared && cargo test --release --features wgpu-backend )
-      ;;
     shared-tests-backend)
-      # A backend by name, where it is not the target's default (Windows today: Bloom's Vulkan, and wgpu,
-      # the reference). Without a GPU the golden tests and the Vulkan test rig skip and say so; the build
+      # A backend by name, where it is not the target's default (Windows today: Bloom's Vulkan). Without a GPU the golden tests and the Vulkan test rig skip and say so; the build
       # and the rest of the library suite still run on that backend.
       if [ -z "${BLOOM_BACKEND_FEATURE:-}" ]; then
         hr "bloom-shared: shared-tests-backend skipped (BLOOM_BACKEND_FEATURE names the backend's feature)"
       else
         hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
-        if [ "$BLOOM_BACKEND_FEATURE" = wgpu-backend ] && [ "$host_crate" = windows ]; then
-          # wgpu, the reference, on the runner's software adapter (WARP): red as tools/ci/known_red.txt
-          # lists it (check shared-tests-windows-wgpu).
-          ( cd native/shared && known_red shared-tests-windows-wgpu cargo test --release --features wgpu-backend )
-        else
-          ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
-        fi
+        ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
       fi
       ;;
     wasm-check)

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The golden tests as an app on an attached iPhone, iPad, Apple TV or Vision Pro, or in a simulator, so two backends
-can be compared on its GPU.
+"""The golden tests as an app on an attached iPhone, iPad, Apple TV or Vision Pro, or in a simulator, judged against the
+stored pictures; two runs' frames can be compared too.
 
     device_goldens.py build <name> [--target <triple>] [cargo arguments]
         the app, e.g. `build native --features metal-native`
     device_goldens.py run <name> <UDID> <folder> [--target <triple>] <tests>
         installs it, runs it, copies its frames to <folder>/<name>, and removes it. Names of tests, as --list has them
-Then: compare_frames.py <folder>/wgpu <folder>/native
+Two runs (two builds, or one build twice): compare_frames.py <folder>/<one> <folder>/<other>
 
 <triple> is one of aarch64-apple-ios (the default), aarch64-apple-tvos, aarch64-apple-visionos, or a simulator's:
 aarch64-apple-ios-sim, aarch64-apple-tvos-sim, aarch64-apple-visionos-sim. Give the same one to build and run. A device

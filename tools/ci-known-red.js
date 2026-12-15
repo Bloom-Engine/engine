@@ -63,10 +63,6 @@ if (check === "file-ratchet") {
     const key = relative(file);
     found.set(key, (found.get(key) || 0) + 1);
   }
-} else if (check === "shared-tests-windows-wgpu") {
-  for (const [, test] of log.matchAll(/^test (\S+) \.\.\. FAILED\s*$/gm)) found.set(`FAILED ${test}`, null);
-  for (const [, crash] of log.matchAll(/exit code: (0x[0-9a-fA-F]+)/g)) found.set(`crash ${crash.toLowerCase()}`, null);
-  found.set("ok", (log.match(/^test \S+ \.\.\. ok\s*$/gm) || []).length);
 } else {
   console.error(`ci-known-red: no reader for check "${check}"`);
   process.exit(2);
@@ -86,7 +82,7 @@ const known = new Set(listed.map(({ what }) => what));
 for (const [what, count] of found) {
   if (!known.has(what) && what !== "ok") problems.push(`new: "${what}"${count === null ? "" : ` (${count})`}`);
 }
-if (found.size === 0 || (check.startsWith("shared-tests-windows") && found.size === 1)) {
+if (found.size === 0) {
   problems.push(`failed (exit ${code}) without any of the output the list is about: the check broke another way`);
 }
 
