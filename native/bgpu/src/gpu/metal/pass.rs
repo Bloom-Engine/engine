@@ -16,6 +16,8 @@ pub struct Target<'a, V> {
     pub texture: &'a Texture,
     pub load: LoadOp<V>,
     pub store: StoreOp,
+    /// Where the samples are resolved to when the pass ends.
+    pub resolve: Option<&'a Texture>,
 }
 
 /// Where a pass writes when it began and when it ended.
@@ -88,7 +90,16 @@ impl RenderPass {
                 let to = unsafe { out.colorAttachments().objectAtIndexedSubscript(index) };
                 to.setTexture(Some(target.texture));
                 to.setLoadAction(load(&target.load));
-                to.setStoreAction(store(target.store));
+                match target.resolve {
+                    None => to.setStoreAction(store(target.store)),
+                    Some(resolve) => {
+                        to.setResolveTexture(Some(resolve));
+                        to.setStoreAction(match target.store {
+                            StoreOp::Store => MTLStoreAction::StoreAndMultisampleResolve,
+                            StoreOp::Discard => MTLStoreAction::MultisampleResolve,
+                        });
+                    }
+                }
                 if let LoadOp::Clear(color) = target.load {
                     to.setClearColor(MTLClearColor {
                         red: color.r,

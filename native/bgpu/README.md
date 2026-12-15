@@ -39,7 +39,8 @@ The names follow wgpu 29's (`Instance`, `Adapter`, `Device`, `Queue`, the descri
 differences:
 
 - **Render passes.** A pass begins with `encoder.begin_render(&RenderTargets { .. })`, built from
-  `ColorTarget::new(view, load, store)` and `DepthTarget`. There is no default store operation.
+  `ColorTarget::new(view, load, store)` and `DepthTarget`. There is no default store operation. A
+  multisampled target resolves with `.with_resolve_target(&view)` (WebGPU's `resolveTarget`).
 - **Fewer checks than WebGPU.** bgpu validates what keeps the GPU safe (limits, usage conflicts within a pass)
   and leaves the rest to the program. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's promises on top.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`

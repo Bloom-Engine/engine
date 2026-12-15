@@ -545,14 +545,15 @@ run_component() {
       # a clear in the wrong member of Vulkan's union broke the visibility IDs on every GPU, and only
       # a test that dies on lavapipe compared them (issue 329, pull request 344).
       # Mapping when made, and write mapping by map_async, read back (src/gpu/mapping_tests.rs), and
-      # error scopes carried to a worker (src/gpu/error_scope_tests.rs), in the same run.
+      # error scopes carried to a worker (src/gpu/error_scope_tests.rs), and a multisampled target
+      # resolved (src/gpu/resolve_tests.rs), in the same run.
       hr "integer clears and mapping on Bloom's Vulkan on lavapipe, validation layer on"
       (
         cd native/bgpu
         BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan \
-          cargo test --release --features vulkan-backend --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests \
+          cargo test --release --features vulkan-backend --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests \
           > ../../vulkan-results/integer-clears.log 2>&1 \
-          || { grep -E "integer clears|mapping|error scopes|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
+          || { grep -E "integer clears|mapping|error scopes|resolve|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
       ) || return 1
       grep -E "^integer clears: " vulkan-results/integer-clears.log
       grep -q "bloom vulkan: validation layer on" vulkan-results/integer-clears.log \
@@ -565,6 +566,8 @@ run_component() {
       grep -q "^error scopes: carried to a worker: ok$" vulkan-results/integer-clears.log \
         && grep -q "^error scopes: misuse: ok$" vulkan-results/integer-clears.log \
         || { echo "KIT PROVED NOTHING: the error-scope tests did not reach their end" >&2; return 2; }
+      grep -q "^resolve: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the resolve test did not reach its end" >&2; return 2; }
       if grep -q "gpu validation:" vulkan-results/integer-clears.log; then
         echo "the validation layer spoke during the integer clears" >&2
         return 1

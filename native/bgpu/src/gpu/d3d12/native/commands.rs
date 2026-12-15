@@ -203,6 +203,63 @@ pub struct RenderPass<'encoder> {
     read: usize,
     /// What it draws to, while the checks are on (gpu/usage_check.rs).
     check: Option<crate::gpu::usage_check::Pass>,
+    /// Multisampled targets to resolve when the pass has ended.
+    resolves: Vec<Resolve>,
+}
+
+/// A multisampled target and where it is resolved to.
+struct Resolve {
+    from: Part,
+    to: Part,
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+}
+
+/// A texture, a mip of it and its layers.
+type Part = (super::Texture, Arc<recorder::ImageState>, u32, Range<u32>);
+
+impl Resolve {
+    fn new(from: &super::TextureView, to: &super::TextureView) -> Self {
+        let part = |view: &super::TextureView| {
+            let raw = view.raw();
+            let texture = view.texture().clone();
+            (
+                texture,
+                view.state().clone(),
+                raw.mips.start,
+                raw.layers.clone(),
+            )
+        };
+        Self {
+            from: part(from),
+            to: part(to),
+            format: super::convert::format(to.raw().format),
+        }
+    }
+
+    /// After the pass: the samples averaged into the target, by `ResolveSubresource`, a layer at a
+    /// time.
+    fn record(&self, recorder: &mut Recorder) {
+        let ((from, from_state, from_mip, from_layers), (to, to_state, to_mip, to_layers)) =
+            (&self.from, &self.to);
+        let from_mips = *from_mip..*from_mip + 1;
+        recorder.require(
+            from_state,
+            from_mips,
+            from_layers.clone(),
+            recorder::RESOLVE_FROM,
+        );
+        let to_mips = *to_mip..*to_mip + 1;
+        recorder.require(to_state, to_mips, to_layers.clone(), recorder::RESOLVE_TO);
+        let (from_resource, to_resource) = (from.resource(), to.resource());
+        let list = recorder.flush_for(&[(id(from_resource), false), (id(to_resource), true)]);
+        for (from_layer, to_layer) in from_layers.clone().zip(to_layers.clone()) {
+            let source = super::copies::subresource(from, *from_mip, from_layer, false);
+            let target = super::copies::subresource(to, *to_mip, to_layer, false);
+            unsafe {
+                list.ResolveSubresource(to_resource, target, from_resource, source, self.format)
+            };
+        }
+    }
 }
 
 pub struct ComputePass<'encoder> {
@@ -282,7 +339,11 @@ impl CommandEncoder {
         let mut parts = Vec::new();
         let mut colors = Vec::with_capacity(targets.color.len());
         let mut clears = Vec::new();
+        let mut resolves = Vec::new();
         for color in targets.color.iter().flatten() {
+            if let Some(to) = color.resolve_target {
+                resolves.push(Resolve::new(color.view, to));
+            }
             let raw = color.view.raw();
             // A clear a float cannot carry: the integers themselves, through the view for
             // unordered access, before the target becomes one to draw to.
@@ -393,6 +454,7 @@ impl CommandEncoder {
         });
         RenderPass {
             check: crate::gpu::usage_check::Pass::new(targets.label, parts),
+            resolves,
             recorder,
             number: PASSES.fetch_add(1, Relaxed),
             stamp,
@@ -529,6 +591,9 @@ impl Drop for RenderPass<'_> {
             self.recorder.tape.stamp(&set.0 .0 .0, *index);
         }
         self.recorder.end_pass();
+        for resolve in std::mem::take(&mut self.resolves) {
+            resolve.record(self.recorder);
+        }
     }
 }
 
