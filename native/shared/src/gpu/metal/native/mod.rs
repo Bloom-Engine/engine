@@ -17,6 +17,7 @@ mod texture;
 #[cfg(feature = "unwritten-check")]
 mod unwritten;
 mod uploads;
+mod upscaler;
 
 pub use ::naga;
 
@@ -30,6 +31,7 @@ pub use queue::{frame_ended, Device, Queue, SubmissionIndex};
 pub use rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
 pub use surface::{CurrentSurfaceTexture, Surface, SurfaceTexture};
 pub use texture::{Texture, TextureView};
+pub use upscaler::PlatformUpscaler;
 
 pub mod util {
     pub use super::super::super::types::BufferInitDescriptor;

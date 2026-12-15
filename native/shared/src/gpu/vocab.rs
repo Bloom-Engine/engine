@@ -23,6 +23,7 @@ mod pipeline;
 mod rays;
 mod state;
 mod texture;
+mod upscaler;
 pub use binding::*;
 pub use device::*;
 pub use format::*;
@@ -35,6 +36,7 @@ pub use raw_window_handle as rwh;
 pub use rays::*;
 pub use state::*;
 pub use texture::*;
+pub use upscaler::*;
 
 /// The source of a shader module: WGSL text, the one form the renderer hands over.
 #[derive(Clone, Debug)]

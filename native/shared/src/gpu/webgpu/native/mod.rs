@@ -14,6 +14,7 @@ mod rays;
 mod surface;
 mod texture;
 mod uploads;
+mod upscaler;
 
 pub use adapter::{Adapter, Instance, RequestDeviceError};
 pub use buffer::{Buffer, BufferSlice};
@@ -26,6 +27,7 @@ pub use objects::{
 pub use rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
 pub use surface::{CurrentSurfaceTexture, Surface, SurfaceTexture};
 pub use texture::{Texture, TextureView};
+pub use upscaler::PlatformUpscaler;
 
 // Bloom's own vocabulary (gpu/vocab.rs).
 pub use super::super::vocab::{

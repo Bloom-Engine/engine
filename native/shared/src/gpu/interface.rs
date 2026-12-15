@@ -68,6 +68,9 @@ mod adapter {
     fn get_info(adapter: &Adapter) -> AdapterInfo {
         adapter.get_info()
     }
+    fn platform_upscaler_limits(adapter: &Adapter) -> Option<PlatformUpscalerLimits> {
+        adapter.platform_upscaler_limits()
+    }
     /// Every backend but Metal's, which presents to whatever surface it is given.
     #[cfg(not(bloom_metal))]
     fn is_surface_supported(adapter: &Adapter, surface: &Surface<'_>) -> bool {
@@ -94,6 +97,12 @@ mod device {
     }
     fn create_buffer(device: &Device, desc: &BufferDescriptor<'_>) -> Buffer {
         device.create_buffer(desc)
+    }
+    fn create_platform_upscaler(
+        device: &Device,
+        desc: &PlatformUpscalerDescriptor,
+    ) -> Option<PlatformUpscaler> {
+        device.create_platform_upscaler(desc)
     }
     fn create_texture(device: &Device, desc: &TextureDescriptor<'_>) -> Texture {
         device.create_texture(desc)
@@ -270,6 +279,13 @@ mod compute_pipeline {
 
 mod command_encoder {
     use super::*;
+    fn platform_upscale(
+        encoder: &mut CommandEncoder,
+        upscaler: &mut PlatformUpscaler,
+        inputs: &PlatformUpscaleInputs<'_>,
+    ) {
+        encoder.platform_upscale(upscaler, inputs)
+    }
     fn begin_render<'e>(
         encoder: &'e mut CommandEncoder,
         targets: &RenderTargets<'_>,

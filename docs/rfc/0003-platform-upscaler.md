@@ -1,6 +1,11 @@
 # RFC 0003 — A platform upscaler, first MetalFX
 
-**Status:** design for review, 14 December 2026. Nothing here is implemented.
+**Status:** approved, 15 December 2026. Step 1 comes in two PRs:
+- **First PR (this state):** the seam (section 1) and MetalFX's temporal scaler on Bloom's Metal (section 2's encoding and
+  loading), with `tests/platform_upscaler.rs`. Nothing in the renderer uses it yet. Two changes from the design: the limits are
+  `None` where MetalFX lacks the scale-range queries (macOS 13, iOS 16), since the range is not known there; and the
+  capability report (`renderer/capabilities.rs`) comes with the renderer wiring, in the second PR.
+- **Second PR:** the renderer wiring, the switch and the proof (sections 2 and 5).
 
 **Aim.** Where Apple's MetalFX is available, Apple does the reconstruction and upscale, and later the denoising of the
 ray-traced lighting. Bloom's own reconstruction stays the path for every other backend, and the fallback on Apple

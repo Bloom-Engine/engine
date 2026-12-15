@@ -31,6 +31,9 @@ pub use super::wgpu_objects::{
 // What rays are traced through.
 pub use super::wgpu_rays::{Blas, BlasBuildEntry, Tlas, TlasInstance};
 
+// No platform upscaler on wgpu.
+pub use super::wgpu_upscaler::PlatformUpscaler;
+
 // What commands are recorded with.
 #[cfg(bloom_hybrid)]
 pub use super::hybrid::{CommandBuffer, CommandEncoder, ComputePass, RenderPass};
