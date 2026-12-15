@@ -98,7 +98,7 @@ fn cloth_moves_in_wind_and_hangs_still_without_it() {
         r.draw_model_cached(HANGING, [-1.6, 3.2, 0.0], 1.0, [1.0; 4]);
         r.draw_model_cached(STRETCHED, [1.7, 2.6, 0.0], 1.0, [1.0; 4]);
     };
-    let mut capture = |eng: &mut EngineState, strength: f32| -> Vec<Vec<u8>> {
+    let capture = |eng: &mut EngineState, strength: f32| -> Vec<Vec<u8>> {
         eng.renderer.set_wind(1.0, 0.3, strength, 1.35);
         eng.renderer.reset_temporal_history();
         for _ in 0..SETTLE {

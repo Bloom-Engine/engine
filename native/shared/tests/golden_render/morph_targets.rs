@@ -322,9 +322,9 @@ fn bench_morph_pass_eight_faces() {
     let touched_env = std::env::var("MB_TOUCHED")
         .ok()
         .and_then(|v| v.parse().ok());
-    let TOUCHED: usize = touched_env.unwrap_or(12_000);
+    let touched: usize = touched_env.unwrap_or(12_000);
     const TARGETS: usize = 56;
-    let PER_VERTEX: usize = std::env::var("MB_PER")
+    let per_vertex: usize = std::env::var("MB_PER")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(20);
@@ -356,8 +356,8 @@ fn bench_morph_pass_eight_faces() {
         seed
     };
     let mut targets = vec![(vec![[0.0f32; 3]; n], vec![[0.0f32; 3]; n]); TARGETS];
-    for v in 0..TOUCHED {
-        for _ in 0..PER_VERTEX {
+    for v in 0..touched {
+        for _ in 0..per_vertex {
             let t = rand() as usize % TARGETS;
             let d = (rand() % 1000) as f32 * 1e-5 + 1e-4;
             targets[t].0[v] = [d, -d, d * 0.5];

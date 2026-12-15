@@ -65,7 +65,8 @@ impl std::fmt::Debug for State {
 struct Submission {
     index: u64,
     commands: Vec<metal::CommandBuffer>,
-    dropped: Dropped,
+    /// Kept only to be freed with the submission.
+    _dropped: Dropped,
     staging: Vec<metal::Buffer>,
     callbacks: Vec<Callback>,
 }
@@ -189,7 +190,7 @@ impl Shared {
         state.running.push_back(Submission {
             index,
             commands: list,
-            dropped,
+            _dropped: dropped,
             staging,
             callbacks: Vec::new(),
         });

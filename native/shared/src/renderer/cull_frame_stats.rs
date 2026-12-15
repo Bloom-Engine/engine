@@ -174,7 +174,9 @@ pub(super) fn input_fault(c: &SplitCamera, near: f32, far: f32) -> Option<&'stat
 }
 
 /// A camera's fault, or else a view-projection that still came out not finite (a zero-sized
-/// surface, an overflow): that one no other camera of the view would avoid.
+/// surface, an overflow): that one no other camera of the view would avoid. For the tests:
+/// `hold_valid_camera` and `note_view_projection` make the same two checks in turn.
+#[cfg(test)]
 pub(super) fn camera_fault(
     c: &SplitCamera,
     near: f32,
