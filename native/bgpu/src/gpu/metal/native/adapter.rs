@@ -83,17 +83,36 @@ pub(super) fn has_format(device: &metal::Device, format: crate::gpu::TextureForm
     if crate::gpu::metal::convert::try_format(format).is_none() {
         return false;
     }
-    let name = format!("{format:?}");
     match format {
         F::Astc {
             channel: AstcChannel::Hdr,
             ..
         } => family(device, MTLGPUFamily::Apple6),
-        F::Astc { .. } => family(device, MTLGPUFamily::Apple2),
-        _ if name.starts_with("Etc2") || name.starts_with("Eac") => {
-            family(device, MTLGPUFamily::Apple2)
-        }
-        _ if name.starts_with("Bc") => device.supportsBCTextureCompression(),
+        F::Astc { .. }
+        | F::Etc2Rgb8Unorm
+        | F::Etc2Rgb8UnormSrgb
+        | F::Etc2Rgb8A1Unorm
+        | F::Etc2Rgb8A1UnormSrgb
+        | F::Etc2Rgba8Unorm
+        | F::Etc2Rgba8UnormSrgb
+        | F::EacR11Unorm
+        | F::EacR11Snorm
+        | F::EacRg11Unorm
+        | F::EacRg11Snorm => family(device, MTLGPUFamily::Apple2),
+        F::Bc1RgbaUnorm
+        | F::Bc1RgbaUnormSrgb
+        | F::Bc2RgbaUnorm
+        | F::Bc2RgbaUnormSrgb
+        | F::Bc3RgbaUnorm
+        | F::Bc3RgbaUnormSrgb
+        | F::Bc4RUnorm
+        | F::Bc4RSnorm
+        | F::Bc5RgUnorm
+        | F::Bc5RgSnorm
+        | F::Bc6hRgbUfloat
+        | F::Bc6hRgbFloat
+        | F::Bc7RgbaUnorm
+        | F::Bc7RgbaUnormSrgb => device.supportsBCTextureCompression(),
         _ => true,
     }
 }
@@ -125,6 +144,8 @@ impl Adapter {
             Features::TEXTURE_COMPRESSION_ASTC,
             family(device, MTLGPUFamily::Apple2),
         );
+        // Every Metal GPU has `Depth32Float_Stencil8`, which `Depth24PlusStencil8` is already.
+        out.set(Features::DEPTH32FLOAT_STENCIL8, true);
         // Every Apple GPU has ETC2 and EAC; Macs with other GPUs have none.
         out.set(
             Features::TEXTURE_COMPRESSION_ETC2,

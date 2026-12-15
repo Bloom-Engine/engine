@@ -148,8 +148,15 @@ impl Queue {
             );
             return self.0.errors.invalid(message);
         }
-        crate::gpu::totals::uploaded(true, data.len());
         let mut state = self.0.state();
+        // Again under the lock: a destroy and a collect between the check above and here may have
+        // emptied it, and none can once the write is pending (`Shared::unused`).
+        if buffer.life().destroyed() {
+            drop(state);
+            let message = format!("write_buffer: {} is destroyed", buffer.name());
+            return self.0.errors.invalid(message);
+        }
+        crate::gpu::totals::uploaded(true, data.len());
         state.zero_first(&self.0, buffer.raw().as_object());
         let (block, at) = state.staging.filled(&self.0.raw, data);
         let blit = state.blit(&self.0);
@@ -179,8 +186,14 @@ impl Queue {
             let message = format!("write_texture: the texture {}", to.texture.life().why());
             return self.0.errors.invalid(message);
         }
-        crate::gpu::totals::uploaded(false, data.len());
         let mut state = self.0.state();
+        // Again under the lock, as in `write_buffer`.
+        if to.texture.life().destroyed() {
+            drop(state);
+            let message = format!("write_texture: the texture {}", to.texture.life().why());
+            return self.0.errors.invalid(message);
+        }
+        crate::gpu::totals::uploaded(false, data.len());
         #[cfg(feature = "unwritten-check")]
         super::unwritten::written(to.texture.raw());
         state.settle_one(&self.0, to.texture, first_of_copy(&to, size));

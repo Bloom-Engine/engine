@@ -267,6 +267,14 @@ fn a_texture_past_the_limits_is_an_error_and_never_a_panic() {
         refuses(&device, || device.create_texture(&samples)),
         "2 samples"
     );
+    // WebGPU: 4 samples only for a render attachment (Direct3D 12 cannot make one without).
+    let sampled_only = gpu::TextureDescriptor {
+        sample_count: 4,
+        usage: gpu::TextureUsages::TEXTURE_BINDING,
+        ..texture_desc(F::Rgba8Unorm, 4, 4)
+    };
+    let refused = refuses(&device, || device.create_texture(&sampled_only));
+    assert!(refused, "4 samples without RENDER_ATTACHMENT");
     let mips = gpu::TextureDescriptor {
         mip_level_count: 4,
         ..texture_desc(F::Rgba8Unorm, 4, 4)
