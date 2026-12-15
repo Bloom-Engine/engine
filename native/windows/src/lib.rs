@@ -653,12 +653,20 @@ mod win32 {
     }
 }
 
+/// Whether this build draws with Bloom's own Direct3D 12 backend: the same answer as
+/// `default_backend` and `backend` in bloom-shared's build.rs give, in this crate's words (that
+/// script's cfgs are not visible here). Named, or any Windows target without another backend named.
+const BLOOM_D3D12: bool = cfg!(any(
+    feature = "d3d12-backend",
+    all(not(feature = "wgpu-backend"), not(feature = "vulkan-backend"))
+));
+
 /// The pack of cooked shaders a game ships for Bloom's Direct3D 12: `shaders/d3d12.pack`
 /// beside the executable (docs/d3d12-backend-known-issues.md, "Cooked shaders"). Says in one
 /// line whether one is used. A run with `BLOOM_COOKED_SHADERS`, which names its own, and
 /// a build without the backend: nothing.
 fn use_shipped_cooked_shaders() {
-    if !cfg!(feature = "d3d12-backend") || std::env::var_os("BLOOM_COOKED_SHADERS").is_some() {
+    if !BLOOM_D3D12 || std::env::var_os("BLOOM_COOKED_SHADERS").is_some() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
@@ -893,8 +901,10 @@ unsafe fn init_engine_for_hwnd(
         // path there unless BLOOM_GPU_DRIVEN is set explicitly. #162 is the
         // fuller fix (bounded multi-draw fallback on DX12). Bloom's own
         // Direct3D 12 backend passes first_instance (#269): not there.
-        #[cfg(not(feature = "d3d12-backend"))]
-        if info.backend == gpu::Backend::Dx12 && std::env::var_os("BLOOM_GPU_DRIVEN").is_none() {
+        if !BLOOM_D3D12
+            && info.backend == gpu::Backend::Dx12
+            && std::env::var_os("BLOOM_GPU_DRIVEN").is_none()
+        {
             std::env::set_var("BLOOM_GPU_DRIVEN", "0");
             eprintln!("bloom: DX12: GPU-driven submission off (first_instance does not reach the shader)");
         }

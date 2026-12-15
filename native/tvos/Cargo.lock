@@ -170,6 +170,7 @@ dependencies = [
  "sha2",
  "web-sys",
  "wgpu",
+ "windows",
 ]
 
 [[package]]
@@ -181,7 +182,6 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "raw-window-handle",
- "wgpu",
 ]
 
 [[package]]

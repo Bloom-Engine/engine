@@ -76,6 +76,29 @@ pub(super) struct Still {
     eye: ([f32; 3], [f32; 3]),
     /// This frame, by slot: the TLAS instance transform, rows of 3×4 (identity unless cut).
     transforms: Vec<[f32; 12]>,
+    /// Why each decision of the tests went as it did, for their failure messages.
+    #[cfg(test)]
+    pub(super) why: Vec<&'static str>,
+}
+
+/// The first input that differs from the key, or "same".
+#[cfg(test)]
+fn differs(last: &StillKey, now: &Inputs<'_>, pose: &[[[f32; 4]; 4]]) -> &'static str {
+    if last.written != now.written {
+        "written"
+    } else if last.v_base != now.v_base || last.v_count != now.v_count {
+        "window"
+    } else if last.model != *now.model {
+        "model"
+    } else if last.pose.as_slice() != pose {
+        "pose"
+    } else if last.source != *now.source {
+        "source"
+    } else if last.geometry != *now.geometry {
+        "geometry"
+    } else {
+        "same"
+    }
 }
 
 /// An instance transform that moves nothing.
@@ -320,6 +343,15 @@ impl Still {
             .filter(|_| cut_kept)
             .map(|last| rows(&cut_transform((&last.model, &last.pose), (now.model, pose))));
         let kept = still || cut_kept;
+        #[cfg(test)]
+        let why = match (&keys[at], off, need_new, morphed) {
+            (_, true, _, _) => "off",
+            (_, _, true, _) => "need-new",
+            (_, _, _, true) => "morphed",
+            (None, ..) => "no-key",
+            _ if cut_kept => "cut",
+            (Some(last), ..) => differs(last, &now, pose),
+        };
         if !kept {
             if morphed {
                 // Its source changes with weights this does not see: never a key to match.
@@ -345,6 +377,8 @@ impl Still {
             }
         }
         self.pose_frame = pose_frame;
+        #[cfg(test)]
+        self.why.push(why);
         self.kept[i] = kept;
         if let Some(rows) = moved {
             self.transforms[i] = rows;

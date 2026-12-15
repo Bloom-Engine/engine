@@ -17,6 +17,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Bloom's own backends check every layout against the device's limits (gpu/limit_check.rs):
+  # on in debug builds, and in release with this.
+  BLOOM_GPU_CHECK: "1"
   # Pin macOS deployment target so cached object files carry a stable
   # LC_VERSION_MIN regardless of which runner image Apple rolls to next.
   MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -122,16 +125,17 @@ jobs:
           name: shared-tests-reference
 
   # ---------------------------------------------------------------------------
-  # Bloom's own backends on Windows, by name: the build and the library suite.
-  # The runner has only Microsoft's software adapters, so the golden tests and
-  # the Vulkan test rig skip and say so; tools/gpu_kit_windows.ps1 runs them on a
-  # machine with a GPU. d3d12-backend joins the matrix once it is on main (#284).
+  # The backends on Windows that are not its default (Bloom's Direct3D 12, which
+  # shared-tests runs), by name: Bloom's Vulkan, and wgpu, the reference. The
+  # runner has only Microsoft's software adapters, so the golden tests and the
+  # Vulkan test rig skip and say so; tools/gpu_kit_windows.ps1 runs them on a
+  # machine with a GPU.
   # ---------------------------------------------------------------------------
   shared-tests-windows-backends:
     strategy:
       fail-fast: false
       matrix:
-        feature: [vulkan-backend, d3d12-backend]
+        feature: [vulkan-backend, wgpu-backend]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -658,6 +662,85 @@ jobs:
           name: mobile-${{ matrix.crate }}-${{ matrix.target }}-${{ strategy.job-index }}
 
   # ---------------------------------------------------------------------------
+  # The Windows targets besides x86_64 with MSVC: ARM64 (MSVC) and the GNU toolchain. Bloom's
+  # Direct3D 12 is their default backend too (native/shared/build.rs, `default_backend`), and no
+  # such machine is in the loop: this proves they compile, nothing more (docs/gpu-interface.md).
+  # Jolt is left out as in mobile-targets; the C of minimp3 needs the target's compiler, which
+  # the runner image has (the MSVC ARM64 tools; MinGW-w64).
+  # ---------------------------------------------------------------------------
+  windows-targets:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { crate: shared, target: aarch64-pc-windows-msvc, features: "models3d,image-extras" }
+          - { crate: windows, target: aarch64-pc-windows-msvc, features: "models3d,image-extras" }
+          - { crate: shared, target: x86_64-pc-windows-gnu, features: "models3d,image-extras" }
+          - { crate: windows, target: x86_64-pc-windows-gnu, features: "models3d,image-extras" }
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: MinGW-w64 on PATH
+        if: contains(matrix.target, 'gnu')
+        run: |
+          for dir in /c/mingw64/bin /c/msys64/mingw64/bin; do
+            if [ -x "$dir/gcc.exe" ]; then echo "$(cygpath -w "$dir")" >> "$GITHUB_PATH"; "$dir/gcc.exe" --version | head -1; exit 0; fi
+          done
+          echo "CI PROVED NOTHING: no MinGW-w64 gcc on this runner" >&2
+          exit 1
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/${{ matrix.crate }}/target
+          key: ${{ runner.os }}-${{ matrix.crate }}-${{ matrix.target }}-${{ hashFiles(format('native/{0}/Cargo.lock', matrix.crate)) }}
+          restore-keys: ${{ runner.os }}-${{ matrix.crate }}-${{ matrix.target }}-
+
+      - name: cross / target-check
+        env:
+          BLOOM_CROSS_CRATE: ${{ matrix.crate }}
+          BLOOM_CROSS_TARGET: ${{ matrix.target }}
+          BLOOM_CROSS_FEATURES: ${{ matrix.features }}
+          # minimp3's header picks NEON by __ARM_NEON or __aarch64__, which MSVC does not define on
+          # ARM64 (only _M_ARM64), and then stops: "MINIMP3_ONLY_SIMD used, but SSE/NEON not
+          # enabled". A game's build for this target needs the same (docs/gpu-interface.md).
+          CFLAGS_aarch64_pc_windows_msvc: -D__ARM_NEON
+        run: |
+          ./scripts/ci-check.sh --cross --component target-check
+          node tools/ci-ran.js --cross target-check
+          # The backend the build chose: cargo reports the cfgs of bloom-shared's build script (the
+          # same check again, from its cache).
+          features="${{ matrix.features }}"
+          ( cd native/${{ matrix.crate }} && cargo check --locked --target ${{ matrix.target }} --no-default-features ${features:+--features "$features"} --message-format=json 2>/dev/null ) > backend-cfg.json
+          node -e '
+            const lines = require("fs").readFileSync("backend-cfg.json", "utf8").split("\n").filter(Boolean);
+            const cfgs = lines.map((l) => JSON.parse(l))
+              .filter((m) => m.reason === "build-script-executed" && /bloom-shared/.test(m.package_id))
+              .flatMap((m) => m.cfgs);
+            console.log("backend cfg: " + (cfgs.join(" ") || "none"));
+            if (!cfgs.length) { console.error("CI PROVED NOTHING: cargo reported no build script of bloom-shared"); process.exit(1); }
+            if (!cfgs.includes("bloom_d3d12")) { console.error("${{ matrix.target }}: not built for Bloom'"'"'s Direct3D 12"); process.exit(1); }
+          '
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: windows-${{ matrix.crate }}-${{ matrix.target }}-${{ strategy.job-index }}
+
+  # ---------------------------------------------------------------------------
   # The Apple cross-compiles: the same `cargo check` per crate x target x features as
   # mobile-targets, every triple on every PR, but four macOS jobs instead of twenty. macOS
   # runners are the queue's bottleneck and each check takes 12-33 s warm, so twenty jobs cost
@@ -671,9 +754,9 @@ jobs:
       matrix:
         include:
           # Each row of `rows`: crate, target, features (none: the crate's defaults off).
-          # Mac Catalyst is the iOS crate. The device, the simulator and Catalyst on Apple's chips are
-          # on their default, Bloom's Metal, and on wgpu by name, the reference; the x86_64 simulator
-          # and x86_64 Catalyst stay on wgpu (docs/gpu-interface.md, 5d).
+          # Mac Catalyst is the iOS crate. Every row is on its default, Bloom's Metal; the device, the
+          # simulator and Catalyst on Apple's chips also on wgpu by name, the reference. The x86_64
+          # simulator and x86_64 Catalyst are proven by this compile only (docs/gpu-interface.md, 5d).
           - group: ios-watchos
             targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-ios-macabi,x86_64-apple-ios-macabi,aarch64-apple-watchos,aarch64-apple-watchos-sim
             rows: |
@@ -705,17 +788,17 @@ jobs:
             rows: |
               shared aarch64-apple-darwin frame-buffer-check,models3d,image-extras
               shared aarch64-apple-darwin frame-buffer-check,wgpu-backend,models3d,image-extras
-          # bloom-shared on Bloom's Metal on the Apple targets the other groups do not check it on: by
-          # name where it is not the default yet, on their default for visionOS (docs/gpu-interface.md,
-          # "Test kits").
+          # bloom-shared on Bloom's Metal where nothing runs it on a GPU: the Intel targets on their
+          # default (their only proof is this compile: no Intel hardware in the loop), and visionOS on
+          # its default (docs/gpu-interface.md, "Test kits").
           - group: shared-metal
             targets: x86_64-apple-darwin,x86_64-apple-ios,aarch64-apple-visionos,aarch64-apple-visionos-sim,x86_64-apple-ios-macabi
             rows: |
-              shared x86_64-apple-darwin metal-native,models3d,image-extras
-              shared x86_64-apple-ios metal-native,models3d,image-extras
+              shared x86_64-apple-darwin models3d,image-extras
+              shared x86_64-apple-ios models3d,image-extras
               shared aarch64-apple-visionos models3d,image-extras
               shared aarch64-apple-visionos-sim models3d,image-extras
-              shared x86_64-apple-ios-macabi metal-native,models3d,image-extras
+              shared x86_64-apple-ios-macabi models3d,image-extras
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4

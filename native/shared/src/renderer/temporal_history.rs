@@ -54,6 +54,7 @@ impl Renderer {
         #[cfg(feature = "models3d")]
         self.invalidate_registered_virtual_hiz(false);
         self.temporal_camera_cut_pending = true;
+        self.scene_cover.note_history_reset();
     }
 }
 

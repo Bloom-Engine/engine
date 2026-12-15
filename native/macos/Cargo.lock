@@ -363,7 +363,6 @@ dependencies = [
  "objc2-quartz-core",
  "raw-window-handle",
  "rfd",
- "wgpu",
 ]
 
 [[package]]
@@ -407,6 +406,7 @@ dependencies = [
  "sha2",
  "web-sys",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

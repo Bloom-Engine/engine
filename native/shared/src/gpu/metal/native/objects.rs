@@ -237,6 +237,9 @@ impl Device {
         &self,
         desc: &BindGroupLayoutDescriptor<'_>,
     ) -> BindGroupLayout {
+        crate::gpu::limit_check::enforce(|| {
+            crate::gpu::limit_check::group(desc.label, desc.entries, &self.limits())
+        });
         BindGroupLayout(GroupLayout::new(self.0.raw.clone(), desc.entries).into())
     }
 
@@ -285,6 +288,11 @@ impl Device {
 
     pub fn create_pipeline_layout(&self, desc: &PipelineLayoutDescriptor<'_>) -> PipelineLayout {
         assert_eq!(desc.immediate_size, 0, "gpu: nothing has immediates");
+        crate::gpu::limit_check::enforce(|| {
+            let groups = desc.bind_group_layouts.iter();
+            let groups = groups.map(|layout| layout.map(|layout| &layout.0.entries[..]));
+            crate::gpu::limit_check::pipeline(desc.label, groups, &self.limits())
+        });
         let layouts = desc.bind_group_layouts.iter();
         PipelineLayout(
             layouts

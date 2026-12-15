@@ -64,6 +64,7 @@ mod capability_api;
 mod card_capture_pass;
 use card_capture_pass::CardCaptureDraw;
 mod color_grade;
+mod cull_frame_stats;
 mod draw2d;
 mod env_prefilter;
 mod final_pass;
@@ -102,6 +103,8 @@ mod postfx_chain;
 mod pt_dyn_pool;
 mod pt_dyn_still;
 pub use pt_dyn_still::{take_skins_cut, take_skins_kept};
+mod ray_scene_budget;
+pub use ray_scene_budget::blas_pending;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -114,6 +117,7 @@ mod quality_readback;
 mod queries;
 mod recent_bind_groups;
 mod refractive_reflections;
+mod scene_cover;
 mod scene_pass;
 mod sdf_clipmap_prep;
 mod shaders;
@@ -593,6 +597,7 @@ pub struct Renderer {
     lighting_uniforms: Box<LightingUniforms>,
     lighting_upload_tracker: lighting_upload::LightingUploadTracker,
     frame_resource_stats: frame_resource_stats::FrameResourceStats,
+    cull_frame_stats: cull_frame_stats::CullFrameStats,
     steady_state_frame_resource_stats: frame_resource_stats::FrameResourceStats,
     pipeline_creation_count: u64,
     lighting_buffer: gpu::Buffer,
@@ -685,6 +690,7 @@ pub struct Renderer {
     /// The game's colour grade (color_grade.rs), read by the composite.
     color_grade: color_grade::ColorGrade,
     volumetric_fog: volumetric_fog::VolumetricFog,
+    scene_cover: scene_cover::SceneCover,
     pub composite_sampler: gpu::Sampler,
     composite_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::CompositeSource::COUNT * 2],
     /// 0 = ACES (default, matches bloom-reference), 1 = AgX.
@@ -1079,8 +1085,10 @@ pub struct Renderer {
     pub tlas_max_instances: u32,
     /// Triangles of new BLAS admitted to the ray scene per frame; 0 (the
     /// default) admits one BLAS a frame whatever its size. Set by the world
-    /// streamer while a streamed world is open.
+    /// streamer while a streamed world is open, else the game's (below).
     pub blas_build_triangle_budget: u32,
+    /// The game's budget (`ray_scene_budget.rs`), in force while no streamed world is open.
+    pub blas_budget_game: u32,
     /// Capacity the CURRENT tlas object was created with. The dynamic
     /// (skinned) instance count grows mid-run when waves spawn, so the
     /// TLAS must be recreated when the total exceeds what it was built
@@ -1161,6 +1169,10 @@ pub struct Renderer {
     /// (model cache handle, mesh index, CPU vertex pointer, vertex count,
     /// index count). Lets an unchanged frame skip the re-upload.
     pt_dyn_uploaded_layout: Vec<(u64, usize, usize, u32, u32)>,
+    /// With the path tracer on, what the static part of the last upload was copied from
+    /// (`static_pt_key`): the scene's geometry version and each node's window, in order. None
+    /// when the last upload had no static part.
+    pt_static_uploaded_key: Option<u64>,
     /// Per-slot geometry windows for compute pre-skin and BLAS build.
     pt_dyn_windows: Vec<PtDynWindow>,
     /// Dynamic BLAS pool, recreated when a slot's geometry size changes.
@@ -8105,6 +8117,7 @@ impl Renderer {
             lighting_uniforms: Box::new(lighting_uniforms),
             lighting_upload_tracker: lighting_upload::LightingUploadTracker::new(lighting_uniforms),
             frame_resource_stats: frame_resource_stats::FrameResourceStats::default(),
+            cull_frame_stats: Default::default(),
             steady_state_frame_resource_stats: Default::default(),
             pipeline_creation_count: 0,
             lighting_buffer,
@@ -8150,6 +8163,7 @@ impl Renderer {
             tonemap_lut,
             color_grade,
             volumetric_fog: volumetric_fog::VolumetricFog::new(),
+            scene_cover: Default::default(),
             composite_sampler,
             composite_bind_group_cache: std::array::from_fn(|_| None),
             // 1 = AgX (Troy Sobotka 2022). Matches Blender 4.0+ and
@@ -8352,6 +8366,7 @@ impl Renderer {
             tlas: None,
             tlas_max_instances: 1024,
             blas_build_triangle_budget: 0,
+            blas_budget_game: 0,
             tlas_created_cap: 0,
             tlas_built_version: 0,
             tlas_instance_data_buffer: None,
@@ -8389,6 +8404,7 @@ impl Renderer {
             pt_dynamic_draws: Vec::new(),
             pt_dyn_still: Default::default(),
             pt_dyn_uploaded_layout: Vec::new(),
+            pt_static_uploaded_key: None,
             pt_dyn_windows: Vec::new(),
             pt_dyn_blas: Vec::new(),
             pt_dyn_blas_frame: 0,
@@ -10084,6 +10100,13 @@ impl Renderer {
         };
         let mut shared_pt_geometry: std::collections::HashMap<usize, (u32, u32, u32)> =
             std::collections::HashMap::new();
+        // What the static part of the megabuffers is copied from: with the dynamic layout, it
+        // says whether the buffers already hold what this frame would upload (issue 375).
+        let mut static_key = build_static_pt_geometry.then(|| {
+            let h = types::fnv1a_bytes(types::FNV_OFFSET, &scene.geometry_version.to_le_bytes());
+            let h = types::fnv1a_bytes(h, &(runtime_texture_count as u64).to_le_bytes());
+            types::fnv1a_bytes(h, &[self.pt_texture_arrays_enabled as u8])
+        });
         for &h in instance_handles {
             let n = scene.nodes.get(h).unwrap();
             let e = n.material.emissive;
@@ -10145,6 +10168,18 @@ impl Renderer {
                         && index_count != 0
                         && n.secondary_tex_coords().is_some(),
                 );
+                if let Some(key) = static_key.as_mut() {
+                    *key = types::fnv1a_bytes(*key, &h.to_bits().to_le_bytes());
+                    *key = types::fnv1a_bytes(
+                        *key,
+                        bytemuck::bytes_of(&[
+                            vertex_base,
+                            index_base,
+                            index_count,
+                            uses_uv1 as u32,
+                        ]),
+                    );
+                }
                 pt_geometry::append_pt_secondary_uvs(
                     &mut geo_secondary_uvs,
                     vertex_base as usize,
@@ -10265,10 +10300,12 @@ impl Renderer {
                 }
             }
         }
+        // With the path tracer on, the static part must be the same too: a re-upload writes the
+        // bind pose back over every dynamic window, so the still-skin key counts it (`written`).
         let reuse_dyn_geometry = pooled.is_some()
-            || !build_static_pt_geometry
-                && !dyn_layout.is_empty()
+            || !dyn_layout.is_empty()
                 && dyn_layout == self.pt_dyn_uploaded_layout
+                && static_key == self.pt_static_uploaded_key
                 && self.pt_geo_vertex_buffer.is_some()
                 && self.pt_geo_index_buffer.is_some();
         pt_geometry::report_pt_geometry_overflow(dyn_left_out, &geo_budget);
@@ -10379,12 +10416,12 @@ impl Renderer {
             self.pt_dyn_still.written = self.pt_dyn_still.written.wrapping_add(1);
             // (the pool's windows, if any, are overwritten)
             self.pt_dyn_pool.clear();
-            // Remember the layout only when the buffers hold nothing but
-            // these dynamic windows.
-            self.pt_dyn_uploaded_layout = if uploaded && !build_static_pt_geometry {
-                dyn_layout
+            // Remember what the buffers now hold: these dynamic windows, after the static part
+            // when the path tracer is on.
+            (self.pt_dyn_uploaded_layout, self.pt_static_uploaded_key) = if uploaded {
+                (dyn_layout, static_key)
             } else {
-                Vec::new()
+                (Vec::new(), None)
             };
             uploaded
         } else {
@@ -10513,6 +10550,7 @@ impl Renderer {
             count
         };
         let pending_handles: Vec<f64> = scene.pending_blas_builds.drain(..build_count).collect();
+        ray_scene_budget::note_pending(scene.pending_blas_builds.len());
         // Nodes can be destroyed or have their geometry replaced between
         // prepare() queuing a build and this frame consuming it. Keep the
         // descriptor, buffer and key arrays aligned by admitting only handles
@@ -12632,6 +12670,7 @@ impl Renderer {
     pub fn begin_frame(&mut self) {
         self.texture_streaming_tick();
         self.lighting_upload_tracker.begin_frame();
+        self.cull_frame_stats.begin_frame();
         self.frame_resource_stats
             .begin_frame(self.total_pipeline_creation_count());
         self.vertices_2d.clear();
@@ -13512,7 +13551,11 @@ impl Renderer {
                 })
             };
             #[cfg(not(feature = "graph-check"))]
-            let result = if graph_debug_markers {
+            let result = if crate::profiler::serial_passes() {
+                g.execute_between(&mut ctx, |c| {
+                    crate::profiler::serial_split(&c.r.device, &c.r.queue, c.encoder)
+                })
+            } else if graph_debug_markers {
                 g.execute_marked(&mut ctx)
             } else {
                 g.execute(&mut ctx)
@@ -14025,16 +14068,21 @@ impl Renderer {
         fovy: f32,
         projection: f32,
     ) {
+        let camera = split_views::SplitCamera {
+            pos: [pos_x, pos_y, pos_z],
+            target: [target_x, target_y, target_z],
+            up: [up_x, up_y, up_z],
+            fovy,
+            projection,
+            set: true,
+        };
         if !self.split.active {
-            self.split_note_user_camera(split_views::SplitCamera {
-                pos: [pos_x, pos_y, pos_z],
-                target: [target_x, target_y, target_z],
-                up: [up_x, up_y, up_z],
-                fovy,
-                projection,
-                set: true,
-            });
+            self.note_user_camera(&camera);
+            self.split_note_user_camera(camera);
         }
+        let camera = self.hold_valid_camera(camera);
+        let ([pos_x, pos_y, pos_z], [target_x, target_y, target_z]) = (camera.pos, camera.target);
+        let ([up_x, up_y, up_z], fovy, projection) = (camera.up, camera.fovy, camera.projection);
         let (pw, ph) = self.pipeline_size();
         let aspect = pw as f32 / ph.max(1) as f32;
         let (near, far) = (self.camera_near, self.camera_far);
@@ -14082,6 +14130,7 @@ impl Renderer {
             [up_x, up_y, up_z],
         );
         let vp = mat4_multiply(proj, view);
+        self.note_view_projection(&camera, &vp);
         self.current_vp_matrix = vp;
         self.current_view_matrix = view;
         self.current_proj_matrix = proj;

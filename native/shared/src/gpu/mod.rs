@@ -89,10 +89,20 @@ mod clear_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 #[cfg(any(bloom_native, feature = "shader-cook", feature = "d3d12-cook"))]
 mod cooked;
-#[cfg(any(feature = "d3d12-backend", all(windows, feature = "d3d12-cook")))]
+#[cfg(any(
+    feature = "d3d12-backend",
+    bloom_d3d12,
+    all(windows, feature = "d3d12-cook")
+))]
 mod d3d12;
 mod descriptors;
 mod frame_buffer;
+// Layouts checked against the limits the device was opened with, by Bloom's own backends.
+#[cfg_attr(
+    not(any(bloom_metal, bloom_vulkan, feature = "d3d12-backend")),
+    allow(dead_code)
+)]
+mod limit_check;
 /// Live GPU memory by kind (Bloom's Metal counts it).
 pub mod memory;
 #[cfg(bloom_metal)]

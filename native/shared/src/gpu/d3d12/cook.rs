@@ -478,7 +478,8 @@ mod dxc {
     }
 
     /// The folders `dxcompiler.dll` is looked for in: `BLOOM_DXC_DIR`, the program's folder,
-    /// the system's search path, then the newest Windows SDK's.
+    /// the system's search path, then the newest Windows SDK's, in the folder of the program's
+    /// own architecture (DXC is a DLL: an ARM64 program cannot load the x64 one).
     fn candidates() -> Vec<Option<std::path::PathBuf>> {
         let mut all = Vec::new();
         if let Some(folder) = std::env::var_os("BLOOM_DXC_DIR") {
@@ -496,7 +497,11 @@ mod dxc {
             let mut versions: Vec<_> = read.flatten().map(|e| e.path()).collect();
             versions.sort();
             for version in versions.into_iter().rev() {
-                all.push(Some(version.join("x64")));
+                all.push(Some(version.join(if cfg!(target_arch = "aarch64") {
+                    "arm64"
+                } else {
+                    "x64"
+                })));
             }
         }
         all

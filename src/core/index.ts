@@ -19,7 +19,7 @@ export {
   AppState, getAppState, getAppStateChanges, getBackgroundSeconds, getDeviceGravity,
   kvSet, kvGet, kvRemove, kvSync, kvSetCloud, kvCloudAvailable, kvCloudChanges,
   getThermalState, getLowPowerMode, getDeviceMemoryGb, getDeviceCores, getDeviceModel,
-  getMemoryFootprintMb, getMemoryAvailableMb, getFrameCounter, getGpuMemoryMb,
+  getMemoryFootprintMb, getMemoryAvailableMb, getMemoryPressure, getFrameCounter, getGpuMemoryMb,
   setGpuFrameSampling, setGpuFrameSamplingLight, getGpuFrameMs, getGpuFrameSamples, setFramePacing, setSurfaceScale,
   PackState, PackError, assetPackDeclare, assetPackRequest, assetPackState, assetPackProgress, assetPackError,
   assetPackBytes, assetPackSimulate,
@@ -30,6 +30,8 @@ export {
 } from './pads';
 // Skinned meshes in the ray scene (also from the package root).
 export { setRaySkinCut } from './ray_skin';
+// How fast new meshes join the ray scene (also from the package root).
+export { setBlasBuildTriangleBudget, getBlasPending } from './ray_scene';
 
 // FFI declarations
 declare function bloom_init_window(width: number, height: number, title: number, fullscreen: number): void;
