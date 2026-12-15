@@ -18,6 +18,13 @@ impl Device {
         self.0.errors.push_scope(filter)
     }
 
+    /// A validation error found by a layer above (WebGPU's state rules, such as a call on a
+    /// locked encoder), reported as bgpu reports its own: to this thread's innermost scope
+    /// that catches it, or else to the handler.
+    pub fn report_validation_error(&self, description: impl Into<String>) {
+        self.0.errors.invalid(description.into());
+    }
+
     /// This thread's scopes on this device, to carry to a thread that works for this place (a
     /// pipeline made on a worker): `CarriedErrorScopes::run` there, and they catch its errors.
     pub fn carry_error_scopes(&self) -> CarriedErrorScopes {

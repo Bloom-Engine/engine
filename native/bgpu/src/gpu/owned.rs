@@ -12,17 +12,27 @@
 use super::{CommandEncoder, ComputePass, RenderPass};
 use std::mem::ManuallyDrop;
 
-/// A render pass that owns its encoder (`CommandEncoder::into_render_pass`).
+/// A render pass that owns its encoder (`CommandEncoder::into_render_pass`). `Send` where the
+/// backend's pass and encoder are (`Owner`), so a layer may keep it in a `Mutex`.
 pub struct OwnedRenderPass {
     pass: ManuallyDrop<RenderPass<'static>>,
-    encoder: *mut CommandEncoder,
+    encoder: Owner<CommandEncoder>,
 }
 
 /// A compute pass that owns its encoder (`CommandEncoder::into_compute_pass`).
 pub struct OwnedComputePass {
     pass: ManuallyDrop<ComputePass<'static>>,
-    encoder: *mut CommandEncoder,
+    encoder: Owner<CommandEncoder>,
 }
+
+/// The boxed encoder a pass owns, as a pointer, since the pass borrows it.
+#[derive(Clone, Copy)]
+struct Owner<E>(*mut E);
+
+// SAFETY: the box is the pass's alone (`into_*_pass` makes it, `ends` frees it) and nothing else
+// points into it but the pass beside it; moved to another thread, both go. So the pass may move
+// if the encoder may: the owned pass is `Send` exactly when this and its backend pass are.
+unsafe impl<E: Send> Send for Owner<E> {}
 
 impl CommandEncoder {
     /// A render pass begun by `begin` (`begin_render`, `begin_render_occluded`), owning the
@@ -37,7 +47,7 @@ impl CommandEncoder {
         let pass = unsafe { std::mem::transmute::<RenderPass<'_>, RenderPass<'static>>(pass) };
         OwnedRenderPass {
             pass: ManuallyDrop::new(pass),
-            encoder,
+            encoder: Owner(encoder),
         }
     }
 
@@ -52,7 +62,7 @@ impl CommandEncoder {
         let pass = unsafe { std::mem::transmute::<ComputePass<'_>, ComputePass<'static>>(pass) };
         OwnedComputePass {
             pass: ManuallyDrop::new(pass),
-            encoder,
+            encoder: Owner(encoder),
         }
     }
 }
@@ -78,7 +88,7 @@ impl OwnedRenderPass {
     pub fn end(self) -> CommandEncoder {
         let mut this = ManuallyDrop::new(self);
         // Read first: `&mut this.pass` borrows all of `this`, through `DerefMut`.
-        let encoder = this.encoder;
+        let encoder = this.encoder.0;
         // SAFETY: `this` is not dropped, so neither is used again.
         unsafe { ends(&mut this.pass, encoder) }
     }
@@ -88,7 +98,7 @@ impl Drop for OwnedRenderPass {
     /// Not ended: the pass ends and the encoder is dropped with it, never submitted.
     fn drop(&mut self) {
         // SAFETY: drop runs once.
-        drop(unsafe { ends(&mut self.pass, self.encoder) });
+        drop(unsafe { ends(&mut self.pass, self.encoder.0) });
     }
 }
 
@@ -102,7 +112,7 @@ impl OwnedComputePass {
     /// Ends the pass and gives back its encoder.
     pub fn end(self) -> CommandEncoder {
         let mut this = ManuallyDrop::new(self);
-        let encoder = this.encoder;
+        let encoder = this.encoder.0;
         // SAFETY: as in `OwnedRenderPass::end`.
         unsafe { ends(&mut this.pass, encoder) }
     }
@@ -111,7 +121,7 @@ impl OwnedComputePass {
 impl Drop for OwnedComputePass {
     fn drop(&mut self) {
         // SAFETY: drop runs once.
-        drop(unsafe { ends(&mut self.pass, self.encoder) });
+        drop(unsafe { ends(&mut self.pass, self.encoder.0) });
     }
 }
 
