@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The golden tests in a browser, so two WebGPU backends can be compared on its GPU.
+"""The golden tests in a browser, on Bloom's WebGPU backend, against the stored pictures.
 
-    web_goldens.py build <name> [cargo arguments]   the tests as a page, e.g. `build wgpu`
+    web_goldens.py build <name> [cargo arguments]   the tests as a page, e.g. `build native --features webgpu-backend`
     web_goldens.py list <name>                      the tests it holds
     web_goldens.py run <name> <folder> [tests]      runs them in headless Chrome and writes their frames to
                                                     <folder>/<name>, named as BLOOM_FRAME_DUMP_DIR names them
@@ -10,14 +10,15 @@
                                                     past its first-run screens. Nothing is installed or
                                                     written there: the phone reaches this computer's server
                                                     through `adb reverse`, and the run's tab is closed after.
-Then: compare_frames.py <folder>/wgpu <folder>/native
+Two runs' frames can be compared with compare_frames.py <folder>/<one> <folder>/<other> (tools/web_goldens_kit.sh
+does, as evidence of repeatability).
 
 The test bodies are the native ones, unchanged. They wait for the GPU, which a page cannot do, so the page runs them
 with JavaScript Promise Integration (native/shared/src/web_goldens.rs says how). Chrome has it and Safari does not:
 this is a test tool for Chrome. Each test runs in a worker of its own, so a panic costs that test only.
 
-A page has no files: a test that reads a fixture or a golden fails there. The frames are what counts, as on a device
-(device_goldens.py)."""
+A page has no folders: the crate's files (the goldens, the fixtures) are asked of this runner, which serves them
+(tests/golden_render/files.rs), so each test compares with its stored picture as natively."""
 import functools, http.server, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse

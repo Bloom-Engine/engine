@@ -1,0 +1,7 @@
+# The golden tests that fail in headless Chrome on Bloom's WebGPU backend (the CI job browser-goldens,
+# tools/web_goldens_kit.sh, macOS runner), and why. tools/ci/golden_expected.py checks each of the kit's two runs
+# against it: a test leaving or joining this list fails the job, and a listed test must fail with the words in its
+# last column. Both failed the same way on wgpu's WebGPU in the last run that compared (run 49500778183, 09a76f5f).
+# <test> | <reason> | <numbers, for a measurement> | <words the log must hold>
+lighting_upload::golden_many_point_lights | in a page a pipeline is compiled after the warm-up (left Some(1), right Some(0)); the same on wgpu's WebGPU, run 49500778183 |  | stable topology must not compile after warm-up
+motion_producer_audit::procedural_foliage_wind_reconstructs_previous_deformation_velocity | the test sleeps, which a page's thread cannot (std's unsupported thread::sleep); the same on wgpu's WebGPU, run 49500778183 |  | can't sleep

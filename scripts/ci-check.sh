@@ -352,23 +352,8 @@ run_component() {
           --no-default-features \
           --features web
       )
-      # The web's default is Bloom's own WebGPU (build.rs, default_backend); wgpu, the reference,
-      # by name in the shared crate and in the web crate, so it keeps compiling while it is kept.
-      hr "bloom-shared: cargo check (wasm32, web and wgpu-backend: the reference)"
-      (
-        cd native/shared
-        cargo check \
-          --target wasm32-unknown-unknown \
-          --no-default-features \
-          --features web,wgpu-backend
-      )
-      hr "bloom-web: cargo check (wasm32, wgpu-backend: the reference)"
-      (
-        cd native/web
-        cargo check \
-          --target wasm32-unknown-unknown \
-          --features wgpu-backend
-      )
+      # The web's default is Bloom's own WebGPU (build.rs, default_backend). wgpu, the reference, is no
+      # longer checked here (issue 402, step 2).
       ;;
     quality-contract)
       hr "quality orchestration syntax and governance tests"
