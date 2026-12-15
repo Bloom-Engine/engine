@@ -741,8 +741,7 @@ impl Recorded {
 }
 
 /// `Diagnostics::barrier_checks` (process-wide): each texture barrier is also recorded alone on a
-/// list of
-/// its own, and one the runtime refuses is printed. Where the debug layer cannot be had.
+/// list of its own, and one the runtime refuses is printed. Where the debug layer cannot be had.
 fn checking() -> bool {
     crate::gpu::vocab::BARRIER_CHECKS.get().unwrap_or(false)
 }

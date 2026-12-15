@@ -43,7 +43,7 @@ draws cloth (`setModelClothWind`), so the cloth branch itself is covered by read
    mp3,hot-reload,models3d,image-extras --test golden_render --no-run`, with the NDK's
    `aarch64-linux-android24-clang` as linker (no Jolt: the test target does not link it for Android).
 2. Push the binary to a folder under `/data/local/tmp` and run
-   `WGPU_BACKEND=vulkan BLOOM_PIPELINE_LOG=1 BLOOM_PREWARM_WORKERS=1 ./golden_render --exact golden_shapes_2d
+   `BGPU_BACKEND=vulkan BLOOM_PIPELINE_LOG=1 BLOOM_PREWARM_WORKERS=1 ./golden_render --exact golden_shapes_2d
    --nocapture`. `BLOOM_PIPELINE_LOG` prints a line when a compile starts, so the pipeline that never finishes is
    named. The test then fails writing its picture (read-only path from the build computer): a frame was drawn.
 3. To see the crash, put the matrix parameter back. It is then certain, not three in four: with one pipeline in

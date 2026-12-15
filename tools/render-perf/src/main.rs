@@ -558,9 +558,9 @@ fn render_frame(engine: &mut EngineState, workload: Workload, material: u32) -> 
 
 fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-        // WGPU_BACKEND=vulkan|dx12|metal narrows the pick, as in the golden tests.
+        // BGPU_BACKEND=vulkan|dx12|metal narrows the pick, as in the golden tests.
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::PRIMARY),
-        // WGPU_DX12_COMPILER=dxc, so wgpu's DX12 compiles with DXC as Bloom's backend does.
+        // BGPU_DX12_COMPILER: the Direct3D 12 shader compiler.
         backend_options: gpu::BackendOptions::from_env_or_default(),
         ..bloom_shared::gpu_env::descriptor()
     });

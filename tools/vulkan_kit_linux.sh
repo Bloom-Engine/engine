@@ -50,7 +50,7 @@ else
 fi
 
 shared="$root/native/shared"
-export WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 BLOOM_REQUIRE_RAY_QUERY=1
+export BGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 BLOOM_REQUIRE_RAY_QUERY=1
 
 # The output of one test binary, from cargo's "Running tests/<name>.rs" line to the next.
 section() {

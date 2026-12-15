@@ -347,7 +347,7 @@ impl fmt::Display for RequestAdapterError {
                     write!(f, "{comma}{backend} {explanation}")?;
                 }
             }
-            RequestAdapterError::EnvNotSet => f.write_str("WGPU_ADAPTER_NAME not set")?,
+            RequestAdapterError::EnvNotSet => f.write_str("no adapter name in the environment")?,
         }
         Ok(())
     }

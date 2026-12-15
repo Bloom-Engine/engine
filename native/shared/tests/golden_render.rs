@@ -412,7 +412,7 @@ fn capture_realtime_diagnostics(eng: &mut EngineState, final_rgba: &[u8]) {
     }
     eng.renderer.set_path_tracing_debug_view(0);
 }
-/// With `WGPU_VALIDATION=1`: what the backend's validation layer says, on stderr, each line
+/// With `BGPU_VALIDATION=1`: what the backend's validation layer says, on stderr, each line
 /// beginning with `gpu validation:` so a run can be searched for it.
 struct ValidationMessages;
 
@@ -430,18 +430,17 @@ impl log::Log for ValidationMessages {
 
 fn try_engine() -> Option<EngineState> {
     let mut descriptor = bloom_shared::gpu_env::descriptor();
-    if std::env::var("WGPU_VALIDATION").is_ok_and(|value| value != "0") {
-        // WGPU_VALIDATION and WGPU_DEBUG are wgpu's own names; it reads them only when asked.
+    if std::env::var("BGPU_VALIDATION").is_ok_and(|value| value != "0") {
+        // BGPU_VALIDATION and BGPU_DEBUG: bgpu reads them only when asked (`with_env`).
         descriptor.flags = descriptor.flags.with_env();
         if log::set_logger(&ValidationMessages).is_ok() {
             log::set_max_level(log::LevelFilter::Warn);
         }
     }
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-        // WGPU_BACKEND=vulkan|dx12|metal|gl narrows the pick (Windows has two views of one GPU).
+        // BGPU_BACKEND=vulkan|dx12|metal|gl narrows the pick (Windows has two views of one GPU).
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        // WGPU_DX12_COMPILER=dxc: wgpu's Direct3D 12 with DXC, as a game on Windows has it and as
-        // Bloom's own Direct3D 12 backend cooks, for a comparison of the two.
+        // BGPU_DX12_COMPILER: the Direct3D 12 shader compiler.
         backend_options: gpu::BackendOptions::from_env_or_default(),
         ..descriptor
     });
@@ -464,8 +463,8 @@ fn try_engine() -> Option<EngineState> {
                 )
             );
         }
-        if let Ok(backend) = std::env::var("WGPU_BACKEND") {
-            panic!("WGPU_BACKEND={backend}, and no adapter of that backend was found");
+        if let Ok(backend) = std::env::var("BGPU_BACKEND") {
+            panic!("BGPU_BACKEND={backend}, and no adapter of that backend was found");
         }
         if software {
             panic!("BLOOM_GOLDEN_CPU=1, and no adapter was found");
@@ -1814,7 +1813,7 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
     backend_options.dx12.shader_compiler = gpu::Dx12Compiler::DynamicDxc {
         dxc_path: String::from("dxcompiler.dll"),
     };
-    // WGPU_BACKEND is honoured: a run that names a backend must not hold frames of another one.
+    // BGPU_BACKEND is honoured: a run that names a backend must not hold frames of another one.
     let named = gpu::Backends::from_env();
     let backends = named.unwrap_or(gpu::Backends::all());
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
@@ -1859,7 +1858,7 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
     let Some(adapter) = adapter else {
         // With a backend named, "not applicable" must not pass in silence: it is a failure there.
         if named.is_some() {
-            return Err("WGPU_BACKEND names a backend that has no ray queries here".into());
+            return Err("BGPU_BACKEND names a backend that has no ray queries here".into());
         }
         return Ok(None);
     };

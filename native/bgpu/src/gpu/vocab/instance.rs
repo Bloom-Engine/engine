@@ -1,6 +1,7 @@
-//! What an instance is made from, and what an adapter says it is (slice 2). The fields and
-//! environment variables are wgpu's (wgpu-types 29), so `WGPU_BACKEND`, `WGPU_VALIDATION` and the
-//! rest keep working on every backend.
+//! What an instance is made from, and what an adapter says it is (slice 2). The fields are
+//! wgpu's (wgpu-types 29); the environment variables wgpu read are `BGPU_*` here
+//! (`BGPU_BACKEND`, `BGPU_VALIDATION`, `BGPU_DEBUG`, `BGPU_DX12_COMPILER`, `BGPU_POWER_PREF` and
+//! the rest), read only by the `*from_env` and `with_env` functions.
 
 use super::super::types::flags;
 
@@ -55,12 +56,12 @@ impl Backends {
     /// OpenGL.
     pub const SECONDARY: Self = Self::GL;
 
-    /// `WGPU_BACKEND`, a comma-separated list, if it is set.
+    /// `BGPU_BACKEND`, a comma-separated list, if it is set.
     pub fn from_env() -> Option<Self> {
-        Some(Self::from_comma_list(&std::env::var("WGPU_BACKEND").ok()?))
+        Some(Self::from_comma_list(&std::env::var("BGPU_BACKEND").ok()?))
     }
 
-    /// `WGPU_BACKEND` if it is set, else these.
+    /// `BGPU_BACKEND` if it is set, else these.
     pub fn with_env(&self) -> Self {
         Self::from_env().unwrap_or(*self)
     }
@@ -127,20 +128,20 @@ impl InstanceFlags {
         Self::default().with_env()
     }
 
-    /// Each flag from its `WGPU_*` variable where that is set ("0" clears it).
+    /// Each flag from its `BGPU_*` variable where that is set ("0" clears it).
     pub fn with_env(mut self) -> Self {
         let env = |key: &str| std::env::var(key).ok().map(|value| value != "0");
         for (key, flag) in [
-            ("WGPU_VALIDATION", Self::VALIDATION),
-            ("WGPU_DEBUG", Self::DEBUG),
-            ("WGPU_DISCARD_HAL_LABELS", Self::DISCARD_HAL_LABELS),
+            ("BGPU_VALIDATION", Self::VALIDATION),
+            ("BGPU_DEBUG", Self::DEBUG),
+            ("BGPU_DISCARD_HAL_LABELS", Self::DISCARD_HAL_LABELS),
             (
-                "WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER",
+                "BGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER",
                 Self::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER,
             ),
-            ("WGPU_GPU_BASED_VALIDATION", Self::GPU_BASED_VALIDATION),
+            ("BGPU_GPU_BASED_VALIDATION", Self::GPU_BASED_VALIDATION),
             (
-                "WGPU_VALIDATION_INDIRECT_CALL",
+                "BGPU_VALIDATION_INDIRECT_CALL",
                 Self::VALIDATION_INDIRECT_CALL,
             ),
         ] {
@@ -177,16 +178,16 @@ impl Dx12Compiler {
         }
     }
 
-    /// `WGPU_DX12_COMPILER`, if it is set and known.
+    /// `BGPU_DX12_COMPILER`, if it is set and known.
     pub fn from_env() -> Option<Self> {
-        let value = std::env::var("WGPU_DX12_COMPILER").ok()?;
+        let value = std::env::var("BGPU_DX12_COMPILER").ok()?;
         match value.to_lowercase().as_str() {
             "dxc" | "dynamicdxc" => Some(Self::default_dynamic_dxc()),
             "staticdxc" => Some(Self::StaticDxc),
             "fxc" => Some(Self::Fxc),
             "auto" => Some(Self::Auto),
             _ => {
-                log::warn!("Unknown value `{value:?}` for `WGPU_DX12_COMPILER` environment variable. Expected `dynamicdxc` (alias `dxc`), `staticdxc`, `fxc`, or `auto`.");
+                log::warn!("Unknown value `{value:?}` for `BGPU_DX12_COMPILER` environment variable. Expected `dynamicdxc` (alias `dxc`), `staticdxc`, `fxc`, or `auto`.");
                 None
             }
         }
@@ -309,9 +310,9 @@ pub enum PowerPreference {
 }
 
 impl PowerPreference {
-    /// `WGPU_POWER_PREF`: `low`, `high` or `none`.
+    /// `BGPU_POWER_PREF`: `low`, `high` or `none`.
     pub fn from_env() -> Option<Self> {
-        match std::env::var("WGPU_POWER_PREF")
+        match std::env::var("BGPU_POWER_PREF")
             .ok()?
             .to_lowercase()
             .as_str()

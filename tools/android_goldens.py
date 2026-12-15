@@ -101,7 +101,7 @@ def main():
         # One test at a time: a phone's driver compiles shaders on few threads and its memory is small.
         # BLOOM_GOLDEN_CPU: an emulator's GPU may call itself a CPU; without it the suite would skip and pass.
         run = shell(f"cd {there} && chmod 755 golden_render && BLOOM_FRAME_DUMP_DIR={there}/frames BLOOM_GOLDEN_CPU=1 "
-                    f"WGPU_BACKEND=vulkan ./golden_render {' '.join(tests)} --test-threads=1 --nocapture 2>&1; echo \"kit exit $?\"")
+                    f"BGPU_BACKEND=vulkan ./golden_render {' '.join(tests)} --test-threads=1 --nocapture 2>&1; echo \"kit exit $?\"")
         log = run.stdout
         (out / "kit.log").write_text(log, encoding="utf-8")
         subprocess.run([*adb, "pull", f"{there}/frames/.", str(out / "frames")], capture_output=True)

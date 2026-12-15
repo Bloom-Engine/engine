@@ -469,7 +469,7 @@ run_component() {
       hr "the golden suite through the external-backend seam (the stub over Bloom's Vulkan) on lavapipe"
       mkdir -p vulkan-results
       ext=0
-      BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan EXTERNAL_GOLDENS_LOG="$ROOT/vulkan-results/golden-external.log" \
+      BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan EXTERNAL_GOLDENS_LOG="$ROOT/vulkan-results/golden-external.log" \
         tools/external_goldens.sh --base vulkan native/shared/tests/external_backend_stub --test-threads=2 || ext=$?
       if [ "$ext" -eq 2 ]; then
         return 2
@@ -484,7 +484,7 @@ run_component() {
       # Two golden tests against the stored pictures, then again with the validation layer and its
       # synchronization checks (vulkan-results/validation-native-validation.txt counts the messages).
       hr "Bloom's Vulkan on lavapipe: tools/vulkan_run.py --quick"
-      BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan python3 tools/vulkan_run.py --quick
+      BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan python3 tools/vulkan_run.py --quick
       # The backend's own unit tests (gpu::vulkan::*, the test rig in testing.rs): with
       # BLOOM_VULKAN_RIG_REQUIRED=1 a missing validation layer or device fails them instead of a
       # "skip:" line, and the two rig tests must be among those that passed.
@@ -512,7 +512,7 @@ run_component() {
       fi
       (
         cd native/shared
-        BLOOM_VULKAN_INFO=1 WGPU_VALIDATION=1 xvfb-run -a -s "-screen 0 640x480x24" \
+        BLOOM_VULKAN_INFO=1 BGPU_VALIDATION=1 xvfb-run -a -s "-screen 0 640x480x24" \
           cargo test --release --features vulkan-backend --test vulkan_surface \
           > ../../vulkan-results/vulkan-surface.log 2>&1 \
           || { tail -60 ../../vulkan-results/vulkan-surface.log; exit 1; }
@@ -535,7 +535,7 @@ run_component() {
       hr "the library's GPU tests on Bloom's Vulkan on lavapipe, a device required"
       (
         cd native/shared
-        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
+        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan cargo test --release \
           --features vulkan-backend --lib -- --skip gpu::vulkan:: \
           > ../../vulkan-results/library-gpu.log 2>&1 \
           || { grep -E "FAILED|panicked|BLOOM_GPU_TESTS_REQUIRED" ../../vulkan-results/library-gpu.log | head -40; exit 1; }
@@ -553,7 +553,7 @@ run_component() {
       hr "integer clears and mapping on Bloom's Vulkan on lavapipe, validation layer on"
       (
         cd native/bgpu
-        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan \
+        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_VALIDATION=1 BGPU_INFO=1 BGPU_BACKEND=vulkan \
           cargo test --release --features vulkan-backend --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests gpu::read_only_depth_tests gpu::owned_pass_tests gpu::validation_tests gpu::destroy_tests gpu::format_tests \
           > ../../vulkan-results/integer-clears.log 2>&1 \
           || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|read-only depth|owned passes|validation full|validation unbuilt|validation features|every format|formats:|texture limits|texture data|refused depth|uncaught|invalid copy|timestamps refused|destroy refused|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
@@ -616,7 +616,7 @@ run_component() {
       hr "the whole golden suite on Bloom's Vulkan against tests/golden_lavapipe_expected.txt"
       (
         cd native/shared
-        BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
+        BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
           --test golden_render -- --test-threads=2 > ../../vulkan-results/golden-native-all.log 2>&1 || true
       )
       python3 tools/ci/golden_expected.py vulkan-results/golden-native-all.log \
@@ -625,7 +625,7 @@ run_component() {
       # the validation layer, which must stay silent, and all three atlases written.
       hr "imposter-baker on Bloom's Vulkan"
       mkdir -p vulkan-results/imposter/vulkan
-      WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan cargo run --release \
+      BGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 BGPU_BACKEND=vulkan cargo run --release \
         --manifest-path tools/imposter-baker/Cargo.toml --features vulkan-backend -- \
         examples/test-gltf-watch/assets/Fox.glb --grid 4 --cell 64 \
         --output vulkan-results/imposter/vulkan/color.png \
@@ -654,7 +654,7 @@ run_component() {
         # BLOOM_VULKAN_INFO: the backend says what the driver has for the optional paths.
         # BLOOM_REQUIRE_COUNTED_DRAWS: the raster test fails unless its draws were counted by the GPU.
         # --no-fail-fast: the listed test fails, and the two binaries after it must still run.
-        BLOOM_REQUIRE_COUNTED_DRAWS=1 BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
+        BLOOM_REQUIRE_COUNTED_DRAWS=1 BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan cargo test --release --features vulkan-backend \
           --no-fail-fast --test visibility_buffer_runtime --test visibility_buffer_parity \
           --test visibility_buffer_shading_runtime -- --nocapture \
           > ../../vulkan-results/visibility-native.log 2>&1 || true
@@ -672,11 +672,11 @@ run_component() {
         ( cd native/shared && mkdir -p "../../vulkan-results/shading-child-$1" &&
           env BLOOM_VISIBILITY_PARITY_CHILD_OUTPUT="$PWD/../../vulkan-results/shading-child-$1/frame.bin" \
             BLOOM_VISIBILITY_PARITY_CHILD_MRT_DIR="$PWD/../../vulkan-results/shading-child-$1" \
-            BLOOM_VISIBILITY_BUFFER=shade BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan "${@:2}" )
+            BLOOM_VISIBILITY_BUFFER=shade BLOOM_VULKAN_INFO=1 BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan "${@:2}" )
       }
       if [ -n "$child" ]; then
         hr "the shading child with the validation layer (evidence only)"
-        shade_child validation WGPU_VALIDATION=1 WGPU_DEBUG=1 "$child" --exact visibility_shading_child_capture --nocapture \
+        shade_child validation BGPU_VALIDATION=1 BGPU_DEBUG=1 "$child" --exact visibility_shading_child_capture --nocapture \
           > vulkan-results/shading-child-validation.log 2>&1 || true
         grep -E "validation layer|gpu validation:|FATAL|^test .* (ok|FAILED)$" vulkan-results/shading-child-validation.log | head -40 || true
         if ! grep -q "bloom vulkan: validation layer on" vulkan-results/shading-child-validation.log; then
@@ -763,7 +763,7 @@ run_component() {
       hr "a ray against a known triangle on Bloom's Vulkan, validation layer on"
       (
         cd native/shared
-        BLOOM_REQUIRE_RAY_QUERY=1 BLOOM_VULKAN_INFO=1 WGPU_VALIDATION=1 WGPU_DEBUG=1 WGPU_BACKEND=vulkan \
+        BLOOM_REQUIRE_RAY_QUERY=1 BLOOM_VULKAN_INFO=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 BGPU_BACKEND=vulkan \
           cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture \
           > ../../vulkan-results/ray-query-native.log 2>&1 \
           || { tail -80 ../../vulkan-results/ray-query-native.log; exit 1; }
@@ -795,7 +795,8 @@ run_component() {
       fi
       mkdir -p vulkan-results
       # Bloom's adapter line and the golden suite's say which device ran; the layer must be on.
-      export BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan BLOOM_VULKAN_INFO=1
+      # BLOOM_VULKAN_INFO for the engine's tests (gpu_env.rs), BGPU_INFO for bgpu's own.
+      export BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan BLOOM_VULKAN_INFO=1 BGPU_INFO=1
       hr "Bloom's Vulkan unit tests on lavapipe (Windows), validation layer required"
       (
         cd native/bgpu
@@ -814,7 +815,7 @@ run_component() {
       hr "a ray against a known triangle on Bloom's Vulkan (Windows lavapipe), validation layer on"
       (
         cd native/shared
-        BLOOM_REQUIRE_RAY_QUERY=1 WGPU_VALIDATION=1 WGPU_DEBUG=1 \
+        BLOOM_REQUIRE_RAY_QUERY=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 \
           cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture \
           > ../../vulkan-results/ray-query-native.log 2>&1 \
           || { tail -80 ../../vulkan-results/ray-query-native.log; exit 1; }
@@ -831,7 +832,7 @@ run_component() {
       hr "the visibility raster on Bloom's Vulkan (Windows lavapipe), draws counted by the GPU"
       (
         cd native/shared
-        BLOOM_REQUIRE_COUNTED_DRAWS=1 WGPU_VALIDATION=1 \
+        BLOOM_REQUIRE_COUNTED_DRAWS=1 BGPU_VALIDATION=1 \
           cargo test --release --features vulkan-backend --test visibility_buffer_runtime -- --nocapture \
           > ../../vulkan-results/visibility-runtime-native.log 2>&1 \
           || { tail -80 ../../vulkan-results/visibility-runtime-native.log; exit 1; }

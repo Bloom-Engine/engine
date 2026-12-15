@@ -100,7 +100,7 @@ fn software(desc: &DXGI_ADAPTER_DESC1) -> bool {
 }
 
 /// The debug layer, when validation is asked for: `InstanceFlags::VALIDATION` (as wgpu reads
-/// `WGPU_VALIDATION`), or `Diagnostics::layer`.
+/// `BGPU_VALIDATION`), or `Diagnostics::layer`.
 /// `Diagnostics::gpu_validation` adds the GPU-based
 /// validation. Needs `d3d12SDKLayers.dll`: the Windows feature "Graphics Tools", or an Agility
 /// SDK (`Options::agility`);

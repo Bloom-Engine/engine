@@ -53,7 +53,7 @@ differences:
   such as a call on a locked encoder, with `device.report_validation_error(..)` (not on the web, whose
   scopes are the browser's).
 - **Fewer checks than WebGPU, unless asked.** bgpu validates what keeps the GPU safe (limits; usage conflicts
-  within a pass as panics in debug builds or under `BLOOM_GPU_CHECK=1`) and leaves the rest to the program.
+  within a pass as panics in debug builds or with `Diagnostics::checks`) and leaves the rest to the program.
   `device.set_validation(gpu::Validation::Full)` turns on WebGPU's costlier checks as validation errors: a
   texture drawn to and bound in one pass, depth targets included. With it, a recording error makes the command
   buffer invalid, and a submit carrying one submits nothing. A WebGPU-API program turns it on; the renderer
@@ -172,7 +172,7 @@ variables, read only with the `measure` feature, which is off by default (`src/g
 ## Environment variables
 
 bgpu reads no `BLOOM_*` variable for these options; what an option does not say is bgpu's default. Some behaviour
-is still switched by `BLOOM_*` and `WGPU_*` variables, for example cooked shader packs (`BLOOM_COOKED_SHADERS`).
+is still switched by `BLOOM_*` variables, for example cooked shader packs (`BLOOM_COOKED_SHADERS`).
 RFC 0004 section 2 turns them into options and APIs, one step at a time.
 
 ## Licence

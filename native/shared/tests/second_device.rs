@@ -9,7 +9,7 @@
 //!
 //! The test makes devices one after another; each writes buffers of the pooled
 //! sizes and waits for the writes, so that its staging buffers are back in the
-//! pool when it goes. With `WGPU_VALIDATION=1 WGPU_DEBUG=1` on Vulkan the
+//! pool when it goes. With `BGPU_VALIDATION=1 BGPU_DEBUG=1` on Vulkan the
 //! validation layer must stay silent about buffers and about what is left when
 //! a device is destroyed; without the layer the test still fails by crashing.
 
@@ -49,8 +49,8 @@ fn a_second_device_gets_no_buffer_of_the_first() {
             pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()));
         let Ok(adapter) = adapter else {
             assert!(
-                std::env::var_os("WGPU_BACKEND").is_none(),
-                "WGPU_BACKEND is set, and no adapter of that backend was found"
+                std::env::var_os("BGPU_BACKEND").is_none(),
+                "BGPU_BACKEND is set, and no adapter of that backend was found"
             );
             eprintln!("skip: no GPU adapter");
             return;

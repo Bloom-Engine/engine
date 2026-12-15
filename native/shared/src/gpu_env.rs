@@ -198,6 +198,29 @@ mod tests {
             Some(true)
         );
 
+        // The edges: empty, trimmed, unknown values.
+        assert_eq!(with(true, &[("BLOOM_D3D12_AGILITY", "")]).agility, None);
+        let unparsed = [
+            ("BLOOM_D3D12_AGILITY", "sdk"),
+            ("BLOOM_D3D12_AGILITY_VERSION", "new"),
+        ];
+        assert_eq!(with(true, &unparsed).agility.map(|a| a.version), Some(616));
+        assert_eq!(debug(false, "BLOOM_GPU_CHECK", "yes").checks, None);
+        assert_eq!(
+            lacking(false, "BLOOM_METAL_RESIDENCY_SET", " 0 ").residency_sets,
+            Some(true)
+        );
+        assert_eq!(
+            lacking(false, "BLOOM_PLATFORM_UPSCALER", " off ").platform_upscaler,
+            Some(true)
+        );
+        assert_eq!(
+            lacking(true, "BLOOM_D3D12_SHADER_MODEL", " 6.0").shader_model_6,
+            None
+        );
+        assert_eq!(lacking(false, "BLOOM_VULKAN_RAYS", "yes").rays, None);
+        assert_eq!(debug(true, "BLOOM_D3D12_DEBUG", "true").layer, None);
+
         let agility = with(
             true,
             &[

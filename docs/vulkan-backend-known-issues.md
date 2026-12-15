@@ -10,8 +10,8 @@ says otherwise. Each says where it was seen and what was not checked.
 - **`local_light_shadows::a_wall_shadows_a_scene_node_from_a_local_light` tests nothing in a full run.** It needs the
   high capability tier, which is decided once per process by the first renderer. Run alone it does its work and dumps
   4 frames; in a full run of the suite it prints a skip and passes.
-- **A skipped golden test passes.** Fixed for the case that hid a whole run: with `WGPU_BACKEND` set and no adapter of
-  that backend, the test now fails. Without `WGPU_BACKEND` a missing adapter is still a pass.
+- **A skipped golden test passes.** Fixed for the case that hid a whole run: with `BGPU_BACKEND` set and no adapter of
+  that backend, the test now fails. Without `BGPU_BACKEND` a missing adapter is still a pass.
 - **Frames that differ between two runs of the same build**, on Metal (11) and on wgpu's Vulkan backend over MoltenVK
   (10 of the same 11, from three runs): `gltf_transmission_uses_physical_retained_and_cached_paths` 001 to 003,
   `motion_producer_audit-procedural_foliage_wind_reconstructs_previous_deformation_velocity` 000 to 004,
@@ -23,7 +23,7 @@ says otherwise. Each says where it was seen and what was not checked.
 
 ## wgpu's Vulkan backend as the reference, on a Mac
 
-Run with the feature `vulkan-reference` and `WGPU_BACKEND=vulkan`, over MoltenVK 1.4.2.
+Run with the feature `vulkan-reference` and `BGPU_BACKEND=vulkan`, over MoltenVK 1.4.2.
 
 - **One test per process.** In one process, after a test has failed, the next device creation crashes inside MoltenVK
   or Apple's driver (seen twice, at the tonemap LUT's submit). Not chased.
@@ -67,7 +67,7 @@ Run with the feature `vulkan-reference` and `WGPU_BACKEND=vulkan`, over MoltenVK
 The hybrid, `vulkan-reference` and the check of native passes (further down) were removed on 15 December 2026 (issue 402). The last commit with
 them is a1a31563. What follows is kept as the record.
 
-- **14 golden tests do not run on Vulkan on a Mac whatever `WGPU_BACKEND` says.** They ask for an adapter of any
+- **14 golden tests do not run on Vulkan on a Mac whatever `BGPU_BACKEND` says.** They ask for an adapter of any
   backend (ray queries) and get Metal: `golden_pt_*`, `physical_transmission_gi_*`, three of `temporal_history`,
   `frame_objects::a_dynamic_slot_*`, `layered_pbr_parity::layered_forward_and_path_*`, `local_light_shadows`, and
   others that print `PT golden adapter`. Their frames in every "Vulkan" run here are Metal's. The hybrid records
@@ -75,7 +75,7 @@ them is a1a31563. What follows is kept as the record.
 - **Few golden frames depend on bloom.** With the native bloom passes drawing nothing, 1 frame of 1,633 differed.
   `tests/golden_render/bloom.rs` is the frame that shows it.
 - **wgpu hides one validation rule.** wgpu-hal drops `VUID-StandaloneSpirv-None-10684` (naga's layout decorations,
-  wgpu issue 7696) in its message callback. With `WGPU_VALIDATION=1` and without `WGPU_DEBUG=1` there is no callback
+  wgpu issue 7696) in its message callback. With `BGPU_VALIDATION=1` and without `BGPU_DEBUG=1` there is no callback
   and the layer prints those errors itself, for wgpu's own modules. Always set both.
 - **`/usr/bin/env` and `/bin/zsh` drop `DYLD_FALLBACK_LIBRARY_PATH`** (system binaries do). A wrapper script must
   set it itself, and `env VAR=… binary` loses it: the test then reports no Vulkan adapter.
@@ -137,15 +137,15 @@ by the evening.
   frames, which are written before. A game that exits while pipelines are warming is exposed to the same.
 - **`render_targets::dropping_a_renderer_releases_its_textures` fails on Metal**: "wgpu counters are off". The test
   needs wgpu's `counters` feature, which this build does not turn on; it fails before it drops anything.
-- **Ray-query tests and `WGPU_BACKEND`.** `create_rt_device_context` took any backend, so in a run with
-  `WGPU_BACKEND=vulkan` on a Mac 14 tests ran on Metal and their frames were Metal's. It honours the variable now;
+- **Ray-query tests and `BGPU_BACKEND`.** `create_rt_device_context` took any backend, so in a run with
+  `BGPU_BACKEND=vulkan` on a Mac 14 tests ran on Metal and their frames were Metal's. It honours the variable now;
   where the named backend has no ray queries, the 14 fail and say so ("names a backend that has no ray queries
   here"). Without the variable nothing changes. `draw_controls` and `render_targets` honour it too.
 
 ## Expected on MoltenVK: 15 tests (so the gate line reads "N passed, 15 expected, 0 other")
 
 `golden_many_point_lights_clustered_scene` fails on every backend here (known, in "Tests" above). The other 14
-need ray queries, which MoltenVK does not have; with `WGPU_BACKEND=vulkan` they fail with "that backend has no
+need ray queries, which MoltenVK does not have; with `BGPU_BACKEND=vulkan` they fail with "that backend has no
 adapter with ray queries" (before 10 December they ran on Metal in silence):
 
 - `frame_objects::a_dynamic_slot_traces_the_model_it_holds_now`
@@ -348,7 +348,7 @@ would fit, and is a guess.
 
 `tests/vulkan_surface.rs` opens a view without a window on a Mac and takes, draws and presents 40 frames at each
 of four sizes over MoltenVK with the validation layer: it passes and the layer is silent. Run it with the
-environment of "wgpu's Vulkan backend as the reference, on a Mac" above and `WGPU_VALIDATION=1`:
+environment of "wgpu's Vulkan backend as the reference, on a Mac" above and `BGPU_VALIDATION=1`:
 `cargo test --release --features vulkan-backend --test vulkan_surface`. **No window of a real window system and
 no real driver has seen this code**; it compiles for Linux, Windows and Android.
 

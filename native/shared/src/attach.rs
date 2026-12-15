@@ -143,8 +143,8 @@ pub fn attach_headless_engine_scaled(
     physical_w: u32,
     physical_h: u32,
 ) -> Result<EngineState, String> {
-    // The flags from the environment (WGPU_VALIDATION, WGPU_DEBUG), as the golden suite takes
-    // them: a headless test asked for the validation layer gets it. WGPU_BACKEND, when set, names
+    // The flags from the environment (BGPU_VALIDATION, BGPU_DEBUG), as the golden suite takes
+    // them: a headless test asked for the validation layer gets it. BGPU_BACKEND, when set, names
     // the backends instead of `backends`, as in the golden suite: on Windows `PRIMARY` holds DX12
     // and Vulkan, and a run meant for Vulkan (lavapipe in CI) would draw on DX12.
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {

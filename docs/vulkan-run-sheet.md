@@ -50,7 +50,7 @@ go on to `--quick`. A golden test that drew its picture and found it unlike the 
 is not an error here: the stored pictures come from another GPU. The later modes list every test that is not
 within the tolerance, and send back the frames those tests drew.
 
-(Windows: `python` instead of `python3`. The script sets `WGPU_BACKEND=vulkan` and `INTERPROCEDURAL_OPTIMIZATION=OFF` for the Jolt build.)
+(Windows: `python` instead of `python3`. The script sets `BGPU_BACKEND=vulkan` and `INTERPROCEDURAL_OPTIMIZATION=OFF` for the Jolt build.)
 
 It prints what it runs, one line per result, and at the end the file to send back:
 `vulkan-results-<system>.zip` in the top folder (`-quick` or `-first` in the name for those modes). Send that one file. It holds the logs, the list of failed tests
