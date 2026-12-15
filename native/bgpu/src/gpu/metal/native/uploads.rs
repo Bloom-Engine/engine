@@ -132,7 +132,8 @@ impl Drop for Staging {
 
 impl Queue {
     pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) {
-        if data.is_empty() {
+        // A destroyed or lost device writes nothing, and says nothing.
+        if data.is_empty() || self.0.errors.is_lost() {
             return;
         }
         let size = data.len() as u64;
@@ -178,7 +179,8 @@ impl Queue {
         layout: TexelCopyBufferLayout,
         size: Extent3d,
     ) {
-        if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
+        let empty = size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0;
+        if empty || self.0.errors.is_lost() {
             return;
         }
         // Its memory may be emptied (`life.rs`).
@@ -209,6 +211,10 @@ impl Queue {
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         let buffer = Buffer::new(&self.0, desc);
+        // A destroyed device zeroes nothing: it runs nothing more.
+        if self.0.errors.is_lost() {
+            return buffer;
+        }
         if buffer.raw().storageMode() == MTLStorageMode::Private {
             self.0.zero_later(buffer.raw());
             self.0.made(desc.size as usize);
@@ -266,7 +272,8 @@ impl Device {
             self.0.spoil(&texture);
         }
         self.0.made(MTLAllocation::allocatedSize(&**texture.raw()));
-        if refused.is_some() || unmade {
+        // Refused, unmade, or made by a destroyed device (`Device::destroy`, no error says so).
+        if refused.is_some() || unmade || self.0.errors.is_lost() {
             texture.life().invalidate();
         }
         texture

@@ -626,6 +626,10 @@ impl Surface<'_> {
         let Some(chain) = current.clone() else {
             return CurrentSurfaceTexture::Outdated;
         };
+        // Destroyed or lost: no image is taken that nothing would draw or present.
+        if chain.shared.errors.is_lost() {
+            return CurrentSurfaceTexture::Lost;
+        }
         let device = &chain.shared.core.raw;
         let second = 1_000_000_000;
         let none = vk::Semaphore::null();
@@ -687,6 +691,10 @@ impl SurfaceTexture {
     pub fn present(self) {
         let chain = &self.chain;
         let shared = &chain.shared;
+        // Its semaphore would never be signalled: a lost device submits nothing.
+        if shared.errors.is_lost() {
+            return;
+        }
         let mut recorder = shared.recorder();
         recorder.require_whole(&self.texture.raw().state, vk::ImageLayout::PRESENT_SRC_KHR);
         recorder.flush();

@@ -177,6 +177,10 @@ impl Surface<'_> {
         let Some((shared, config)) = &*configured else {
             return CurrentSurfaceTexture::Validation;
         };
+        // Destroyed or lost: no drawable is taken that nothing would draw or present.
+        if shared.errors.is_lost() {
+            return CurrentSurfaceTexture::Lost;
+        }
         #[cfg(target_os = "macos")]
         if self.hidden() {
             return CurrentSurfaceTexture::Occluded;

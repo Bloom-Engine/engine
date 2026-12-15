@@ -28,9 +28,10 @@ case "$backend" in
   metal) test_features=""; test_path="metal::cooked::tests::pack_requests"; cook_features="" ;;
   *) echo "cook_proof: vulkan or metal (Direct3D 12: tools/cook_proof.ps1)" >&2; exit 2 ;;
 esac
-base="${COOK_PROOF_BASE:-64e47b40}"
+base="${COOK_PROOF_BASE:-64e47b40aa0bcb462248c165010ae95ccc269578}"
 main="$out/base-worktree"
-# A shallow CI checkout has only its own commit: fetch the base by its hash.
+# A shallow CI checkout has only its own commit: fetch the base by its full hash (a shallow
+# fetch takes no abbreviation).
 git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --depth 1 origin "$base"
 [ -d "$main" ] && git worktree remove --force "$main"
 git worktree add -q --detach "$main" "$base"

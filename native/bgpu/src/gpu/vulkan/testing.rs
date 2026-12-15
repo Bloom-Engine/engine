@@ -246,11 +246,7 @@ impl Rig {
             self.device
                 .bind_image_memory(image, memory, 0)
                 .expect("bound");
-            let aspect = if super::convert::is_depth(format) {
-                vk::ImageAspectFlags::DEPTH
-            } else {
-                vk::ImageAspectFlags::COLOR
-            };
+            let aspect = super::convert::aspects(format);
             let view = self
                 .device
                 .create_image_view(

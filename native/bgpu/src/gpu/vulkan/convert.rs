@@ -216,8 +216,35 @@ fn astc(block: AstcBlock, channel: AstcChannel) -> vk::Format {
     }
 }
 
+/// A depth or stencil format, with or without the other: an attachment of it is a depth target.
+/// (Only D16 and D32 were here: Depth24PlusStencil8 and Depth32FloatStencil8, which are
+/// D32_SFLOAT_S8_UINT, were described to Vulkan as colour attachments, and the validation
+/// layer said VUID-VkAttachmentDescription-format-03281 and 03283.)
 pub fn is_depth(format: vk::Format) -> bool {
-    matches!(format, vk::Format::D16_UNORM | vk::Format::D32_SFLOAT)
+    use vk::Format as F;
+    matches!(
+        format,
+        F::D16_UNORM
+            | F::X8_D24_UNORM_PACK32
+            | F::D32_SFLOAT
+            | F::S8_UINT
+            | F::D16_UNORM_S8_UINT
+            | F::D24_UNORM_S8_UINT
+            | F::D32_SFLOAT_S8_UINT
+    )
+}
+
+/// The aspects of a view of all of an image of `format`.
+pub fn aspects(format: vk::Format) -> vk::ImageAspectFlags {
+    use vk::{Format as F, ImageAspectFlags as A};
+    match format {
+        F::S8_UINT => A::STENCIL,
+        F::D16_UNORM_S8_UINT | F::D24_UNORM_S8_UINT | F::D32_SFLOAT_S8_UINT => {
+            A::DEPTH | A::STENCIL
+        }
+        format if is_depth(format) => A::DEPTH,
+        _ => A::COLOR,
+    }
 }
 
 pub fn samples(count: u32) -> vk::SampleCountFlags {

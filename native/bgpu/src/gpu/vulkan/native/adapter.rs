@@ -61,16 +61,38 @@ unsafe extern "system" fn heard(
     vk::FALSE
 }
 
+/// The Vulkan loader: where the system's search finds it, else, on a Mac, where Homebrew puts
+/// it (`/opt/homebrew/lib` on Apple's chips, `/usr/local/lib` on Intel), which dyld does not
+/// search by itself; MoltenVK is found through it (portability, below). No loader: said, and
+/// no Vulkan adapter.
+fn entry() -> Option<ash::Entry> {
+    let error = match unsafe { ash::Entry::load() } {
+        Ok(entry) => return Some(entry),
+        Err(error) => error,
+    };
+    #[cfg(target_os = "macos")]
+    for path in [
+        "/opt/homebrew/lib/libvulkan.1.dylib",
+        "/usr/local/lib/libvulkan.1.dylib",
+    ] {
+        if let Ok(entry) = unsafe { ash::Entry::load_from(path) } {
+            return Some(entry);
+        }
+    }
+    log::warn!("bloom vulkan: no Vulkan loader ({error}), so no Vulkan adapter");
+    None
+}
+
 fn load(flags: InstanceFlags, options: crate::gpu::Options) -> Option<Loaded> {
     unsafe {
-        let entry = ash::Entry::load().ok()?;
+        let entry = entry()?;
         let has = |list: &[vk::ExtensionProperties], name: &CStr| {
             list.iter().any(|e| e.extension_name_as_c_str() == Ok(name))
         };
         let extensions = entry.enumerate_instance_extension_properties(None).ok()?;
         let layers = entry.enumerate_instance_layer_properties().ok()?;
         let validation = c"VK_LAYER_KHRONOS_validation";
-        let validate = flags.contains(InstanceFlags::VALIDATION)
+        let mut validate = flags.contains(InstanceFlags::VALIDATION)
             && layers
                 .iter()
                 .any(|l| l.layer_name_as_c_str() == Ok(validation));
@@ -96,16 +118,35 @@ fn load(flags: InstanceFlags, options: crate::gpu::Options) -> Option<Loaded> {
                 names.push(name.as_ptr());
             }
         }
-        let layer_names: Vec<_> = validate.then(|| validation.as_ptr()).into_iter().collect();
         let app = vk::ApplicationInfo::default()
             .application_name(c"bloom")
             .api_version(vk::API_VERSION_1_1);
-        let info = vk::InstanceCreateInfo::default()
-            .application_info(&app)
-            .enabled_layer_names(&layer_names)
-            .enabled_extension_names(&names)
-            .flags(create);
-        let raw = entry.create_instance(&info, None).ok()?;
+        let instance = |validate: bool| {
+            let layers: Vec<_> = validate.then(|| validation.as_ptr()).into_iter().collect();
+            let info = vk::InstanceCreateInfo::default()
+                .application_info(&app)
+                .enabled_layer_names(&layers)
+                .enabled_extension_names(&names)
+                .flags(create);
+            entry.create_instance(&info, None)
+        };
+        // A layer listed that does not load: Homebrew's manifest names its library without a
+        // folder, which only DYLD_FALLBACK_LIBRARY_PATH finds. Without it, not without Vulkan.
+        let raw = match instance(validate) {
+            Err(vk::Result::ERROR_LAYER_NOT_PRESENT) if validate => {
+                log::warn!("bloom vulkan: the validation layer is listed and does not load");
+                validate = false;
+                instance(false)
+            }
+            raw => raw,
+        };
+        let raw = match raw {
+            Ok(raw) => raw,
+            Err(error) => {
+                log::warn!("bloom vulkan: no instance ({error:?}), so no Vulkan adapter");
+                return None;
+            }
+        };
         // Once per process, so a run that asked for validation shows whether it got it: zero
         // messages mean nothing when the layer is not there (tools/vulkan_run.py reads the line).
         if flags.contains(InstanceFlags::VALIDATION) {

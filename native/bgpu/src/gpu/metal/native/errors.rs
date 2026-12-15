@@ -37,6 +37,15 @@ impl Device {
         self.0.errors.carry()
     }
 
+    /// WebGPU's `GPUDevice.destroy()`: the work submitted so far finishes, then the device is
+    /// lost with `DeviceLostReason::Destroyed` and the lost callback hears it. After it a submit
+    /// does nothing, writes and mappings do nothing, and what is made is invalid, all without an
+    /// error. What the device held for its work is freed; a buffer's or texture's memory goes with
+    /// its last handle, as before. Once: a device lost before stays lost as it was.
+    pub fn destroy(&self) {
+        self.0.destroy();
+    }
+
     /// Called once when the device is lost, also when the loss came before.
     pub fn set_device_lost_callback(
         &self,

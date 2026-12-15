@@ -72,6 +72,12 @@ differences:
   it marks the object (mapping or writing it is then an error) and the memory goes with the last handle,
   as without `destroy`. A WebGPU-API program that counts on `destroy` for memory turns `Full` on. On
   D3D12 `destroy` only marks the object for now, with or without `Full`. A mapped buffer is not freed early.
+- **`Device::destroy()`** waits for the work submitted so far, then loses the device with
+  `DeviceLostReason::Destroyed`: the lost callback hears it once, before `destroy` returns. After it a
+  submit, a write or a mapping does nothing (a mapping fails), what is made is invalid, and no error is
+  reported. It frees what the device held for its work (finished submissions, staging, dropped objects);
+  a buffer's or texture's own memory goes with its last handle, as without it. On the web it is the
+  browser's `GPUDevice.destroy()`.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`
   buffer after `map_async`, and `Buffer::map_state()` gives WebGPU's `Unmapped`, `Pending` or `Mapped`.
   `map_async` calls back once all the work submitted before it is done, not only the work that used the

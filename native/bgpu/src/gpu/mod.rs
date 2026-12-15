@@ -83,6 +83,8 @@ mod validation_tests;
 mod format_tests;
 #[cfg(all(test, not(target_arch = "wasm32"), not(bloom_d3d12)))]
 mod destroy_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod device_destroy_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 mod cooked;
 // Packs of cooked shaders made offline: the API over `cooked` (RFC 0004, section 4).

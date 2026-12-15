@@ -157,6 +157,17 @@ impl Shared {
     ) -> SubmissionIndex {
         let core = &self.core;
         let mut state = self.state();
+        // Lost or destroyed: nothing more runs (WebGPU's submit to a destroyed device does
+        // nothing). Looked at under the state's lock, where `destroy` marks it.
+        if self.errors.is_lost() {
+            let last = state.last;
+            drop(state);
+            drop(opened);
+            for recorded in recorded {
+                self.unused(recorded);
+            }
+            return SubmissionIndex(last);
+        }
         state.zero_all(self);
         let mut all = Vec::with_capacity(recorded.len() + 1);
         all.extend(state.writes.take().map(Recorder::finish));
@@ -218,6 +229,41 @@ impl Shared {
             }
             Err(_) => true,
         }
+    }
+
+    /// `Device::destroy`: the work submitted so far finishes, then the device is lost with
+    /// `Destroyed`, what it held for that work is freed, and the callback hears it. Once; a
+    /// device lost before stays lost as it was.
+    pub fn destroy(&self) {
+        // Marked under the state's lock, where `submit` looks: a submission is in `running` by
+        // now, or it sees the mark and does nothing. None comes after the wait below.
+        {
+            let state = self.state();
+            if self.errors.is_lost() {
+                return;
+            }
+            let why = "the device was destroyed (Device::destroy)".to_string();
+            self.errors
+                .lost(crate::gpu::DeviceLostReason::Destroyed, why);
+            drop(state);
+        }
+        // The fences themselves: `wait` and `done` count all as done once the device is lost.
+        let fences: Vec<_> = self.state().running.iter().map(|s| s.fence).collect();
+        if !fences.is_empty() {
+            // Lost on the way: nothing more runs either.
+            let _ = unsafe { self.core.raw.wait_for_fences(&fences, true, u64::MAX) };
+        }
+        let (writes, zeros) = {
+            let mut state = self.state();
+            (state.writes.take(), std::mem::take(&mut state.zeros))
+        };
+        drop(zeros);
+        if let Some(writes) = writes {
+            self.unused(writes.finish());
+        }
+        // Frees the finished submissions' pools and staging and the dropped list, calls who
+        // waited, and tells the callback.
+        self.collect();
     }
 
     /// Vulkan said `ERROR_DEVICE_LOST` to `call` (`gpu/device_errors.rs`). The callback hears it at

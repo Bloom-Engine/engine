@@ -375,7 +375,8 @@ impl Surface<'_> {
         let Some(chain) = lock(&self.chain).clone() else {
             return CurrentSurfaceTexture::Outdated;
         };
-        if chain.lost.load(Relaxed) {
+        // Destroyed or lost too: no image is taken that nothing would draw or present.
+        if chain.lost.load(Relaxed) || chain.shared.errors.is_lost() {
             return CurrentSurfaceTexture::Lost;
         }
         let waited = unsafe { WaitForSingleObjectEx(chain.swap.waitable, WAIT_LIMIT, true) };
@@ -405,6 +406,10 @@ impl SurfaceTexture {
     pub fn present(self) {
         let chain = &self.chain;
         let shared = &chain.shared;
+        // A lost device submits nothing, so nothing is presented.
+        if shared.errors.is_lost() {
+            return;
+        }
         let mut recorder = shared.recorder();
         recorder.require_whole(&self.texture.raw().state, recorder::COMMON);
         recorder.flush();

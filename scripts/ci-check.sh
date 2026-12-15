@@ -516,7 +516,7 @@ run_component() {
       fi
       (
         cd native/bgpu
-        BGPU_INFO=1 BGPU_VALIDATION=1 xvfb-run -a -s "-screen 0 640x480x24" \
+        BGPU_INFO=1 BGPU_VALIDATION=1 BGPU_WINDOW_TESTS=1 xvfb-run -a -s "-screen 0 640x480x24" \
           cargo test --release --features vulkan-backend --test vulkan_surface \
           > ../../vulkan-results/vulkan-surface.log 2>&1 \
           || { tail -60 ../../vulkan-results/vulkan-surface.log; exit 1; }

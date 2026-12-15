@@ -167,6 +167,17 @@ impl Shared {
         opened: Vec<Open>,
     ) -> SubmissionIndex {
         let mut state = self.state();
+        // Lost or destroyed: nothing more runs (WebGPU's submit to a destroyed device does
+        // nothing), looked at under the state's lock, where `destroy` marks it. Not committed,
+        // the command buffers go; what they kept goes with them.
+        if self.errors.is_lost() {
+            let last = state.last;
+            drop(state);
+            drop((opened, kept));
+            drop(commands.into_iter().collect::<Vec<_>>());
+            drop(fresh.into_iter().collect::<Vec<_>>());
+            return SubmissionIndex(last);
+        }
         let mut list = Vec::with_capacity(2);
         state.zero_buffers(self);
         for uses in fresh {
@@ -200,6 +211,36 @@ impl Shared {
         drop(state);
         self.collect();
         SubmissionIndex(index)
+    }
+
+    /// `Device::destroy`: the work submitted so far finishes, then the device is lost with
+    /// `Destroyed`, what it held for that work is freed, and the callback hears it. Once; a
+    /// device lost before stays lost as it was.
+    pub fn destroy(&self) {
+        // Marked under the state's lock, where `submit` looks: a submission is in `running` by
+        // now, or it sees the mark and does nothing. None comes after the wait below.
+        {
+            let state = self.state();
+            if self.errors.is_lost() {
+                return;
+            }
+            let why = "the device was destroyed (Device::destroy)".to_string();
+            self.errors
+                .lost(crate::gpu::DeviceLostReason::Destroyed, why);
+            drop(state);
+        }
+        self.wait(None, None);
+        // Uploads nobody submitted: ended, so their encoder is, and not committed. Zeroings
+        // nothing will run go too.
+        let (uploads, zeros) = {
+            let mut state = self.state();
+            (state.uploads.take(), std::mem::take(&mut state.zeros))
+        };
+        drop(zeros);
+        drop(uploads.map(|uploads| uploads.finish()));
+        // Frees the finished submissions' staging and the dropped list, calls who waited, and
+        // tells the callback.
+        self.collect();
     }
 
     /// Frees what finished submissions held and calls who waited for them. Returns

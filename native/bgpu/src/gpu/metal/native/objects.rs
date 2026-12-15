@@ -50,6 +50,11 @@ impl Buffer {
         let mut with = shared.count(|c| &c.buffers, Some((memory, raw.length())));
         let kind = crate::gpu::memory::buffer_kind(desc.usage);
         with.push(Box::new(crate::gpu::memory::Held::new(kind, raw.length())));
+        // Made by a destroyed device: invalid, and no error says so (`Device::destroy`).
+        let life = Life::default();
+        if shared.errors.is_lost() {
+            life.invalidate();
+        }
         Self(
             Kept::with(&shared.list, raw, with),
             Arc::new(Info {
@@ -58,7 +63,7 @@ impl Buffer {
                 usage: desc.usage,
                 label: desc.label.map(Into::into),
                 map: Arc::new(Mapping::new(desc.mapped_at_creation, seen, desc.size)),
-                life: Life::default(),
+                life,
             }),
         )
     }
@@ -178,6 +183,10 @@ impl<'a> BufferSlice<'a> {
             let name = self.buffer.name();
             self.buffer
                 .invalid(format!("map_async: {name} is destroyed"));
+            return callback(Err(crate::gpu::BufferAsyncError));
+        }
+        // A destroyed or lost device maps nothing.
+        if self.buffer.1.shared.errors.is_lost() {
             return callback(Err(crate::gpu::BufferAsyncError));
         }
         let map = self.buffer.1.map.clone();

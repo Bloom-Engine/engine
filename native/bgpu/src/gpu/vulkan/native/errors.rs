@@ -27,7 +27,8 @@ impl Device {
 
     /// How much of WebGPU this device checks: `Validation::Full` for a WebGPU-API program,
     /// `Default` (what the renderer runs with) otherwise. Commands recorded after it see it.
-    pub fn set_validation(&self, validation: crate::gpu::Validation) {
+    // `device_errors`' own path: an external backend over this one exports its own `Validation`.
+    pub fn set_validation(&self, validation: crate::gpu::device_errors::Validation) {
         let full = self.0.errors.set_validation(validation);
         self.0
             .core
@@ -39,6 +40,15 @@ impl Device {
     /// pipeline made on a worker): `CarriedErrorScopes::run` there, and they catch its errors.
     pub fn carry_error_scopes(&self) -> CarriedErrorScopes {
         self.0.errors.carry()
+    }
+
+    /// WebGPU's `GPUDevice.destroy()`: the work submitted so far finishes, then the device is
+    /// lost with `DeviceLostReason::Destroyed` and the lost callback hears it. After it a submit
+    /// does nothing, writes and mappings do nothing, and what is made is invalid, all without an
+    /// error. What the device held for its work is freed; a buffer's or texture's memory goes with
+    /// its last handle, as before. Once: a device lost before stays lost as it was.
+    pub fn destroy(&self) {
+        self.0.destroy();
     }
 
     /// Called once when the device is lost, also when the loss came before.

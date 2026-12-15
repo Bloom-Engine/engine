@@ -95,6 +95,9 @@ mod device {
     fn adapter_info(device: &Device) -> AdapterInfo {
         device.adapter_info()
     }
+    fn destroy(device: &Device) {
+        device.destroy()
+    }
     fn create_buffer(device: &Device, desc: &BufferDescriptor<'_>) -> Buffer {
         device.create_buffer(desc)
     }
