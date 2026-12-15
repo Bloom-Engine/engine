@@ -720,7 +720,7 @@ unsafe extern "C" fn scene_will_connect(
     // Create wgpu surface and engine on the main thread (like iOS)
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::METAL,
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
 
     let view_ptr = Retained::as_ptr(&view) as *mut c_void;
@@ -984,7 +984,7 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     // Create wgpu engine using CAMetalLayer
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::METAL,
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
 
     let layer_ptr = Retained::as_ptr(&layer) as *mut c_void;

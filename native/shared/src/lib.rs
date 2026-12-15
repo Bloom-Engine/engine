@@ -28,6 +28,8 @@ pub mod cooked_scene_store;
 pub mod cooked_texture_store;
 pub mod device_verdict;
 pub mod display;
+// The engine's BLOOM_* variables as bgpu's options.
+pub mod gpu_env;
 pub mod emoji;
 pub mod ffi;
 #[cfg(not(target_arch = "wasm32"))]

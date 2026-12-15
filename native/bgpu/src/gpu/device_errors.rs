@@ -96,7 +96,7 @@ struct Lost {
 /// How much of WebGPU a device checks (`Device::set_validation`).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Validation {
-    /// What keeps the GPU safe: limits, and the rest under `BLOOM_GPU_CHECK=1` as panics. What
+    /// What keeps the GPU safe: limits, and the rest under `Diagnostics::checks` as panics. What
     /// the renderer runs with, at no cost.
     #[default]
     Default,

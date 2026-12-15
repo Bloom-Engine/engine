@@ -1655,7 +1655,7 @@ mod tests {
 
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
-            ..gpu::InstanceDescriptor::new_without_display_handle()
+            ..crate::gpu_env::descriptor()
         });
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

@@ -587,7 +587,7 @@ mod tests {
     fn try_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
-            ..gpu::InstanceDescriptor::new_without_display_handle()
+            ..crate::gpu_env::descriptor()
         });
         let adapter =
             pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

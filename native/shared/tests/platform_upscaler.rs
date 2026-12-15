@@ -17,7 +17,7 @@ const IN: (u32, u32) = (96, 54);
 const PSNR_FLOOR: f64 = 40.0;
 
 fn device() -> Option<(gpu::Adapter, gpu::Device, gpu::Queue)> {
-    let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle();
+    let mut descriptor = bloom_shared::gpu_env::descriptor();
     descriptor.flags = descriptor.flags.with_env();
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),

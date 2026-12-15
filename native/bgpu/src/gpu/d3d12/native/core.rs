@@ -40,7 +40,7 @@ pub struct Loaded {
     pub factory: Com<IDXGIFactory6>,
     /// The debug layer is on.
     pub debug: bool,
-    /// Devices come from this factory: an Agility SDK named by `BLOOM_D3D12_AGILITY`.
+    /// Devices come from this factory: an Agility SDK named by `Options::agility`.
     pub devices: Option<Com<ID3D12DeviceFactory>>,
     /// What the program said at `Instance::new`.
     pub options: crate::gpu::Options,

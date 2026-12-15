@@ -585,7 +585,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     // Create wgpu surface and engine
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::METAL,
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
 
     let view_ptr = Retained::as_ptr(&view) as *mut c_void;

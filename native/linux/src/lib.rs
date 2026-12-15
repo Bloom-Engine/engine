@@ -627,7 +627,7 @@ pub extern "C" fn bloom_init_window(
 
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: backends(),
-            ..gpu::InstanceDescriptor::new_without_display_handle()
+            ..bloom_shared::gpu_env::descriptor()
         });
 
         let surface = unsafe {

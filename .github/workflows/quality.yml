@@ -29,6 +29,8 @@ env:
   # Bloom's own backends check every layout against the device's limits (gpu/limit_check.rs):
   # on in debug builds, and in release with this.
   BLOOM_GPU_CHECK: "1"
+  # The same for bgpu's own tests, which read no BLOOM_* variable (Options::from_env).
+  BGPU_CHECK: "1"
   MACOSX_DEPLOYMENT_TARGET: "13.0"
 
 # Bash on every OS. Under Windows' default pwsh, `./scripts/ci-check.sh` hands the file to

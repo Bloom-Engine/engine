@@ -162,8 +162,8 @@ impl Instance {
         self.0.as_ref()
     }
 
-    /// Discrete GPUs first, then integrated ones, software last. `Options::adapter` (or, unsaid,
-    /// `BLOOM_VULKAN_ADAPTER=<part of a name>`) puts the GPUs of that name before all others: a
+    /// Discrete GPUs first, then integrated ones, software last. `Options::adapter` (part of a
+    /// name) puts the GPUs of that name before all others: a
     /// comparison with another backend on a computer with two GPUs must be on one of them.
     fn adapters(&self) -> Vec<Adapter> {
         let Some(loaded) = &self.0 else {
@@ -188,10 +188,7 @@ impl Instance {
             }
             offered
         });
-        let wanted = loaded.options.adapter.clone().or_else(|| {
-            let name = std::env::var("BLOOM_VULKAN_ADAPTER").ok();
-            name.filter(|name| !name.is_empty())
-        });
+        let wanted = loaded.options.adapter.clone();
         devices.sort_by_key(|physical| {
             let properties = unsafe { loaded.raw.get_physical_device_properties(*physical) };
             let name = properties
@@ -353,18 +350,13 @@ impl Adapter {
     }
 
     /// Ray queries: the extensions and the features they need, all of them. `Lacking::rays`
-    /// (or, unsaid, `BLOOM_VULKAN_RAYS=0` off, `=1` on) decides; else off on Android, where this
+    /// decides; else off on Android, where this
     /// backend is the default and no device has run them yet, and on elsewhere, where it is not
     /// the default.
     fn rays(&self) -> bool {
-        let wanted = match (
-            self.loaded.options.lacking.rays,
-            std::env::var("BLOOM_VULKAN_RAYS"),
-        ) {
-            (Some(lacking), _) => !lacking,
-            (None, Ok(on)) if on == "1" => true,
-            (None, Ok(off)) if off == "0" => false,
-            _ => !cfg!(target_os = "android"),
+        let wanted = match self.loaded.options.lacking.rays {
+            Some(lacking) => !lacking,
+            None => !cfg!(target_os = "android"),
         };
         if !wanted {
             return false;
@@ -448,11 +440,10 @@ impl Adapter {
         let mut out = Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         let arrays = Features::TEXTURE_BINDING_ARRAY
             | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
-        // `Lacking::arrays` (or, unsaid, BLOOM_VULKAN_NO_ARRAYS=1) is a device without them, a
+        // `Lacking::arrays` is a device without them, a
         // Pixel 4a, on a desktop.
         let lacking = self.loaded.options.lacking.arrays;
-        let wanted =
-            !lacking.unwrap_or_else(|| std::env::var_os("BLOOM_VULKAN_NO_ARRAYS").is_some());
+        let wanted = !lacking.unwrap_or(false);
         out.set(arrays, wanted && self.arrays());
         out.set(
             Features::INDIRECT_FIRST_INSTANCE,
@@ -704,7 +695,7 @@ impl Adapter {
             None => Checks::InShader,
         };
         let info = self.loaded.options.debug.info;
-        if info.unwrap_or_else(|| std::env::var_os("BLOOM_VULKAN_INFO").is_some()) {
+        if info.unwrap_or(false) {
             eprintln!("bloom vulkan: zeroing {zeroing:?}, checks {checks:?}, arrays {arrays}");
             // What the optional paths need, whether or not this device was made with them.
             let has = |name: &std::ffi::CStr| {

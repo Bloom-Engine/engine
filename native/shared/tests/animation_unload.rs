@@ -21,7 +21,7 @@ const FOX: &str = concat!(
 fn try_engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

@@ -39,7 +39,7 @@ fn a_second_device_gets_no_buffer_of_the_first() {
     }
     let mut devices = 0;
     for round in 0..8u64 {
-        let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle();
+        let mut descriptor = bloom_shared::gpu_env::descriptor();
         descriptor.flags = descriptor.flags.with_env();
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),

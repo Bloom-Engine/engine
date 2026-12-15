@@ -500,7 +500,7 @@ fn try_device() -> Option<(gpu::Device, gpu::Queue)> {
 fn try_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..crate::gpu_env::descriptor()
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
@@ -528,7 +528,7 @@ fn try_traversal_device() -> Option<(gpu::Device, gpu::Queue)> {
 fn try_traversal_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..crate::gpu_env::descriptor()
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

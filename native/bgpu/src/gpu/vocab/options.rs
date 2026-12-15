@@ -1,15 +1,14 @@
 //! What a program says to bgpu when it makes an instance (`InstanceDescriptor::options`), in place
 //! of environment variables: which adapter, what to do without, and what to check or print.
 //!
-//! Each value is an `Option`: `None` leaves it to bgpu, which for now still reads the old
-//! `BLOOM_*` variable of that name (RFC 0004, step 3: those go). `Options::from_env` is the one
-//! reader of the environment that stays, with `BGPU_*` names, for a program that wants it.
+//! Each value is an `Option`: `None` leaves it to bgpu's default. `Options::from_env` is bgpu's
+//! one reader of these in the environment, with `BGPU_*` names, for a program that wants it.
 //!
 //! **Process-wide.** Some values hold for the whole process, not for one instance: they are read
 //! where no device is at hand. `Instance::new` (`gpu/instance.rs`, before any backend's) sets
 //! them; a second instance that says otherwise is a logged warning, and the later word holds.
-//! They are marked so below. Until an instance says one, the old variable decides it; a change,
-//! from that to the instance's word or from one instance's to the next, holds for what is made or
+//! They are marked so below. Until an instance says one, the default holds; a change, from that
+//! to the instance's word or from one instance's to the next, holds for what is made or
 //! checked afterwards, not for what already was.
 
 use std::path::PathBuf;

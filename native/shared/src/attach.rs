@@ -149,7 +149,7 @@ pub fn attach_headless_engine_scaled(
     // and Vulkan, and a run meant for Vulkan (lavapipe in CI) would draw on DX12.
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: backends.with_env(),
-        ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
+        ..crate::gpu_env::descriptor_from_env()
     });
     let (_adapter, device, queue, negotiation) = request_device(&instance, None)?;
     let mut renderer = Renderer::new_headless_scaled(
@@ -183,7 +183,7 @@ pub unsafe fn attach_engine(
 ) -> Result<EngineState, String> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: params.backends,
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..crate::gpu_env::descriptor()
     });
 
     let surface = instance

@@ -20,7 +20,7 @@
 //! and instance from the system (`cook::start_locations`), which takes them from the draw's
 //! arguments: indirect draws are then as they are, which on `bloom-render-perf`'s
 //! visibility-layered-overdraw is 0.48 ms a frame less on an AMD Radeon 760M than with the
-//! constants. `BLOOM_D3D12_SHADER_MODEL=6.0` takes this way on any device.
+//! constants. `Lacking::shader_model_6` takes this way on any device.
 
 use super::core::Com;
 use super::Device;

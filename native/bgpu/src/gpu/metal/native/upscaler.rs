@@ -45,14 +45,11 @@ fn descriptor_class() -> Option<&'static AnyClass> {
     AnyClass::get(c"MTLFXTemporalScalerDescriptor")
 }
 
-/// `BLOOM_PLATFORM_UPSCALER=off` hides it, for an A/B in one binary.
+/// `Lacking::platform_upscaler` hides it, for an A/B in one binary (process-wide).
 fn off() -> bool {
-    static OFF: OnceLock<bool> = OnceLock::new();
-    // `Lacking::platform_upscaler`, process-wide; unsaid, the variable.
-    let legacy = || std::env::var("BLOOM_PLATFORM_UPSCALER").is_ok_and(|v| v.trim() == "off");
     crate::gpu::vocab::NO_PLATFORM_UPSCALER
         .get()
-        .unwrap_or_else(|| *OFF.get_or_init(legacy))
+        .unwrap_or(false)
 }
 
 fn usages(usage: MTLTextureUsage) -> TextureUsages {

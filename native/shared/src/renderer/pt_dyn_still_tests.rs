@@ -20,7 +20,7 @@ fn engine() -> Option<EngineState> {
     let what = "pt_dyn_still_tests.rs";
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..crate::gpu_env::descriptor()
     });
     let adapter = crate::test_device::found(
         &format!("{what}: no adapter"),
