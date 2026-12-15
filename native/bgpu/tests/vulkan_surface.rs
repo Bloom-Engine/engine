@@ -10,12 +10,20 @@
 //! `DISPLAY` names: in CI Xvfb, with Mesa's lavapipe (`scripts/ci-check.sh`, `vulkan-lavapipe`). There the
 //! window is resized to each size first: an X11 swapchain must be the window's size. No test harness
 //! (Cargo.toml), because AppKit wants the main thread.
+//!
+//! It opens a window, so only when asked: `BGPU_WINDOW_TESTS=1`. Without it, it says so and passes,
+//! and a plain `cargo test --tests` leaves the screen alone. (CI sets it, and fails without the
+//! "vulkan_surface: ok" line.)
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn main() {}
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
+    if std::env::var("BGPU_WINDOW_TESTS").as_deref() != Ok("1") {
+        eprintln!("vulkan_surface: skipped: it opens a window (BGPU_WINDOW_TESTS=1 runs it)");
+        return;
+    }
     surface::shows_frames();
 }
 
