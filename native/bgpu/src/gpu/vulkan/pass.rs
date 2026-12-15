@@ -32,6 +32,9 @@ pub struct Attachment {
     pub store: bool,
     /// Of a format with stencil: the stencil's load and store. `None`: no stencil, not used.
     pub stencil: Option<(Load, bool)>,
+    /// Of a depth target read in the pass and not written, or written in one aspect only: its
+    /// layout. `None`: DEPTH_STENCIL_ATTACHMENT_OPTIMAL.
+    pub depth_layout: Option<vk::ImageLayout>,
 }
 
 /// What a render pass object is made from.
@@ -76,7 +79,9 @@ impl Passes {
         }
         let describe = |attachment: &Attachment| {
             let layout = if is_depth(attachment.format) {
-                vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                attachment
+                    .depth_layout
+                    .unwrap_or(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
             } else {
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
             };
@@ -127,7 +132,11 @@ impl Passes {
             attachments.push(describe(depth));
             vk::AttachmentReference::default()
                 .attachment(attachments.len() as u32 - 1)
-                .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                .layout(
+                    depth
+                        .depth_layout
+                        .unwrap_or(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
+                )
         });
         let mut subpass = vk::SubpassDescription::default()
             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
@@ -230,6 +239,7 @@ mod tests {
                 load: Load::Clear,
                 store: true,
                 stencil: None,
+                depth_layout: None,
             })
         };
         let mut shape = PassShape {

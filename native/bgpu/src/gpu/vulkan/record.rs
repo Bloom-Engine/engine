@@ -169,7 +169,7 @@ impl<'a> RenderPass<'a> {
         commands: vk::CommandBuffer,
         passes: &mut Passes,
         colors: &[Option<Target>],
-        depth: Option<(Target, f32, Option<Stencil>)>,
+        depth: Option<(Target, f32, Option<Stencil>, Option<vk::ImageLayout>)>,
         (width, height, layers): (u32, u32, u32),
         samples: u32,
     ) -> Self {
@@ -182,20 +182,24 @@ impl<'a> RenderPass<'a> {
             },
             store: target.store,
             stencil: None,
+            depth_layout: None,
         };
         let mut shape = PassShape {
             colors: [None; MAX_COLOR_TARGETS],
-            depth: depth.as_ref().map(|(target, _, stencil)| Attachment {
-                stencil: stencil.map(|stencil| {
-                    let load = if stencil.clear.is_some() {
-                        Load::Clear
-                    } else {
-                        Load::Load
-                    };
-                    (load, stencil.store)
+            depth: depth
+                .as_ref()
+                .map(|(target, _, stencil, layout)| Attachment {
+                    depth_layout: *layout,
+                    stencil: stencil.map(|stencil| {
+                        let load = if stencil.clear.is_some() {
+                            Load::Clear
+                        } else {
+                            Load::Load
+                        };
+                        (load, stencil.store)
+                    }),
+                    ..attachment(target)
                 }),
-                ..attachment(target)
-            }),
             samples,
         };
         let mut views = [vk::ImageView::null(); MAX_COLOR_TARGETS + 1];
@@ -210,7 +214,7 @@ impl<'a> RenderPass<'a> {
                 attachments += 1;
             }
         }
-        if let Some((target, value, stencil)) = &depth {
+        if let Some((target, value, stencil, _)) = &depth {
             views[MAX_COLOR_TARGETS] = target.view;
             clears[attachments].depth_stencil = vk::ClearDepthStencilValue {
                 depth: *value,
@@ -242,7 +246,7 @@ impl<'a> RenderPass<'a> {
         pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, width, height);
         // Dynamic in every pipeline, so it holds across them; 0 at first, as WebGPU's.
-        if let Some((_, _, Some(_))) = depth {
+        if let Some((_, _, Some(_), _)) = depth {
             pass.set_stencil_reference(0);
         }
         pass

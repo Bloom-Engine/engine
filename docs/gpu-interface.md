@@ -202,7 +202,8 @@ pass.set_pipeline(&p); pass.set_bind_group(..); pass.set_vertex_buffer(..); pass
   came with their first user, a WebGPU-API program; the renderer uses neither. A stencil left unsaid follows the depth's
   load and is stored. Still missing: depth slices, and on Metal a view of a depth-stencil texture's stencil alone for
   sampling (`X32_Stencil8`), and copies to and from a depth-stencil texture that choose an aspect (Metal and Direct3D 12
-  copy one aspect a call).
+  copy one aspect a call). A depth target may be read-only (`read_only_depth`, `read_only_stencil`); Direct3D 12 does
+  not yet let the pass sample it (RFC 0004, section 7).
 - The surface returns `SurfaceFrame { view, index }`.
 
 | | `begin_render` |

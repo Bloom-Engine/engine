@@ -129,6 +129,8 @@ impl CommandEncoder {
                 if let LoadOp::Clear(value) = depth.load {
                     record[4] = value.to_bits();
                 }
+                // depthReadOnly, which bloom_gpu.js gives without the load and store.
+                record[5] = depth.depth_read_only as u32;
             } else {
                 record[2] = 2;
             }
@@ -140,6 +142,7 @@ impl CommandEncoder {
                 if let LoadOp::Clear(value) = load {
                     record[8] = value;
                 }
+                record[9] = depth.stencil_read_only as u32;
             } else {
                 record[6] = 2;
             }

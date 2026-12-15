@@ -20,7 +20,7 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    fn meets(&self, other: &Part) -> bool {
+    pub fn meets(&self, other: &Part) -> bool {
         let meet = |a: &Range<u32>, b: &Range<u32>| a.start < b.end && b.start < a.end;
         self.texture == other.texture
             && meet(&self.mips, &other.mips)

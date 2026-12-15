@@ -46,6 +46,10 @@ pub struct RawView {
     pub uav: Option<Slot>,
     pub rtv: Option<Slot>,
     pub dsv: Option<Slot>,
+    /// Of a view with `dsv`: what it shows, and its views to test against with the depth (1),
+    /// the stencil (2) or both (3) read-only, each made when a pass first asks for it
+    /// (`read_only_dsv`), so a view never drawn to read-only takes no more descriptors.
+    read_only: Option<(Part, [std::sync::OnceLock<Slot>; 4])>,
     /// Of a view to draw to of a 32-bit integer texture: a view for unordered access, in the
     /// heap of views and its copy in the shader-visible heap, for a clear to a value a float
     /// cannot carry (`exact_clear`).
@@ -71,6 +75,11 @@ impl Drop for RawView {
         ] {
             if let Some(slot) = slot {
                 heap.give_back(slot);
+            }
+        }
+        if let Some((_, slots)) = &self.read_only {
+            for slot in slots.iter().filter_map(|slot| slot.get()) {
+                core.dsv.give_back(*slot);
             }
         }
         if let Some((slot, range)) = self.clear.take() {
@@ -409,6 +418,7 @@ impl Texture {
             srv,
             uav,
             rtv,
+            read_only: dsv.is_some().then(|| (part.clone(), Default::default())),
             dsv,
             clear,
             mips: part.mips.clone(),
@@ -430,6 +440,7 @@ impl Texture {
 }
 
 /// What a view shows of its texture.
+#[derive(Clone, Debug)]
 struct Part {
     mips: Range<u32>,
     layers: Range<u32>,
@@ -658,11 +669,15 @@ impl Part {
     }
 
     fn dsv(&self, core: &Core, resource: &ID3D12Resource) -> Slot {
+        self.dsv_with(core, resource, D3D12_DSV_FLAG_NONE)
+    }
+
+    fn dsv_with(&self, core: &Core, resource: &ID3D12Resource, flags: D3D12_DSV_FLAGS) -> Slot {
         let (_, layers) = self.count();
         let (mip, first) = (self.mips.start, self.layers.start);
         let mut desc = D3D12_DEPTH_STENCIL_VIEW_DESC {
             Format: convert::format(self.format),
-            Flags: D3D12_DSV_FLAG_NONE,
+            Flags: flags,
             ..Default::default()
         };
         use TextureViewDimension as D;
@@ -711,6 +726,32 @@ impl TextureView {
 
     pub(super) fn state(&self) -> &Arc<ImageState> {
         &self.1.raw().state
+    }
+
+    /// The view to test against with the depth, the stencil or both read-only (WebGPU's
+    /// `depthReadOnly`, `stencilReadOnly`); made on first use. None if neither, or the view is not
+    /// one to draw to.
+    pub(super) fn read_only_dsv(
+        &self,
+        depth: bool,
+        stencil: bool,
+    ) -> Option<D3D12_CPU_DESCRIPTOR_HANDLE> {
+        let (part, slots) = self.0.read_only.as_ref()?;
+        let mask = depth as usize | (stencil as usize) << 1;
+        if mask == 0 {
+            return None;
+        }
+        let slot = slots[mask].get_or_init(|| {
+            let mut flags = D3D12_DSV_FLAG_NONE;
+            if depth {
+                flags |= D3D12_DSV_FLAG_READ_ONLY_DEPTH;
+            }
+            if stencil {
+                flags |= D3D12_DSV_FLAG_READ_ONLY_STENCIL;
+            }
+            part.dsv_with(&self.0.core, self.1.resource(), flags)
+        });
+        Some(slot.handle)
     }
 }
 

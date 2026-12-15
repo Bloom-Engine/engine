@@ -90,6 +90,7 @@ impl RenderPipeline {
                 load: Load::Load,
                 store: true,
                 stencil: None,
+                depth_layout: None,
             })
         };
         let mut shape = PassShape {
@@ -445,6 +446,7 @@ mod tests {
             load: Load::Clear,
             store: true,
             stencil: None,
+            depth_layout: None,
         });
         let pass = passes.render_pass(&shape);
         let framebuffer_of = |passes: &mut Passes, view| {
