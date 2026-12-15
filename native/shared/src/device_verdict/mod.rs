@@ -8,7 +8,8 @@
 //! 1. a Vulkan loader;
 //! 2. the loader's own version, from `vkEnumerateInstanceVersion` (a loader without it is 1.0);
 //! 3. a 1.1 instance the driver accepts;
-//! 4. a device that offers 1.1 and a swapchain.
+//! 4. a device that offers 1.1 and a swapchain;
+//! 5. one such device that is not on the deny list (`deny`).
 //!
 //! The probe itself can crash inside a driver. A marker file holds the build and a count around
 //! it (`check`). After two starts in a row that left it there, the device is refused without
@@ -19,6 +20,7 @@
 
 use std::path::Path;
 
+pub mod deny;
 #[cfg(all(
     target_os = "android",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -68,6 +70,8 @@ pub enum Reason {
     NoSwapchain,
     /// The probe crashed in the last `REFUSE_AFTER` starts of this build.
     ProbeCrashed,
+    /// Every usable device is on the deny list (`deny`).
+    Denied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,8 +114,13 @@ fn version(packed: u32) -> String {
 
 const V1_1: u32 = (1 << 22) | (1 << 12);
 
-/// The verdict on what the probe found.
+/// The verdict on what the probe found, with Bloom's deny list.
 pub fn verdict(probe: &Probe) -> Verdict {
+    verdict_with(probe, deny::DENY_LIST)
+}
+
+/// The verdict with a given deny list: a device on it counts as not there.
+pub fn verdict_with(probe: &Probe, deny: &[deny::DenyEntry]) -> Verdict {
     match probe {
         Probe::NoLoader => Verdict::refuse(Reason::NoVulkan, "no Vulkan graphics driver"),
         Probe::LoaderVersion(v) => {
@@ -131,10 +140,22 @@ pub fn verdict(probe: &Probe) -> Verdict {
                     format!("Vulkan {} only ({})", version(best.api_version), best.name),
                 );
             }
-            if !devices.iter().any(|d| d.api_version >= V1_1 && d.swapchain) {
+            let mut usable = devices
+                .iter()
+                .filter(|d| d.api_version >= V1_1 && d.swapchain);
+            let Some(first) = usable.clone().next() else {
                 return Verdict::refuse(
                     Reason::NoSwapchain,
                     format!("a Vulkan 1.1 device without a swapchain ({})", best.name),
+                );
+            };
+            if usable.all(|d| deny::denied(deny, d).is_some()) {
+                return Verdict::refuse(
+                    Reason::Denied,
+                    format!(
+                        "a graphics driver known not to work with Bloom ({}, driver {:#x})",
+                        first.name, first.driver_version
+                    ),
                 );
             }
             Verdict::Supported

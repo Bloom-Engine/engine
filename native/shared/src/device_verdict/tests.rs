@@ -142,3 +142,39 @@ fn a_directory_without_write_access_still_probes() {
         Verdict::Supported
     );
 }
+
+#[test]
+fn a_device_on_the_deny_list_counts_as_not_there() {
+    assert!(
+        deny::DENY_LIST.is_empty(),
+        "entries come only from crash reports"
+    );
+    let list = [deny::DenyEntry {
+        vendor_id: Some(0x5143),
+        device_id: None,
+        name_contains: Some("Adreno 618"),
+        driver_versions: Some((0, 10)),
+        source: "test",
+    }];
+    let listed = Probe::Devices(vec![device("Adreno 618", 1, 1, true)]);
+    let refused = verdict_with(&listed, &list);
+    assert_eq!(reason(&refused), Some(Reason::Denied));
+    assert_eq!(
+        refused.found(),
+        Some("a graphics driver known not to work with Bloom (Adreno 618, driver 0x0)")
+    );
+    // Another driver version, or a second device that is not listed, starts.
+    let mut newer = device("Adreno 618", 1, 1, true);
+    newer.driver_version = 11;
+    assert_eq!(
+        verdict_with(&Probe::Devices(vec![newer]), &list),
+        Verdict::Supported
+    );
+    let two = Probe::Devices(vec![
+        device("Adreno 618", 1, 1, true),
+        device("Mali", 1, 1, true),
+    ]);
+    assert_eq!(verdict_with(&two, &list), Verdict::Supported);
+    // Bloom's own (empty) list refuses nothing.
+    assert_eq!(verdict(&listed), Verdict::Supported);
+}

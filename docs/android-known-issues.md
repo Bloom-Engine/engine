@@ -185,7 +185,10 @@ The check refuses, in this order:
 2. a loader below 1.1 (`vkEnumerateInstanceVersion`; a loader without it is 1.0);
 3. a driver that refuses a 1.1 instance;
 4. no device with 1.1;
-5. no 1.1 device with a swapchain.
+5. no 1.1 device with a swapchain;
+6. every such device on the deny list (`device_verdict/deny.rs`). The list is empty, and an entry comes only from a
+   real crash report, named in the entry. It matches on vendor, device, a part of the name and a range of driver
+   versions. The device then has "a graphics driver known not to work with Bloom (<name>, driver <version>)".
 
 It creates an instance with no extensions, lists the devices and drops the instance. It needs no surface, takes
 a few tens of milliseconds, and runs once per process. It does not check the renderer's limits; those are still
