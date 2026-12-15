@@ -4,6 +4,7 @@ use super::core::{lock, Core, Kept};
 use super::memory::Allocation;
 use super::recorder::ImageState;
 use super::surface::Swap;
+use crate::gpu::life::Life;
 use crate::gpu::vulkan::convert;
 use crate::gpu::{
     Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
@@ -11,7 +12,7 @@ use crate::gpu::{
 };
 use ash::vk;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, Weak};
 
 /// The Vulkan image and its memory, destroyed together.
@@ -27,17 +28,42 @@ pub struct RawTexture {
     /// Of a swapchain's image: its whole views by format, made once. The engine asks for one
     /// every frame, and a new view would be a new framebuffer for every pass that draws to it.
     views: Mutex<Vec<(TextureFormat, Kept<RawView>)>>,
+    /// Its memory is freed already (`destroy`): the image is never used again, and goes later.
+    freed: AtomicBool,
 }
 
 impl Drop for RawTexture {
     fn drop(&mut self) {
         self.core.count(|c| &c.textures, -1);
-        if let Some(allocation) = &self.allocation {
+        if self.allocation.is_some() {
             unsafe { self.core.raw.destroy_image(self.raw, None) };
+            self.free_memory();
+        }
+    }
+}
+
+impl RawTexture {
+    /// Frees its memory, once. Before it drops only for a destroyed texture (`life.rs`), which
+    /// nothing uses from then on: Vulkan lets an image and its views outlive its memory if they
+    /// are not used.
+    fn free_memory(&self) {
+        let Some(allocation) = &self.allocation else {
+            return;
+        };
+        if !self.freed.swap(true, Relaxed) {
             lock(&self.core.memory).free(&self.core.raw, allocation);
             self.core
                 .count(|c| &c.texture_memory, -(allocation.size as isize));
         }
+    }
+}
+
+/// Frees a destroyed texture's memory when dropped, from the device's list (`Core::drop_later`).
+struct FreeTexture(Arc<RawTexture>);
+
+impl Drop for FreeTexture {
+    fn drop(&mut self) {
+        self.0.free_memory();
     }
 }
 
@@ -78,6 +104,8 @@ pub(super) struct Info {
     dimension: TextureDimension,
     format: TextureFormat,
     usage: TextureUsages,
+    /// Destroyed (`destroy`).
+    life: Life,
 }
 
 /// Part of a texture, or all of it. The same for as long as it lives.
@@ -197,6 +225,7 @@ impl Texture {
             state,
             swap,
             views: Mutex::new(Vec::new()),
+            freed: AtomicBool::new(false),
         };
         Self(
             Kept::new(core, texture),
@@ -208,8 +237,24 @@ impl Texture {
                 dimension: desc.dimension,
                 format: desc.format,
                 usage: desc.usage,
+                life: Life::default(),
             }),
         )
+    }
+
+    pub(crate) fn life(&self) -> &Life {
+        &self.1.life
+    }
+
+    /// WebGPU's `destroy`. With `Validation::Full`, its memory is freed once the work submitted so
+    /// far is done, and a command buffer that names it is refused (`life.rs`). Without it nothing
+    /// is freed early: the memory goes with the last handle. A swapchain's image is the
+    /// swapchain's: only marked.
+    pub fn destroy(&self) {
+        if self.1.life.destroy() && self.0.core().full.load(SeqCst) {
+            let core = self.0.core();
+            core.drop_later(Box::new(FreeTexture(self.0.shared())));
+        }
     }
 
     #[inline(always)]

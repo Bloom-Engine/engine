@@ -5,6 +5,7 @@ use super::fresh::{First, FirstUses};
 use super::queue::{Open, Shared};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, Texture};
 use crate::gpu::device_errors::Invalid;
+use crate::gpu::life::{Life, Uses};
 use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
 use crate::gpu::targets::{DepthTarget, LoadOp, StoreOp, MAX_COLOR_TARGETS};
 use crate::gpu::totals::Drawn;
@@ -29,6 +30,8 @@ pub struct CommandBuffer {
     pub(super) open: Open,
     /// Why it may not be submitted (`Validation::Full`).
     pub(super) invalid: Invalid,
+    /// What it names (`life.rs`): one destroyed since makes it refused.
+    pub(super) uses: Uses,
 }
 
 pub struct CommandEncoder {
@@ -41,6 +44,8 @@ pub struct CommandEncoder {
     open: Open,
     /// Why its commands may not be submitted (`Validation::Full`).
     invalid: Invalid,
+    /// What its commands name, with `Validation::Full` (`life.rs`).
+    uses: Uses,
 }
 
 impl std::fmt::Debug for CommandEncoder {
@@ -65,11 +70,20 @@ pub struct RenderPass<'encoder>(
     /// (`DeviceErrors::recording`).
     Arc<Shared>,
     &'encoder mut Invalid,
+    /// Its encoder's buffers and textures named (`DeviceErrors::uses`).
+    &'encoder mut Uses,
 );
 
 /// Dispatches until it is dropped.
 #[derive(Debug)]
-pub struct ComputePass<'encoder>(metal::ComputePass, &'encoder mut FirstUses);
+pub struct ComputePass<'encoder>(
+    metal::ComputePass,
+    &'encoder mut FirstUses,
+    /// As a render pass's (`DeviceErrors::uses`).
+    Arc<Shared>,
+    &'encoder mut Invalid,
+    &'encoder mut Uses,
+);
 
 const _: () = {
     const fn movable<T: Send>() {}
@@ -111,6 +125,7 @@ impl Device {
             fresh: FirstUses::default(),
             open: Open::new(&self.0),
             invalid: Invalid::default(),
+            uses: Uses::default(),
         }
     }
 
@@ -199,7 +214,15 @@ impl CommandEncoder {
             fresh: self.fresh,
             open: self.open,
             invalid: self.invalid,
+            uses: self.uses,
         }
+    }
+
+    /// A command names `life` (`DeviceErrors::uses`): whether it may be recorded.
+    #[inline(always)]
+    fn named(&mut self, life: &Life, what: impl FnOnce() -> String) -> bool {
+        let errors = &self.open.0.errors;
+        errors.uses(&mut self.invalid, &mut self.uses, life, what)
     }
 
     #[inline]
@@ -331,6 +354,15 @@ impl CommandEncoder {
             .as_ref()
             .map(|depth| depth.read_only_aspects())
             .filter(|aspects| aspects.contains(&true));
+        // A destroyed target makes the commands invalid; the pass still begins, never submitted.
+        let colors = targets.color.iter().flatten();
+        let views = colors.flat_map(|color| [Some(color.view), color.resolve_target]);
+        let views = views
+            .flatten()
+            .chain(targets.depth.as_ref().map(|depth| depth.view));
+        for view in views {
+            self.named(view.texture().life(), || "a texture drawn to".into());
+        }
         let shared = self.shared().clone();
         RenderPass(
             pass,
@@ -341,6 +373,7 @@ impl CommandEncoder {
             read_only,
             shared,
             &mut self.invalid,
+            &mut self.uses,
         )
     }
 
@@ -358,7 +391,14 @@ impl CommandEncoder {
         self.blit = None;
         let pass = metal::ComputePass::begin(&self.raw, desc.label, times);
         crate::gpu::totals::compute_pass();
-        ComputePass(pass, &mut self.fresh)
+        let shared = self.shared().clone();
+        ComputePass(
+            pass,
+            &mut self.fresh,
+            shared,
+            &mut self.invalid,
+            &mut self.uses,
+        )
     }
 
     pub fn copy_buffer_to_buffer(
@@ -370,7 +410,10 @@ impl CommandEncoder {
         size: impl Into<Option<u64>>,
     ) {
         let size = size.into().unwrap_or(from.size() - from_at) as usize;
-        if size == 0 {
+        if size == 0
+            || !self.named(from.life(), || from.name())
+            || !self.named(to.life(), || to.name())
+        {
             return;
         }
         unsafe {
@@ -391,6 +434,12 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
+        let buffer = from.buffer;
+        if !self.named(buffer.life(), || buffer.name())
+            || !self.named(to.texture.life(), || "a texture copied to".into())
+        {
+            return;
+        }
         #[cfg(feature = "unwritten-check")]
         super::unwritten::written(to.texture.raw());
         self.fresh.add(to.texture, first_of_copy(&to, size));
@@ -407,6 +456,12 @@ impl CommandEncoder {
         to: TexelCopyBufferInfo<'_>,
         size: Extent3d,
     ) {
+        let buffer = to.buffer;
+        if !self.named(from.texture.life(), || "a texture copied from".into())
+            || !self.named(buffer.life(), || buffer.name())
+        {
+            return;
+        }
         self.fresh.add(from.texture, First::Use);
         let image = Image::new(from.texture, to.layout, size);
         let blit = self.blit();
@@ -421,6 +476,11 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
+        if !self.named(from.texture.life(), || "a texture copied from".into())
+            || !self.named(to.texture.life(), || "a texture copied to".into())
+        {
+            return;
+        }
         #[cfg(feature = "unwritten-check")]
         {
             super::unwritten::pass(Some("a copy"));
@@ -435,6 +495,9 @@ impl CommandEncoder {
     /// Fill with zeros, to the end if there is no size.
     pub fn clear_buffer(&mut self, buffer: &Buffer, at: u64, size: Option<u64>) {
         let size = size.unwrap_or(buffer.size() - at) as usize;
+        if !self.named(buffer.life(), || buffer.name()) {
+            return;
+        }
         let range = NSRange::new(at as usize, size);
         self.blit().fillBuffer_range_value(buffer.raw(), range, 0);
     }
@@ -454,6 +517,9 @@ impl CommandEncoder {
         to: &Buffer,
         to_at: u64,
     ) {
+        if !self.named(to.life(), || to.name()) {
+            return;
+        }
         match &*set.0 {
             Samples::Counters(samples) => unsafe {
                 self.blit()
@@ -487,6 +553,12 @@ impl RenderPass<'_> {
         offsets: &[u32],
     ) {
         if let Some(group) = group.into() {
+            for life in group.3.iter() {
+                let errors = &self.6.errors;
+                if !errors.uses(&mut *self.7, &mut *self.8, life, || group.name()) {
+                    return;
+                }
+            }
             #[cfg(feature = "unwritten-check")]
             super::unwritten::group(group);
             if let (Some(check), Some(shown)) = (&self.3, &group.2) {
@@ -515,14 +587,27 @@ impl RenderPass<'_> {
         self.0.set_pipeline(&pipeline.0);
     }
 
+    /// A command names `buffer` (`DeviceErrors::uses`): whether it may be recorded.
+    #[inline(always)]
+    fn named(&mut self, buffer: &Buffer) -> bool {
+        let errors = &self.6.errors;
+        errors.uses(&mut *self.7, &mut *self.8, buffer.life(), || buffer.name())
+    }
+
     #[inline(always)]
     pub fn set_vertex_buffer(&mut self, slot: u32, part: BufferSlice<'_>) {
+        if !self.named(part.buffer) {
+            return;
+        }
         self.0
             .set_vertex_buffer(slot, part.buffer.raw(), part.offset);
     }
 
     #[inline(always)]
     pub fn set_index_buffer(&mut self, part: BufferSlice<'_>, format: IndexFormat) {
+        if !self.named(part.buffer) {
+            return;
+        }
         self.0
             .set_index_buffer(part.buffer.raw(), part.offset, format);
     }
@@ -585,17 +670,26 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw_indirect(&mut self, arguments: &Buffer, at: u64) {
+        if !self.named(arguments) {
+            return;
+        }
         self.2.indirect();
         self.0.draw_indirect(arguments.raw(), at);
     }
 
     #[inline(always)]
     pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
+        if !self.named(arguments) {
+            return;
+        }
         self.2.indirect();
         self.0.draw_indexed_indirect(arguments.raw(), at);
     }
 
     pub fn multi_draw_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        if !self.named(arguments) {
+            return;
+        }
         self.2.indirect();
         for draw in 0..u64::from(count) {
             self.0.draw_indirect(arguments.raw(), at + draw * 16);
@@ -603,6 +697,9 @@ impl RenderPass<'_> {
     }
 
     pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        if !self.named(arguments) {
+            return;
+        }
         self.2.indirect();
         for draw in 0..u64::from(count) {
             self.0
@@ -637,6 +734,12 @@ impl ComputePass<'_> {
         offsets: &[u32],
     ) {
         if let Some(group) = group.into() {
+            for life in group.3.iter() {
+                let errors = &self.2.errors;
+                if !errors.uses(&mut *self.3, &mut *self.4, life, || group.name()) {
+                    return;
+                }
+            }
             #[cfg(feature = "unwritten-check")]
             super::unwritten::group(group);
             self.1.add_group(&group.1);
@@ -656,6 +759,11 @@ impl ComputePass<'_> {
 
     #[inline(always)]
     pub fn dispatch_workgroups_indirect(&mut self, arguments: &Buffer, at: u64) {
+        let errors = &self.2.errors;
+        let name = || arguments.name();
+        if !errors.uses(&mut *self.3, &mut *self.4, arguments.life(), name) {
+            return;
+        }
         self.0.dispatch_workgroups_indirect(arguments.raw(), at);
     }
 }

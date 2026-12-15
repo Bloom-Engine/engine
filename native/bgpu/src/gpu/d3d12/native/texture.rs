@@ -7,6 +7,7 @@ use super::core::{lock, Core, Kept};
 use super::descriptors::{Range as Views, Slot};
 use super::recorder::{self, ImageState};
 use super::surface::Swap;
+use crate::gpu::life::Life;
 use crate::gpu::{
     Extent3d, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
     TextureViewDescriptor, TextureViewDimension,
@@ -103,6 +104,8 @@ pub(super) struct Info {
     dimension: TextureDimension,
     format: TextureFormat,
     usage: TextureUsages,
+    /// Destroyed (`destroy`).
+    life: Life,
 }
 
 #[derive(Clone, Debug)]
@@ -262,8 +265,20 @@ impl Texture {
                 dimension: desc.dimension,
                 format: desc.format,
                 usage: desc.usage,
+                life: Life::default(),
             }),
         )
+    }
+
+    pub(crate) fn life(&self) -> &Life {
+        &self.1.life
+    }
+
+    /// WebGPU's `destroy`. Here it only marks the texture, with or without `Validation::Full`:
+    /// writing it is an error from now on, and its memory goes with the last handle, as a
+    /// committed resource's memory goes only with the resource (`life.rs`).
+    pub fn destroy(&self) {
+        self.1.life.destroy();
     }
 
     #[inline(always)]

@@ -416,6 +416,13 @@ impl Queue {
             recorded.push(commands);
             open.push(opened);
         }
+        // One names what was destroyed since it was recorded (`life.rs`): invalid too.
+        if self.0.errors.full() {
+            for recorded in recorded.iter_mut().filter(|r| r.uses.destroyed()) {
+                let why = "it names a buffer or texture destroyed since it was recorded";
+                recorded.invalid.set(why);
+            }
+        }
         // One is invalid (`Validation::Full`): none goes, as in WebGPU; the writes so far do.
         if self
             .0

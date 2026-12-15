@@ -1,6 +1,7 @@
 //! Textures and views.
 
 use super::queue::Shared;
+use crate::gpu::life::Life;
 use crate::gpu::metal::{self, convert, Kept};
 use crate::gpu::Label;
 use crate::gpu::{
@@ -26,6 +27,10 @@ struct Info {
     usage: TextureUsages,
     /// Not used yet, and must read as zero (`fresh.rs`).
     fresh: AtomicBool,
+    /// Destroyed (`destroy`).
+    life: Life,
+    /// Made by this backend (`new`), not a drawable: its memory may be emptied (`destroy`).
+    ours: bool,
 }
 
 /// Part of a texture, or all of it. The same for as long as it lives.
@@ -52,7 +57,11 @@ impl Eq for TextureView {}
 impl Texture {
     /// Not zeroed: that is the caller's.
     pub(super) fn new(shared: &Arc<Shared>, desc: &TextureDescriptor<'_>) -> Self {
-        Self::of(shared, metal::new_texture(&shared.raw, desc), desc)
+        let mut texture = Self::of(shared, metal::new_texture(&shared.raw, desc), desc);
+        Arc::get_mut(&mut texture.1)
+            .expect("gpu: a new texture")
+            .ours = true;
+        texture
     }
 
     pub(super) fn of(
@@ -75,8 +84,25 @@ impl Texture {
                 format: desc.format,
                 usage: desc.usage,
                 fresh: AtomicBool::new(false),
+                life: Life::default(),
+                ours: false,
             }),
         )
+    }
+
+    pub(crate) fn life(&self) -> &Life {
+        &self.1.life
+    }
+
+    /// WebGPU's `destroy`. With `Validation::Full`, its memory is emptied once the work submitted
+    /// so far is done, and a command buffer that names it is refused (`life.rs`). Without it
+    /// nothing is freed early: the memory goes with the last handle. A drawable is only marked.
+    pub fn destroy(&self) {
+        let shared = &self.1.shared;
+        if self.1.life.destroy() && self.1.ours && shared.errors.full() {
+            let texture = (*self.0).clone();
+            shared.list.push(Box::new(metal::Purge::Texture(texture)));
+        }
     }
 
     pub(super) fn raw(&self) -> &metal::Texture {

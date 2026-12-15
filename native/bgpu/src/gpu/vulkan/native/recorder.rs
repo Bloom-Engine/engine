@@ -183,6 +183,8 @@ pub struct Recorder {
     dispatches: bool,
     /// Why these commands may not be submitted (`Validation::Full`).
     pub invalid: crate::gpu::device_errors::Invalid,
+    /// The buffers and textures they name, with `Validation::Full` (`life.rs`).
+    pub uses: crate::gpu::life::Uses,
 }
 
 /// What a recorder leaves to be submitted.
@@ -192,6 +194,8 @@ pub struct Recorded {
     tracked: Vec<Tracked>,
     /// Why they may not be submitted (`Validation::Full`).
     pub invalid: crate::gpu::device_errors::Invalid,
+    /// What they name (`life.rs`): one destroyed since makes them refused.
+    pub uses: crate::gpu::life::Uses,
 }
 
 impl Recorder {
@@ -211,7 +215,19 @@ impl Recorder {
             synced: false,
             dispatches: false,
             invalid: Default::default(),
+            uses: Default::default(),
         }
+    }
+
+    /// A command names `life` (`DeviceErrors::uses`): whether it may be recorded.
+    #[inline(always)]
+    pub fn named(
+        &mut self,
+        errors: &crate::gpu::device_errors::DeviceErrors,
+        life: &crate::gpu::life::Life,
+        what: impl FnOnce() -> String,
+    ) -> bool {
+        errors.uses(&mut self.invalid, &mut self.uses, life, what)
     }
 
     /// Where commands go now.
@@ -497,6 +513,7 @@ impl Recorder {
             done: self.done,
             tracked: self.tracked,
             invalid: self.invalid,
+            uses: self.uses,
         }
     }
 }

@@ -151,6 +151,11 @@ impl Queue {
             return;
         }
         let size = data.len() as u64;
+        // Its memory may be freed (`life.rs`).
+        if buffer.life().destroyed() {
+            let message = format!("write_buffer: {} is destroyed", buffer.name());
+            return self.0.errors.invalid(message);
+        }
         if !crate::gpu::device_errors::fits(offset, size, buffer.size()) {
             let message = format!(
                 "write_buffer: {size} bytes at {offset} of {}",
@@ -186,6 +191,11 @@ impl Queue {
     ) {
         if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
             return;
+        }
+        // Its memory may be freed (`life.rs`).
+        if to.texture.life().destroyed() {
+            let message = "write_texture: the texture is destroyed".to_string();
+            return self.0.errors.invalid(message);
         }
         crate::gpu::totals::uploaded(false, data.len());
         let shared = &*self.0;

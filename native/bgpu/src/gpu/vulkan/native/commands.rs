@@ -4,6 +4,7 @@ use super::device::{Open, Shared};
 use super::objects::Group;
 use super::recorder::{Recorded, Recorder};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline};
+use crate::gpu::life::Life;
 use crate::gpu::targets::{LoadOp, RenderTargets, StoreOp};
 use crate::gpu::vulkan::{convert, record};
 use crate::gpu::ComputePassDescriptor;
@@ -161,6 +162,8 @@ pub struct ComputePass<'encoder> {
     groups: [Option<super::core::Kept<super::counts::Counted<Group>>>; record::MAX_GROUPS],
     /// The timestamp to write when the pass ends.
     stamp: Option<(vk::QueryPool, u32)>,
+    /// Where its validation errors go (`DeviceErrors::uses`).
+    shared: Arc<Shared>,
 }
 
 #[derive(Debug)]
@@ -245,6 +248,16 @@ impl Device {
 }
 
 impl CommandEncoder {
+    /// A command names `life` (`DeviceErrors::uses`): whether it may be recorded.
+    #[inline(always)]
+    fn named(&mut self, life: &Life, what: impl FnOnce() -> String) -> bool {
+        let recorder = self
+            .recorder
+            .as_mut()
+            .expect("gpu: an encoder not finished");
+        recorder.named(&self.shared.errors, life, what)
+    }
+
     pub(super) fn recorder(&mut self) -> &mut Recorder {
         self.recorder
             .as_mut()
@@ -263,6 +276,15 @@ impl CommandEncoder {
 
     #[inline]
     pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
+        // A destroyed target makes the commands invalid; the pass still begins, never submitted.
+        let colors = targets.color.iter().flatten();
+        let views = colors.flat_map(|color| [Some(color.view), color.resolve_target]);
+        let views = views
+            .flatten()
+            .chain(targets.depth.as_ref().map(|depth| depth.view));
+        for view in views {
+            self.named(view.texture().life(), || "a texture drawn to".into());
+        }
         let core = &self.shared.core;
         let recorder = self
             .recorder
@@ -428,6 +450,7 @@ impl CommandEncoder {
             recorder,
             groups: [const { None }; record::MAX_GROUPS],
             stamp,
+            shared: self.shared.clone(),
         }
     }
 
@@ -440,7 +463,10 @@ impl CommandEncoder {
         size: impl Into<Option<u64>>,
     ) {
         let size = size.into().unwrap_or(from.size() - from_at);
-        if size == 0 {
+        if size == 0
+            || !self.named(from.life(), || from.name())
+            || !self.named(to.life(), || to.name())
+        {
             return;
         }
         let recorder = self.recorder();
@@ -464,6 +490,12 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
+        let buffer = from.buffer;
+        if !self.named(buffer.life(), || buffer.name())
+            || !self.named(to.texture.life(), || "a texture copied to".into())
+        {
+            return;
+        }
         self.recorder()
             .buffer_to_texture(from.buffer.raw().raw, from.layout, &to, size);
     }
@@ -474,6 +506,12 @@ impl CommandEncoder {
         to: TexelCopyBufferInfo<'_>,
         size: Extent3d,
     ) {
+        let buffer = to.buffer;
+        if !self.named(from.texture.life(), || "a texture copied from".into())
+            || !self.named(buffer.life(), || buffer.name())
+        {
+            return;
+        }
         self.recorder()
             .texture_to_buffer(&from, to.buffer.raw().raw, to.layout, size);
     }
@@ -484,12 +522,20 @@ impl CommandEncoder {
         to: TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
+        if !self.named(from.texture.life(), || "a texture copied from".into())
+            || !self.named(to.texture.life(), || "a texture copied to".into())
+        {
+            return;
+        }
         self.recorder().texture_to_texture(&from, &to, size);
     }
 
     /// Fill with zeros, to the end if there is no size.
     pub fn clear_buffer(&mut self, buffer: &Buffer, at: u64, size: Option<u64>) {
         let size = size.unwrap_or(buffer.size() - at);
+        if !self.named(buffer.life(), || buffer.name()) {
+            return;
+        }
         let recorder = self.recorder();
         let commands = recorder.flush();
         unsafe {
@@ -508,7 +554,7 @@ impl CommandEncoder {
     /// written in commands that run before these: the copy waits for them. Occlusion queries that
     /// no pass recorded so far has written are 0.
     pub fn resolve_query_set(&mut self, set: &QuerySet, range: Range<u32>, to: &Buffer, at: u64) {
-        if range.is_empty() {
+        if range.is_empty() || !self.named(to.life(), || to.name()) {
             return;
         }
         let recorder = self.recorder();
@@ -622,6 +668,12 @@ impl RenderPass<'_> {
     ) {
         if let Some(group) = group.into() {
             let group: &Group = &group.0;
+            for life in &group.lives {
+                let errors = &self.shared.errors;
+                if !self.recorder.named(errors, life, || group.name()) {
+                    return;
+                }
+            }
             if !group.shown.is_empty() && group.pass.load(Relaxed) != self.number {
                 if let Some(check) = &self.check {
                     let parts: Vec<_> = group.shown.iter().map(|shown| shown.part()).collect();
@@ -686,12 +738,25 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn set_vertex_buffer(&mut self, slot: u32, part: BufferSlice<'_>) {
+        if !self.named(part.buffer) {
+            return;
+        }
         self.pass
             .set_vertex_buffer(slot, part.buffer.raw().raw, part.offset);
     }
 
+    /// A command names `buffer` (`DeviceErrors::uses`): whether it may be recorded.
+    #[inline(always)]
+    fn named(&mut self, buffer: &Buffer) -> bool {
+        let errors = &self.shared.errors;
+        self.recorder.named(errors, buffer.life(), || buffer.name())
+    }
+
     #[inline(always)]
     pub fn set_index_buffer(&mut self, part: BufferSlice<'_>, format: IndexFormat) {
+        if !self.named(part.buffer) {
+            return;
+        }
         let wide = format == IndexFormat::Uint32;
         self.pass
             .set_index_buffer(part.buffer.raw().raw, part.offset, wide);
@@ -732,22 +797,34 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw_indirect(&mut self, arguments: &Buffer, at: u64) {
+        if !self.named(arguments) {
+            return;
+        }
         self.pass.draw_indirect(arguments.raw().raw, at, 1, 16);
     }
 
     #[inline(always)]
     pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
+        if !self.named(arguments) {
+            return;
+        }
         self.pass
             .draw_indexed_indirect(arguments.raw().raw, at, 1, 20);
     }
 
     #[inline(always)]
     pub fn multi_draw_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        if !self.named(arguments) {
+            return;
+        }
         self.pass.draw_indirect(arguments.raw().raw, at, count, 16);
     }
 
     #[inline(always)]
     pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        if !self.named(arguments) {
+            return;
+        }
         self.pass
             .draw_indexed_indirect(arguments.raw().raw, at, count, 20);
     }
@@ -788,6 +865,9 @@ impl RenderPass<'_> {
         counter_at: u64,
         max: u32,
     ) {
+        if !self.named(arguments) || !self.named(counter) {
+            return;
+        }
         let calls = arguments
             .raw()
             .core()
@@ -815,6 +895,12 @@ impl ComputePass<'_> {
         offsets: &[u32],
     ) {
         if let Some(group) = group.into() {
+            for life in &group.0.lives {
+                let errors = &self.shared.errors;
+                if !self.recorder.named(errors, life, || group.0.name()) {
+                    return;
+                }
+            }
             self.pass.set_bind_group(index, &group.0.raw, offsets);
             self.groups[index as usize] = Some(group.0.clone());
         }
@@ -847,6 +933,13 @@ impl ComputePass<'_> {
 
     #[inline(always)]
     pub fn dispatch_workgroups_indirect(&mut self, arguments: &Buffer, at: u64) {
+        let errors = &self.shared.errors;
+        if !self
+            .recorder
+            .named(errors, arguments.life(), || arguments.name())
+        {
+            return;
+        }
         self.before_dispatch();
         self.pass
             .dispatch_workgroups_indirect(arguments.raw().raw, at);
