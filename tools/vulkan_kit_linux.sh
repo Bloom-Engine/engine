@@ -12,7 +12,7 @@
 # What it runs, each with the validation layer on, which must say it is on and stay silent:
 #   a. the golden suite on Bloom's Vulkan, ray queries required (a ray test that would skip fails), frames
 #      written; every failure is listed, there is no list of expected ones on a real GPU
-#   b. tests/ray_query_trace.rs: one ray against a known triangle, one past it
+#   b. native/bgpu/tests/ray_query_trace.rs: one ray against a known triangle, one past it
 #   c. the three visibility buffer binaries, without the lavapipe lists: each must reach its result and pass
 #
 # The golden tests compare with the stored pictures (native/shared/tests/golden/, the gate in
@@ -50,7 +50,7 @@ else
 fi
 
 shared="$root/native/shared"
-export BGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 BLOOM_REQUIRE_RAY_QUERY=1
+export BGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 BGPU_INFO=1 BLOOM_REQUIRE_RAY_QUERY=1 BGPU_REQUIRE_RAY_QUERY=1
 
 # The output of one test binary, from cargo's "Running tests/<name>.rs" line to the next.
 section() {
@@ -93,7 +93,7 @@ if grep -q "^skip: no GPU adapter" "$out/a-golden-vulkan.log"; then
 fi
 
 echo "== b. a ray against a known triangle on Bloom's Vulkan"
-( cd "$shared" && cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture ) \
+( cd "$root/native/bgpu" && cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture ) \
   > "$out/b-ray-query-trace.log" 2>&1
 grep -q "^test result: " "$out/b-ray-query-trace.log" || { tail -40 "$out/b-ray-query-trace.log"; nothing "ray_query_trace printed no result"; }
 checked "$out/b-ray-query-trace.log" "ray_query_trace"

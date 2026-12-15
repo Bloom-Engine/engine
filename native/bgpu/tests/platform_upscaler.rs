@@ -7,7 +7,7 @@
 //! black, and close to a bilinear upscale of the same frame (PSNR floor below). A Metal device
 //! without the scaler (MetalFX missing, or `supportsDevice:` says no) skips with a line saying so.
 
-use bloom_shared::gpu;
+use bgpu::gpu;
 
 const OUT: (u32, u32) = (128, 72);
 const IN: (u32, u32) = (96, 54);
@@ -17,7 +17,7 @@ const IN: (u32, u32) = (96, 54);
 const PSNR_FLOOR: f64 = 40.0;
 
 fn device() -> Option<(gpu::Adapter, gpu::Device, gpu::Queue)> {
-    let mut descriptor = bloom_shared::gpu_env::descriptor();
+    let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle_from_env();
     descriptor.flags = descriptor.flags.with_env();
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),

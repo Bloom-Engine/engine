@@ -25,7 +25,7 @@ administrator rights (Graphics Tools, for the debug layer, were installed by the
     root signature sets them from each record: [3 constants, draw]. A small compute shader,
     recorded before the pass, writes those records from the engine's arguments into scratch
     memory of the encoder (`native/indirect.rs`).
-  - Checked by `tests/indirect_first_instance.rs` (8 draws, many at once, one at a time and
+  - Checked by `native/bgpu/tests/indirect_first_instance.rs` (8 draws, many at once, one at a time and
     5 of 8 counted by the GPU, plain and indexed) on both models. With the first instance zeroed on purpose, it fails as
     #269 describes ([1, 0, 0, 0, 0, 0, 0, 0]).
   - `native/windows` keeps GPU-driven submission on with this backend; the override that

@@ -606,7 +606,7 @@ pass when `set_platform_upscaler(true)` or `BLOOM_PLATFORM_UPSCALER=on` (`native
 
 | Backend, OS | Upscaler | Run |
 |---|---|---|
-| Bloom's Metal, macOS 14 and later | MetalFX's temporal scaler (`MTLFXTemporalScaler`), opened at run time (dlopen), never linked | **Only an M1 Max has run it** (`tests/platform_upscaler.rs`, and through the renderer `tests/golden_render/platform_upscaler.rs`). No other Apple GPU, no Intel or AMD Mac |
+| Bloom's Metal, macOS 14 and later | MetalFX's temporal scaler (`MTLFXTemporalScaler`), opened at run time (dlopen), never linked | **Only an M1 Max has run it** (`native/bgpu/tests/platform_upscaler.rs`, and through the renderer `tests/golden_render/platform_upscaler.rs`). No other Apple GPU, no Intel or AMD Mac |
 | Bloom's Metal, macOS 13 | none: MetalFX has the scaler from 13.0, but the scale-range queries Bloom needs are 14.0, so the limits are `None` | compiled, never run |
 | Bloom's Metal, iOS / iPadOS 17 and later | the same scaler (the headers: 16.0, scale queries 17.0, reactive mask 17.4) | **compiled, never run**: no iPhone or iPad has run it |
 | Bloom's Metal, iOS 16 | none (no scale queries) | compiled, never run |

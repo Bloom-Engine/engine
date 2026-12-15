@@ -4,7 +4,7 @@
 //! states WebGPU names on the way.
 //!
 //! Without an adapter it says so on a "skip:" line and proves nothing; with
-//! `BLOOM_GPU_TESTS_REQUIRED=1` (the vulkan-lavapipe job), or on a macOS CI runner, that is a
+//! `BGPU_TESTS_REQUIRED=1` (the vulkan-lavapipe job), or on a macOS CI runner, that is a
 //! failure, as in `clear_tests.rs`.
 
 use crate::gpu::{self, BufferMapState, BufferUsages};

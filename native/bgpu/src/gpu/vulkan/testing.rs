@@ -5,7 +5,7 @@
 //! Without a Vulkan loader or a device (a Windows CI runner has the loader alone),
 //! `Rig::try_new` says why on a "skip:" line and the test passes having proved nothing. With a
 //! device and no validation layer the test runs without it, and a line says the layer's silence
-//! proves nothing. `BLOOM_VULKAN_RIG_REQUIRED=1` makes either a failure: the lavapipe job sets
+//! proves nothing. `BGPU_VULKAN_RIG_REQUIRED=1` makes either a failure: the lavapipe job sets
 //! it, so it fails if it loses the layer or the device.
 
 use ash::vk;
@@ -43,14 +43,14 @@ pub struct Rig {
 }
 
 fn required() -> bool {
-    std::env::var("BLOOM_VULKAN_RIG_REQUIRED").as_deref() == Ok("1")
+    std::env::var("BGPU_VULKAN_RIG_REQUIRED").as_deref() == Ok("1")
 }
 
 /// What a rig cannot do without: `None` and a "skip:" line, or a failure when
-/// `BLOOM_VULKAN_RIG_REQUIRED=1`.
+/// `BGPU_VULKAN_RIG_REQUIRED=1`.
 fn missing(what: &str) -> Option<Rig> {
     if required() {
-        panic!("{what}, and BLOOM_VULKAN_RIG_REQUIRED=1");
+        panic!("{what}, and BGPU_VULKAN_RIG_REQUIRED=1");
     }
     eprintln!("skip: the Vulkan test rig: {what}; the test proved nothing");
     None
@@ -108,7 +108,7 @@ impl Rig {
             if !validated {
                 if required() {
                     instance.destroy_instance(None);
-                    panic!("VK_LAYER_KHRONOS_validation is not installed where the loader looks, and BLOOM_VULKAN_RIG_REQUIRED=1");
+                    panic!("VK_LAYER_KHRONOS_validation is not installed where the loader looks, and BGPU_VULKAN_RIG_REQUIRED=1");
                 }
                 eprintln!("skip: the Vulkan test rig runs without the validation layer (not installed where the loader looks); its silence proves nothing");
             }

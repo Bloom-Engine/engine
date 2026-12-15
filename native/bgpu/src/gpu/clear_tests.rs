@@ -8,7 +8,7 @@
 //!
 //! On the build's backend, through the facade only, so every backend runs the same test wherever
 //! the library tests run. Without an adapter it says so on a "skip:" line and proves nothing; with
-//! `BLOOM_GPU_TESTS_REQUIRED=1` (the vulkan-lavapipe job), or on a macOS CI runner, that is a
+//! `BGPU_TESTS_REQUIRED=1` (the vulkan-lavapipe job), or on a macOS CI runner, that is a
 //! failure.
 
 use crate::gpu;

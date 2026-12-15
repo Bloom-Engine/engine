@@ -1,15 +1,13 @@
 //! One ray against one known triangle, and one past it: acceleration structures built and a scene
-//! bound, on whichever backend the build has (Bloom's Vulkan in a `vulkan-backend` build, where
-//! `BLOOM_VULKAN_RAYS=1` offers ray queries even on Android, where they are off by default; Bloom's
-//! Direct3D 12 in a `d3d12-backend` build, where they are on unless `BLOOM_D3D12_RAYS=0`; this
-//! test sets both to 1).
+//! bound, on whichever backend the build has. The test says `Lacking::rays` is false, so ray
+//! queries are offered even where a backend has them off by default (Vulkan on Android).
 //!
 //! Without ray queries on the adapter the test says so and passes, unless
-//! `BLOOM_REQUIRE_RAY_QUERY=1`: then it fails, so a run that was meant to trace cannot pass
+//! `BGPU_REQUIRE_RAY_QUERY=1`: then it fails, so a run that was meant to trace cannot pass
 //! without tracing.
 
-use bloom_shared::gpu;
-use bloom_shared::gpu::util::DeviceExt;
+use bgpu::gpu;
+use bgpu::gpu::util::DeviceExt;
 
 const SHADER: &str = r#"
 enable wgpu_ray_query;
@@ -41,20 +39,19 @@ fn main() {
 
 #[test]
 fn a_ray_hits_a_known_triangle_and_another_misses() {
-    // Before the adapter is asked for its features (Android has them off by default); the only
-    // test of this binary.
-    std::env::set_var("BLOOM_VULKAN_RAYS", "1");
-    std::env::set_var("BLOOM_D3D12_RAYS", "1");
-    let required = std::env::var("BLOOM_REQUIRE_RAY_QUERY").as_deref() == Ok("1");
+    let required = std::env::var("BGPU_REQUIRE_RAY_QUERY").as_deref() == Ok("1");
+    // Ray queries offered, whatever the backend's default (Android has them off).
+    let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle_from_env();
+    descriptor.options.lacking.rays = Some(false);
     // BGPU_VALIDATION=1 turns the validation layer on, as in the golden suite.
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..bloom_shared::gpu_env::descriptor_from_env()
+        ..descriptor
     });
     let Ok(adapter) =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
     else {
-        assert!(!required, "no adapter, and BLOOM_REQUIRE_RAY_QUERY=1");
+        assert!(!required, "no adapter, and BGPU_REQUIRE_RAY_QUERY=1");
         eprintln!("ray query trace: skipped, no adapter");
         return;
     };
@@ -65,7 +62,7 @@ fn a_ray_hits_a_known_triangle_and_another_misses() {
     {
         assert!(
             !required,
-            "{} ({:?}) offers no ray queries, and BLOOM_REQUIRE_RAY_QUERY=1",
+            "{} ({:?}) offers no ray queries, and BGPU_REQUIRE_RAY_QUERY=1",
             info.name, info.backend
         );
         eprintln!(
