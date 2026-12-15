@@ -196,6 +196,11 @@ raw-window-metal = "1.1"
 ash = "0.38"
 naga = { version = "29", features = ["wgsl-in", "spv-out"] }
 
+# And of Linux on x86_64 and 64-bit ARM (build.rs, `default_backend`): the same crates, without the feature.
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+ash = "0.38"
+naga = { version = "29", features = ["wgsl-in", "spv-out"] }
+
 # Download packs' completion handlers (app_services/asset_packs_apple.rs, iOS / tvOS)
 [target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
 block2 = "0.6"
@@ -233,9 +238,9 @@ wgpu-types = { version = "29", features = ["counters"] }
 # wgpu where it is still the default backend: every target `default_backend()` in build.rs answers
 # None for. The complement of its arms (Macs, Apple's chips and Intel; iPhones and iPads with their
 # simulators and Mac Catalyst, both architectures; Apple TV, Vision Pro and its simulator; Android on
-# 64-bit ARM and x86_64; Windows, every target); the web is in it because a wasm build without the `web` feature is on wgpu, which a
+# 64-bit ARM and x86_64; Windows, every target; Linux on x86_64 and 64-bit ARM); the web is in it because a wasm build without the `web` feature is on wgpu, which a
 # target table cannot tell apart. The two lists must agree.
-[target.'cfg(not(any(all(target_os = "macos", target_env = "", target_abi = ""), target_os = "ios", all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "visionos", target_arch = "aarch64"), all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")), target_os = "windows")))'.dependencies]
+[target.'cfg(not(any(all(target_os = "macos", target_env = "", target_abi = ""), target_os = "ios", all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "visionos", target_arch = "aarch64"), all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")), target_os = "windows", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))'.dependencies]
 wgpu = "29"
 
 [dev-dependencies]

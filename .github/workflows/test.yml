@@ -523,8 +523,14 @@ jobs:
         with:
           name: build-macos
 
+  # Both of Bloom's Linux targets, each on its own runner: x86_64, and 64-bit ARM (compiled on
+  # GitHub's ARM runner; nothing runs it on a GPU).
   build-linux:
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -547,8 +553,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/linux/target
-          key: ${{ runner.os }}-linux-crate-${{ hashFiles('native/linux/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-linux-crate-
+          key: ${{ runner.os }}-${{ runner.arch }}-linux-crate-${{ hashFiles('native/linux/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-linux-crate-
 
       - name: full / host-build
         run: |
@@ -559,7 +565,7 @@ jobs:
         if: failure()
         uses: ./.github/actions/upload-ci-failure
         with:
-          name: build-linux
+          name: build-linux-${{ matrix.runner }}
 
   build-windows:
     runs-on: windows-latest

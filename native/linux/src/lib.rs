@@ -1132,26 +1132,26 @@ pub extern "C" fn bloom_get_language() -> f64 {
 
 /// Whether this build draws with Bloom's own Vulkan backend: the same answer as `default_backend`
 /// and `backend` in bloom-shared's build.rs give, in this crate's words (that script's cfgs are not
-/// visible here). Named only, until Linux's default changes there; then this follows it, as the
-/// Android crate's `BLOOM_VULKAN` does.
-const BLOOM_VULKAN: bool = cfg!(feature = "vulkan-backend");
+/// visible here). Named, or x86_64 or 64-bit ARM without `wgpu-backend`.
+const BLOOM_VULKAN: bool = cfg!(any(
+    feature = "vulkan-backend",
+    all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(feature = "wgpu-backend")
+    )
+));
 
-/// Which graphics APIs the instance may use. Bloom's own backend is Vulkan and nothing else: no
-/// OpenGL fallback (a machine without Vulkan 1.1 is told so, `below_minimum`). wgpu may use
-/// either, as before.
+/// Which graphics APIs the instance may use: Vulkan, on Bloom's backend and on wgpu alike. Linux
+/// has no OpenGL path (issue 402): a machine without Vulkan 1.1 is told so (`below_minimum`).
 fn backends() -> gpu::Backends {
-    if BLOOM_VULKAN {
-        gpu::Backends::VULKAN
-    } else {
-        gpu::Backends::VULKAN | gpu::Backends::GL
-    }
+    gpu::Backends::VULKAN
 }
 
 /// What a machine needs for this build to draw on it.
 const MINIMUM: &str = if BLOOM_VULKAN {
     bloom_shared::minimum::VULKAN
 } else {
-    "Vulkan or OpenGL within the renderer's limits"
+    "Vulkan within the renderer's limits"
 };
 
 /// Stops on a machine the engine cannot draw on, with one sentence that says so and why.
