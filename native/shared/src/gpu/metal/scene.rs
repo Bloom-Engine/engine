@@ -135,6 +135,8 @@ impl Scene {
     }
 
     /// Whether the meshes are named to each pass (the old path) rather than in a residency set.
+    /// For the tests: the scene build names them on every path since issue 428.
+    #[cfg(test)]
     pub fn names_meshes(&self) -> bool {
         self.residency.is_none()
     }
