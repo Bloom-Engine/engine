@@ -151,6 +151,11 @@ impl Buffer {
         }
         let raw = RawBuffer::new(&shared.core, desc.size, usage(wanted), host);
         let seen = !raw.allocation.mapped.is_null();
+        // Made by a destroyed device: invalid, and no error says so (`Device::destroy`).
+        let life = Life::default();
+        if shared.errors.is_lost() {
+            life.invalidate();
+        }
         if seen {
             let bytes = desc.size.max(4) as usize;
             unsafe { std::ptr::write_bytes(raw.allocation.mapped, 0, bytes) };
@@ -164,7 +169,7 @@ impl Buffer {
                 usage: desc.usage,
                 label: desc.label.map(Into::into),
                 map: Arc::new(Mapping::new(desc.mapped_at_creation, host, desc.size)),
-                life: Life::default(),
+                life,
             }),
         )
     }
@@ -307,6 +312,8 @@ impl<'a> BufferSlice<'a> {
         }
         let map = self.buffer.1.map.clone();
         match self.buffer.1.shared.upgrade() {
+            // A destroyed or lost device maps nothing.
+            Some(shared) if shared.errors.is_lost() => callback(Err(crate::gpu::BufferAsyncError)),
             Some(shared) => {
                 map.pending();
                 shared.when_done(Box::new(move || {

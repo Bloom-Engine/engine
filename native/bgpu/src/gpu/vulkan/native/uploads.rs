@@ -147,7 +147,8 @@ impl State {
 
 impl Queue {
     pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) {
-        if data.is_empty() {
+        // A destroyed or lost device writes nothing, and says nothing.
+        if data.is_empty() || self.0.errors.is_lost() {
             return;
         }
         let size = data.len() as u64;
@@ -189,7 +190,8 @@ impl Queue {
         layout: TexelCopyBufferLayout,
         size: Extent3d,
     ) {
-        if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
+        let empty = size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0;
+        if empty || self.0.errors.is_lost() {
             return;
         }
         // Its memory may be freed (`life.rs`).
@@ -221,7 +223,8 @@ impl Queue {
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         let buffer = Buffer::new(&self.0, desc);
-        if buffer.unzeroed() {
+        // A destroyed device zeroes nothing: it runs nothing more.
+        if buffer.unzeroed() && !self.0.errors.is_lost() {
             let zero = Zero::Buffer(buffer.info(), buffer.raw().raw);
             self.0.state().zeros.push(zero);
         }
@@ -259,13 +262,15 @@ impl Device {
         let desc = instead.as_ref().unwrap_or(desc);
         let texture = Texture::new(&self.0.core, desc);
         // A compressed format cannot be cleared, and is made to be written all over.
-        if desc.format.is_compressed() {
+        // A destroyed device zeroes nothing: it runs nothing more.
+        if desc.format.is_compressed() || self.0.errors.is_lost() {
             texture.take_unzeroed();
         } else {
             let zero = Zero::Texture(texture.info(), texture.raw().state.clone());
             self.0.state().zeros.push(zero);
         }
-        if refused.is_some() {
+        // Refused, or made by a destroyed device (`Device::destroy`, which no error reports).
+        if refused.is_some() || self.0.errors.is_lost() {
             texture.life().invalidate();
         }
         texture
@@ -327,8 +332,9 @@ impl DeviceExt for Device {
             texture.life().invalidate();
             return texture;
         }
-        // A texture that may not be made: what `create_texture` makes of it, unwritten.
-        if self.refused(desc).is_some() {
+        // A texture that may not be made, or one of a destroyed device: what `create_texture`
+        // makes of it, unwritten.
+        if self.refused(desc).is_some() || self.0.errors.is_lost() {
             return self.create_texture(desc);
         }
         // Every texel is written, so none is zeroed.

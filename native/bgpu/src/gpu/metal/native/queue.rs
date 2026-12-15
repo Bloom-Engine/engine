@@ -166,6 +166,14 @@ impl Shared {
         kept: Dropped,
         opened: Vec<Open>,
     ) -> SubmissionIndex {
+        // Lost or destroyed: nothing more runs (WebGPU's submit to a destroyed device does
+        // nothing). Not committed, the command buffers go; what they kept goes with them.
+        if self.errors.is_lost() {
+            drop((opened, kept));
+            drop(commands.into_iter().collect::<Vec<_>>());
+            drop(fresh.into_iter().collect::<Vec<_>>());
+            return SubmissionIndex(self.state().last);
+        }
         let mut state = self.state();
         let mut list = Vec::with_capacity(2);
         state.zero_buffers(self);
@@ -200,6 +208,25 @@ impl Shared {
         drop(state);
         self.collect();
         SubmissionIndex(index)
+    }
+
+    /// `Device::destroy`: the work submitted so far finishes, then the device is lost with
+    /// `Destroyed`, what it held for that work is freed, and the callback hears it. Once; a
+    /// device lost before stays lost as it was.
+    pub fn destroy(&self) {
+        if self.errors.is_lost() {
+            return;
+        }
+        self.wait(None, None);
+        // Uploads nobody submitted: ended, so their encoder is, and not committed.
+        let uploads = self.state().uploads.take();
+        drop(uploads.map(|uploads| uploads.finish()));
+        let why = "the device was destroyed (Device::destroy)".to_string();
+        self.errors
+            .lost(crate::gpu::DeviceLostReason::Destroyed, why);
+        // Frees the finished submissions' staging and the dropped list, calls who waited, and
+        // tells the callback.
+        self.collect();
     }
 
     /// Frees what finished submissions held and calls who waited for them. Returns

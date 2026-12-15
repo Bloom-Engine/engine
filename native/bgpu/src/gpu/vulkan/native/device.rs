@@ -155,6 +155,14 @@ impl Shared {
         opened: Vec<Open>,
         signal: Option<vk::Semaphore>,
     ) -> SubmissionIndex {
+        // Lost or destroyed: nothing more runs (WebGPU's submit to a destroyed device does nothing).
+        if self.errors.is_lost() {
+            drop(opened);
+            for recorded in recorded {
+                self.unused(recorded);
+            }
+            return SubmissionIndex(self.state().last);
+        }
         let core = &self.core;
         let mut state = self.state();
         state.zero_all(self);
@@ -218,6 +226,27 @@ impl Shared {
             }
             Err(_) => true,
         }
+    }
+
+    /// `Device::destroy`: the work submitted so far finishes, then the device is lost with
+    /// `Destroyed`, what it held for that work is freed, and the callback hears it. Once; a
+    /// device lost before stays lost as it was.
+    pub fn destroy(&self) {
+        if self.errors.is_lost() {
+            return;
+        }
+        // Not given a time: the GPU finishes what it has, or the device is lost on the way.
+        self.wait(None, None);
+        let writes = self.state().writes.take();
+        if let Some(writes) = writes {
+            self.unused(writes.finish());
+        }
+        let why = "the device was destroyed (Device::destroy)".to_string();
+        self.errors
+            .lost(crate::gpu::DeviceLostReason::Destroyed, why);
+        // Frees the finished submissions' pools and staging and the dropped list, calls who
+        // waited, and tells the callback.
+        self.collect();
     }
 
     /// Vulkan said `ERROR_DEVICE_LOST` to `call` (`gpu/device_errors.rs`). The callback hears it at
