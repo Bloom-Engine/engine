@@ -216,6 +216,49 @@ if (releaseWorkflow.includes("bypassing test gate")) {
   failures += 1;
 }
 
+// bgpu's own workflow (RFC 0004 step 5): one kit.sh call per device, run in bash, never advisory,
+// its logs uploaded; Windows' lavapipe pinned as test.yml pins it; and the kit says when it proved
+// nothing, and on Metal what MTLCreateSystemDefaultDevice gave.
+{
+  const bgpuWorkflow = read(".github/workflows/bgpu.yml");
+  const kit = read("native/bgpu/ci/kit.sh");
+  if (!/^defaults:\n  run:\n    shell: bash\n/m.test(bgpuWorkflow)) {
+    console.error("FAIL  bgpu.yml must default every step to bash (defaults: run: shell: bash)");
+    failures += 1;
+  }
+  if (/continue-on-error\s*:\s*true/.test(bgpuWorkflow)) {
+    console.error("FAIL  bgpu.yml contains an advisory step");
+    failures += 1;
+  }
+  for (const target of ["lavapipe-linux", "lavapipe-windows", "warp", "metal"]) {
+    if (!new RegExp(`^  ${target}:$`, "m").test(bgpuWorkflow)) {
+      console.error(`FAIL  bgpu.yml has no ${target} job`);
+      failures += 1;
+    }
+    if (!bgpuWorkflow.includes(`        run: native/bgpu/ci/kit.sh ${target}\n`)) {
+      console.error(`FAIL  bgpu.yml does not run: native/bgpu/ci/kit.sh ${target}`);
+      failures += 1;
+    }
+    if (!bgpuWorkflow.includes(`native/bgpu/target/kit/${target}\n`)) {
+      console.error(`FAIL  bgpu.yml does not upload native/bgpu/target/kit/${target}`);
+      failures += 1;
+    }
+  }
+  for (const pin of ["MESA_VERSION", "MESA_SHA256", "VULKAN_SDK_VERSION", "VULKAN_SDK_SHA256"]) {
+    const value = (text) => (text.match(new RegExp(`^ +${pin}: (.+)$`, "m")) || [])[1];
+    if (!value(bgpuWorkflow) || value(bgpuWorkflow) !== value(testWorkflow)) {
+      console.error(`FAIL  bgpu.yml's ${pin} is not test.yml's`);
+      failures += 1;
+    }
+  }
+  for (const text of ["KIT PROVED NOTHING", "MTLCreateSystemDefaultDevice", "no Metal device on a macOS CI runner"]) {
+    if (!kit.includes(text)) {
+      console.error(`FAIL  native/bgpu/ci/kit.sh omits: ${text}`);
+      failures += 1;
+    }
+  }
+}
+
 const duplicatedTestCommands = [
   "node tools/validate-ffi.js",
   "node tools/check-file-lines.js",

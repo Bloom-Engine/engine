@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# bgpu's conformance kit (docs/rfc/0004-bgpu.md, section 5): bgpu's own tests on one backend and
+# device, built from this crate alone (its own lock, no engine crate), each test held to the lines
+# it prints when it has really run.
+#
+#   native/bgpu/ci/kit.sh <target> [out]
+#
+# Targets:
+#   lavapipe-linux    Bloom's Vulkan on Mesa's lavapipe, validation layer on (Linux)
+#   lavapipe-windows  the same on Windows (VK_DRIVER_FILES naming lavapipe's ICD)
+#   warp              Bloom's Direct3D 12 on WARP, Windows' software adapter
+#   metal             Bloom's Metal on the Mac's default device
+#
+# Exit status: 0 every row passed; 1 a test failed; 2 "KIT PROVED NOTHING: <why>", when a row did
+# not run what it must (no device, no validation layer, a test that skipped). On a macOS CI runner,
+# which always has a Metal device, no device is a failure (1), not nothing proved.
+# Logs go to out (default native/bgpu/target/kit/<target>); results.txt there sums them up.
+set -u
+
+target="${1:-}"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+out="${2:-$here/target/kit/$target}"
+case "$target" in
+  lavapipe-linux | lavapipe-windows | warp | metal) ;;
+  *)
+    echo "usage: native/bgpu/ci/kit.sh lavapipe-linux|lavapipe-windows|warp|metal [out]" >&2
+    exit 2
+    ;;
+esac
+mkdir -p "$out"
+cd "$here" || exit 2
+: > "$out/results.txt"
+
+say() { echo "$*" | tee -a "$out/results.txt"; }
+nothing() {
+  say "KIT PROVED NOTHING: $*"
+  exit 2
+}
+failed() {
+  say "FAILED: $*"
+  exit 1
+}
+# need <log> <pattern> <what>: the log has a line matching the pattern, or the row proved nothing.
+need() {
+  grep -qE "$2" "$out/$1" || nothing "$3 (no line '$2' in $1)"
+}
+# quiet <log>: on Vulkan, the validation layer was on and said nothing.
+quiet() {
+  case "$target" in
+    lavapipe-*)
+      need "$1" "bloom vulkan: validation layer on" "$1 ran without the validation layer"
+      if grep "gpu validation:" "$out/$1" | grep -v "were not shown"; then
+        failed "the validation layer spoke in $1 (above)"
+      fi
+      ;;
+  esac
+}
+# row <log> <title> <command...>: runs a cargo command into the log; on a failure, its telling lines.
+row() {
+  local log="$1" title="$2"
+  shift 2
+  echo "== $title"
+  if ! "$@" > "$out/$log" 2>&1; then
+    grep -E "panicked|FAILED|failed|error(\[|:)|^golden|KIT PROVED|skip:" "$out/$log" | head -40
+    failed "$title (log: $log)"
+  fi
+  grep -E "^test result" "$out/$log" | tail -3
+}
+
+export BGPU_TESTS_REQUIRED=1 BGPU_INFO=1
+# Spelled ${features[@]+...} where used: macOS's bash 3.2 calls an empty array unbound under set -u.
+features=()
+case "$target" in
+  lavapipe-*)
+    features=(--features vulkan-backend)
+    export BGPU_BACKEND=vulkan BGPU_VALIDATION=1 BGPU_DEBUG=1 BGPU_REQUIRE_RAY_QUERY=1
+    command -v vulkaninfo > /dev/null 2>&1 || nothing "vulkaninfo is not installed, so the device is unknown"
+    vulkaninfo --summary > "$out/vulkaninfo.txt" 2>&1
+    grep -E "deviceName|apiVersion|driverInfo" "$out/vulkaninfo.txt" | head -6
+    grep -q "llvmpipe" "$out/vulkaninfo.txt" || nothing "lavapipe (llvmpipe) is not the Vulkan device"
+    grep -q "VK_LAYER_KHRONOS_validation" "$out/vulkaninfo.txt" || nothing "the validation layer is not installed"
+    ;;
+  warp)
+    case "$(uname -s)" in
+      MINGW* | MSYS* | CYGWIN*) ;;
+      *) nothing "WARP is Windows' own; this is $(uname -s)" ;;
+    esac
+    ;;
+  metal)
+    [ "$(uname -s)" = Darwin ] || nothing "Metal is Apple's; this is $(uname -s)"
+    # What Metal itself gives, before any of bgpu's code runs.
+    cat > "$out/device.swift" << 'SWIFT'
+import Metal
+if let device = MTLCreateSystemDefaultDevice() {
+    print("MTLCreateSystemDefaultDevice: \(device.name)")
+} else {
+    print("MTLCreateSystemDefaultDevice: nil")
+}
+SWIFT
+    if ! xcrun swift "$out/device.swift" > "$out/device.txt" 2>&1; then
+      echo "MTLCreateSystemDefaultDevice: could not ask (swift failed: $(head -1 "$out/device.txt"))" > "$out/device.txt"
+    fi
+    say "$(cat "$out/device.txt")"
+    if grep -q ": nil$" "$out/device.txt"; then
+      [ -n "${CI:-}" ] && failed "no Metal device on a macOS CI runner"
+      nothing "no Metal device"
+    fi
+    ;;
+esac
+
+# 1. The library's GPU tests: one area each, every one printing its "ok" lines at its end.
+tests=(gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests
+  gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests)
+lines=("^integer clears: ok$" "^mapping: map_async to write: ok$" "^mapping: mapped when made, gpu memory: ok$"
+  "^error scopes: carried to a worker: ok$" "^error scopes: misuse: ok$" "^resolve: ok$" "^automatic layout: ok$"
+  "^stencil: ok$" "^stencil d32s8: ok$" "^occlusion: ok$" "^blend constant: ok$")
+case "$target" in
+  lavapipe-*)
+    tests+=(gpu::read_only_depth_tests gpu::owned_pass_tests gpu::validation_tests gpu::destroy_tests
+      gpu::format_tests gpu::vulkan::native::adapter::depth_format_tests)
+    lines+=("^read-only depth: ok$" "^read-only depth: unsaid stencil: ok$" "^read-only depth: writes refused: ok$"
+      "^owned passes: ok$" "^depth24: ok$")
+    ;;
+esac
+row library.log "bgpu's GPU tests on $target" \
+  cargo test --release --locked ${features[@]+"${features[@]}"} --lib -- --nocapture "${tests[@]}"
+for line in "${lines[@]}"; do
+  need library.log "$line" "a library test did not reach its end"
+done
+quiet library.log
+
+# 2. On Vulkan, the backend's own test rig, which must find the validation layer and the device.
+case "$target" in
+  lavapipe-*)
+    row vulkan-rig.log "Bloom's Vulkan test rig on lavapipe" \
+      env BGPU_VULKAN_RIG_REQUIRED=1 cargo test --release --locked ${features[@]+"${features[@]}"} --lib gpu::vulkan::
+    for name in pass::tests::a_cached_pass_clears_its_targets \
+      pipeline::tests::a_pipeline_draws_with_a_bind_group_into_a_cached_pass; do
+      need vulkan-rig.log "^test gpu::vulkan::$name \.\.\. ok" "the rig test $name did not run and pass"
+    done
+    ;;
+esac
+
+# 3. The tests of bgpu's API (native/bgpu/tests): the golden pictures, device negotiation, ray
+# queries and refits, a second device, indirect draws, the platform upscaler.
+row api.log "bgpu's API tests on $target" \
+  cargo test --release --locked ${features[@]+"${features[@]}"} --test golden --test device_negotiation --test refit_ordering \
+  --test ray_query_trace --test second_device --test indirect_first_instance --test platform_upscaler -- --nocapture
+pictures="$(sed -nE 's/^golden: ([0-9]+) pictures$/\1/p' "$out/api.log" | head -1)"
+[ -n "$pictures" ] || nothing "the golden pictures did not run"
+judged="$(grep -cE "^golden [a-z0-9_]+: (ok|expected failure)" "$out/api.log")"
+[ "$judged" = "$pictures" ] || nothing "$judged of $pictures golden pictures were judged"
+need api.log "^device negotiation: a limit too far: refused$" "device negotiation did not run"
+case "$target" in
+  lavapipe-*)
+    need api.log "^device negotiation: ray queries" "ray queries were not negotiated"
+    need api.log "^refit ordering, residency sets" "the refit ordering did not run"
+    need api.log "^refit ordering, no residency sets" "the refit ordering without residency sets did not run"
+    ;;
+esac
+quiet api.log
+
+# 4. On Linux, a window: an Xlib window on Xvfb, frames drawn and presented through four sizes.
+if [ "$target" = lavapipe-linux ]; then
+  command -v xvfb-run > /dev/null 2>&1 || nothing "xvfb-run is not installed, so no window was drawn to"
+  row window.log "Bloom's Vulkan presenting to an Xlib window on Xvfb" \
+    env BGPU_WINDOW_TESTS=1 xvfb-run -a -s "-screen 0 640x480x24" \
+    cargo test --release --locked ${features[@]+"${features[@]}"} --test vulkan_surface -- --nocapture
+  need window.log "^vulkan_surface: ok$" "the window test did not reach its end"
+  quiet window.log
+fi
+
+{
+  grep -hE "^adapter:|^golden: |^device negotiation: ray|^refit ordering|^ray query trace: [^\[]|^second_device adapter|^platform upscaler limits|^skip:" \
+    "$out"/api.log | sort -u
+  grep -hE "^skip:" "$out"/library.log | sort -u
+} >> "$out/results.txt"
+say "kit $target: ok"
