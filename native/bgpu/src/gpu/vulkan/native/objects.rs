@@ -7,7 +7,6 @@
 use super::buffer::Buffer;
 use super::core::{Core, Kept};
 use super::counts::Counted;
-use super::errors;
 use super::recorder::ImageState;
 use super::Device;
 use crate::gpu::descriptors::{
@@ -215,7 +214,9 @@ impl Device {
                 Ok((module, info))
             });
         if let Err(error) = &parsed {
-            errors::invalid(format!("shader {:?}: {error}", desc.label));
+            self.0
+                .errors
+                .invalid(format!("shader {:?}: {error}", desc.label));
         }
         let hash = crate::gpu::cooked::hash(text.as_bytes());
         ShaderModule(Arc::new(Source { text, hash, parsed }))
@@ -417,7 +418,7 @@ impl Device {
         let core = &self.0.core;
         let made = match cook() {
             Err(error) => {
-                errors::invalid(format!("{label}: {error}"));
+                self.0.errors.invalid(format!("{label}: {error}"));
                 None
             }
             Ok((vertex, fragment)) => {
@@ -468,7 +469,7 @@ impl Device {
         let options = &desc.compilation_options;
         let made = match cooked(core, desc.module, stage, desc.entry_point, options, &layout) {
             Err(error) => {
-                errors::invalid(format!("{label}: {error}"));
+                self.0.errors.invalid(format!("{label}: {error}"));
                 None
             }
             Ok((entry_point, words)) => {

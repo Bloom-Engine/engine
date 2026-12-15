@@ -405,6 +405,8 @@ impl SurfaceTexture {
             let why = unsafe { shared.core.raw.GetDeviceRemovedReason() };
             eprintln!("gpu surface: the device was lost while presenting ({why:?})");
             chain.lost.store(true, Relaxed);
+            shared.removed("presenting");
+            shared.errors.tell();
         }
     }
 }

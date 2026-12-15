@@ -16,7 +16,7 @@ use super::core::{must, Com, Core, Kept};
 use super::counts::Counted;
 use super::descriptors::{Indices, Range as HeapRange};
 use super::recorder::{self, ImageState, Layout};
-use super::{convert, errors, Device};
+use super::{convert, Device};
 use crate::gpu::d3d12::cook::{self, Own, SAMPLER_HEAP, SAMPLER_INDEX_REGISTER, SPECIAL_SPACE};
 use crate::gpu::d3d12::cooked;
 use crate::gpu::descriptors::{
@@ -612,7 +612,9 @@ impl Device {
                 Ok((module, info))
             });
         if let Err(error) = &parsed {
-            errors::invalid(format!("shader {:?}: {error}", desc.label));
+            self.0
+                .errors
+                .invalid(format!("shader {:?}: {error}", desc.label));
         }
         let hash = crate::gpu::cooked::hash(text.as_bytes());
         ShaderModule(Arc::new(Source { text, hash, parsed }))
@@ -916,14 +918,14 @@ impl Device {
         };
         let made = match cook() {
             Err(error) => {
-                errors::invalid(format!("{label}: {error}"));
+                self.0.errors.invalid(format!("{label}: {error}"));
                 None
             }
             Ok((vs, fs)) => {
                 match render_state(core, desc, &signature, &vs.1, fs.as_ref().map(|f| &f.1[..])) {
                     Ok(made) => Some(made),
                     Err(error) => {
-                        errors::invalid(format!("{label}: {error}"));
+                        self.0.errors.invalid(format!("{label}: {error}"));
                         None
                     }
                 }
@@ -959,7 +961,7 @@ impl Device {
             None,
         ) {
             Err(error) => {
-                errors::invalid(format!("{label}: {error}"));
+                self.0.errors.invalid(format!("{label}: {error}"));
                 None
             }
             Ok((_, dxil)) => {
@@ -977,7 +979,7 @@ impl Device {
                         signature,
                     }),
                     Err(error) => {
-                        errors::invalid(format!("{label}: {error}"));
+                        self.0.errors.invalid(format!("{label}: {error}"));
                         None
                     }
                 }

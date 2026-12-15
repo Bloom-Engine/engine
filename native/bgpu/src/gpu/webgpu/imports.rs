@@ -191,5 +191,7 @@ extern "C" {
     pub fn error_next() -> u32;
     /// Writes that text at `ptr` and removes the error. Its kind: 0 validation, 1 out of memory, 2 internal.
     pub fn error_take(ptr: *mut u8) -> u32;
+    /// The oldest entry's kind, without taking it: 3 or 4 is the device's loss.
+    pub fn error_kind() -> u32;
     pub fn work_done(token: u32);
 }

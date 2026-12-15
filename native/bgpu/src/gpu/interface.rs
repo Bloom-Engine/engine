@@ -165,9 +165,6 @@ mod device {
     fn push_error_scope(device: &Device, filter: ErrorFilter) -> Option<Option<Error>> {
         gives(device.push_error_scope(filter).pop())
     }
-    /// Every backend but Metal's (the platform crates and the golden tests that use it are not
-    /// built with Metal).
-    #[cfg(not(bloom_metal))]
     fn on_uncaptured_error(device: &Device, handler: std::sync::Arc<dyn UncapturedErrorHandler>) {
         device.on_uncaptured_error(handler)
     }

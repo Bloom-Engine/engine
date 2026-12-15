@@ -1,76 +1,28 @@
-//! Errors of creating objects: caught by a scope of the thread, or the end.
+//! Errors and loss of the device, kept in its shared part: `gpu/device_errors.rs`, the same on every
+//! native backend.
 
 use super::Device;
-use crate::gpu::UncapturedErrorHandler;
-use crate::gpu::{Error, ErrorFilter};
-use std::cell::RefCell;
-use std::future::{ready, Ready};
-use std::sync::{Arc, Mutex};
-
-/// Told of an error no scope caught, in place of the end. One for the process: the engine
-/// has one device.
-static UNCAUGHT: Mutex<Option<Arc<dyn UncapturedErrorHandler>>> = Mutex::new(None);
-
-thread_local! {
-    static SCOPES: RefCell<Vec<(ErrorFilter, Option<Error>)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Catches the first error of its kind until it is popped or dropped.
-#[derive(Debug)]
-pub struct ErrorScope(usize);
-
-impl ErrorScope {
-    pub fn pop(self) -> Ready<Option<Error>> {
-        ready(SCOPES.with_borrow_mut(|scopes| scopes.get_mut(self.0).and_then(|s| s.1.take())))
-    }
-}
-
-impl Drop for ErrorScope {
-    fn drop(&mut self) {
-        SCOPES.with_borrow_mut(|scopes| scopes.truncate(self.0));
-    }
-}
+use crate::gpu::device_errors::ErrorScope;
+use crate::gpu::{DeviceLostReason, ErrorFilter, UncapturedErrorHandler};
+use std::sync::Arc;
 
 impl Device {
+    /// Hears the errors of this device that no scope caught. Without one, such an error ends the
+    /// process.
     pub fn on_uncaptured_error(&self, handler: Arc<dyn UncapturedErrorHandler>) {
-        *super::core::lock(&UNCAUGHT) = Some(handler);
+        self.0.errors.on_uncaptured_error(handler);
     }
 
+    /// Catches the first error of its kind on this device and this thread, until it is popped.
     pub fn push_error_scope(&self, filter: ErrorFilter) -> ErrorScope {
-        SCOPES.with_borrow_mut(|scopes| {
-            scopes.push((filter, None));
-            ErrorScope(scopes.len() - 1)
-        })
+        self.0.errors.push_scope(filter)
     }
-}
 
-/// The shader or the descriptor is wrong.
-pub fn invalid(description: String) {
-    report(
-        ErrorFilter::Validation,
-        Error::Validation {
-            source: description.clone().into(),
-            description,
-        },
-    );
-}
-
-fn report(kind: ErrorFilter, error: Error) {
-    let uncaught = SCOPES.with_borrow_mut(|scopes| {
-        match scopes.iter_mut().rev().find(|(filter, _)| *filter == kind) {
-            Some((_, first)) => {
-                first.get_or_insert(error);
-                None
-            }
-            None => Some(error),
-        }
-    });
-    if let Some(error) = uncaught {
-        // Not under the lock: the handler may make objects.
-        let handler = super::core::lock(&UNCAUGHT).clone();
-        match handler {
-            Some(handler) => handler(error),
-            None => panic!("gpu: {error}"),
-        }
+    /// Called once when the device is lost, also when the loss came before.
+    pub fn set_device_lost_callback(
+        &self,
+        callback: impl Fn(DeviceLostReason, String) + Send + 'static,
+    ) {
+        self.0.errors.set_lost_callback(Box::new(callback));
     }
 }

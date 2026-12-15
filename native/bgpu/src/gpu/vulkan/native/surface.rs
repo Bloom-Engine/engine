@@ -598,6 +598,13 @@ impl Surface<'_> {
                 return CurrentSurfaceTexture::Timeout
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return CurrentSurfaceTexture::Outdated,
+            Err(vk::Result::ERROR_DEVICE_LOST) => {
+                // Not under the surface's lock: the callback may ask for the surface.
+                drop(current);
+                chain.shared.lost_at("vkAcquireNextImageKHR");
+                chain.shared.errors.tell();
+                return CurrentSurfaceTexture::Lost;
+            }
             Err(_) => return CurrentSurfaceTexture::Lost,
         };
         // The image is named; it is ours when the fence says so. A compositor that never says
@@ -609,7 +616,13 @@ impl Surface<'_> {
         if ours.is_err() {
             eprintln!("gpu surface: image {index} was not handed over in time ({ours:?})");
             *current = None;
+            drop(current);
+            let shared = chain.shared.clone();
             std::mem::forget(chain);
+            if ours == Err(vk::Result::ERROR_DEVICE_LOST) {
+                shared.lost_at("vkWaitForFences (an image of the surface)");
+                shared.errors.tell();
+            }
             return CurrentSurfaceTexture::Lost;
         }
         drop(current);
@@ -643,6 +656,11 @@ impl SurfaceTexture {
             .image_indices(&indices);
         let queue = lock(&shared.core.queue);
         // Out of date or lost: the next `get_current_texture` says so.
-        let _ = unsafe { chain.swap.swapchains.queue_present(*queue, &info) };
+        let presented = unsafe { chain.swap.swapchains.queue_present(*queue, &info) };
+        drop(queue);
+        if presented == Err(vk::Result::ERROR_DEVICE_LOST) {
+            shared.lost_at("vkQueuePresentKHR");
+            shared.errors.tell();
+        }
     }
 }

@@ -163,6 +163,12 @@ export function createBloomGpu(device, canvas, adapter) {
     errors.push({ kind, text, bytes: null });
   };
   device.addEventListener?.("uncapturederror", (event) => report(event.error, ""));
+  // The device's loss goes first in the queue and past its limit: kind 3, or 4 when destroyed.
+  device.lost?.then((info) => {
+    const text = info.message || "no message";
+    console.error("bloom gpu: the device was lost: " + text);
+    errors.unshift({ kind: info.reason === "destroyed" ? 4 : 3, text, bytes: null });
+  });
   /** A pipeline, made inside a validation scope: its failure is reported as "pipeline <label>: <message>". */
   const scoped = (label, make) => {
     device.pushErrorScope("validation");
@@ -179,7 +185,11 @@ export function createBloomGpu(device, canvas, adapter) {
       first.bytes ??= utf8.encode(first.text);
       return first.bytes.length;
     },
-    /** Writes that text at `ptr` and forgets the error. Returns its kind: 0 validation, 1 out of memory, 2 internal. */
+    /** The oldest entry's kind, which stays queued: as `error_take` returns it. */
+    error_kind() {
+      return errors.length ? errors[0].kind : 0;
+    },
+    /** Writes that text at `ptr` and forgets the error. Returns its kind: 0 validation, 1 out of memory, 2 internal; 3 the device was lost, 4 it was destroyed. */
     error_take(ptr) {
       const first = errors.shift();
       bytes(ptr, first.bytes.length).set(first.bytes);

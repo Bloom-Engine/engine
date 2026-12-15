@@ -80,6 +80,13 @@ mod limit_check;
 // A buffer's mapping state, and mapping when made, on the native backends.
 #[cfg_attr(not(any(bloom_metal, bloom_vulkan, bloom_d3d12)), allow(dead_code))]
 mod mapping;
+// A device's error scopes, its handler and its loss, on the native backends; on the web, its loss.
+#[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12, bloom_webgpu))]
+#[cfg_attr(bloom_webgpu, allow(dead_code))]
+mod device_errors;
+// An external backend has its own.
+#[cfg(all(any(bloom_metal, bloom_vulkan, bloom_d3d12), not(bloom_external)))]
+pub use device_errors::ErrorScope;
 /// Live GPU memory by kind (Bloom's Metal counts it).
 pub mod memory;
 #[cfg(bloom_metal)]
@@ -178,8 +185,8 @@ pub use vocab::{
     BufferAddress, BufferAsyncError, BufferBindingType, BufferSize, Color, ColorTargetState,
     ColorWrites, CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode,
     ComputePassDescriptor, ComputePassTimestampWrites, CoreCounters, CreateBlasDescriptor,
-    CreateTlasDescriptor, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType,
-    DisplayHandle, Dx12BackendOptions, Dx12Compiler, Error, ErrorFilter, ErrorSource,
+    CreateTlasDescriptor, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceLostReason,
+    DeviceType, DisplayHandle, Dx12BackendOptions, Dx12Compiler, Error, ErrorFilter, ErrorSource,
     ExperimentalFeatures, Extent2d, Extent3d, Face, Features, FilterMode, FrontFace, HalCounters,
     IndexFormat, InstanceDescriptor, InstanceFlags, InternalCounter, InternalCounters, Limits,
     MapMode, MemoryHints, MipmapFilterMode, MultisampleState, Origin3d, PipelineCompilationOptions,
