@@ -20,4 +20,3 @@ clap = { version = "4", features = ["derive"] }
 [features]
 # A backend by name, for CI (scripts/ci-check.sh, vulkan-lavapipe); without one, the platform's default.
 vulkan-backend = ["bloom-shared/vulkan-backend"]
-wgpu-backend = ["bloom-shared/wgpu-backend"]

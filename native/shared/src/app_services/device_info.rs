@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 /// now (`kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical; 0 where the
 /// platform does not say, any backend), 10 draw calls
 /// of the last frame, 11 its triangles, 12 its render passes, 13 its compute
-/// passes (Apple platforms, counted by the patched wgpu-core; -1 elsewhere),
+/// passes (counted by the backend, `gpu::totals`),
 /// 14 the CPU time of the last frame's `animUpdate` calls in ms (pose blend,
 /// IK and joint matrices), 15 how many there were.
 ///
@@ -111,30 +111,8 @@ static COUNTER_FRAME: [AtomicU64; 4] = [
     AtomicU64::new(0),
 ];
 
-#[cfg(bloom_native)]
 fn counters_now() -> Option<[u64; 4]> {
     Some(crate::gpu::totals())
-}
-#[cfg(all(
-    not(bloom_native),
-    any(target_os = "macos", target_os = "ios", target_os = "tvos")
-))]
-fn counters_now() -> Option<[u64; 4]> {
-    extern "C" {
-        fn bloom_wgpu_counters(out: *mut u64);
-    }
-    let mut out = [0u64; 4];
-    unsafe { bloom_wgpu_counters(out.as_mut_ptr()) };
-    Some(out)
-}
-#[cfg(not(any(
-    bloom_native,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos"
-)))]
-fn counters_now() -> Option<[u64; 4]> {
-    None
 }
 
 // the frame's animation updates: [nanoseconds, calls], running and last frame's
@@ -173,8 +151,7 @@ pub fn frame_counters_mark() {
 }
 
 /// The render passes since the previous call, by label: `[passes, draws, triangles]`. `None`
-/// where no counter keeps them (wgpu off Apple platforms).
-#[cfg(bloom_native)]
+/// where no counter keeps them.
 fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
     let list = crate::gpu::pass_totals();
     Some(
@@ -182,45 +159,6 @@ fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
             .map(|(label, counts)| (label.into(), counts))
             .collect(),
     )
-}
-#[cfg(all(
-    not(bloom_native),
-    any(target_os = "macos", target_os = "ios", target_os = "tvos")
-))]
-fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
-    use std::ffi::c_void;
-    extern "C" {
-        fn bloom_wgpu_pass_stats(
-            each: unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u64),
-            context: *mut c_void,
-        );
-    }
-    unsafe extern "C" fn each(
-        context: *mut c_void,
-        label: *const u8,
-        len: usize,
-        counts: *const u64,
-    ) {
-        let list = unsafe { &mut *context.cast::<Vec<(String, [u64; 3])>>() };
-        let label = unsafe { std::slice::from_raw_parts(label, len) };
-        let counts = unsafe { std::slice::from_raw_parts(counts, 3) };
-        list.push((
-            String::from_utf8_lossy(label).into_owned(),
-            [counts[0], counts[1], counts[2]],
-        ));
-    }
-    let mut list: Vec<(String, [u64; 3])> = Vec::new();
-    unsafe { bloom_wgpu_pass_stats(each, (&mut list as *mut Vec<(String, [u64; 3])>).cast()) };
-    Some(list)
-}
-#[cfg(not(any(
-    bloom_native,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos"
-)))]
-fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
-    None
 }
 
 /// `BLOOM_PASS_STATS=1`: once every 120 frames, one frame's render passes by label, then the
@@ -240,8 +178,7 @@ fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
 /// moved far enough, a probe or imposter bake) shows there even when the printed frame did not
 /// run it; `passes` over `frames` is how often it ran.
 ///
-/// Bloom's own backends count a pass when it ends, the patched wgpu-core when its encoder is
-/// finished, which is after this frame's mark: a wgpu frame's rows are the frame before.
+/// Bloom's backends count a pass when it ends.
 /// Called by the engine once a frame, after the frame is recorded and the profiler has read its
 /// timestamps (`Engine`'s frame, after `Profiler::frame_end`); `gpu` is asked only on a printing
 /// frame.
@@ -356,12 +293,11 @@ mod window_tests {
 /// The ray-tracing builds since the previous printed frame (Bloom's own backends; issue 375):
 /// `  rays frames 120 meshes-built .. refitted .. scenes .. instances .. buffers-made .. bytes-made
 /// .. residency-calls .. skins-kept .. skins-cut .. blas-pending ..`. Counted by Bloom's Metal only so
-/// far; the other backends say so, and wgpu prints no line. Three counts are the renderer's own and
+/// far; the other backends say so. Three counts are the renderer's own and
 /// on every backend's line: skins-kept, the skinned meshes kept unchanged from the frame before
 /// (`renderer::take_skins_kept`); skins-cut, those kept at their last pose past the ray-scene cut
 /// (`take_skins_cut`); and blas-pending, the BLAS builds still waiting after the last frame that
 /// built some (`renderer::blas_pending`).
-#[cfg(bloom_native)]
 fn builds_now(frame: u64) -> Option<String> {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let frames = frame - LAST.swap(frame, Ordering::Relaxed);
@@ -390,10 +326,6 @@ fn builds_now(frame: u64) -> Option<String> {
         skins_kept,
         skins_cut
     ))
-}
-#[cfg(not(bloom_native))]
-fn builds_now(_frame: u64) -> Option<String> {
-    None
 }
 
 /// The memory line of the pass stats (Bloom's Metal; issue 375), as the device and the system

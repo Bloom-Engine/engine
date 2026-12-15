@@ -36,7 +36,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         required_features,
         required_limits: adapter.limits(),
         experimental_features: gpu::ExperimentalFeatures::disabled(),
-        trace: gpu::Trace::Off,
         ..Default::default()
     }))?;
     let mut renderer = Renderer::new_headless(device, queue, 16, 16);

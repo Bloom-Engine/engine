@@ -28,7 +28,7 @@
 
 // A default build plans no steps (`compiler.rs`), so most of this is unused there.
 #![cfg_attr(
-    not(any(test, feature = "graph-check", bloom_vulkan)),
+    not(any(test, bloom_vulkan)),
     allow(dead_code, unused_imports)
 )]
 
@@ -435,23 +435,18 @@ pub(super) fn planned_or_none(
     }
 }
 
-/// Marks the beginning of a step in a test build, and is nothing otherwise.
-/// It stands where `plan.enter` will.
+/// Marks the beginning of a step, and is nothing today. It stands where `plan.enter` will. It
+/// marked the step for the graph check on wgpu's usage tracking, which went with wgpu (issue 402);
+/// a check on Bloom's own backends would mark here again.
 #[macro_export]
 macro_rules! graph_step {
-    ($recorder:expr, $name:expr) => {
-        #[cfg(feature = "graph-check")]
-        $recorder.mark(&format!("bloom-step:{}", $name));
-    };
+    ($recorder:expr, $name:expr) => {};
 }
 
 /// The end of a returning step, as `graph_step!` is its beginning.
 #[macro_export]
 macro_rules! graph_leave {
-    ($recorder:expr, $name:expr) => {
-        #[cfg(feature = "graph-check")]
-        $recorder.mark(&format!("bloom-leave:{}", $name));
-    };
+    ($recorder:expr, $name:expr) => {};
 }
 
 #[cfg(test)]

@@ -2,8 +2,7 @@
 
 Issue 288. Status: **the web's default backend** (`native/shared/build.rs`, `default_backend`, for
 wasm32 with the `web` feature). It lives in `native/shared/src/gpu/webgpu/`; the feature
-`webgpu-backend` names it, and `wgpu-backend` gives wgpu's WebGPU instead, the reference CI keeps
-compiling. A browser without WebGPU gets a page that says so (`bloom_glue.js`, `notSupported`): there is
+`webgpu-backend` names it. wgpu's WebGPU, the reference CI kept compiling, is gone (issue 402). A browser without WebGPU gets a page that says so (`bloom_glue.js`, `notSupported`): there is
 no WebGL fallback.
 
 **No debt to wgpu.** The shared names of `crate::gpu` (formats, descriptors, features, limits) are

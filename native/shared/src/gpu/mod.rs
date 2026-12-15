@@ -3,23 +3,20 @@
 //! The backend is chosen at compile time and this module's types are that
 //! backend's types: no trait objects, no function tables, no id lookups, so
 //! the layer costs nothing. Which backend a build has: `build.rs` (`backend`). Bloom's Metal
-//! on Macs with Apple's chips, iPhones and iPads; Bloom's Vulkan on Android; wgpu everywhere
-//! else, and anywhere with `wgpu-backend`. `d3d12-backend` is Direct3D 12 without wgpu, on
-//! Windows. `types.rs` and `descriptors.rs` hold what they share.
+//! on Apple's systems, Bloom's Vulkan on Android and Linux, Bloom's Direct3D 12 on Windows and
+//! Bloom's WebGPU in the browser; an external backend (`external-backend`) for the consoles.
+//! wgpu is not a backend any more (issue 402). `types.rs` and `descriptors.rs` hold what they
+//! share.
 //!
 //! No code outside this folder names a graphics API crate. CI runs
 //! `python3 tools/gpu_facade.py --check`; without `--check` the script rewrites
-//! `wgpu::` to `gpu::`, which is how later renderer work is brought over.
+//! `wgpu::` to `gpu::`, which is how renderer work written against wgpu is brought over.
 
 #[cfg(all(feature = "metal-native", not(target_vendor = "apple")))]
 compile_error!("metal-native is for Apple's systems");
-#[cfg(all(feature = "metal-native", feature = "graph-check"))]
-compile_error!("metal-native has no wgpu for the checks to work on");
 
 #[cfg(all(feature = "vulkan-backend", feature = "metal-native"))]
 compile_error!("one backend: vulkan-backend or metal-native");
-#[cfg(all(feature = "vulkan-backend", feature = "graph-check"))]
-compile_error!("vulkan-backend has no wgpu for the checks to work on");
 
 #[cfg(all(feature = "d3d12-backend", not(windows)))]
 compile_error!("d3d12-backend is for Windows");
@@ -30,11 +27,8 @@ compile_error!("d3d12-backend is for Windows");
 compile_error!("one backend: d3d12-backend, vulkan-backend or metal-native");
 #[cfg(all(feature = "d3d12-backend", feature = "webgpu-backend"))]
 compile_error!("one backend: d3d12-backend or webgpu-backend");
-#[cfg(all(
-    feature = "d3d12-backend",
-    any(feature = "graph-check", feature = "frame-buffer-check")
-))]
-compile_error!("d3d12-backend has no wgpu for the checks to work on");
+#[cfg(all(feature = "d3d12-backend", feature = "frame-buffer-check"))]
+compile_error!("d3d12-backend does not run frame-buffer-check (its frame_ended does not call it)");
 #[cfg(all(feature = "webgpu-backend", not(target_arch = "wasm32")))]
 compile_error!("webgpu-backend is for the browser");
 #[cfg(all(
@@ -42,25 +36,17 @@ compile_error!("webgpu-backend is for the browser");
     any(feature = "vulkan-backend", feature = "metal-native")
 ))]
 compile_error!("one backend: webgpu-backend, vulkan-backend or metal-native");
-#[cfg(all(
-    feature = "wgpu-backend",
-    any(
-        feature = "metal-native",
-        feature = "vulkan-backend",
-        feature = "d3d12-backend",
-        feature = "webgpu-backend"
-    )
-))]
+// No backend: a target build.rs has no row for (`default_backend`), with no backend named.
+#[cfg(not(bloom_native))]
 compile_error!(
-    "one backend: wgpu-backend (named, or implied by graph-check), or one of Bloom's own"
+    "no GPU backend for this target: build.rs (`default_backend`) has no row for it, and no \
+     backend feature is named; a wasm32 build takes `web`"
 );
-
 #[cfg(all(
     feature = "external-backend",
     any(
         feature = "metal-native",
-        feature = "webgpu-backend",
-        feature = "wgpu-backend"
+        feature = "webgpu-backend"
     )
 ))]
 compile_error!("external-backend has no base, or one: d3d12-backend or vulkan-backend");
@@ -74,7 +60,6 @@ compile_error!("external-backend has one base: d3d12-backend or vulkan-backend")
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod clear_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
-#[cfg(any(bloom_native, feature = "shader-cook", feature = "d3d12-cook"))]
 mod cooked;
 #[cfg(any(
     feature = "d3d12-backend",
@@ -95,7 +80,6 @@ pub mod memory;
 #[cfg(bloom_metal)]
 mod metal;
 mod targets;
-#[cfg(bloom_native)]
 mod totals;
 mod types;
 #[cfg_attr(
@@ -108,24 +92,6 @@ mod vocab;
 mod vulkan;
 #[cfg(bloom_webgpu)]
 mod webgpu;
-#[cfg(not(bloom_native))]
-mod wgpu_backend;
-#[cfg(not(bloom_native))]
-mod wgpu_commands;
-#[cfg(not(bloom_native))]
-mod wgpu_device;
-#[cfg(feature = "graph-check")]
-mod wgpu_graph_check;
-#[cfg(not(bloom_native))]
-mod wgpu_objects;
-#[cfg(not(bloom_native))]
-mod wgpu_rays;
-#[cfg(not(bloom_native))]
-mod wgpu_textures;
-#[cfg(not(bloom_native))]
-mod wgpu_upscaler;
-#[cfg(not(bloom_native))]
-mod wgpu_vocab;
 pub use descriptors::*;
 // A backend whose source is outside this repository (feature `external-backend`): build.rs writes
 // `#[path = "<folder>/mod.rs"] mod external;` here, and its `native` is the build's backend. A base
@@ -139,21 +105,13 @@ mod interface;
 /// first pipeline is made. The number of modules if it is used. No file there: nothing, not
 /// even a line. A pack that cannot be read, or that is for another build or device, is said
 /// in one line on stderr and not used: the shaders are cooked in the process as without one.
-/// The wgpu backend has no packs and uses none.
 pub fn use_cooked_shaders(path: &std::path::Path) -> Option<usize> {
-    #[cfg(bloom_native)]
-    return cooked::use_pack_if_there(path);
-    #[cfg(not(bloom_native))]
-    {
-        let _ = path;
-        None
-    }
+    cooked::use_pack_if_there(path)
 }
 
 /// How many shaders came from the pack and how many were cooked in the process, in one line
 /// on stderr, if a pack is in use: said when a prewarm ends, for a proof run to read.
 pub fn say_cooked_counts() {
-    #[cfg(bloom_native)]
     cooked::say_counts();
 }
 
@@ -199,14 +157,11 @@ pub fn use_bundled_cooked_shaders() -> Option<usize> {
 pub use d3d12::native::*;
 #[cfg(bloom_external)]
 pub use external::native::*;
-#[cfg(not(bloom_native))]
-pub use frame_buffer::frame_ended;
 pub use frame_buffer::FrameBuffer;
 #[cfg(bloom_metal)]
 pub use metal::native::*;
 pub use targets::*;
-#[cfg(bloom_native)]
-pub use totals::{build_totals, pass_totals, totals, BuildTotals};
+pub use totals::{build_totals, pass_totals, totals, uploaded_bytes, BuildTotals};
 pub use types::*;
 pub use vocab::{
     rwh, vertex_attr_array, AccelerationStructureFlags, AccelerationStructureGeometryFlags,
@@ -231,12 +186,10 @@ pub use vocab::{
     SurfaceConfiguration, SurfaceTarget, SurfaceTargetUnsafe, TexelCopyBufferInfo,
     TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureChannel, TextureDescriptor,
     TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewDescriptor,
-    TextureViewDimension, Trace, UncapturedErrorHandler, VertexAttribute, VertexBufferLayout,
+    TextureViewDimension, UncapturedErrorHandler, VertexAttribute, VertexBufferLayout,
     VertexFormat, VertexStepMode, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT,
 };
 #[cfg(all(bloom_vulkan, not(bloom_external)))]
 pub use vulkan::native::*;
 #[cfg(bloom_webgpu)]
 pub use webgpu::native::*;
-#[cfg(not(bloom_native))]
-pub use wgpu_backend::*;

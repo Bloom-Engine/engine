@@ -25,14 +25,14 @@ GPU = ROOT / "native/shared/src/gpu"
 BACKENDS = ("metal/native", "vulkan/native", "d3d12/native", "webgpu/native")
 INTERFACE = GPU / "interface.rs"
 SEARCHED = ROOT / "native"
-NOT_SEARCHED = ("native/shared/src/gpu/", "native/third_party/", "native/tvos/metal-patched/")
+NOT_SEARCHED = ("native/shared/src/gpu/", "native/third_party/")
 
 # A name is taken as called if anything outside the folder calls it, so a name called on something else keeps its pair
 # in: that only makes the list ask more of a backend, never less. A pair that must be left out goes here, with why.
 EXCLUDED = {
     ("Device", "framebuffers_made"): "Vulkan's own test hook, called only by tests/vulkan_surface.rs",
-    ("Buffer", "destroy"): "WebGPU's alone; the one call (tests/framebuffer_lifetimes.rs) is on wgpu's own objects",
-    ("Texture", "destroy"): "WebGPU's alone; the one call (tests/framebuffer_lifetimes.rs) is on wgpu's own objects",
+    ("Buffer", "destroy"): "WebGPU's alone; the one call of that name outside gpu/ is watchOS's scene::destroy",
+    ("Texture", "destroy"): "WebGPU's alone; the one call of that name outside gpu/ is watchOS's scene::destroy",
     ("RenderPipeline", "get_bind_group_layout"): "WebGPU's alone; the calls are on compute pipelines, listed there",
     ("ErrorScope", "pop"): "the scope's type is not exported by every backend; device::push_error_scope's entry pops it",
 }

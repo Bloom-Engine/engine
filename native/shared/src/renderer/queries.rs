@@ -136,7 +136,6 @@ impl Renderer {
             let end = start + (width * bytes_per_pixel) as usize;
             rgba.extend_from_slice(&data[start..end]);
         }
-        drop(data);
         staging_buffer.unmap();
         self.present_frame(output);
 
@@ -232,7 +231,6 @@ impl Renderer {
                     rgb.push(gray);
                 }
             }
-            drop(data);
             if let Some(png) = encode_png_simple(size, size, &rgb) {
                 let _ = std::fs::write(path, &png);
             }

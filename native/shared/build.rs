@@ -22,12 +22,10 @@ fn write_brdf_lut() {
 /// 1. A backend feature that is named wins (`metal-native`, `vulkan-backend`,
 ///    `d3d12-backend`, `webgpu-backend`): that is how a test or a tool takes a backend on a target whose default
 ///    is another.
-/// 2. `wgpu-backend` means wgpu, the reference, on every target. The test features that work on
-///    wgpu imply it (Cargo.toml).
-/// 3. Otherwise the target decides (`default_backend`).
+/// 2. Otherwise the target decides (`default_backend`).
 ///
-/// Two named backends, or one with `wgpu-backend`, are refused in `src/gpu/mod.rs`, which can say
-/// so better than a panic here; this then answers none.
+/// Two named backends are refused in `src/gpu/mod.rs`, which can say so better than a panic here;
+/// this then answers none.
 fn backend() -> Option<&'static str> {
     let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
     let named: Vec<&str> = [
@@ -40,17 +38,16 @@ fn backend() -> Option<&'static str> {
     .filter(|(name, _)| feature(name))
     .map(|(_, cfg)| cfg)
     .collect();
-    let wgpu = feature("WGPU_BACKEND");
     match named[..] {
-        [one] if !wgpu => Some(one),
-        [] if !wgpu => default_backend(),
+        [one] => Some(one),
+        [] => default_backend(),
         _ => None,
     }
 }
 
-/// The backend a target gets when no feature says. Every target answers wgpu today: a platform
-/// moves to Bloom's own backend by getting a row here (and, in Cargo.toml, the backend's
-/// dependencies for that target without a feature), in a change of its own with its gate.
+/// The backend a target gets when no feature says. A target without a row has no backend, and its
+/// build stops (`src/gpu/mod.rs`): a platform gets a row here and, in Cargo.toml, the backend's
+/// dependencies for that target without a feature, in a change of its own with its gate.
 fn default_backend() -> Option<&'static str> {
     let target = |key: &str| std::env::var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
     // A simulator or Mac Catalyst says so in `env` on today's Rust and in `abi` on some older
@@ -61,8 +58,7 @@ fn default_backend() -> Option<&'static str> {
         // suite; on Intel Macs only compiled in CI and never run (no Intel hardware in the loop;
         // Intel is supported but optional for now). visionOS waits for its window test.
         // The dependencies come without a feature for the same targets (Cargo.toml,
-        // `[target.'cfg(...)'.dependencies]`), and wgpu comes without a feature for the others
-        // (the `cfg(not(any(...)))` table there); the lists must agree.
+        // `[target.'cfg(...)'.dependencies]`); the lists must agree.
         ("macos", _, true) => Some("bloom_metal"),
         // iPhones and iPads, their simulators on Apple's chips (`env` "sim": `shader::FEW_SLOTS`,
         // 31 textures a stage) and Mac Catalyst on Apple's chips ("macabi", the device paths on
@@ -106,7 +102,7 @@ fn default_backend() -> Option<&'static str> {
         // The browser: Bloom's WebGPU (docs/webgpu-backend.md), with the `web` feature it is built
         // on. No WebGL fallback: a browser without WebGPU gets a page that says so
         // (native/web/bloom_glue.js, `notSupported`). Gate: the browser goldens and smoke in
-        // Chrome in CI, and Safari and Firefox by hand. wgpu stays the web's reference in CI by name.
+        // Chrome in CI, and Safari and Firefox by hand.
         ("unknown", "wasm32", _) if std::env::var_os("CARGO_FEATURE_WEB").is_some() => {
             Some("bloom_webgpu")
         }
@@ -248,12 +244,9 @@ fn main() {
     write_brdf_lut();
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_JOLT");
 
-    // `bloom_hybrid`: the Vulkan hybrid's cfg. The hybrid is gone (issue 402) and nothing sets it;
-    // it stays declared for the dead sites in src/gpu/wgpu_*.rs until those files go.
-    println!("cargo:rustc-check-cfg=cfg(bloom_hybrid)");
-
     // The backend of the build: `bloom_metal`, `bloom_vulkan`, `bloom_d3d12` or `bloom_webgpu`, and with any of
-    // them `bloom_native` (a backend of Bloom's own, wgpu's not compiled). None of them: wgpu.
+    // them `bloom_native`. None of them: no backend, which `src/gpu/mod.rs` refuses (wgpu, the
+    // backend of such builds before, went in issue 402).
     for cfg in [
         "bloom_native",
         "bloom_metal",

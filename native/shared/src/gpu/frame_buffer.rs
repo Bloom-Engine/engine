@@ -49,14 +49,6 @@ impl<T: Pod> FrameBuffer<T> {
     }
 }
 
-/// After the last submit of a frame. Nothing to do on wgpu.
-#[cfg(not(bloom_native))]
-#[inline(always)]
-pub fn frame_ended(_device: &Device, _queue: &Queue) {
-    #[cfg(feature = "frame-buffer-check")]
-    check::frame_ended(_device, _queue);
-}
-
 /// Overwrites every frame buffer after each frame, on every backend: each backend's `frame_ended`
 /// calls `check::frame_ended`. A picture that changes with the feature on reads a buffer its frame
 /// did not write.

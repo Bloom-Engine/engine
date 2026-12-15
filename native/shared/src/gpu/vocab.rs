@@ -1,6 +1,5 @@
 //! Bloom's own names for what the GPU interface takes and gives that is not an object: the
-//! same for every backend, and no backend's. The wgpu backend converts them at its boundary
-//! (`wgpu_device.rs`, `wgpu_objects.rs`); the backends of Bloom's own use them as they are.
+//! same for every backend, and no backend's: the backends use them as they are.
 //!
 //! Each name keeps the shape and the meaning of wgpu's of the same name, so a call site does not
 //! change when its backend does. Where the text of a definition follows wgpu's (wgpu-types and

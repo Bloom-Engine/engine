@@ -176,8 +176,6 @@ pub mod shader_library;
 // Android (see the `fold_scene_inputs` cfg in build.rs). Pure wgpu, no wasm
 // APIs, so it compiles on Android too despite the historical `_wasm` name.
 pub mod graph;
-#[cfg(feature = "graph-check")]
-pub mod graph_check_run;
 pub mod hot_reload;
 pub mod impulse_field;
 #[cfg(fold_scene_inputs)]
@@ -9747,7 +9745,6 @@ impl Renderer {
                         .copy_from_slice(&data[src_off..src_off + row_tight]);
                 }
             }
-            drop(data);
             buf.unmap();
             let _ = crate::sdf_cache::store(hash, &tight);
         }
@@ -13235,8 +13232,6 @@ impl Renderer {
             .create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("bloom_encoder"),
             });
-        #[cfg(feature = "graph-check")]
-        gpu::graph_check::start();
         self.frame_resource_stats.created_command_encoder();
 
         // Upload immediate-mode 2D data
@@ -13544,14 +13539,6 @@ impl Renderer {
                 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 frame_readback: &mut frame_readback,
             };
-            #[cfg(feature = "graph-check")]
-            let result = {
-                let _ = graph_debug_markers;
-                g.execute_checked(&mut ctx, |ctx, node| {
-                    ctx.encoder.mark(&format!("{}{node}", graph::check::NODE));
-                })
-            };
-            #[cfg(not(feature = "graph-check"))]
             let result = if crate::profiler::serial_passes() {
                 g.execute_between(&mut ctx, |c| {
                     crate::profiler::serial_split(&c.r.device, &c.r.queue, c.encoder)
@@ -13622,8 +13609,6 @@ impl Renderer {
         }
 
         gpu::frame_ended(&self.device, &self.queue);
-        #[cfg(feature = "graph-check")]
-        self.graph_check_frame();
 
         // Map the occlusion-grid readback recorded this frame (no-op if
         // none was recorded).

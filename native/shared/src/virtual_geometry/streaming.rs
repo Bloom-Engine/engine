@@ -921,7 +921,6 @@ fn decode_readback(
         .take(page_use_count)
         .map(bytemuck::pod_read_unaligned::<GpuVirtualPageUse>)
         .collect();
-    drop(mapped);
     CompletedFeedback {
         sequence: readback.sequence,
         counters,

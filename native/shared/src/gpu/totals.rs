@@ -1,5 +1,4 @@
-//! What Bloom's own backends have recorded since launch, for the profiler's
-//! counts. On wgpu the patched wgpu-core counts the same (`bloom_wgpu_counters`).
+//! What Bloom's backends have recorded since launch, for the profiler's counts.
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -15,6 +14,22 @@ pub fn totals() -> [u64; 4] {
 
 pub(super) fn compute_pass() {
     TOTALS[3].fetch_add(1, Relaxed);
+}
+
+/// Bytes handed to `Queue::write_buffer` and `Queue::write_texture` since launch, in that order:
+/// what render-perf reports as a frame's uploads (it read them from wgpu's API trace before wgpu
+/// went, issue 402). The data as given, before any row padding a backend adds. Bloom's four
+/// backends count; an external backend that does not call `uploaded` reads zero.
+pub fn uploaded_bytes() -> [u64; 2] {
+    UPLOADED.each_ref().map(|total| total.load(Relaxed))
+}
+
+static UPLOADED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// A queue write of `bytes`: to a buffer, or else to a texture.
+#[inline]
+pub(crate) fn uploaded(to_buffer: bool, bytes: usize) {
+    UPLOADED[usize::from(!to_buffer)].fetch_add(bytes as u64, Relaxed);
 }
 
 /// `BLOOM_PASS_STATS=1` (app_services/device_info.rs prints them): each render pass's counts by

@@ -53,11 +53,13 @@ src/                  TypeScript API (compiled by Perry)
 native/               Rust implementations (one crate per platform)
   shared/             Cross-platform core
                       - gpu/: the render backend layer. The renderer
-                        names graphics types only as `gpu::X`; wgpu is
-                        the one backend so far (gpu/wgpu_backend.rs).
+                        names graphics types only as `gpu::X`; the
+                        backends are Bloom's own (Metal, Vulkan,
+                        Direct3D 12, WebGPU, plus the external-backend
+                        seam), no wgpu; build.rs picks one per target.
                         `wgpu::` anywhere else fails CI; run
                         `python3 tools/gpu_facade.py` to rewrite it
-                      - renderer/: wgpu 29 renderer — deferred MRT
+                      - renderer/: renderer — deferred MRT
                         (hdr/material/velocity/albedo), TSR upscaling,
                         cascaded shadows, SSR, Lumen-class GI (screen
                         probes; HW ray-query / SDF-clipmap / Hi-Z tiers,
@@ -87,10 +89,10 @@ native/               Rust implementations (one crate per platform)
   ios/                Metal + UIKit + Core Audio
   tvos/               Metal + UIKit + GCController
   windows/            DirectX 12 + Win32 + WASAPI
-  linux/              Vulkan/OpenGL + X11 + ALSA
-  android/            Vulkan/OpenGL ES + NativeActivity + AAudio
-  web/                WebGPU/WebGL + Canvas + Web Audio API (WASM via wasm-pack)
-  visionos/           Metal + UIKit-style shell (wgpu; iOS/tvOS-family port)
+  linux/              Vulkan + X11 + ALSA
+  android/            Vulkan + NativeActivity + AAudio
+  web/                WebGPU + Canvas + Web Audio API (WASM via wasm-pack)
+  visionos/           Metal + UIKit-style shell (iOS/tvOS-family port)
   watchos/            SwiftUI Canvas (2D) + SceneKit (3D) — no wgpu/Jolt on
                       the watch; own .glb loader; built via Perry's
                       watchos-swift-app feature (see docs/watchos-target.md)

@@ -16,7 +16,8 @@ use std::sync::OnceLock;
 // ============================================================
 // objc_msg_lookup shim for the `objc` v0.2 crate
 // ============================================================
-// The `objc` v0.2 crate (used by `metal` via wgpu-hal) only recognizes
+// The `objc` v0.2 crate (wgpu-hal's `metal` used it until issue 402; kept for any other
+// library a game links that does) only recognizes
 // macOS and iOS as Apple platforms. On tvOS it falls through to the GNUstep
 // codepath which expects `objc_msg_lookup`. We shim it to return
 // `objc_msgSend`, which on arm64 is the universal message dispatcher.
