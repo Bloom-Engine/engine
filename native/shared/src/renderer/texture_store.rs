@@ -10,12 +10,27 @@ use super::Renderer;
 use crate::gpu;
 use crate::gpu::util::DeviceExt;
 
+/// Upload bytes an import stages before it waits for the GPU to take them
+/// (`flush_import_uploads`).
+const IMPORT_STAGING_LIMIT: u64 = 256 << 20;
+
 impl Renderer {
     /// Bound synchronous asset-import staging memory. `Queue::write_texture`
     /// retains its internal upload allocations until a submission is observed;
     /// a loose scene with hundreds of large textures can otherwise accumulate
     /// several gigabytes before the first frame submits anything.
-    pub(crate) fn flush_import_uploads(&self) {
+    ///
+    /// Called after each image an import registers (`texture`, its slot): it
+    /// waits for the GPU only once the images since the last wait have staged
+    /// `IMPORT_STAGING_LIMIT` bytes. Waiting after every image cost a game's
+    /// scene switch 130 ms of a model load (M1 Max). The staging an import
+    /// leaves behind goes at the next frame's submission, as anything written.
+    pub(crate) fn flush_import_uploads(&mut self, texture: u32) {
+        self.import_staged += self.texture_upload_bytes(texture);
+        if self.import_staged < IMPORT_STAGING_LIMIT {
+            return;
+        }
+        self.import_staged = 0;
         let submission = self.queue.submit(std::iter::empty());
         #[cfg(not(target_arch = "wasm32"))]
         let _ = self.device.poll(gpu::PollType::Wait {
@@ -24,6 +39,24 @@ impl Renderer {
         });
         #[cfg(target_arch = "wasm32")]
         let _ = self.device.poll(gpu::PollType::Poll);
+    }
+
+    /// Bytes of every level of the 2D texture in `slot`, as an upload stages
+    /// them (a placeholder counts its own small size).
+    fn texture_upload_bytes(&self, slot: u32) -> u64 {
+        let Some(texture) = self.textures.get(slot as usize) else {
+            return 0;
+        };
+        let format = texture.format();
+        let (block_w, block_h) = format.block_dimensions();
+        let block = u64::from(format.block_copy_size(None).unwrap_or(4));
+        (0..texture.mip_level_count())
+            .map(|level| {
+                let w = (texture.width() >> level).max(1).div_ceil(block_w);
+                let h = (texture.height() >> level).max(1).div_ceil(block_h);
+                u64::from(w) * u64::from(h) * block
+            })
+            .sum()
     }
 
     fn register_global_texture(
