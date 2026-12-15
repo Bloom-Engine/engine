@@ -218,6 +218,10 @@ web-sys = { version = "0.3", features = ["console"] }
 
 # AppKit wants the main thread, which the test harness keeps
 [[test]]
+name = "animation_unload"
+required-features = ["models3d"]
+
+[[test]]
 name = "framebuffer_surface"
 harness = false
 

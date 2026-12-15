@@ -125,17 +125,21 @@ pub(super) fn release_scene_geometry(
     }
 }
 
+/// Drop one reference to `key`'s shared resources; true when that was the
+/// last one and the resources went.
 pub(super) fn release_scene_gpu_resources(
     cache: &mut HashMap<SceneGeometryKey, SharedSceneGpuResources>,
     key: SceneGeometryKey,
-) {
+) -> bool {
     let Some(entry) = cache.get_mut(&key) else {
-        return;
+        return false;
     };
     if entry.references > 1 {
         entry.references -= 1;
+        false
     } else {
         cache.remove(&key);
+        true
     }
 }
 

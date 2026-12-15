@@ -33,6 +33,43 @@ macro_rules! __bloom_ffi_scene {
             })
         }
 
+        // bloom_scene_set_hidden_residency — after how many hidden frames a
+        // node gives its GPU geometry back (0 = never, the default).
+        #[no_mangle]
+        pub extern "C" fn bloom_scene_set_hidden_residency(frames: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_scene_set_hidden_residency", move || {
+                engine()
+                    .scene
+                    .set_hidden_residency(frames.max(0.0).min(u32::MAX as f64) as u32);
+            })
+        }
+
+        // bloom_scene_set_warm_budget — triangles a frame of warm nodes
+        // uploaded again and built into BLAS (low while a scene is watched,
+        // high behind a fade).
+        #[no_mangle]
+        pub extern "C" fn bloom_scene_set_warm_budget(triangles: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_scene_set_warm_budget", move || {
+                engine().scene.set_warm_budget(triangles.max(0.0) as u64);
+            })
+        }
+
+        // bloom_scene_warm_pending — warm nodes not ready to show yet.
+        #[no_mangle]
+        pub extern "C" fn bloom_scene_warm_pending() -> f64 {
+            $crate::ffi::guard("bloom_scene_warm_pending", move || {
+                engine().scene.warm_pending() as f64
+            })
+        }
+
+        // bloom_scene_set_warm — prepare a hidden node as if it were visible.
+        #[no_mangle]
+        pub extern "C" fn bloom_scene_set_warm(handle: f64, warm: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_scene_set_warm", move || {
+                engine().scene.set_warm(handle, warm != 0.0);
+            })
+        }
+
         // bloom_scene_set_render_layer — world (0) or camera-space overlay
         // layer (1+). Overlay nodes use an independent depth buffer and never
         // enter world GI/GPU-driven submission.

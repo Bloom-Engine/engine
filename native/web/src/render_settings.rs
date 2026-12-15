@@ -111,6 +111,27 @@ pub fn bloom_set_bounce_light(r: f64, g: f64, b: f64, intensity: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_scene_set_hidden_residency(frames: f64) -> f64 {
+    engine()
+        .scene
+        .set_hidden_residency(frames.max(0.0).min(u32::MAX as f64) as u32);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_scene_set_warm_budget(triangles: f64) -> f64 {
+    engine().scene.set_warm_budget(triangles.max(0.0) as u64);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_scene_warm_pending() -> f64 {
+    engine().scene.warm_pending() as f64
+}
+#[wasm_bindgen]
+pub fn bloom_scene_set_warm(handle: f64, warm: f64) -> f64 {
+    engine().scene.set_warm(handle, warm != 0.0);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_ray_scene_skin_pool(on: f64) -> f64 {
     engine().renderer.set_ray_scene_skin_pool(on != 0.0);
     1.0
@@ -363,6 +384,10 @@ pub fn bloom_set_cover_budgets(
         texture_bytes.clamp(0.0, (1u64 << 32) as f64) as usize,
     );
     1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_hardware_rays(_on: f64) -> f64 {
+    0.0
 }
 #[wasm_bindgen]
 pub fn bloom_set_occlusion_culling(on: f64) -> f64 {

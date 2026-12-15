@@ -1261,6 +1261,13 @@ impl ModelManager {
         self.animations.alloc(inst)
     }
 
+    /// Let an animation go: an instance (`instantiate_animation`) or a loaded
+    /// clip set. Instances made from a clip set share its parsed data and
+    /// keep working after it goes. False for a handle that is not live.
+    pub fn free_animation(&mut self, handle: f64) -> bool {
+        self.animations.free(handle).is_some()
+    }
+
     pub fn update_model_animation(&mut self, handle: f64, anim_index: usize, time: f32) {
         if let Some(model_anim) = self.animations.get_mut(handle) {
             let skeleton = match &model_anim.skeleton {
