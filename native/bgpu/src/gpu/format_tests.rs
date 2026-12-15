@@ -455,3 +455,59 @@ fn timestamps_without_the_feature_are_an_error_and_never_a_panic() {
     assert!(refuses(&device, || device.create_query_set(&set)));
     eprintln!("timestamps refused: ok");
 }
+
+/// A copy WebGPU has no bytes for (`copy_check`): the depth of `Depth24PlusStencil8`, and both of
+/// its aspects at once, to a buffer. An error, and never a panic; the stencil alone is copied.
+/// Not yet Metal, whose copies are sized without the aspect.
+#[cfg(any(bloom_vulkan, bloom_d3d12))]
+#[test]
+fn a_copy_of_an_aspect_without_bytes_is_an_error_and_never_a_panic() {
+    let Some((device, queue)) = super::resolve_tests::device() else {
+        return;
+    };
+    let texture = device.create_texture(&gpu::TextureDescriptor {
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+        ..texture_desc(F::Depth24PlusStencil8, 4, 4)
+    });
+    let buffer = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("copied to"),
+        size: 256 * 4,
+        usage: gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    for (aspect, refused) in [
+        (gpu::TextureAspect::DepthOnly, true),
+        (gpu::TextureAspect::All, true),
+        (gpu::TextureAspect::StencilOnly, false),
+    ] {
+        let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+            label: Some("an aspect copied"),
+        });
+        encoder.copy_texture_to_buffer(
+            gpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: gpu::Origin3d::ZERO,
+                aspect,
+            },
+            gpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: gpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(4),
+                },
+            },
+            gpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let error = pollster::block_on(scope.pop());
+        assert_eq!(error.is_some(), refused, "{aspect:?}: {error:?}");
+    }
+    eprintln!("aspect copies: ok");
+}
