@@ -85,6 +85,62 @@ pub struct RenderPass<'encoder> {
     attached: Vec<(vk::Image, std::ops::Range<u32>, std::ops::Range<u32>)>,
     /// What it draws to, while the checks are on (gpu/usage_check.rs).
     check: Option<crate::gpu::usage_check::Pass>,
+    /// Multisampled targets to resolve when the pass has ended.
+    resolves: Vec<Resolve>,
+}
+
+/// A multisampled target and where it is resolved to.
+struct Resolve {
+    from: Part,
+    to: Part,
+    size: (u32, u32),
+}
+
+/// An image, a mip of it and its layers.
+type Part = (Arc<super::recorder::ImageState>, u32, Range<u32>);
+
+impl Resolve {
+    fn new(from: &super::TextureView, to: &super::TextureView) -> Self {
+        let part = |view: &super::TextureView| {
+            let raw = view.raw();
+            (view.state().clone(), raw.mips.start, raw.layers.clone())
+        };
+        let raw = to.raw();
+        Self {
+            from: part(from),
+            to: part(to),
+            size: (raw.width, raw.height),
+        }
+    }
+
+    /// After the pass: the samples averaged into the target, by `vkCmdResolveImage`.
+    fn record(&self, recorder: &mut Recorder) {
+        let from_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        let to_layout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        for ((image, mip, layers), layout) in [(&self.from, from_layout), (&self.to, to_layout)] {
+            recorder.require(image, *mip..*mip + 1, layers.clone(), layout);
+        }
+        let commands = recorder.flush();
+        let layers = |(image, mip, layers): &Part| {
+            vk::ImageSubresourceLayers::default()
+                .aspect_mask(image.aspect)
+                .mip_level(*mip)
+                .base_array_layer(layers.start)
+                .layer_count(layers.end - layers.start)
+        };
+        let (width, height) = self.size;
+        let regions = [vk::ImageResolve::default()
+            .src_subresource(layers(&self.from))
+            .dst_subresource(layers(&self.to))
+            .extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            })];
+        let (from, to) = (self.from.0.raw, self.to.0.raw);
+        let device = &recorder.core.raw;
+        unsafe { device.cmd_resolve_image(commands, from, from_layout, to, to_layout, &regions) };
+    }
 }
 
 /// How often a pass had a texture bound to a shader that it also draws to (feature `vulkan-check`).
@@ -232,6 +288,7 @@ impl CommandEncoder {
                 store: store == StoreOp::Store,
             }
         };
+        let mut resolves = Vec::new();
         for (slot, color) in colors.iter_mut().zip(targets.color) {
             *slot = color.as_ref().map(|color| {
                 let clear = match color.load {
@@ -239,7 +296,15 @@ impl CommandEncoder {
                     LoadOp::Load => None,
                 };
                 let layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
-                target(color.view, clear, color.store, layout)
+                // Resolved after the pass, so its samples are kept until then.
+                let store = match color.resolve_target {
+                    Some(to) => {
+                        resolves.push(Resolve::new(color.view, to));
+                        StoreOp::Store
+                    }
+                    None => color.store,
+                };
+                target(color.view, clear, store, layout)
             });
         }
         let depth = targets.depth.as_ref().map(|depth| {
@@ -269,6 +334,7 @@ impl CommandEncoder {
             #[cfg(feature = "vulkan-check")]
             attached,
             check: crate::gpu::usage_check::Pass::new(targets.label, parts),
+            resolves,
         }
     }
 
@@ -399,6 +465,9 @@ impl Drop for RenderPass<'_> {
             stamp(&self.recorder.core, commands, pool, index);
         }
         self.recorder.end_pass();
+        for resolve in std::mem::take(&mut self.resolves) {
+            resolve.record(self.recorder);
+        }
     }
 }
 

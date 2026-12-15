@@ -176,12 +176,26 @@ impl CommandEncoder {
                 }
                 super::unwritten::written(view.raw());
             }
+            for resolve in targets
+                .color
+                .iter()
+                .flatten()
+                .filter_map(|t| t.resolve_target)
+            {
+                super::unwritten::written(resolve.raw());
+            }
         }
         self.blit = None;
         let mut color = [const { None }; MAX_COLOR_TARGETS];
         for target in targets.color.iter().flatten() {
             self.fresh
                 .add_target(target.view, target.load, target.store);
+            // Written all over when the pass ends.
+            if let Some(resolve) = target.resolve_target {
+                let all = crate::gpu::LoadOp::Clear(());
+                self.fresh
+                    .add_target(resolve, all, crate::gpu::StoreOp::Store);
+            }
         }
         if let Some(target) = &targets.depth {
             self.fresh
@@ -192,12 +206,14 @@ impl CommandEncoder {
                 texture: target.view.raw(),
                 load: target.load,
                 store: target.store,
+                resolve: target.resolve_target.map(|view| view.raw()),
             });
         }
         let depth = targets.depth.as_ref().map(|target| Target {
             texture: target.view.raw(),
             load: target.load,
             store: target.store,
+            resolve: None,
         });
         let times = targets.timestamps.as_ref().map(|times| metal::Timestamps {
             samples: &times.query_set.0 .0,

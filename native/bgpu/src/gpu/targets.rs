@@ -21,14 +21,32 @@ pub enum StoreOp {
 pub struct ColorTarget<'a> {
     pub view: &'a TextureView,
     pub load: LoadOp<Color>,
+    /// Of `view`. With a resolve target, `Discard` still resolves: only the samples are not kept.
     pub store: StoreOp,
+    /// A view of one sample a texel, same format and size, that the samples of a multisampled
+    /// `view` are averaged into when the pass ends: WebGPU's `resolveTarget`.
+    pub resolve_target: Option<&'a TextureView>,
 }
 
 impl<'a> ColorTarget<'a> {
     /// Both ends are always said: there is no default to forget `Discard` in.
     #[inline(always)]
     pub fn new(view: &'a TextureView, load: LoadOp<Color>, store: StoreOp) -> Self {
-        Self { view, load, store }
+        Self {
+            view,
+            load,
+            store,
+            resolve_target: None,
+        }
+    }
+
+    /// Resolves the multisampled `view` into `resolve` when the pass ends.
+    #[inline(always)]
+    pub fn with_resolve_target(self, resolve: &'a TextureView) -> Self {
+        Self {
+            resolve_target: Some(resolve),
+            ..self
+        }
     }
 }
 

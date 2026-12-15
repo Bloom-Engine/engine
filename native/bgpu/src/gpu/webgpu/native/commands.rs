@@ -127,6 +127,7 @@ impl CommandEncoder {
         for (target, words) in targets.color.iter().zip(record[10..].chunks_exact_mut(8)) {
             let Some(target) = target else { continue };
             words[0] = target.view.handle();
+            words[1] = target.resolve_target.map_or(0, |view| view.handle());
             words[2] = load_of(&target.load);
             words[3] = store_of(target.store);
             if let LoadOp::Clear(color) = target.load {
