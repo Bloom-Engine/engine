@@ -92,6 +92,9 @@ examples/**/*.exe
 examples/**/*.pdb
 examples/**/main
 examples/**/main.app
+# test3d's Perry outputs (named after the program, not main)
+examples/test3d/test3d
+examples/test3d/test3d_*
 examples/bistro/.generated/
 
 # DXC runtime DLLs (local, for the PT golden tests on Windows)
