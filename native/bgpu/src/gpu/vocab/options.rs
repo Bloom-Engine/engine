@@ -28,6 +28,10 @@ pub struct Options {
     pub agility: Option<Agility>,
     /// Cooked shaders: the pack to take them from, and where to record what is asked.
     pub shaders: CookedShaders,
+    /// Direct3D 12: the folder of DXC's `dxcompiler.dll` (and `dxil.dll`), looked in before the
+    /// program's folder, the system's search path and the newest Windows SDK. Process-wide, read
+    /// when DXC is first loaded.
+    pub dxc_folder: Option<PathBuf>,
 }
 
 /// Cooked shaders (`gpu::cook`): made offline from the requests a run recorded, taken from a pack
@@ -91,6 +95,10 @@ pub struct Diagnostics {
     /// The shaders keep their own bounds checks where the device would check the accesses
     /// itself (robustness2), to compare. Vulkan. Process-wide.
     pub shader_checks: Option<bool>,
+    /// Indices into binding arrays clamped in the shaders, to find whether a crash is an index
+    /// past an array's end. Evidence only: for shaders cooked in the process, not those of a
+    /// pack. Vulkan. Process-wide.
+    pub array_checks: Option<bool>,
 }
 
 /// An Agility SDK: the folder of `D3D12Core.dll` (`build/native/bin/x64` of the package
@@ -116,7 +124,8 @@ impl Options {
     /// The `BGPU_*` variables: `BGPU_ADAPTER=<part of a name>`; `BGPU_NO_ARRAYS`, `BGPU_NO_RAYS`,
     /// `BGPU_SHADER_MODEL_6_0`, `BGPU_NO_RESIDENCY_SETS`, `BGPU_NO_PLATFORM_UPSCALER`;
     /// `BGPU_CHECK`, `BGPU_DEBUG_LAYER`, `BGPU_GPU_VALIDATION`, `BGPU_CHECK_BARRIERS`, `BGPU_INFO`,
-    /// `BGPU_SURFACE_LOG`, `BGPU_PASS_STATS`, `BGPU_HLSL_ON_ERROR`, `BGPU_SHADER_CHECKS`;
+    /// `BGPU_SURFACE_LOG`, `BGPU_PASS_STATS`, `BGPU_HLSL_ON_ERROR`, `BGPU_SHADER_CHECKS`,
+    /// `BGPU_ARRAY_CHECKS`; `BGPU_DXC_FOLDER=<folder>`;
     /// `BGPU_AGILITY=<folder>` and `BGPU_AGILITY_VERSION`; `BGPU_SHADERS_RECORD=<folder>`,
     /// `BGPU_SHADERS_PACK=<file>`, `BGPU_SHADERS_STRICT`. A switch is `1` (on) or `0` (off); unset or anything else says
     /// nothing. So `BGPU_NO_ARRAYS=0` uses arrays, where the old `BLOOM_*_NO_ARRAYS` meant
@@ -154,6 +163,7 @@ impl Options {
                 pass_stats: switch("BGPU_PASS_STATS"),
                 hlsl_on_error: switch("BGPU_HLSL_ON_ERROR"),
                 shader_checks: switch("BGPU_SHADER_CHECKS"),
+                array_checks: switch("BGPU_ARRAY_CHECKS"),
             },
             agility,
             shaders: CookedShaders {
@@ -161,6 +171,7 @@ impl Options {
                 pack: var("BGPU_SHADERS_PACK").map(PathBuf::from),
                 strict: switch("BGPU_SHADERS_STRICT"),
             },
+            dxc_folder: var("BGPU_DXC_FOLDER").map(PathBuf::from),
         }
     }
 
@@ -187,6 +198,7 @@ impl Options {
                 pass_stats: d.pass_stats.or(od.pass_stats),
                 hlsl_on_error: d.hlsl_on_error.or(od.hlsl_on_error),
                 shader_checks: d.shader_checks.or(od.shader_checks),
+                array_checks: d.array_checks.or(od.array_checks),
             },
             agility: self.agility.or(other.agility),
             shaders: CookedShaders {
@@ -194,6 +206,7 @@ impl Options {
                 pack: s.pack.or(os.pack),
                 strict: s.strict.or(os.strict),
             },
+            dxc_folder: self.dxc_folder.or(other.dxc_folder),
         }
     }
 }
@@ -263,6 +276,25 @@ pub(crate) static NO_PLATFORM_UPSCALER: Switch = Switch::new("lacking.platform_u
 #[allow(dead_code)] // Read by some backends only.
 pub(crate) static SHADER_CHECKS: Switch = Switch::new("debug.shader_checks");
 pub(crate) static SHADERS_STRICT: Switch = Switch::new("shaders.strict");
+#[allow(dead_code)] // Read by some backends only.
+pub(crate) static ARRAY_CHECKS: Switch = Switch::new("debug.array_checks");
+
+/// The folder of DXC an instance or a cook named (`Options::dxc_folder`).
+static DXC_FOLDER: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// `Options::dxc_folder`, if one was said.
+#[allow(dead_code)] // Read by some backends only.
+pub(crate) fn dxc_folder() -> Option<PathBuf> {
+    DXC_FOLDER.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Names DXC's folder for the whole process (`Options::dxc_folder`): from an instance, or from
+/// `gpu::cook::pack`, which makes none.
+pub(crate) fn set_dxc_folder(folder: Option<&std::path::Path>) {
+    if let Some(folder) = folder {
+        *DXC_FOLDER.write().unwrap_or_else(|e| e.into_inner()) = Some(folder.to_owned());
+    }
+}
 
 /// Sets the process-wide values `options` says: `gpu::Instance::new` calls it, before the
 /// backend's, whichever backend that is.
@@ -274,6 +306,8 @@ pub(crate) fn apply(options: &Options) {
     NO_RESIDENCY_SETS.set(options.lacking.residency_sets);
     NO_PLATFORM_UPSCALER.set(options.lacking.platform_upscaler);
     SHADER_CHECKS.set(options.debug.shader_checks);
+    ARRAY_CHECKS.set(options.debug.array_checks);
+    set_dxc_folder(options.dxc_folder.as_deref());
     // Before the pack: a strict instance stops on a pack it cannot read.
     SHADERS_STRICT.set(options.shaders.strict);
     crate::gpu::cooked::apply(&options.shaders);

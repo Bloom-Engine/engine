@@ -347,7 +347,8 @@ fn main() -> ExitCode {
             eprintln!("       bloom-cook asset-index-inspect <store-dir>");
             eprintln!(
                 "       bloom-cook shaders --target vulkan|metal|d3d12 --requests <dir>[,<dir>] \
-                 --out <pack> --about TEXT [--variants L] [--systems L] [--models L] [--salt S]"
+                 --out <pack> --about TEXT [--variants L] [--systems L] [--models L] [--salt S] \
+                 [--dxc-folder DIR]"
             );
             eprintln!(
                 "       bloom-cook asset-resolve <logical-id> <store-dir> \

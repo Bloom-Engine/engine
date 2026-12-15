@@ -284,6 +284,7 @@ mod tests {
         let run = std::env::var("BLOOM_COOK_ABOUT").expect("BLOOM_COOK_ABOUT: which run asked");
         let target = crate::gpu::cook::CookTarget::D3d12 {
             models: std::env::var("BLOOM_COOK_MODELS").ok(),
+            dxc_folder: std::env::var_os("BLOOM_DXC_DIR").map(PathBuf::from),
         };
         let requests = crate::gpu::cook::requests_in(&[from]).unwrap();
         let mut out = std::fs::File::create(&to).unwrap();

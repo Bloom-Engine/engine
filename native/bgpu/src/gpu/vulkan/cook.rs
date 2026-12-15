@@ -240,12 +240,11 @@ fn size_binding_arrays(
     Ok(())
 }
 
-/// Indices into binding arrays: unchecked, as wgpu has them, unless
-/// `BLOOM_COOK_ARRAY_CHECKS=checked` clamps them, to find whether a crash is an index past an
-/// array's end. Evidence only: for shaders cooked while the program runs (no pack), as the tests
+/// Indices into binding arrays: unchecked, as wgpu has them, unless the option
+/// `debug.array_checks` clamps them, to find whether a crash is an index past an array's end. Evidence only: for shaders cooked while the program runs (no pack), as the tests
 /// have them; a pack keeps what it was cooked with.
 fn array_checks() -> BoundsCheckPolicy {
-    if std::env::var("BLOOM_COOK_ARRAY_CHECKS").as_deref() != Ok("checked") {
+    if crate::gpu::vocab::ARRAY_CHECKS.get() != Some(true) {
         return BoundsCheckPolicy::Unchecked;
     }
     static SAID: std::sync::Once = std::sync::Once::new();

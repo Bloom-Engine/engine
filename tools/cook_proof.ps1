@@ -51,7 +51,10 @@ try {
     if ($tested -ne 0) { Fail "the old cooker's ignored test ($tested)" }
     Write-Output "== this checkout's bloom-cook shaders"
     $pack = Join-Path $Out "bloom-cook.pack"
-    & cargo run --release --manifest-path tools\bloom-cook\Cargo.toml --features d3d12-backend -- shaders --target d3d12 --requests $Requests --out $pack --about "cook proof"
+    # The old cooker reads BLOOM_DXC_DIR itself; bloom-cook is told (--dxc-folder).
+    $dxc = @()
+    if ($env:BLOOM_DXC_DIR) { $dxc = @("--dxc-folder", $env:BLOOM_DXC_DIR) }
+    & cargo run --release --manifest-path tools\bloom-cook\Cargo.toml --features d3d12-backend -- shaders --target d3d12 --requests $Requests --out $pack --about "cook proof" @dxc
     if ($LASTEXITCODE -ne 0) { Fail "bloom-cook shaders ($LASTEXITCODE)" }
     & python tools\pack_compare.py (Join-Path $Out "base.pack") $pack
     $code = $LASTEXITCODE
