@@ -528,18 +528,20 @@ impl CommandEncoder {
         let scratch = self.lend(sizes.buildScratchBufferSize, false);
         let encoder = self.raw().accelerationStructureCommandEncoder();
         let encoder = encoder.expect("gpu: an encoder to build with");
-        // The meshes the scene is built over: in its residency set, or named here once each,
-        // however many instances a mesh has and wherever they are (scene.rs).
+        // The meshes the scene is built over, named here once each, however many instances a
+        // mesh has and wherever they are: also with a residency set (scene.rs), which keeps them
+        // resident for the traces but does not stand in for this. Without the names, the build
+        // over meshes built or refitted just before it gave one of two scenes, render by render
+        // (issue 428); neither committing and requesting the set's residency nor a fence after
+        // the mesh builds was enough.
         let scene = &all.scene;
         scene.commit();
-        if scene.names_meshes() {
-            let mut told = std::collections::HashSet::new();
-            for instance in instances.iter().flatten() {
-                if told.insert(Arc::as_ptr(&instance.blas.0)) {
-                    let mesh = ProtocolObject::from_ref(&**instance.blas.0.raw);
-                    encoder.useResource_usage(mesh, MTLResourceUsage::Read);
-                    crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
-                }
+        let mut told = std::collections::HashSet::new();
+        for instance in instances.iter().flatten() {
+            if told.insert(Arc::as_ptr(&instance.blas.0)) {
+                let mesh = ProtocolObject::from_ref(&**instance.blas.0.raw);
+                encoder.useResource_usage(mesh, MTLResourceUsage::Read);
+                crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
             }
         }
         encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
