@@ -806,7 +806,11 @@ run_component() {
       tools/cook_proof.sh vulkan vulkan-results/cook-requests vulkan-results/cook-proof \
         > vulkan-results/cook-proof.log 2>&1 || cook_status=$?
       grep -E "requests|^packs|differ|identical" vulkan-results/cook-proof.log | tail -8 || true
-      if [ "$cook_status" -ne 0 ]; then
+      # 3: only the cooker's version and the keys differ, the modules are the same bytes: what
+      # a change of vulkan/cook.rs since the old cooker (RFC 0004 step 4b, part 2) gives.
+      if [ "$cook_status" -eq 3 ]; then
+        echo "the cook proof: the same modules; the cooker's version and so the keys changed since 64e47b40"
+      elif [ "$cook_status" -ne 0 ]; then
         tail -40 vulkan-results/cook-proof.log
         echo "the cook proof failed: the packs differ or a cook failed (above)" >&2
         return 1
@@ -846,8 +850,17 @@ run_component() {
       fi
       echo "$count requests recorded"
       hr "the old cooker and bloom-cook shaders, the same pack"
+      local cook_status=0
       powershell -NoProfile -ExecutionPolicy Bypass -File tools/cook_proof.ps1 \
-        "$proof/requests" "$proof/packs" || return 1
+        "$proof/requests" "$proof/packs" || cook_status=$?
+      # 3: only the cooker's version and the keys differ, the modules are the same bytes: what
+      # a change of d3d12/cook.rs since the old cooker (RFC 0004 step 4b, part 2) gives.
+      if [ "$cook_status" -eq 3 ]; then
+        echo "the cook proof: the same modules; the cooker's version and so the keys changed since 64e47b40"
+      elif [ "$cook_status" -ne 0 ]; then
+        echo "the cook proof failed: the packs differ or a cook failed (above)" >&2
+        return 1
+      fi
       ;;
     vulkan-lavapipe-windows)
       # Bloom's Vulkan on Windows on Mesa's lavapipe (mesa-dist-win, VK_DRIVER_FILES) with the
