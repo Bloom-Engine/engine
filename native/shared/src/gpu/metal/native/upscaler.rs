@@ -86,8 +86,11 @@ fn limits(device: &ProtocolObject<dyn MTLDevice>) -> Option<PlatformUpscalerLimi
         if !supported || !queries {
             return None;
         }
-        let min_scale: f32 = msg_send![class, supportedInputContentMinScaleForDevice: device];
-        let max_scale: f32 = msg_send![class, supportedInputContentMaxScaleForDevice: device];
+        // MetalFX's scales are upscale factors (output over input, 1.0 to 3.0 on an M1 Max); Bloom's
+        // are input over output, so MetalFX's largest factor is Bloom's smallest scale.
+        let min_factor: f32 = msg_send![class, supportedInputContentMinScaleForDevice: device];
+        let max_factor: f32 = msg_send![class, supportedInputContentMaxScaleForDevice: device];
+        let (min_scale, max_scale) = (1.0 / max_factor, 1.0 / min_factor);
         let reactive_mask = class.responds_to(sel!(setReactiveMaskTextureEnabled:));
         Some(PlatformUpscalerLimits {
             min_scale,
@@ -148,8 +151,9 @@ impl Device {
             let _: () = msg_send![&*d, setAutoExposureEnabled: false];
             if let Some((min, max)) = desc.dynamic_scale {
                 let _: () = msg_send![&*d, setInputContentPropertiesEnabled: true];
-                let _: () = msg_send![&*d, setInputContentMinScale: min];
-                let _: () = msg_send![&*d, setInputContentMaxScale: max];
+                // Upscale factors, as the limits' queries: Bloom's largest scale is the smallest factor.
+                let _: () = msg_send![&*d, setInputContentMinScale: 1.0 / max];
+                let _: () = msg_send![&*d, setInputContentMaxScale: 1.0 / min];
             }
             if let Some(format) = desc.reactive {
                 if !limits.reactive_mask {

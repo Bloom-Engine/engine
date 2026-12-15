@@ -11,9 +11,10 @@ use bloom_shared::gpu;
 
 const OUT: (u32, u32) = (128, 72);
 const IN: (u32, u32) = (96, 54);
-/// PSNR of the platform output against a bilinear upscale, in dB. Loose at first; the first runs'
-/// figures and the floor they set are in the PR that added the test.
-const PSNR_FLOOR: f64 = 20.0;
+/// PSNR of the platform output against a bilinear upscale, in dB. Set from the first runs (M1 Max,
+/// macOS 27.2, 15 December 2026): 48.68 dB in each of six runs; the floor leaves 8.7 dB for other
+/// GPUs and system versions, and still fails a frame with its inputs mixed up.
+const PSNR_FLOOR: f64 = 40.0;
 
 fn device() -> Option<(gpu::Adapter, gpu::Device, gpu::Queue)> {
     let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle();
