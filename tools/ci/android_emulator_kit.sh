@@ -4,8 +4,10 @@
 # issue 402 took out the second run on wgpu). Writes android-results/ and one line to android-results/result.txt
 # and, in CI, to the job summary.
 #
-# Exit 0: it ran (failed tests do not gate: the line says how many), or the emulator has no
-# Vulkan 1.1 and the kit's log holds Bloom's "below the minimum" sentence.
+# Exit 0: it ran and failed exactly the tests native/shared/tests/golden_android_emulator_expected.txt lists, as it
+# records them (tools/ci/golden_expected.py; issue 443 says why they fail), or the emulator has no Vulkan 1.1 and the
+# kit's log holds Bloom's "below the minimum" sentence.
+# Exit 1: it ran, and the run differs from the list (listed).
 # Exit 2: KIT PROVED NOTHING (no emulator; no adapter and no such sentence; nothing drawn).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -38,4 +40,16 @@ if [ "$status" -ge 2 ]; then
   summary "Bloom's Vulkan: $vulkan (and no \"below Bloom's minimum\" sentence in its log)"
   exit 2
 fi
-summary "Bloom's Vulkan: $vulkan"
+python3 tools/ci/golden_expected.py android-results/x86_64-vulkan/kit.log \
+  native/shared/tests/golden_android_emulator_expected.txt 2>&1 | tee android-results/expected.txt
+listed=${PIPESTATUS[0]}
+if grep -q "^KIT PROVED NOTHING" android-results/expected.txt; then
+  summary "Bloom's Vulkan: $vulkan | the log could not be read against the list"
+  exit 2
+fi
+summary "Bloom's Vulkan: $vulkan | list: $(head -1 android-results/expected.txt)"
+if [ "$listed" -ne 0 ]; then
+  sed -n '2,40p' android-results/expected.txt
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] && { echo '```'; sed -n '2,40p' android-results/expected.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+  exit 1
+fi

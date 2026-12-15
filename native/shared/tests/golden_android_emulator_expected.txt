@@ -1,0 +1,45 @@
+# The golden tests that fail on CI's Android x86_64 emulator (the job android-emulator: API 34, SwiftShader, a
+# software Vulkan), and why: issue 443. tools/ci/android_emulator_kit.sh checks each run against it with
+# tools/ci/golden_expected.py: a test leaving or joining this list fails the job, a measured test must fail with
+# the numbers recorded here (within the script's margin), and a test with words must fail with them.
+# Recorded from run 49500778183 (09a76f5f); runs 49488835776 and 49483507335 failed the same 35 with the same numbers.
+# None fails against a stored picture. Two kinds (issue 443):
+#   - ray queries are off on Android by default, and these tests fail where they should skip;
+#   - temporal tests (TAA, the fractional and half-scale upscalers, SSGI) that miss bounds measured in the same run;
+#     SwiftShader's or Bloom's Vulkan's until a real device runs them.
+# <test> | <reason> | <numbers, for a measurement> | <words the log must hold>
+fractional_dynamic::fractional_alpha_tested_motion_tracks_native_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 1.197322 1.323166 0.990929
+fractional_dynamic::fractional_emissive_switch_tracks_native_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 0.909622 0.934199 0.992847
+fractional_dynamic::fractional_procedural_foliage_tracks_native_at_fixed_time | temporal bound missed on SwiftShader, issue 443 | 1.237335 1.329625 0.988241
+fractional_dynamic::fractional_refractive_motion_tracks_native_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 1.637755 1.756663 0.969252
+fractional_dynamic::fractional_skinned_motion_tracks_native_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 0.499813 0.583145 0.991505
+fractional_dynamic::fractional_textured_rigid_motion_tracks_native_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 0.523392 0.595612 0.989137
+frame_objects::a_dynamic_slot_traces_the_model_it_holds_now | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+golden_pt_progressive | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+golden_pt_realtime_motion | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+layered_pbr_motion::base_normal_minification_preserves_response_without_motion_sparkle | temporal bound missed on SwiftShader, issue 443 | 1.0140792375551355 0.0001673755513547574 1.4062795368620038 0.00021660365469439193
+layered_pbr_parity::layered_forward_and_path_responses_track_the_angular_reference | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+local_light_shadows::a_wall_shadows_a_scene_node_from_a_local_light | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+mask_coverage_mips_preserve_subpixel_silhouette_area | temporal bound missed on SwiftShader, issue 443 |  | ordinary averaged alpha did not overfill the minified card: ordinary=260, coverage=260
+physical_transmission_gi_specializations_run_on_hardware_ray_query | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+quality_presets::default_and_ultra_presets_resolve_more_detail_than_legacy_half_scale | temporal bound missed on SwiftShader, issue 443 | 3.8614 2.5806
+quality_presets::fractional_coplanar_material_boundary_tracks_supersampled_motion | temporal bound missed on SwiftShader, issue 443 | 0.455469
+quality_presets::fractional_glossy_slow_pan_tracks_supersampled_motion | temporal bound missed on SwiftShader, issue 443 | 1.994126 0.954696 0.949812
+quality_presets::fractional_temporal_reconstruction_tracks_supersampled_reference | temporal bound missed on SwiftShader, issue 443 | 0.9086494445800781 1.2115325927734375 0.02759335073599808 0.004897569485431811
+quality_presets::fractional_thin_features_bound_motion_error_without_reference_lag | temporal bound missed on SwiftShader, issue 443 | 12.971446 0.496334 0.462500
+quality_presets::glossy_textured_temporal_reconstruction_tracks_supersampled_reference | temporal bound missed on SwiftShader, issue 443 | 1.4849090576171875 1.9798787434895833 0.021142507438494 0.007910316751781478
+quality_presets::half_scale_glossy_slow_pan_tracks_supersampled_motion | temporal bound missed on SwiftShader, issue 443 | 3.204737 0.895814 0.890481
+quality_presets::half_scale_glossy_temporal_reconstruction_tracks_supersampled_reference | temporal bound missed on SwiftShader, issue 443 | 2.497833251953125 3.3304443359375 0.034166293651128755 0.013155969880933968
+temporal_history::camera_motion_sequence_bounds_ghosting_flicker_and_cut_residue | temporal bound missed on SwiftShader, issue 443 |  | FOV reprojection diverged materially from a fresh matched history epoch
+temporal_history::fractional_fast_orbit_tracks_native_motion_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 1.468908 1.840871 0.972022
+temporal_history::path_tracing_mode_transitions_reset_incompatible_history | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+temporal_history::realtime_path_tracing_capture_exposes_svgf_history_without_normal_frame_resources | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+temporal_history::realtime_path_tracing_lighting_changes_converge_without_reset_or_lag | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+temporal_history::realtime_path_tracing_resets_are_byte_exact_fresh_seeds | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+temporal_history::realtime_path_tracing_rigid_motion_bounds_trails_and_keeps_history | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+temporal_history::settled_static_taa_bounds_complete_jitter_cycle_flicker | temporal bound missed on SwiftShader, issue 443 | 1.2881
+temporal_history::ssr_quality::ssgi_quality::hardware_ssgi_skips_single_sided_hidden_faces_but_keeps_two_sided_materials | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+temporal_history::ssr_quality::ssgi_quality::ssgi_capture_exposes_probe_history_without_normal_frame_resources | temporal bound missed on SwiftShader, issue 443 |  | SSGI resolve corpus did not exercise a complete coherent footprint with zero strict support
+temporal_history::ssr_quality::ssgi_quality::ssgi_hiz_immediate_scene_produces_finite_indirect_radiance | temporal bound missed on SwiftShader, issue 443 | 0.31439208984375 0.419189453125 0.0053308716420157765 0.0022744485017770805
+temporal_history::ssr_quality::ssgi_quality::two_sided_mesh_cards_do_not_light_the_hidden_face_with_the_front_normal | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+transparency::layered_path_tracing_scalar_lobes_are_isolated_and_energy_bounded | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
