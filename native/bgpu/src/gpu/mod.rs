@@ -77,7 +77,8 @@ mod read_only_depth_tests;
 mod resolve_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stencil_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+// Not through an external backend: `gpu::Validation` is the backend's own there.
+#[cfg(all(test, not(target_arch = "wasm32"), not(bloom_external)))]
 mod validation_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod format_tests;
@@ -167,8 +168,9 @@ pub use mapping::BufferMapState;
 // it has (d3d12-backend or vulkan-backend) is compiled above, but not exported. docs/gpu-interface.md.
 #[cfg(bloom_external)]
 include!(concat!(env!("OUT_DIR"), "/external_backend.rs"));
-// What every backend provides: compiled in every build, never called.
-mod interface;
+// bgpu's API, what every backend provides: compiled in every build, never called. The engine
+// keeps its own subset, of what its renderer calls (native/shared/src/gpu_interface.rs).
+mod api;
 
 /// The pack of cooked shaders the app ships (`cooked.rs`), by its path: called before the
 /// first pipeline is made. The number of modules if it is used. No file there: nothing, not

@@ -5,9 +5,9 @@ use super::buffer::Buffer;
 use super::commands::CommandBuffer;
 use super::texture::Texture;
 use crate::gpu::{
-    AdapterInfo, BufferDescriptor, Error, ErrorFilter, Extent3d, Features, InternalCounters,
-    Limits, PollError, PollStatus, PollType, TexelCopyBufferLayout, TexelCopyTextureInfo,
-    TextureDescriptor, UncapturedErrorHandler,
+    AdapterInfo, BufferDescriptor, DeviceLostReason, Error, ErrorFilter, Extent3d, Features,
+    InternalCounters, Limits, PollError, PollStatus, PollType, TexelCopyBufferLayout,
+    TexelCopyTextureInfo, TextureDescriptor, UncapturedErrorHandler,
 };
 use std::future::Ready;
 use std::sync::Arc;
@@ -68,6 +68,18 @@ impl Device {
         todo!()
     }
     pub fn get_internal_counters(&self) -> InternalCounters {
+        todo!()
+    }
+    /// Called once, when the device is lost (or destroyed).
+    pub fn set_device_lost_callback(
+        &self,
+        callback: impl Fn(DeviceLostReason, String) + Send + 'static,
+    ) {
+        todo!()
+    }
+    /// A validation error found outside the backend (by bgpu's shared checks): to the innermost
+    /// error scope, or the uncaptured-error handler.
+    pub fn report_validation_error(&self, description: impl Into<String>) {
         todo!()
     }
     /// Whether two handles are the same device.

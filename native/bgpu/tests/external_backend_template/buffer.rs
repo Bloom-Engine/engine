@@ -1,7 +1,7 @@
 //! Buffers, their parts, and mapping.
 #![allow(unused_variables)]
 
-use crate::gpu::{BindingResource, BufferAsyncError, BufferUsages, MapMode};
+use crate::gpu::{BindingResource, BufferAsyncError, BufferMapState, BufferUsages, MapMode};
 use std::marker::PhantomData;
 use std::ops::RangeBounds;
 
@@ -25,6 +25,23 @@ impl std::ops::Deref for Mapped<'_> {
     }
 }
 
+/// A mapped part, written as bytes.
+#[derive(Debug)]
+pub struct MappedMut<'a>(&'a mut [u8]);
+
+impl std::ops::Deref for MappedMut<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.0
+    }
+}
+
+impl std::ops::DerefMut for MappedMut<'_> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        self.0
+    }
+}
+
 impl Buffer {
     pub fn size(&self) -> u64 {
         todo!()
@@ -41,6 +58,13 @@ impl Buffer {
     pub fn unmap(&self) {
         todo!()
     }
+    pub fn map_state(&self) -> BufferMapState {
+        todo!()
+    }
+    /// WebGPU's `GPUBuffer.destroy()`: the buffer is unusable after it.
+    pub fn destroy(&self) {
+        todo!()
+    }
 }
 
 impl<'a> BufferSlice<'a> {
@@ -52,6 +76,9 @@ impl<'a> BufferSlice<'a> {
         todo!()
     }
     pub fn get_mapped_range(&self) -> Mapped<'a> {
+        todo!()
+    }
+    pub fn get_mapped_range_mut(&self) -> MappedMut<'a> {
         todo!()
     }
 }

@@ -47,6 +47,10 @@ impl Texture {
     pub fn create_view(&self, desc: &TextureViewDescriptor<'_>) -> TextureView {
         todo!()
     }
+    /// WebGPU's `GPUTexture.destroy()`: the texture is unusable after it.
+    pub fn destroy(&self) {
+        todo!()
+    }
 }
 
 impl TextureView {
