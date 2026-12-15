@@ -227,6 +227,13 @@ impl Device {
     }
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        // Timestamps the device was not asked for (`Validation::Full`): an error, the set made all
+        // the same.
+        if self.0.errors.full() {
+            if let Some(why) = crate::gpu::feature_check::query_set(self.0.features, desc) {
+                self.0.errors.invalid(why);
+            }
+        }
         let occlusion = matches!(desc.ty, crate::gpu::QueryType::Occlusion);
         // Made as timestamps all the same, so what uses it records harmlessly.
         if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) && !occlusion {
@@ -905,12 +912,11 @@ impl RenderPass<'_> {
         if !self.named(arguments) || !self.named(counter) {
             return;
         }
-        let calls = arguments
-            .raw()
-            .core()
-            .draw_count
-            .as_ref()
-            .expect("gpu: a draw count from a buffer needs MULTI_DRAW_INDIRECT_COUNT");
+        // Without the feature (`DeviceErrors::lacks`): a recording error with `Validation::Full`.
+        let Some(calls) = arguments.raw().core().draw_count.as_ref() else {
+            let why = "multi_draw_indirect_count needs MULTI_DRAW_INDIRECT_COUNT, which the device was not asked for";
+            return self.shared.errors.lacks(&mut self.recorder.invalid, why);
+        };
         self.pass.draw_indirect_count(
             calls,
             indexed,

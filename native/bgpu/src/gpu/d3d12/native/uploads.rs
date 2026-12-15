@@ -394,7 +394,7 @@ impl Queue {
             return;
         }
         if to.texture.life().destroyed() {
-            let message = "write_texture: the texture is destroyed".to_string();
+            let message = format!("write_texture: the texture {}", to.texture.life().why());
             return self.0.errors.invalid(message);
         }
         crate::gpu::totals::uploaded(false, data.len());
@@ -505,6 +505,26 @@ impl Device {
 
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
         self.0.sweep();
+        // A format of a feature the device was not asked for (`Validation::Full`): an error, and an
+        // invalid texture of a plain format.
+        let refused = match self.0.errors.full() {
+            true => crate::gpu::feature_check::texture(self.0.features, desc),
+            false => None,
+        };
+        let instead;
+        let desc = match &refused {
+            Some(why) => {
+                self.0.errors.invalid(why.clone());
+                instead = crate::gpu::TextureDescriptor {
+                    format: crate::gpu::feature_check::INSTEAD,
+                    view_formats: &[],
+                    ..*desc
+                };
+                &instead
+            }
+            None => desc,
+        };
+
         let texture = Texture::new(&self.0.core, desc);
         garbage_texture(&self.0, &texture);
         // A compressed format is zeroed by copies too (`fill_texture`), unless the first write
@@ -512,6 +532,9 @@ impl Device {
         let plain = plain(desc.format, desc.size, desc.dimension, desc.usage);
         let zero = Zero::Texture(texture.info(), texture.raw().state.clone(), plain);
         self.0.state().zeros.push(zero);
+        if refused.is_some() {
+            texture.life().invalidate();
+        }
         texture
     }
 }

@@ -194,7 +194,7 @@ impl Queue {
         }
         // Its memory may be freed (`life.rs`).
         if to.texture.life().destroyed() {
-            let message = "write_texture: the texture is destroyed".to_string();
+            let message = format!("write_texture: the texture {}", to.texture.life().why());
             return self.0.errors.invalid(message);
         }
         crate::gpu::totals::uploaded(false, data.len());
@@ -229,6 +229,25 @@ impl Device {
     }
 
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
+        // A format of a feature the device was not asked for (`Validation::Full`): an error, and an
+        // invalid texture of a plain format.
+        let refused = match self.0.errors.full() {
+            true => crate::gpu::feature_check::texture(self.0.features, desc),
+            false => None,
+        };
+        let instead;
+        let desc = match &refused {
+            Some(why) => {
+                self.0.errors.invalid(why.clone());
+                instead = crate::gpu::TextureDescriptor {
+                    format: crate::gpu::feature_check::INSTEAD,
+                    view_formats: &[],
+                    ..*desc
+                };
+                &instead
+            }
+            None => desc,
+        };
         let texture = Texture::new(&self.0.core, desc);
         // A compressed format cannot be cleared, and is made to be written all over.
         if desc.format.is_compressed() {
@@ -236,6 +255,9 @@ impl Device {
         } else {
             let zero = Zero::Texture(texture.info(), texture.raw().state.clone());
             self.0.state().zeros.push(zero);
+        }
+        if refused.is_some() {
+            texture.life().invalidate();
         }
         texture
     }

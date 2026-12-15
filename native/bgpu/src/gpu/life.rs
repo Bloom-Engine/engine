@@ -10,21 +10,43 @@
 //! Without it, `destroy` frees nothing early: it marks the object, and mapping it is an error. The
 //! memory goes with the last handle, as before, and the renderer pays nothing.
 
-use std::sync::atomic::{AtomicBool, Ordering::AcqRel, Ordering::Acquire};
+use std::sync::atomic::{AtomicU8, Ordering::AcqRel, Ordering::Acquire, Ordering::Release};
 use std::sync::Arc;
 
-/// Whether a buffer or texture is destroyed, shared by its handles.
+/// Whether a buffer or texture is destroyed, or invalid from the start (`feature_check.rs`),
+/// shared by its handles. Either way it may not be used.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Life(Arc<AtomicBool>);
+pub(crate) struct Life(Arc<AtomicU8>);
+
+const ALIVE: u8 = 0;
+const DESTROYED: u8 = 1;
+const INVALID: u8 = 2;
 
 impl Life {
-    /// Marks it destroyed: true the first time.
+    /// Marks it destroyed: true the first time, and not for an invalid object, whose memory goes
+    /// with its last handle.
     pub fn destroy(&self) -> bool {
-        !self.0.swap(true, AcqRel)
+        let swapped = self.0.compare_exchange(ALIVE, DESTROYED, AcqRel, Acquire);
+        swapped.is_ok()
     }
 
+    /// Made invalid: a validation error when made, and every use after.
+    #[cfg_attr(bloom_d3d12, allow(dead_code))]
+    pub fn invalidate(&self) {
+        self.0.store(INVALID, Release);
+    }
+
+    /// Destroyed or invalid: it may not be used.
     pub fn destroyed(&self) -> bool {
-        self.0.load(Acquire)
+        self.0.load(Acquire) != ALIVE
+    }
+
+    /// Why it may not be used, for messages: "<what> is destroyed".
+    pub fn why(&self) -> &'static str {
+        match self.0.load(Acquire) {
+            INVALID => "is invalid (made with a feature the device was not asked for)",
+            _ => "is destroyed",
+        }
     }
 }
 

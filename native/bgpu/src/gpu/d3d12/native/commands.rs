@@ -313,6 +313,13 @@ impl Device {
     }
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        // Timestamps the device was not asked for (`Validation::Full`): an error, the set made all
+        // the same.
+        if self.0.errors.full() {
+            if let Some(why) = crate::gpu::feature_check::query_set(self.0.features, desc) {
+                self.0.errors.invalid(why);
+            }
+        }
         let occlusion = matches!(desc.ty, crate::gpu::QueryType::Occlusion);
         // Made as timestamps all the same, so what uses it records harmlessly.
         if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) && !occlusion {
@@ -1069,6 +1076,13 @@ impl RenderPass<'_> {
         if self.recorder.invalid.is_set() {
             return;
         }
+        // Without the feature (`DeviceErrors::lacks`), checked with `Validation::Full` only: Direct3D
+        // 12 has counted draws on every device.
+        let counted = crate::gpu::Features::MULTI_DRAW_INDIRECT_COUNT;
+        if self.shared.errors.full() && !self.shared.features.contains(counted) {
+            let why = "multi_draw_indirect_count needs MULTI_DRAW_INDIRECT_COUNT, which the device was not asked for";
+            return self.shared.errors.lacks(&mut self.recorder.invalid, why);
+        }
         self.indirect(false, arguments, at, max, Some((counter, counter_at)));
     }
 
@@ -1084,6 +1098,13 @@ impl RenderPass<'_> {
         // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
         if self.recorder.invalid.is_set() {
             return;
+        }
+        // Without the feature (`DeviceErrors::lacks`), checked with `Validation::Full` only: Direct3D
+        // 12 has counted draws on every device.
+        let counted = crate::gpu::Features::MULTI_DRAW_INDIRECT_COUNT;
+        if self.shared.errors.full() && !self.shared.features.contains(counted) {
+            let why = "multi_draw_indirect_count needs MULTI_DRAW_INDIRECT_COUNT, which the device was not asked for";
+            return self.shared.errors.lacks(&mut self.recorder.invalid, why);
         }
         self.indirect(true, arguments, at, max, Some((counter, counter_at)));
     }

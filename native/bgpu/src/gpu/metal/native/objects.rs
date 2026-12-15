@@ -519,7 +519,19 @@ impl Device {
                 )
             }),
         };
-        let (pipeline, built) = metal::RenderPipeline::new(&self.0.raw, &source);
+        // A state of a feature the device was not asked for (`Validation::Full`): not built.
+        let refused = match self.0.errors.full() {
+            true => crate::gpu::feature_check::render_pipeline(self.0.features, desc),
+            false => None,
+        };
+        let (pipeline, built) = match refused {
+            Some(why) => {
+                let label = desc.label.unwrap_or("(unlabeled)");
+                self.0.errors.invalid(format!("{label}: {why}"));
+                (metal::RenderPipeline::unbuilt(), Ok(()))
+            }
+            None => metal::RenderPipeline::new(&self.0.raw, &source),
+        };
         check(&self.0, desc.label, built);
         let with = self.0.count(|c| &c.render_pipelines, None);
         RenderPipeline(

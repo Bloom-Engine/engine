@@ -137,6 +137,13 @@ impl Device {
     }
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        // Timestamps the device was not asked for (`Validation::Full`): an error, the set made all
+        // the same.
+        if self.0.errors.full() {
+            if let Some(why) = crate::gpu::feature_check::query_set(self.0.features, desc) {
+                self.0.errors.invalid(why);
+            }
+        }
         let with = self.0.count(|c| &c.query_sets, None);
         if let crate::gpu::QueryType::Occlusion = desc.ty {
             let size = 8 * desc.count.max(1) as usize;
@@ -743,7 +750,9 @@ impl RenderPass<'_> {
 
     /// Needs `Features::MULTI_DRAW_INDIRECT_COUNT`, which this backend does not have.
     pub fn multi_draw_indirect_count(&mut self, _: &Buffer, _: u64, _: &Buffer, _: u64, _: u32) {
-        unreachable!("gpu: the device has no counted draws");
+        // Without the feature (`DeviceErrors::lacks`): a recording error with `Validation::Full`.
+        let why = "multi_draw_indirect_count: this backend has no counted draws";
+        self.6.errors.lacks(&mut *self.7, why);
     }
 
     /// As above.
@@ -755,7 +764,9 @@ impl RenderPass<'_> {
         _: u64,
         _: u32,
     ) {
-        unreachable!("gpu: the device has no counted draws");
+        // Without the feature (`DeviceErrors::lacks`): a recording error with `Validation::Full`.
+        let why = "multi_draw_indirect_count: this backend has no counted draws";
+        self.6.errors.lacks(&mut *self.7, why);
     }
 }
 
