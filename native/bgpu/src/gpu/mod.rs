@@ -85,6 +85,8 @@ mod format_tests;
 mod destroy_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 mod cooked;
+// Packs of cooked shaders made offline: the API over `cooked` (RFC 0004, section 4).
+pub mod cook;
 #[cfg(any(
     feature = "d3d12-backend",
     bloom_d3d12,

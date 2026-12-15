@@ -26,6 +26,7 @@
 //!   bloom-cook asset-index <store>
 //!   bloom-cook asset-index-inspect <store>
 //!   bloom-cook asset-resolve <logical-id> <store> --platform ID --quality ID [fallbacks]
+//!   bloom-cook shaders --target vulkan|metal|d3d12 --requests <dir> --out <pack> --about TEXT
 //!
 //! --normal  treat as a normal map (linear RGBA8, vector/variance mips)
 //! --linear  non-color data (masks, LUTs): skip the sRGB transfer
@@ -47,6 +48,7 @@ mod hierarchy;
 mod meshlet;
 mod scene_cook;
 mod scene_store;
+mod shaders;
 mod texture_cook;
 mod texture_store;
 mod world_tiles;
@@ -288,6 +290,16 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("shaders") => match shaders::shaders_command(&args[1..]) {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("bloom-cook: {error}");
+                ExitCode::FAILURE
+            }
+        },
         _ => {
             eprintln!(
                 "usage: bloom-cook texture <in> <out.dds> \
@@ -333,6 +345,10 @@ fn main() -> ExitCode {
             );
             eprintln!("       bloom-cook asset-index <store-dir>");
             eprintln!("       bloom-cook asset-index-inspect <store-dir>");
+            eprintln!(
+                "       bloom-cook shaders --target vulkan|metal|d3d12 --requests <dir>[,<dir>] \
+                 --out <pack> --about TEXT [--variants L] [--systems L] [--models L] [--salt S]"
+            );
             eprintln!(
                 "       bloom-cook asset-resolve <logical-id> <store-dir> \
                  --platform ID --quality ID [--fallback PLATFORM/QUALITY] \

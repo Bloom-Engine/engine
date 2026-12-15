@@ -10,7 +10,7 @@
 
 mod compute;
 mod convert;
-mod cooked;
+pub(crate) mod cooked;
 mod group;
 mod keep;
 pub mod native;

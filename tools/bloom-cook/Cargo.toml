@@ -25,6 +25,12 @@ meshopt = "0.6.2"
 serde_json = "1"
 sha2 = "0.10"
 
+[features]
+# `bloom-cook shaders --target vulkan`: the SPIR-V cooker (naga's SPIR-V writer).
+shader-cook = ["bloom-shared/shader-cook"]
+# `bloom-cook shaders --target d3d12`, on Windows: Bloom's Direct3D 12 and its cooker.
+d3d12-backend = ["bloom-shared/d3d12-backend"]
+
 [[bin]]
 name = "bloom-cook"
 path = "main.rs"

@@ -1,5 +1,5 @@
 //! Direct3D 12's part of the cooked shaders (`gpu/cooked.rs`): a request as DXIL, and the
-//! offline step that makes a pack (`pack_requests`, a test run by hand, below).
+//! offline step that makes a pack (`pack`, through `gpu::cook::pack`).
 //!
 //! A request names its shader model in its own bytes (`cook::Own`), so the variant is part of
 //! the request; the offline step cooks each request in every shader model asked for.
@@ -55,7 +55,7 @@ struct V { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32>, @locatio
 
 /// The cooker's version, part of every key: a hash of `cook.rs` as compiled into this build
 /// and of the HLSL this build's naga writes for `CANARY`. DXC's version is not in it: a game
-/// that runs from a pack has no DXC to ask. It is in the pack's text (`pack_requests`), and
+/// that runs from a pack has no DXC to ask. It is in the pack's text (`pack`), and
 /// `EXTRA` is raised by hand when a pack must be cooked again for it.
 fn cooker() -> &'static [u8; 17] {
     static COOKER: std::sync::OnceLock<[u8; 17]> = std::sync::OnceLock::new();
@@ -132,6 +132,88 @@ pub fn module(
     }
 }
 
+/// Cooks the Direct3D 12 requests among `requests` in every shader model `models` names (the
+/// minor numbers of 6.x, comma-separated; the lowest and the highest if `None`), and makes the
+/// pack (`gpu::cook::pack`). DXC validates and signs every module; one it refuses is named and
+/// left out.
+pub fn pack(
+    requests: &[crate::gpu::cook::ShaderRequest],
+    models: Option<&str>,
+    run: &str,
+) -> Result<(Vec<u8>, crate::gpu::cook::PackSummary), crate::gpu::cook::CookError> {
+    use crate::gpu::cook::{CookError, PackSummary};
+    let (major, minor) = cook::version().map_err(|error| CookError::Tool {
+        tool: "DXC (dxcompiler.dll)".into(),
+        error,
+    })?;
+    let models = models
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{},{}", ShaderModel::LOWEST.0, ShaderModel::HIGHEST.0));
+    let mut wanted = Vec::new();
+    for model in models.split(',') {
+        let minor = model.trim().parse();
+        let minor = minor.map_err(|_| CookError::Unknown(format!("no shader model 6.{model}")))?;
+        wanted.push(ShaderModel(minor));
+    }
+    let (mut modules, mut refused, mut bytes, mut asked) = (Vec::new(), Vec::new(), 0, 0);
+    // Two runs may ask for the same module: it is cooked once.
+    let mut seen = std::collections::HashSet::new();
+    for request in requests {
+        let request = request.read();
+        if request.tag != TAG {
+            continue;
+        }
+        asked += 1;
+        let text = cooked::hash(request.wgsl.as_bytes());
+        let Some(mut own) = Own::read(&request.own) else {
+            refused.push(format!(
+                "{:?} {:?}: not a Direct3D 12 request",
+                request.stage, request.entry
+            ));
+            continue;
+        };
+        for model in &wanted {
+            own.shader_model = *model;
+            let request = Request {
+                own: own.bytes(),
+                constants: request.constants.clone(),
+                arrays: request.arrays.clone(),
+                ..request
+            };
+            if !seen.insert((request.key(text, cooker()), model.name())) {
+                continue;
+            }
+            let label = format!("{:?} {:?} {}", request.stage, request.entry, model.name());
+            match dxil(&request, None) {
+                Ok((name, dxil)) => {
+                    bytes += dxil.len();
+                    modules.push((request.key(text, cooker()), name, dxil));
+                }
+                Err(error) => {
+                    let first = error.lines().next().unwrap_or_default();
+                    refused.push(format!("{label}: {first}"));
+                }
+            }
+        }
+    }
+    let names: Vec<String> = wanted.iter().map(|m| m.name()).collect();
+    let about = format!(
+        "{run}; {asked} requests, {}, DXC {major}.{minor}",
+        names.join(" ")
+    );
+    let pack = cooked::pack_bytes(&about, TAG, cooker(), &names, &modules);
+    let said = format!(
+        "{asked} requests: {} modules, {:.1} MB, {} refused",
+        modules.len(),
+        bytes as f64 / 1e6,
+        refused.len(),
+    );
+    let mut summary = PackSummary::default();
+    (summary.requests, summary.modules, summary.bytes) = (asked, modules.len(), bytes);
+    (summary.refused, summary.said) = (refused, said);
+    Ok((pack, summary))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,9 +270,8 @@ mod tests {
         }
     }
 
-    /// Cooks the requests of a folder (`BLOOM_COOK_RECORD` of a run wrote it) in every shader
-    /// model asked for and writes the pack. DXC validates and signs every module; one it
-    /// refuses is named, left out, and fails the test.
+    /// Cooks the requests of a folder (`BLOOM_COOK_RECORD` of a run wrote it) with
+    /// `gpu::cook::pack`, as `bloom-cook shaders --target d3d12` does:
     ///
     /// `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked: no names of people, computers or folders, it ships>" [BLOOM_COOK_MODELS=0,8]
     /// cargo test --release --features d3d12-backend --lib d3d12::cooked::tests::pack_requests -- --ignored --nocapture`
@@ -200,72 +281,18 @@ mod tests {
         let from =
             PathBuf::from(std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS"));
         let to = PathBuf::from(std::env::var("BLOOM_COOK_PACK").expect("BLOOM_COOK_PACK"));
-        let models: Vec<ShaderModel> = std::env::var("BLOOM_COOK_MODELS")
-            .unwrap_or_else(|_| format!("{},{}", ShaderModel::LOWEST.0, ShaderModel::HIGHEST.0))
-            .split(',')
-            .map(|m| ShaderModel(m.trim().parse().expect("a minor number of 6.x")))
-            .collect();
-        let mut files: Vec<_> = std::fs::read_dir(&from)
-            .unwrap()
-            .map(|file| file.unwrap().path())
-            .filter(|file| file.extension().is_some_and(|e| e == "request"))
-            .collect();
-        files.sort();
-        let (mut modules, mut refused, mut bytes, mut asked) = (Vec::new(), Vec::new(), 0, 0);
-        // Two runs may ask for the same module: it is cooked once.
-        let mut seen = std::collections::HashSet::new();
-        for file in &files {
-            let written = std::fs::read(file).unwrap();
-            let request = cooked::read(&written)
-                .unwrap_or_else(|| panic!("{}: not a request", file.display()));
-            if request.tag != TAG {
-                continue;
-            }
-            asked += 1;
-            let text = cooked::hash(request.wgsl.as_bytes());
-            let mut own = Own::read(&request.own).expect("a Direct3D 12 request");
-            for model in &models {
-                own.shader_model = *model;
-                let request = Request {
-                    own: own.bytes(),
-                    constants: request.constants.clone(),
-                    arrays: request.arrays.clone(),
-                    ..request
-                };
-                if !seen.insert((request.key(text, cooker()), model.name())) {
-                    continue;
-                }
-                let label = format!("{:?} {:?} {}", request.stage, request.entry, model.name());
-                match dxil(&request, None) {
-                    Ok((name, dxil)) => {
-                        bytes += dxil.len();
-                        modules.push((request.key(text, cooker()), name, dxil));
-                    }
-                    Err(error) => {
-                        let first = error.lines().next().unwrap_or_default();
-                        refused.push(format!("{label}: {first}"));
-                    }
-                }
-            }
-        }
         let run = std::env::var("BLOOM_COOK_ABOUT").expect("BLOOM_COOK_ABOUT: which run asked");
-        let (major, minor) = cook::version().expect("DXC");
-        let names: Vec<String> = models.iter().map(|m| m.name()).collect();
-        let about = format!(
-            "{run}; {asked} requests, {}, DXC {major}.{minor}",
-            names.join(" ")
-        );
-        cooked::write_pack(&to, &about, TAG, cooker(), &names, &modules).unwrap();
-        println!(
-            "{asked} requests: {} modules, {:.1} MB, {} refused; pack {}",
-            modules.len(),
-            bytes as f64 / 1e6,
-            refused.len(),
-            to.display()
-        );
-        for line in &refused {
+        let target = crate::gpu::cook::CookTarget::D3d12 {
+            models: std::env::var("BLOOM_COOK_MODELS").ok(),
+        };
+        let requests = crate::gpu::cook::requests_in(&[from]).unwrap();
+        let mut out = std::fs::File::create(&to).unwrap();
+        let summary = crate::gpu::cook::pack(&target, &requests, &run, &mut out).unwrap();
+        println!("{}; pack {}", summary.said, to.display());
+        for line in &summary.refused {
             println!("  {line}");
         }
-        assert!(refused.is_empty(), "{} modules were refused", refused.len());
+        let refused = summary.refused.len();
+        assert!(refused == 0, "{refused} modules were refused");
     }
 }
