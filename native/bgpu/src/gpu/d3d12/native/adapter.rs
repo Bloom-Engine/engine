@@ -100,48 +100,56 @@ fn software(desc: &DXGI_ADAPTER_DESC1) -> bool {
 }
 
 /// The debug layer, when validation is asked for: `InstanceFlags::VALIDATION` (as wgpu reads
-/// `WGPU_VALIDATION`), or `BLOOM_D3D12_DEBUG=1`. `BLOOM_D3D12_GPU_VALIDATION=1` adds the
-/// GPU-based validation. Needs `d3d12SDKLayers.dll`: the Windows feature "Graphics Tools", or
-/// an Agility SDK whose folder (`build/native/bin/x64` of the package
-/// Microsoft.Direct3D.D3D12) `BLOOM_D3D12_AGILITY` names; devices are then made by that SDK.
-/// Without either the run goes on and says so. Returns (on, the factory of devices).
-fn debug_layer(flags: InstanceFlags) -> (bool, Option<Com<ID3D12DeviceFactory>>) {
+/// `WGPU_VALIDATION`), or `Diagnostics::layer` (unsaid, `BLOOM_D3D12_DEBUG=1`).
+/// `Diagnostics::gpu_validation` (unsaid, `BLOOM_D3D12_GPU_VALIDATION=1`) adds the GPU-based
+/// validation. Needs `d3d12SDKLayers.dll`: the Windows feature "Graphics Tools", or an Agility
+/// SDK (`Options::agility`, unsaid `BLOOM_D3D12_AGILITY` and `BLOOM_D3D12_AGILITY_VERSION`);
+/// devices are then made by that SDK. Without either the run goes on and says so. Returns (on,
+/// the factory of devices).
+fn debug_layer(
+    flags: InstanceFlags,
+    options: &crate::gpu::Options,
+) -> (bool, Option<Com<ID3D12DeviceFactory>>) {
+    let said = options.debug.layer;
     let asked = flags.contains(InstanceFlags::VALIDATION)
-        || std::env::var("BLOOM_D3D12_DEBUG").as_deref() == Ok("1");
-    let factory = std::env::var("BLOOM_D3D12_AGILITY")
-        .ok()
-        .filter(|folder| !folder.is_empty())
-        .and_then(|folder| {
-            let mut configuration: Option<ID3D12SDKConfiguration1> = None;
-            let found =
-                unsafe { D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut configuration) };
-            if let Err(error) = found {
-                eprintln!("gpu validation: no SDK configuration for BLOOM_D3D12_AGILITY: {error}");
-                return None;
+        || said.unwrap_or_else(|| std::env::var("BLOOM_D3D12_DEBUG").as_deref() == Ok("1"));
+    let agility = options.agility.clone().or_else(|| {
+        let folder = std::env::var("BLOOM_D3D12_AGILITY").ok();
+        let mut agility = crate::gpu::Agility::new(folder.filter(|f| !f.is_empty())?);
+        let version = std::env::var("BLOOM_D3D12_AGILITY_VERSION").ok();
+        if let Some(version) = version.and_then(|v| v.parse().ok()) {
+            agility.version = version;
+        }
+        Some(agility)
+    });
+    let factory = agility.and_then(|agility| {
+        let (folder, version) = (
+            agility.folder.to_string_lossy().into_owned(),
+            agility.version,
+        );
+        let mut configuration: Option<ID3D12SDKConfiguration1> = None;
+        let found = unsafe { D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut configuration) };
+        if let Err(error) = found {
+            eprintln!("gpu validation: no SDK configuration for the Agility SDK: {error}");
+            return None;
+        }
+        let folder = folder.replace('/', "\\");
+        let folder = format!("{}\\", folder.trim_end_matches('\\'));
+        let path = std::ffi::CString::new(folder).ok()?;
+        let made = unsafe {
+            configuration?.CreateDeviceFactory::<_, ID3D12DeviceFactory>(
+                version,
+                windows::core::PCSTR(path.as_ptr().cast()),
+            )
+        };
+        match made {
+            Ok(factory) => Some(Com(factory)),
+            Err(error) => {
+                eprintln!("gpu validation: no device factory from the Agility SDK: {error}");
+                None
             }
-            let folder = folder.replace('/', "\\");
-            let folder = format!("{}\\", folder.trim_end_matches('\\'));
-            let path = std::ffi::CString::new(folder).ok()?;
-            let version = std::env::var("BLOOM_D3D12_AGILITY_VERSION")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(616);
-            let made = unsafe {
-                configuration?.CreateDeviceFactory::<_, ID3D12DeviceFactory>(
-                    version,
-                    windows::core::PCSTR(path.as_ptr().cast()),
-                )
-            };
-            match made {
-                Ok(factory) => Some(Com(factory)),
-                Err(error) => {
-                    eprintln!(
-                        "gpu validation: no device factory from BLOOM_D3D12_AGILITY: {error}"
-                    );
-                    None
-                }
-            }
-        });
+        }
+    });
     if !asked {
         return (false, factory);
     }
@@ -164,7 +172,8 @@ fn debug_layer(flags: InstanceFlags) -> (bool, Option<Com<ID3D12DeviceFactory>>)
         return (false, factory);
     };
     unsafe { debug.EnableDebugLayer() };
-    if std::env::var("BLOOM_D3D12_GPU_VALIDATION").as_deref() == Ok("1") {
+    let gpu = options.debug.gpu_validation;
+    if gpu.unwrap_or_else(|| std::env::var("BLOOM_D3D12_GPU_VALIDATION").as_deref() == Ok("1")) {
         unsafe { debug.SetEnableGPUBasedValidation(true) };
     }
     (true, factory)
@@ -186,7 +195,8 @@ impl Instance {
         if !desc.backends.contains(Backends::DX12) {
             return Self(None);
         }
-        let (debug, devices) = debug_layer(desc.flags);
+        crate::gpu::vocab::apply_options(&desc.options);
+        let (debug, devices) = debug_layer(desc.flags, &desc.options);
         let flags = match debug {
             true => DXGI_CREATE_FACTORY_DEBUG,
             false => DXGI_CREATE_FACTORY_FLAGS(0),
@@ -197,6 +207,7 @@ impl Instance {
                 factory: Com(factory),
                 debug,
                 devices: devices.clone(),
+                options: desc.options.clone(),
             })
         }))
     }
@@ -234,9 +245,10 @@ impl Instance {
                 found,
             });
         }
-        let wanted = std::env::var("BLOOM_D3D12_ADAPTER")
-            .ok()
-            .filter(|name| !name.is_empty());
+        let wanted = loaded.options.adapter.clone().or_else(|| {
+            let name = std::env::var("BLOOM_D3D12_ADAPTER").ok();
+            name.filter(|name| !name.is_empty())
+        });
         all.sort_by_key(|adapter| {
             let named = wanted
                 .as_ref()
@@ -352,7 +364,12 @@ impl Adapter {
     /// The model shaders are cooked for: 6.8 where the device has it, else 6.0.
     /// `BLOOM_D3D12_SHADER_MODEL=6.0` asks for 6.0 anyway, to test that variant.
     fn shader_model(&self) -> ShaderModel {
-        let lowest = std::env::var("BLOOM_D3D12_SHADER_MODEL").as_deref() == Ok("6.0");
+        let lowest = self
+            .loaded
+            .options
+            .lacking
+            .shader_model_6
+            .unwrap_or_else(|| std::env::var("BLOOM_D3D12_SHADER_MODEL").as_deref() == Ok("6.0"));
         match self.has().shader_model >= ShaderModel::HIGHEST.0 && !lowest {
             true => ShaderModel::HIGHEST,
             false => ShaderModel::LOWEST,
@@ -408,7 +425,9 @@ impl Adapter {
         let arrays = Features::TEXTURE_BINDING_ARRAY
             | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         // BLOOM_D3D12_NO_ARRAYS=1 is a device without them, to run that path.
-        let wanted = std::env::var_os("BLOOM_D3D12_NO_ARRAYS").is_none();
+        let lacking = self.loaded.options.lacking.arrays;
+        let wanted =
+            !lacking.unwrap_or_else(|| std::env::var_os("BLOOM_D3D12_NO_ARRAYS").is_some());
         out.set(
             arrays,
             wanted && has.binding_tier.0 >= D3D12_RESOURCE_BINDING_TIER_3.0,
@@ -422,7 +441,8 @@ impl Adapter {
     /// paths ran in a game on this backend (issue 329, A3), as on Vulkan; `BLOOM_D3D12_RAYS=0`
     /// turns them off.
     fn rays(&self) -> bool {
-        std::env::var("BLOOM_D3D12_RAYS").as_deref() != Ok("0")
+        let lacking = self.loaded.options.lacking.rays;
+        !lacking.unwrap_or_else(|| std::env::var("BLOOM_D3D12_RAYS").as_deref() == Ok("0"))
             && self.has().rays
             && self.shader_model().0 >= 5
     }
@@ -542,7 +562,8 @@ impl Adapter {
             dispatch: signature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 12),
         };
         let shader_model = self.shader_model();
-        if std::env::var_os("BLOOM_D3D12_INFO").is_some() {
+        let info = self.loaded.options.debug.info;
+        if info.unwrap_or_else(|| std::env::var_os("BLOOM_D3D12_INFO").is_some()) {
             eprintln!(
                 "bloom d3d12: {}, shaders {}, DXC {:?}, debug layer {}",
                 name(&self.desc),

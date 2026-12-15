@@ -744,7 +744,11 @@ impl Recorded {
 /// its own, and one the runtime refuses is printed. Where the debug layer cannot be had.
 fn checking() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("BLOOM_D3D12_CHECK_BARRIERS").as_deref() == Ok("1"))
+    let legacy = || std::env::var("BLOOM_D3D12_CHECK_BARRIERS").as_deref() == Ok("1");
+    // `Diagnostics::barrier_checks`, process-wide; unsaid, the variable.
+    crate::gpu::vocab::BARRIER_CHECKS
+        .get()
+        .unwrap_or_else(|| *ON.get_or_init(legacy))
 }
 
 fn check(list: &ID3D12GraphicsCommandList7, textures: &[Barrier]) {

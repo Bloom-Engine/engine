@@ -42,6 +42,8 @@ pub struct Loaded {
     pub debug: bool,
     /// Devices come from this factory: an Agility SDK named by `BLOOM_D3D12_AGILITY`.
     pub devices: Option<Com<ID3D12DeviceFactory>>,
+    /// What the program said at `Instance::new`.
+    pub options: crate::gpu::Options,
 }
 
 impl Drop for Loaded {

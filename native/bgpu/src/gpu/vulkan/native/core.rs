@@ -23,6 +23,8 @@ pub struct Loaded {
     /// The instance has what a window's surface needs.
     pub surfaces: bool,
     pub debug: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
+    /// What the program said at `Instance::new`.
+    pub options: crate::gpu::Options,
 }
 
 /// Validation messages the callback did not show (`adapter.rs`), so they are not invisible.

@@ -133,11 +133,39 @@ To draw to a window, create a surface from a `raw-window-handle` window with
 `surface.get_current_texture()`'s view, and call `present()`. The engine's platform crates
 (`native/macos`, `native/linux`, `native/windows`, `native/android`) are complete examples.
 
+## Options
+
+A program says what it wants on the instance, in `InstanceDescriptor::options` (`gpu::Options`, made with
+`Default` and set field by field):
+
+- `adapter`: the adapters whose name holds this come first (Vulkan, Direct3D 12).
+- `lacking`: what to do without, though the device has it, to run the smaller path: binding arrays, ray
+  queries, shader model 6.x, residency sets, the platform upscaler.
+- `debug` (`Diagnostics`): limit checks, Direct3D 12's debug layer, GPU-based validation and barrier checks,
+  info and surface logs, per-pass counts, the HLSL of a refused shader.
+- `agility`: the Agility SDK Direct3D 12 makes devices with.
+
+```rust
+let mut options = gpu::Options::default();
+options.lacking.arrays = Some(true);
+let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+    options,
+    ..gpu::InstanceDescriptor::new_without_display_handle()
+});
+```
+
+`Options::from_env()` reads the same from `BGPU_*` variables (its documentation lists them), and
+`InstanceDescriptor::with_env()` adds what they say to what the program did not.
+
+**Process-wide.** The limit checks, the per-pass counts, the barrier checks, the HLSL on error, residency sets
+and the platform upscaler are read where no device is at hand, so they hold for the whole process.
+`Instance::new` sets them; a second instance that says otherwise is a logged warning, and the later word holds.
+
 ## Environment variables
 
-Some behaviour is still switched by `BLOOM_*` and `WGPU_*` variables, for example the validation layer
-(`WGPU_VALIDATION=1`) and cooked shader packs (`BLOOM_COOKED_SHADERS`). RFC 0004 section 2 turns them into
-options.
+What an option does not say is, for now, still read from the old `BLOOM_*` variable, and some behaviour is still
+switched by `BLOOM_*` and `WGPU_*` variables only, for example cooked shader packs (`BLOOM_COOKED_SHADERS`). RFC
+0004 section 2 turns them into options and APIs, one step at a time.
 
 ## Licence
 
