@@ -70,7 +70,7 @@ fn rect(i: u32, x0: f32, y0: f32, x1: f32, y1: f32) -> vec2<f32> {
 }
 ";
 
-fn module(device: &gpu::Device, source: &str) -> gpu::ShaderModule {
+fn shader(device: &gpu::Device, source: &str) -> gpu::ShaderModule {
     device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: None,
         source: gpu::ShaderSource::Wgsl(format!("{RECT}{source}").into()),
@@ -181,7 +181,7 @@ fn clear(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
 
 /// One triangle, its vertices' positions and colours from a vertex buffer, interpolated.
 fn triangle(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
-    let module = module(
+    let module = shader(
         device,
         "
 struct Out { @builtin(position) at: vec4<f32>, @location(0) colour: vec3<f32> }
@@ -199,7 +199,7 @@ struct Out { @builtin(position) at: vec4<f32>, @location(0) colour: vec3<f32> }
     ];
     let buffer = device.create_buffer_init(&BufferInitDescriptor {
         label: Some("triangle"),
-        contents: bytes(&vertices),
+        contents: bytemuck::cast_slice(&vertices),
         usage: gpu::BufferUsages::VERTEX,
     });
     let attributes = [
@@ -239,7 +239,7 @@ struct Out { @builtin(position) at: vec4<f32>, @location(0) colour: vec3<f32> }
 /// A 4 x 4 grid of quads: one indexed quad (16-bit indices, a base vertex), drawn 16 times with
 /// a per-instance offset and colour.
 fn instanced_quads(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
-    let module = module(
+    let module = shader(
         device,
         "
 struct Out { @builtin(position) at: vec4<f32>, @location(0) colour: vec3<f32> }
@@ -273,9 +273,9 @@ struct Out { @builtin(position) at: vec4<f32>, @location(0) colour: vec3<f32> }
             usage,
         })
     };
-    let corner_buffer = make(bytes(&corners), gpu::BufferUsages::VERTEX);
-    let instance_buffer = make(bytes(&instances), gpu::BufferUsages::VERTEX);
-    let index_buffer = make(bytes(&indices), gpu::BufferUsages::INDEX);
+    let corner_buffer = make(bytemuck::cast_slice(&corners), gpu::BufferUsages::VERTEX);
+    let instance_buffer = make(bytemuck::cast_slice(&instances), gpu::BufferUsages::VERTEX);
+    let index_buffer = make(bytemuck::cast_slice(&indices), gpu::BufferUsages::INDEX);
     let corner = [gpu::VertexAttribute {
         format: gpu::VertexFormat::Float32x2,
         offset: 0,
@@ -328,7 +328,7 @@ struct Out { @builtin(position) at: vec4<f32>, @location(0) colour: vec3<f32> }
 /// the top half sampled at level 0, nearest on the left and linear on the right; the bottom half
 /// at level 1.
 fn texture_sampling(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
-    let module = module(
+    let module = shader(
         device,
         "
 struct Out { @builtin(position) at: vec4<f32>, @location(0) uv: vec2<f32> }
@@ -441,7 +441,7 @@ struct Out { @builtin(position) at: vec4<f32>, @location(0) uv: vec2<f32> }
 /// square.
 fn depth_stencil(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
     const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth24PlusStencil8;
-    let module = module(
+    let module = shader(
         device,
         "
 @vertex fn left(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -538,7 +538,7 @@ fn depth_stencil(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
 
 /// A triangle drawn at 4 samples and resolved: its edges blend with the clear colour.
 fn msaa_resolve(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
-    let module = module(
+    let module = shader(
         device,
         "
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -598,7 +598,7 @@ fn msaa_resolve(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
 /// Three overlapping rectangles over grey, by instance: alpha blending, additive, and the blend
 /// constant.
 fn blending(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
-    let module = module(
+    let module = shader(
         device,
         "
 struct Out { @builtin(position) at: vec4<f32>, @location(0) @interpolate(flat) which: u32 }
@@ -670,7 +670,7 @@ struct Out { @builtin(position) at: vec4<f32>, @location(0) @interpolate(flat) w
 
 /// A compute pass writes a pattern into a storage texture; a draw then reads it texel by texel.
 fn compute_storage(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
-    let module = module(
+    let module = shader(
         device,
         "
 @group(0) @binding(0) var written: texture_storage_2d<rgba8unorm, write>;
@@ -681,7 +681,7 @@ fn compute_storage(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
 }
 ",
     );
-    let reader = module(
+    let reader = shader(
         device,
         "
 @group(0) @binding(0) var read_from: texture_2d<f32>;
@@ -753,7 +753,7 @@ fn compute_storage(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
 /// A draw into layer 1 of a two-layer target, through a view of that layer alone; layer 0 is
 /// cleared to red first and must stay so.
 fn array_layer(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
-    let module = module(
+    let module = shader(
         device,
         "
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -858,12 +858,6 @@ fn copies(device: &gpu::Device, queue: &gpu::Queue) -> Vec<u8> {
     encoder.copy_texture_to_texture(at(&source, 0, 0), at(&target, half, half), quarter);
     encoder.copy_texture_to_texture(at(&source, half, half), at(&target, 0, 0), quarter);
     common::read(device, queue, encoder, &target, 0)
-}
-
-/// The bytes of plain numbers.
-fn bytes<T: Copy>(values: &[T]) -> &[u8] {
-    // SAFETY: f32 and u16 have no padding and every byte of them is initialised.
-    unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), std::mem::size_of_val(values)) }
 }
 
 /// The PNG codec of the goldens: what it writes it reads back the same, across several stored
