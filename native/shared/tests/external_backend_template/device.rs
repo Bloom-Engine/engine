@@ -47,6 +47,11 @@ impl Device {
     pub fn adapter_info(&self) -> AdapterInfo {
         todo!()
     }
+    /// WebGPU's `GPUDevice.destroy()`: the work submitted so far finishes, then the device is lost
+    /// with `DeviceLostReason::Destroyed`; after it nothing runs and nothing reports an error.
+    pub fn destroy(&self) {
+        todo!()
+    }
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         todo!()
     }
