@@ -333,7 +333,7 @@ struct Gpu {
     integrate_bgs: [gpu::BindGroup; 2],
     integrated_view: gpu::TextureView,
     /// For the graph check: the two volumes the bind groups hold.
-    #[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
+    #[cfg(feature = "graph-check")]
     scatter_views: [gpu::TextureView; 2],
     sampler: gpu::Sampler,
     /// Holds the scene depth view: dropped on resize.
@@ -680,7 +680,7 @@ impl Gpu {
             scatter_bgs,
             integrate_bgs,
             integrated_view,
-            #[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
+            #[cfg(feature = "graph-check")]
             scatter_views,
             sampler,
             apply_bg: None,
@@ -968,7 +968,7 @@ impl Renderer {
 
     /// For the graph check: the volume written this frame, the one read as its history, and
     /// the integrated one, once the fog has drawn.
-    #[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
+    #[cfg(feature = "graph-check")]
     pub(super) fn graph_check_fog(&self) -> Option<[&gpu::TextureView; 3]> {
         let gpu = self.volumetric_fog.gpu.as_ref()?;
         let write = (self.volumetric_fog.frame & 1) as usize;

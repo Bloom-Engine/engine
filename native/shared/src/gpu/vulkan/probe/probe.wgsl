@@ -1,4 +1,4 @@
-// The pass of `hybrid_probe.rs`. Cooked by hand: naga probe.wgsl probe.spv (naga 29).
+// The probe pass (`pipeline.rs`). Cooked by hand: naga probe.wgsl probe.spv (naga 29).
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var source_sampler: sampler;
 

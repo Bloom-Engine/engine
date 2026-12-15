@@ -248,13 +248,9 @@ fn main() {
     write_brdf_lut();
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_JOLT");
 
-    // `bloom_hybrid`: a test build in which wgpu draws the frame and a backend of Bloom's own
-    // records chosen passes (src/gpu/vulkan/hybrid.rs).
-    // One cfg for the places in src/gpu that give each object its second half.
+    // `bloom_hybrid`: the Vulkan hybrid's cfg. The hybrid is gone (issue 402) and nothing sets it;
+    // it stays declared for the dead sites in src/gpu/wgpu_*.rs until those files go.
     println!("cargo:rustc-check-cfg=cfg(bloom_hybrid)");
-    if std::env::var_os("CARGO_FEATURE_VULKAN_HYBRID").is_some() {
-        println!("cargo:rustc-cfg=bloom_hybrid");
-    }
 
     // The backend of the build: `bloom_metal`, `bloom_vulkan`, `bloom_d3d12` or `bloom_webgpu`, and with any of
     // them `bloom_native` (a backend of Bloom's own, wgpu's not compiled). None of them: wgpu.

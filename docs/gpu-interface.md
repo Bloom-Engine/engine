@@ -325,7 +325,7 @@ Rulings and planned work:
 
 It went pass by pass in a hybrid: a test build in which wgpu owned the device, the textures and the frame, and passes chosen by their labels were recorded by Bloom's Metal code into wgpu's
 textures. The golden frames were compared after each pass. When every render and compute pass was native and no frame differed, the native device, resources, memory and presentation followed (5d).
-**The Metal hybrid was removed on 11 December 2026.** `bloom_hybrid` in `src/gpu` remains for Vulkan's. The last commit with Metal's is ebe21d8a.
+**The Metal hybrid was removed on 11 December 2026.** The last commit with Metal's is ebe21d8a. The Vulkan hybrid (`vulkan-hybrid`, `vulkan-reference`) followed on 15 December 2026 (issue 402); the last commit with it is a1a31563.
 
 What it taught:
 
@@ -339,7 +339,7 @@ What it taught:
 
 `src/gpu/metal/native/`. No wgpu device is made. **The default on Macs with Apple's chips and on iPhones and iPads** (since 12 December 2026, `build.rs`, `default_backend`):
 a game gets it with no feature set, and wgpu stays the reference with the feature `wgpu-backend`. Feature `metal-native` still names it, on any Apple target.
-The `wgpu` crate is still linked for naga. `vulkan-hybrid` and `graph-check` imply `wgpu-backend`, so they run on wgpu; `frame-buffer-check` runs on any backend.
+The `wgpu` crate is still linked for naga. `graph-check` implies `wgpu-backend`, so it runs on wgpu; `frame-buffer-check` runs on any backend.
 
 Where a build gets which backend with no feature set:
 

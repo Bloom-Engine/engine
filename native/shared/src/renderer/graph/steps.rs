@@ -28,7 +28,7 @@
 
 // A default build plans no steps (`compiler.rs`), so most of this is unused there.
 #![cfg_attr(
-    not(any(test, feature = "graph-check", feature = "vulkan-hybrid", bloom_vulkan)),
+    not(any(test, feature = "graph-check", bloom_vulkan)),
     allow(dead_code, unused_imports)
 )]
 
@@ -440,7 +440,7 @@ pub(super) fn planned_or_none(
 #[macro_export]
 macro_rules! graph_step {
     ($recorder:expr, $name:expr) => {
-        #[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
+        #[cfg(feature = "graph-check")]
         $recorder.mark(&format!("bloom-step:{}", $name));
     };
 }
@@ -449,7 +449,7 @@ macro_rules! graph_step {
 #[macro_export]
 macro_rules! graph_leave {
     ($recorder:expr, $name:expr) => {
-        #[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
+        #[cfg(feature = "graph-check")]
         $recorder.mark(&format!("bloom-leave:{}", $name));
     };
 }

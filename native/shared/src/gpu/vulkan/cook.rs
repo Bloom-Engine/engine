@@ -296,9 +296,8 @@ fn options(
 }
 
 /// One entry point of `wgsl` with a pipeline's constants: what a pipeline made while the
-/// program runs needs. Only the hybrid of tests makes pipelines so; a game loads what `cook`
-/// made. `entry_point` may be left out if the stage has one. `zeroing` is what the device
-/// allows (`Zeroing`).
+/// program runs needs, when no shader pack has it (`cooked.rs`). `entry_point` may be left out
+/// if the stage has one. `zeroing` is what the device allows (`Zeroing`).
 /// `array_size` says, by group and binding, how long an array without a length is: what the
 /// pipeline's layout has there.
 pub fn cook_entry(

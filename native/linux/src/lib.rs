@@ -1132,13 +1132,10 @@ pub extern "C" fn bloom_get_language() -> f64 {
 
 /// Whether this build draws with Bloom's own Vulkan backend: the same answer as `default_backend`
 /// and `backend` in bloom-shared's build.rs give, in this crate's words (that script's cfgs are not
-/// visible here). Named, or x86_64 or 64-bit ARM without `wgpu-backend`.
+/// visible here). Named, or x86_64 or 64-bit ARM; other targets are on wgpu until it goes (issue 402).
 const BLOOM_VULKAN: bool = cfg!(any(
     feature = "vulkan-backend",
-    all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        not(feature = "wgpu-backend")
-    )
+    any(target_arch = "x86_64", target_arch = "aarch64")
 ));
 
 /// Which graphics APIs the instance may use: Vulkan, on Bloom's backend and on wgpu alike. Linux

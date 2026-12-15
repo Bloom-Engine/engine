@@ -27,12 +27,8 @@ windows = { version = "0.62", features = [
 ] }
 
 [features]
-# wgpu's Vulkan backend with passes recorded by Bloom's (BLOOM_NATIVE_PASSES); run with WGPU_BACKEND=vulkan.
-vulkan-hybrid = ["bloom-shared/vulkan-hybrid"]
 # Bloom's own Vulkan backend, no wgpu device.
 vulkan-backend = ["bloom-shared/vulkan-backend"]
-# wgpu's Vulkan backend on a Mac, over MoltenVK.
-vulkan-reference = ["bloom-shared/vulkan-reference"]
 # Bloom's own Direct3D 12 backend, no wgpu device.
 d3d12-backend = ["bloom-shared/d3d12-backend"]
 
@@ -46,5 +42,5 @@ codegen-units = 1
 # (bloom_wgpu_counters) there, and the timings are the shipped code's.
 [patch.crates-io]
 wgpu-core = { path = "../../native/third_party/wgpu-core-patched" }
-# And the patched wgpu-hal the Vulkan platforms link; vulkan-hybrid reads a buffer's handle from it.
+# And the patched wgpu-hal the Vulkan platforms link.
 wgpu-hal = { path = "../../native/third_party/wgpu-hal-patched" }

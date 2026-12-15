@@ -64,6 +64,9 @@ Run with the feature `vulkan-reference` and `WGPU_BACKEND=vulkan`, over MoltenVK
 
 ## The hybrid (`vulkan-hybrid`), 10 December
 
+The hybrid, `vulkan-reference` and the check of native passes (further down) were removed on 15 December 2026 (issue 402). The last commit with
+them is a1a31563. What follows is kept as the record.
+
 - **14 golden tests do not run on Vulkan on a Mac whatever `WGPU_BACKEND` says.** They ask for an adapter of any
   backend (ray queries) and get Metal: `golden_pt_*`, `physical_transmission_gi_*`, three of `temporal_history`,
   `frame_objects::a_dynamic_slot_*`, `layered_pbr_parity::layered_forward_and_path_*`, `local_light_shadows`, and
@@ -192,6 +195,8 @@ Run: the unit test of the wait and its limit (`stopping_within_a_limit_lets_a_st
 hook itself at the end of a game, which needs a game built with the feature on Linux, Windows or Android.
 
 ## The check of native passes against the steps' declarations (10 December)
+
+Removed with the hybrid on 15 December 2026 (issue 402); kept as the record.
 
 `renderer/graph/check_native.rs`, on in every `vulkan-hybrid` frame (`BLOOM_BARRIER_CHECK=0` switches the recording
 off for measurements; `BLOOM_GRAPH_CHECK_REPORT=<file>` writes the differences instead of panicking).
