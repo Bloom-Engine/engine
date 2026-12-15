@@ -4,20 +4,39 @@ use super::Texture;
 use crate::gpu::metal::{self, Blit};
 use crate::gpu::TexelCopyBufferLayout;
 use crate::gpu::TexelCopyTextureInfo;
-use crate::gpu::{Extent3d, TextureDimension};
+use crate::gpu::{Extent3d, TextureAspect, TextureDimension};
 use objc2_metal::*;
 
-/// How texels lie in a buffer.
+/// How texels of one aspect lie in a buffer.
 pub struct Image {
     pub row: usize,
     pub layer: usize,
+    /// Which aspect of a depth-stencil texture Metal copies (none for every other copy).
+    pub options: MTLBlitOption,
 }
 
 impl Image {
-    pub fn new(texture: &Texture, layout: TexelCopyBufferLayout, size: Extent3d) -> Self {
-        let (width, height) = texture.format().block_dimensions();
-        let bytes = texture.format().block_copy_size(None);
-        let bytes = bytes.expect("a format with one aspect");
+    /// `aspect` of `texture`, which `copy_check::refused` let through: it has bytes in a buffer.
+    pub fn new(
+        texture: &Texture,
+        aspect: TextureAspect,
+        layout: TexelCopyBufferLayout,
+        size: Extent3d,
+    ) -> Self {
+        let format = texture.format();
+        let (width, height) = format.block_dimensions();
+        let bytes = format.block_copy_size(Some(aspect));
+        let bytes = bytes.expect("gpu: an aspect with bytes (copy_check::refused first)");
+        // One aspect of a texture with both: Metal copies it only when told which.
+        let options = match aspect {
+            TextureAspect::DepthOnly if format.has_stencil_aspect() => {
+                MTLBlitOption::DepthFromDepthStencil
+            }
+            TextureAspect::StencilOnly if format.has_depth_aspect() => {
+                MTLBlitOption::StencilFromDepthStencil
+            }
+            _ => MTLBlitOption::empty(),
+        };
         let row = layout
             .bytes_per_row
             .unwrap_or(size.width.div_ceil(width) * bytes);
@@ -27,6 +46,7 @@ impl Image {
         Self {
             row: row as usize,
             layer: row as usize * rows as usize,
+            options,
         }
     }
 }
@@ -42,6 +62,7 @@ pub struct Part<'a> {
     pub at: usize,
     pub row: usize,
     pub layer: usize,
+    pub options: MTLBlitOption,
 }
 
 /// The parts of a texture that `size` covers from `info.origin`.
@@ -86,6 +107,7 @@ pub fn copy_extent(
             at: layer as usize * image.layer,
             row: image.row,
             layer: image.layer,
+            options: image.options,
         });
     }
 }
@@ -93,7 +115,7 @@ pub fn copy_extent(
 impl Blit {
     pub fn buffer_to_texture(&self, from: &metal::Buffer, from_at: usize, to: &Part<'_>) {
         unsafe {
-            self.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+            self.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(
                 from,
                 from_at + to.at,
                 to.row,
@@ -103,13 +125,14 @@ impl Blit {
                 to.slice,
                 to.level,
                 to.origin,
+                to.options,
             )
         };
     }
 
     pub fn texture_to_buffer(&self, from: &Part<'_>, to: &metal::Buffer, to_at: usize) {
         unsafe {
-            self.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+            self.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(
                 from.texture,
                 from.slice,
                 from.level,
@@ -119,6 +142,7 @@ impl Blit {
                 to_at + from.at,
                 from.row,
                 from.layer,
+                from.options,
             )
         };
     }
@@ -129,7 +153,11 @@ impl Blit {
         to: &TexelCopyTextureInfo<'_>,
         size: Extent3d,
     ) {
-        let nowhere = || Image { row: 0, layer: 0 };
+        let nowhere = || Image {
+            row: 0,
+            layer: 0,
+            options: MTLBlitOption::empty(),
+        };
         // A slice of a volume may go to a layer, so the copy goes one by one.
         let one = Extent3d {
             depth_or_array_layers: 1,

@@ -479,10 +479,14 @@ impl CommandEncoder {
         {
             return;
         }
+        if let Some(why) = crate::gpu::copy_check::refused(to.texture.format(), to.aspect) {
+            let why = format!("copy_buffer_to_texture: {why}");
+            return self.open.0.errors.recording(&mut self.invalid, why);
+        }
         #[cfg(feature = "unwritten-check")]
         super::unwritten::written(to.texture.raw());
         self.fresh.add(to.texture, first_of_copy(&to, size));
-        let image = Image::new(to.texture, from.layout, size);
+        let image = Image::new(to.texture, to.aspect, from.layout, size);
         let blit = self.blit();
         copy_extent(&to, size, &image, |to| {
             blit.buffer_to_texture(from.buffer.raw(), from.layout.offset as usize, &to)
@@ -501,8 +505,12 @@ impl CommandEncoder {
         {
             return;
         }
+        if let Some(why) = crate::gpu::copy_check::refused(from.texture.format(), from.aspect) {
+            let why = format!("copy_texture_to_buffer: {why}");
+            return self.open.0.errors.recording(&mut self.invalid, why);
+        }
         self.fresh.add(from.texture, First::Use);
-        let image = Image::new(from.texture, to.layout, size);
+        let image = Image::new(from.texture, from.aspect, to.layout, size);
         let blit = self.blit();
         copy_extent(&from, size, &image, |from| {
             blit.texture_to_buffer(&from, to.buffer.raw(), to.layout.offset as usize)

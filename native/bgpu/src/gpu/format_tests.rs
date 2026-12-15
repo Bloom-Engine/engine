@@ -458,8 +458,7 @@ fn timestamps_without_the_feature_are_an_error_and_never_a_panic() {
 
 /// A copy WebGPU has no bytes for (`copy_check`): the depth of `Depth24PlusStencil8`, and both of
 /// its aspects at once, to a buffer. An error, and never a panic; the stencil alone is copied.
-/// Not yet Metal, whose copies are sized without the aspect.
-#[cfg(any(bloom_vulkan, bloom_d3d12))]
+#[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12))]
 #[test]
 fn a_copy_of_an_aspect_without_bytes_is_an_error_and_never_a_panic() {
     let Some((device, queue)) = super::resolve_tests::device() else {
