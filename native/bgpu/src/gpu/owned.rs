@@ -6,8 +6,11 @@
 //! reports a call on the encoder then as WebGPU's "encoder is locked" error.
 //!
 //! The pass is made from the encoder in a box and lives no longer than it (`Drop`, `end`). It is
-//! reached only in `with`, whose closure must work for every lifetime: it cannot keep the pass,
-//! nor swap another into its place, so the pass cannot outlive or leave the box.
+//! reached only in `with`, whose closure must work for every lifetime, so it cannot keep the pass
+//! beyond the call. It can swap in only a pass that outlives every lifetime, one that borrows a
+//! leaked `&'static mut` encoder: harmless, since the pass swapped out is then dropped within the
+//! call, while the box still lives, and the one swapped in borrows nothing the box holds. A panic
+//! in `begin`, or in the pass's own drop when it ends, frees the box all the same (`Boxed`).
 
 use super::{CommandEncoder, ComputePass, RenderPass};
 use std::mem::ManuallyDrop;
@@ -41,13 +44,14 @@ impl CommandEncoder {
         self,
         begin: impl for<'e> FnOnce(&'e mut CommandEncoder) -> RenderPass<'e>,
     ) -> OwnedRenderPass {
-        let encoder = Box::into_raw(Box::new(self));
-        // SAFETY: the box is freed only after the pass has been dropped (`ends`).
-        let pass = begin(unsafe { &mut *encoder });
+        let boxed = Boxed(Box::into_raw(Box::new(self)));
+        // SAFETY: the box is freed only after the pass has been dropped (`ends`), or by `boxed`
+        // if `begin` panics, after what it made.
+        let pass = begin(unsafe { &mut *boxed.0 });
         let pass = unsafe { std::mem::transmute::<RenderPass<'_>, RenderPass<'static>>(pass) };
         OwnedRenderPass {
             pass: ManuallyDrop::new(pass),
-            encoder: Owner(encoder),
+            encoder: Owner(boxed.keep()),
         }
     }
 
@@ -56,24 +60,43 @@ impl CommandEncoder {
         self,
         begin: impl for<'e> FnOnce(&'e mut CommandEncoder) -> ComputePass<'e>,
     ) -> OwnedComputePass {
-        let encoder = Box::into_raw(Box::new(self));
+        let boxed = Boxed(Box::into_raw(Box::new(self)));
         // SAFETY: as in `into_render_pass`.
-        let pass = begin(unsafe { &mut *encoder });
+        let pass = begin(unsafe { &mut *boxed.0 });
         let pass = unsafe { std::mem::transmute::<ComputePass<'_>, ComputePass<'static>>(pass) };
         OwnedComputePass {
             pass: ManuallyDrop::new(pass),
-            encoder: Owner(encoder),
+            encoder: Owner(boxed.keep()),
         }
     }
 }
 
-/// Ends `pass`, then takes back the encoder it was made from.
+/// The boxed encoder while nothing else frees it: a panic before `keep` frees it here.
+struct Boxed(*mut CommandEncoder);
+
+impl Boxed {
+    /// Its pointer, for what frees it from here on.
+    fn keep(self) -> *mut CommandEncoder {
+        ManuallyDrop::new(self).0
+    }
+}
+
+impl Drop for Boxed {
+    fn drop(&mut self) {
+        // SAFETY: from `Box::into_raw`; dropped only by unwinding, after what borrowed it.
+        drop(unsafe { Box::from_raw(self.0) });
+    }
+}
+
+/// Ends `pass`, then takes back the encoder it was made from. If the pass's drop panics, the
+/// encoder is freed all the same.
 ///
 /// SAFETY: `encoder` is from `Box::into_raw`, `pass` borrows it, and neither is used again.
 unsafe fn ends<P>(pass: &mut ManuallyDrop<P>, encoder: *mut CommandEncoder) -> CommandEncoder {
+    let boxed = Boxed(encoder);
     unsafe {
         ManuallyDrop::drop(pass);
-        *Box::from_raw(encoder)
+        *Box::from_raw(boxed.keep())
     }
 }
 
