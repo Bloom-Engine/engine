@@ -150,7 +150,6 @@ dependencies = [
  "block2",
  "bytemuck",
  "cmake",
- "dispatch2",
  "earcutr",
  "fontdue",
  "half",
@@ -160,13 +159,8 @@ dependencies = [
  "log",
  "naga",
  "objc2",
- "objc2-foundation",
- "objc2-metal",
- "objc2-quartz-core",
  "raw-window-handle",
- "raw-window-metal",
  "web-sys",
- "windows",
 ]
 
 [[package]]

@@ -167,7 +167,6 @@ dependencies = [
  "bloom-web-test-macro",
  "bytemuck",
  "cmake",
- "dispatch2",
  "earcutr",
  "fontdue",
  "gltf",
@@ -181,17 +180,12 @@ dependencies = [
  "naga",
  "notify",
  "objc2",
- "objc2-foundation",
- "objc2-metal",
- "objc2-quartz-core",
  "pollster",
  "raw-window-handle",
- "raw-window-metal",
  "serde_json",
  "sha2",
  "web-sys",
  "web-time",
- "windows",
 ]
 
 [[package]]

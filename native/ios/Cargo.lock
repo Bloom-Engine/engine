@@ -171,7 +171,6 @@ dependencies = [
  "bloom-scene-format",
  "bytemuck",
  "cmake",
- "dispatch2",
  "earcutr",
  "fontdue",
  "gltf",
@@ -184,15 +183,10 @@ dependencies = [
  "minimp3",
  "naga",
  "objc2",
- "objc2-foundation",
- "objc2-metal",
- "objc2-quartz-core",
  "raw-window-handle",
- "raw-window-metal",
  "serde_json",
  "sha2",
  "web-sys",
- "windows",
 ]
 
 [[package]]
