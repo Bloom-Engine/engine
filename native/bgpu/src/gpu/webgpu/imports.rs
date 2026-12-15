@@ -191,6 +191,8 @@ extern "C" {
     pub fn features() -> u32;
     pub fn error_scope_push(filter: u32);
     pub fn error_scope_pop();
+    /// `device.destroy()`: the browser loses the device with the reason "destroyed".
+    pub fn device_destroy();
     /// The length in bytes of the oldest queued error's text; 0 when no error is queued.
     pub fn error_next() -> u32;
     /// Writes that text at `ptr` and removes the error. Its kind: 0 validation, 1 out of memory, 2 internal.

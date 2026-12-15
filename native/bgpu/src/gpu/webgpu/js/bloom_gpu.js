@@ -577,6 +577,10 @@ export function createBloomGpu(device, canvas, adapter) {
     error_scope_pop() {
       device.popErrorScope().then((error) => error && report(error, "error scope"));
     },
+    /** `Device::destroy`: its loss ("destroyed", kind 4) reaches the engine as any loss does. */
+    device_destroy() {
+      device.destroy();
+    },
 
     /** The answer is a call of the export `bloom_gpu_work_done(token)`. */
     work_done(token) {

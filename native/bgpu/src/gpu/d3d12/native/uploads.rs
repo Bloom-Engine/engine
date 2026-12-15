@@ -352,7 +352,8 @@ impl State {
 
 impl Queue {
     pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) {
-        if data.is_empty() {
+        // A destroyed or lost device writes nothing, and says nothing.
+        if data.is_empty() || self.0.errors.is_lost() {
             return;
         }
         let size = data.len() as u64;
@@ -390,7 +391,8 @@ impl Queue {
         layout: TexelCopyBufferLayout,
         size: Extent3d,
     ) {
-        if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
+        let empty = size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0;
+        if empty || self.0.errors.is_lost() {
             return;
         }
         if to.texture.life().destroyed() {
@@ -495,7 +497,8 @@ impl Device {
         self.0.sweep();
         let buffer = Buffer::new(&self.0, desc);
         garbage_buffer(&self.0, &buffer);
-        if buffer.unzeroed() {
+        // A destroyed device zeroes nothing: it runs nothing more.
+        if buffer.unzeroed() && !self.0.errors.is_lost() {
             let raw = buffer.raw();
             let zero = Zero::Buffer(buffer.info(), Unowned::new(&raw.raw), raw.size);
             self.0.state().zeros.push(zero);
@@ -556,8 +559,12 @@ impl Device {
         // covers it all.
         let plain = plain(desc.format, desc.size, desc.dimension, desc.usage);
         let zero = Zero::Texture(texture.info(), texture.raw().state.clone(), plain);
-        self.0.state().zeros.push(zero);
-        if refused.is_some() || unmade {
+        // A destroyed device zeroes nothing, and what it makes is invalid without an error.
+        let destroyed = self.0.errors.is_lost();
+        if !destroyed {
+            self.0.state().zeros.push(zero);
+        }
+        if refused.is_some() || unmade || destroyed {
             texture.life().invalidate();
         }
         texture

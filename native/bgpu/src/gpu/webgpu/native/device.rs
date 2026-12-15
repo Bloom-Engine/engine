@@ -157,6 +157,12 @@ impl Device {
         self.0.errors.set_lost_callback(Box::new(callback));
     }
 
+    /// WebGPU's `GPUDevice.destroy()`, the browser's: its loss, with the reason `Destroyed`,
+    /// reaches the lost callback at the end of the frame (`frame_ended`), as any loss does.
+    pub fn destroy(&self) {
+        unsafe { imports::device_destroy() };
+    }
+
     /// Kept, for the same calls as the native backends'. The browser checks all of WebGPU
     /// whatever it says.
     pub fn set_validation(&self, validation: crate::gpu::Validation) {
