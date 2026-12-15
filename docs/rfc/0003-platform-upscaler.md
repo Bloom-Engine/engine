@@ -289,7 +289,7 @@ and at a resize, never per frame. `--off platformupscaler` in the game, as for t
     since it has the iOS SDK's MetalFX; to be seen in its kit run.
   - an iPhone or iPad, and an Apple TV on 27.1, when a device is at hand: `device_goldens.py`.
 
-**Game comparison.** For the Bethlehem session, at render scale 0.75 on the Mac and on an iPad:
+**Game comparison.** For a game's session, at render scale 0.75 on the Mac and on an iPad:
 
 - a still camera and a moving camera at 250–400 m over the town, both paths;
 - stills from the same frames, and a short capture of the moving camera for shimmer and ghosting;

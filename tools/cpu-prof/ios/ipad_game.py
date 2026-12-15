@@ -33,11 +33,11 @@ for w, st in v:
         k = kind(leaf) or ('libsystem/other: ' + st[0][1][:18])
         selfk[k] += w
         if k == 'Perry runtime helper': helpers[dem(leaf)[:60]] += w
-        if k == 'compiled TS function': tsfn_self[re.sub(r'^perry_fn_christiangames_bethlehem_game_src_', '', leaf)[:70]] += w
+        if k == 'compiled TS function': tsfn_self[re.sub(r'^perry_fn_.*?_src_', '', leaf)[:70]] += w
     seen = set()
     for s in syms:
         if s.startswith('perry_fn_') and s not in seen:
-            seen.add(s); tsfn_incl[re.sub(r'^perry_fn_christiangames_bethlehem_game_src_', '', s)[:70]] += w
+            seen.add(s); tsfn_incl[re.sub(r'^perry_fn_.*?_src_', '', s)[:70]] += w
 print(f'game-update half of the game thread: {total_game:.0f} ms = {total_game/frames:.2f} ms/frame   (GC-related: {gc/frames:.2f} ms/frame)')
 print('\nwhere the time is (self):')
 for k, c in selfk.most_common(8): print(f'  {c/frames:5.2f} ms/frame {100*c/total_game:5.1f}%  {k}')
@@ -57,7 +57,7 @@ for w, st in v:
     if any(is_wgpu(s) for s in syms) or any('end_frame' in s or 'end_drawing' in s for s in syms): continue
     if any(s.startswith('bloom_') for s in syms): continue
     if kind(syms[0]) != 'Perry runtime helper': continue
-    c = next((re.sub(r'^perry_fn_(christiangames_bethlehem_game_src_|bloom_engine_bethlehem_perf_src_)', '', s) for s in syms if s.startswith('perry_fn_')), '?')
+    c = next((re.sub(r'^perry_fn_.*?_src_', '', s) for s in syms if s.startswith('perry_fn_')), '?')
     callers[c[:60]] += w; pair[(c[:44], dem(syms[0])[-34:])] += w
 for k, c in callers.most_common(14): print(f'  {c/frames:5.2f}  {k}')
 print('\n=== top (function, helper) pairs')
