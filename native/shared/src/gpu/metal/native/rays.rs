@@ -358,9 +358,7 @@ impl Device {
         desc: &crate::gpu::CreateBlasDescriptor<'_>,
         sizes: BlasGeometrySizeDescriptors,
     ) -> Blas {
-        let BlasGeometrySizeDescriptors::Triangles { descriptors } = &sizes else {
-            panic!("gpu: meshes are triangles");
-        };
+        let BlasGeometrySizeDescriptors::Triangles { descriptors } = &sizes;
         let geometries = descriptors.iter().map(|size| Triangles {
             size,
             vertices: &self.0.zeros,

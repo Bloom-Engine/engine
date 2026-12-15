@@ -1414,7 +1414,9 @@ pub fn report_memory() {
     }
     extern "C" {
         static mach_task_self_: u32;
-        fn task_info(task: u32, flavor: i32, info: *mut TaskVmInfo, count: *mut u32) -> i32;
+        // As task_info is declared in C (and in device_info.rs): flavor a natural_t, info an
+        // integer_t array.
+        fn task_info(task: u32, flavor: u32, info: *mut i32, count: *mut u32) -> i32;
     }
     if std::env::var_os("BLOOM_MEM_STATS").is_none() {
         return;
@@ -1425,7 +1427,14 @@ pub fn report_memory() {
             let mut info: TaskVmInfo = unsafe { std::mem::zeroed() };
             let mut count = (std::mem::size_of::<TaskVmInfo>() / 4) as u32;
             // TASK_VM_INFO = 22
-            let ok = unsafe { task_info(mach_task_self_, 22, &mut info, &mut count) } == 0;
+            let ok = unsafe {
+                task_info(
+                    mach_task_self_,
+                    22,
+                    &mut info as *mut TaskVmInfo as *mut i32,
+                    &mut count,
+                )
+            } == 0;
             if ok {
                 eprintln!(
                     "bloom mem: footprint {} MB, graphics (device) {} MB",
