@@ -11,6 +11,9 @@
 //
 //        if (!BloomDeviceCheck.mayStart(this)) return
 //
+// An engine without the check (before pull request 434) has no nativeDeviceUnsupported: the
+// call then throws UnsatisfiedLinkError, which is caught, and the game starts as it always did.
+//
 // The engine side and the contract: docs/android-known-issues.md, section 5. Not compiled by the
 // engine's CI: a reference to copy, checked by hand against the JNI signature in
 // native/android/src/device_check.rs.
@@ -31,10 +34,14 @@ object BloomDeviceCheck {
      * instance is created and dropped) and is done once per process.
      */
     fun mayStart(activity: Activity): Boolean {
-        val found = BloomGameBridge.nativeDeviceUnsupported(
-            activity.filesDir.absolutePath,
-            versionCode(activity),
-        ) ?: return true
+        val found = try {
+            BloomGameBridge.nativeDeviceUnsupported(
+                activity.filesDir.absolutePath,
+                versionCode(activity),
+            )
+        } catch (e: UnsatisfiedLinkError) {
+            null // an engine without the check: start as before
+        } ?: return true
         show(activity, found)
         return false
     }
