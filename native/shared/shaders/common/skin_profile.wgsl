@@ -2,6 +2,16 @@
 // Longer red scattering distances carry warm light across the terminator.
 // The material uses the three spare spec/gloss lanes of the MR workflow.
 var<private> skin_weight: f32;
+// Bind-pose surface curvature at this fragment, 1/m (skin_boundary.rs).
+var<private> skin_curvature: f32;
+
+// Light travels a roughly fixed distance under skin, so the angle it carries
+// across the terminator grows with curvature (Penner 2011): wide on a nose, an
+// ear or a lip, near nothing on a cheek or a forehead. The authored widths are
+// the wrap at this radius of curvature; flatter skin wraps in proportion.
+// A width that ignored curvature laid a centimetres-wide band of red-only
+// light along every terminator on the face, cut off hard by the shadow map.
+const SKIN_PROFILE_RADIUS: f32 = 0.01;
 
 fn shade_pbr_f0(
     n: vec3<f32>, v: vec3<f32>, l_dir: vec3<f32>, light_color: vec3<f32>,
@@ -11,7 +21,7 @@ fn shade_pbr_f0(
         return skin_base_brdf(n, v, l_dir, light_color, intensity, diffuse_color, authored_f0, roughness);
     }
     let nl = dot(n, l_dir);
-    let wrap = material.spec_gloss.rgb;
+    let wrap = material.spec_gloss.rgb * clamp(skin_curvature * SKIN_PROFILE_RADIUS, 0.0, 1.0);
     let norm = 1.0 + wrap;
     let incident = max(vec3<f32>(nl) + wrap, vec3<f32>(0.0)) / (norm * norm);
     let half_sum = v + l_dir;

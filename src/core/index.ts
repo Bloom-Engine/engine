@@ -167,7 +167,8 @@ export function setPortraitShadowRange(value: number): void {
 }
 declare function bloom_set_skin_material_profile(nameSuffix: string, red: number, green: number, blue: number): number;
 /** Match opaque metallic/roughness materials on skinned GLBs by case-sensitive name suffix.
- * Channel widths (0..1) control diffuse wrap. Three zeros remove the profile.
+ * Channel widths (0..1) are the diffuse wrap where the skin curves at a 1 cm radius (a nose, an ear, a lip);
+ * flatter skin wraps in proportion to its curvature, so a cheek stays close to plain diffuse. Three zeros remove the profile.
  * The longest matching suffix wins, including for previously loaded models. */
 export function setSkinMaterialProfile(nameSuffix: string, red: number, green: number, blue: number): boolean {
   return bloom_set_skin_material_profile(nameSuffix, red, green, blue) !== 0;
