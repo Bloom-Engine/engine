@@ -1077,10 +1077,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The golden tests in headless Chrome on wgpu's WebGPU and on Bloom's own (--features webgpu-backend),
-  # compared frame for frame (tools/web_goldens_kit.sh). A backend finding (kit exit 1) does not gate
-  # while the web default is wgpu; its line goes to the job summary, so the check's green does not hide
-  # it. A kit that proved nothing (exit 2) is a broken job and fails.
+  # The golden tests in headless Chrome on Bloom's WebGPU (the web's default), each against its stored
+  # picture, twice (tools/web_goldens_kit.sh). Each run must fail exactly the tests
+  # native/shared/tests/golden_web_expected.txt lists (kit exit 1 fails the job), and a kit that proved
+  # nothing (exit 2) fails it too. The line goes to the job summary either way.
   browser-goldens:
     needs: web-paths
     if: needs.web-paths.outputs.changed == 'true'
@@ -1104,27 +1104,27 @@ jobs:
           key: ${{ runner.os }}-web-goldens-${{ hashFiles('native/shared/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-web-goldens-
 
-      - name: Python packages for the frame comparison
+      - name: Python packages for the frame comparison (the two runs' repeatability)
         run: python3 -m pip install --break-system-packages numpy pillow
 
-      - name: web / browser goldens, wgpu against Bloom's WebGPU backend
+      - name: web / browser goldens, Bloom's WebGPU backend against the stored pictures
         run: |
           status=0
           tools/web_goldens_kit.sh target/web-goldens-kit || status=$?
           line="$(cat target/web-goldens-kit/result.txt 2>/dev/null || echo "KIT PROVED NOTHING: the kit wrote no result.txt (exit $status)")"
           {
-            echo "### Browser goldens: wgpu against Bloom's WebGPU backend"
+            echo "### Browser goldens: Bloom's WebGPU backend against the stored pictures"
             echo
             echo "$line"
             case "$status" in
               0) ;;
-              1) echo; echo "Not gating while the web default is wgpu. The differences:"; echo '```'
-                 grep -E "FAILS ON|flaky on|DIFFERS|MISSING" target/web-goldens-kit/tests.txt target/web-goldens-kit/frames.txt | head -80 || true
+              1) echo; echo "The differences from golden_web_expected.txt:"; echo '```'
+                 cat target/web-goldens-kit/native-expected.txt target/web-goldens-kit/native-again-expected.txt | head -80 || true
                  echo '```' ;;
             esac
           } >> "$GITHUB_STEP_SUMMARY"
           case "$status" in
-            0|1) exit 0 ;;
+            0) exit 0 ;;
             *) echo "$line" >&2; exit 1 ;;
           esac
 
