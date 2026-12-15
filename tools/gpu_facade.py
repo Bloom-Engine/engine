@@ -34,6 +34,7 @@ GPU_DIR = ROOT / BACKENDS
 NATIVE_BACKENDS = ("metal/native", "vulkan/native", "d3d12/native", "webgpu/native")
 EXCLUDE = (
     BACKENDS,
+    "native/bgpu/src/lib.rs",              # the bgpu crate's own root: part of the layer, re-exports gpu::*
     "native/third_party/",                 # vendored crates
     "tools/imposter-baker/",               # an offline tool of its own: does not link bloom-shared
 )
