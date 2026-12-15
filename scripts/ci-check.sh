@@ -788,6 +788,25 @@ run_component() {
         echo "the ray query test made the validation layer speak (above)" >&2
         return 1
       fi
+      # bgpu's own golden pictures (RFC 0004 step 5, native/bgpu/tests/golden.rs) on Bloom's Vulkan,
+      # validation layer on: judged by bgpu's tolerance rule, with tests/golden_lavapipe_expected.txt.
+      hr "bgpu's golden pictures on Bloom's Vulkan, validation layer on"
+      (
+        cd native/bgpu
+        BGPU_TESTS_REQUIRED=1 BGPU_INFO=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 BGPU_BACKEND=vulkan \
+          cargo test --release --features vulkan-backend --test golden -- --nocapture \
+          > ../../vulkan-results/bgpu-golden.log 2>&1 \
+          || { grep -E "^golden|panicked|adapter:" ../../vulkan-results/bgpu-golden.log | head -40; exit 1; }
+      ) || return 1
+      grep -E "^golden|^adapter:" vulkan-results/bgpu-golden.log
+      if ! grep -q "bloom vulkan: validation layer on" vulkan-results/bgpu-golden.log; then
+        echo "KIT PROVED NOTHING: the golden pictures ran without the validation layer" >&2
+        return 2
+      fi
+      if grep "gpu validation:" vulkan-results/bgpu-golden.log | grep -v "were not shown"; then
+        echo "the golden pictures made the validation layer speak (above)" >&2
+        return 1
+      fi
       # The cook check (RFC 0004 step 4c): the requests one golden test records on Bloom's Vulkan,
       # cooked twice by bloom-cook shaders: every one cooks, and the packs are the same bytes
       # (tools/cook_proof.sh, tools/pack_compare.py). Until 4c it compared against the old cooker,

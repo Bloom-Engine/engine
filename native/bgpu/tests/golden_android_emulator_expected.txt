@@ -1,0 +1,4 @@
+# bgpu's golden pictures that may fail on the Android emulator's GPU, with why:
+#   <picture>  <why>
+# Nothing runs the golden set on the emulator yet (docs/rfc/0004-bgpu.md, step 5): this list waits
+# for that job, and tests/common/mod.rs does not read it until then.
