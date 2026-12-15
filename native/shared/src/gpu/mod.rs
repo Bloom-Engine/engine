@@ -103,11 +103,6 @@ mod frame_buffer;
     allow(dead_code)
 )]
 mod limit_check;
-#[cfg_attr(
-    not(any(bloom_metal, bloom_vulkan, feature = "d3d12-backend")),
-    allow(dead_code)
-)]
-mod usage_check;
 /// Live GPU memory by kind (Bloom's Metal counts it).
 pub mod memory;
 #[cfg(bloom_metal)]
@@ -116,6 +111,11 @@ mod targets;
 #[cfg(bloom_native)]
 mod totals;
 mod types;
+#[cfg_attr(
+    not(any(bloom_metal, bloom_vulkan, feature = "d3d12-backend")),
+    allow(dead_code)
+)]
+mod usage_check;
 mod vocab;
 #[cfg(any(feature = "vulkan-native", bloom_vulkan))]
 mod vulkan;
