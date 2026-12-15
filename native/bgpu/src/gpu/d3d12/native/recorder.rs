@@ -65,6 +65,9 @@ pub const COLOR: Layout = D3D12_BARRIER_LAYOUT_RENDER_TARGET;
 pub const DEPTH: Layout = D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE;
 /// A depth target tested against and not written (`DepthTarget::read_only`).
 pub const DEPTH_READ: Layout = D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ;
+/// A depth target only read, and sampled in the same pass: the one layout that admits both, as
+/// shaders may not read in DEPTH_STENCIL_READ. Only there (`RenderPass::set_bind_group`).
+pub const GENERIC_READ: Layout = D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ;
 pub const COPY_FROM: Layout = D3D12_BARRIER_LAYOUT_COPY_SOURCE;
 pub const COPY_TO: Layout = D3D12_BARRIER_LAYOUT_COPY_DEST;
 pub const RESOLVE_FROM: Layout = D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE;
@@ -79,6 +82,9 @@ fn access(layout: Layout) -> D3D12_BARRIER_ACCESS {
         COLOR => D3D12_BARRIER_ACCESS_RENDER_TARGET,
         DEPTH => D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
         DEPTH_READ => D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
+        GENERIC_READ => D3D12_BARRIER_ACCESS(
+            D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0,
+        ),
         COPY_FROM => D3D12_BARRIER_ACCESS_COPY_SOURCE,
         COPY_TO => D3D12_BARRIER_ACCESS_COPY_DEST,
         RESOLVE_FROM => D3D12_BARRIER_ACCESS_RESOLVE_SOURCE,

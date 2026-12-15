@@ -215,9 +215,9 @@ pub struct RenderPass<'encoder> {
     occlusion: Option<(QuerySet, Vec<u32>, Option<u32>)>,
     /// The blend constant has been set in the pass: the list may carry another pass's.
     blend_constant: bool,
-    /// A depth target it only reads, which no bind group of it may show (`set_bind_group`), and
-    /// where to report one that does.
-    read_only: Option<(crate::gpu::usage_check::Part, Arc<Shared>)>,
+    /// A depth target it only reads: a bind group that shows it moves both to GENERIC_READ
+    /// (`set_bind_group`).
+    read_only: Option<crate::gpu::usage_check::Part>,
 }
 
 /// A multisampled target and where it is resolved to.
@@ -419,8 +419,8 @@ impl CommandEncoder {
         let mut read_only = None;
         let depth = targets.depth.as_ref().map(|depth| {
             let raw = depth.view.raw();
-            // Tested against, not written: DEPTH_STENCIL_READ. A shader may not read it in that
-            // layout, so the pass may not sample it (`set_bind_group`), unlike on the others.
+            // Tested against, not written: DEPTH_STENCIL_READ, or GENERIC_READ if a bind group of
+            // the pass samples it (`set_bind_group`).
             let all_read = depth.read_only();
             let layout = match all_read {
                 true => recorder::DEPTH_READ,
@@ -525,7 +525,7 @@ impl CommandEncoder {
             read: 0,
             occlusion: None,
             blend_constant: false,
-            read_only: read_only.map(|part| (part, self.shared.clone())),
+            read_only,
         }
     }
 
@@ -720,17 +720,6 @@ impl RenderPass<'_> {
             return;
         };
         let group: &Group = &group.0;
-        if let Some((part, shared)) = &self.read_only {
-            if group.shown.iter().any(|shown| shown.part().meets(part)) {
-                let label = group.label.as_deref().unwrap_or("(unlabeled)");
-                shared.errors.invalid(format!(
-                    "set_bind_group({index}): bind group `{label}` shows the depth target the \
-                     pass reads; Direct3D 12 cannot sample a depth target in the pass that tests \
-                     against it (not yet: RFC 0004)"
-                ));
-                return;
-            }
-        }
         if group.pass.load(Relaxed) != self.number {
             group.pass.store(self.number, Relaxed);
             if let Some(check) = &self.check {
@@ -740,12 +729,18 @@ impl RenderPass<'_> {
             }
             self.recorder.pass_uses(&group.uses);
             for shown in &group.shown {
+                // The depth target the pass only reads, sampled: it and what is shown of it in
+                // GENERIC_READ, since a shader may not read in DEPTH_STENCIL_READ. The pass's
+                // barriers are written when it ends, so the target goes there before it begins.
+                let layout = match &self.read_only {
+                    Some(part) if shown.part().meets(part) => recorder::GENERIC_READ,
+                    _ => shown.layout,
+                };
                 if shown.whole {
-                    self.recorder.require_whole(&shown.image, shown.layout);
+                    self.recorder.require_whole(&shown.image, layout);
                 } else {
                     let (mips, layers) = (shown.mips.clone(), shown.layers.clone());
-                    self.recorder
-                        .require(&shown.image, mips, layers, shown.layout);
+                    self.recorder.require(&shown.image, mips, layers, layout);
                 }
             }
         }
