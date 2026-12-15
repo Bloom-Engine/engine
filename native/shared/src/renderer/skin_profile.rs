@@ -213,4 +213,31 @@ mod tests {
             }
         }
     }
+
+    /// With character shadow tiles the scene variants and the skin variant
+    /// built on them (faces are what the tiles are for) parse and validate.
+    #[test]
+    fn character_shadow_tiles_reach_every_scene_variant_and_the_skin_variant() {
+        for clustered in [false, true] {
+            for virtual_shadows in [false, true] {
+                let base = specialized_scene_shader_source_from(
+                    mobile_shading::scene_shader(SCENE_SHADER),
+                    clustered,
+                    virtual_shadows,
+                );
+                let tiles = crate::character_shadows::scene_shader(&base);
+                for source in [tiles.clone(), skin_shader_source(&tiles)] {
+                    assert_eq!(source.matches("sample_character_shadow(world_pos, geo_n, frag_xy)").count(), 1);
+                    let module = gpu::naga::front::wgsl::parse_str(&source)
+                        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                    gpu::naga::valid::Validator::new(
+                        gpu::naga::valid::ValidationFlags::all(),
+                        gpu::naga::valid::Capabilities::all(),
+                    )
+                    .validate(&module)
+                    .expect("validates");
+                }
+            }
+        }
+    }
 }

@@ -2416,6 +2416,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_character_shadow_capacity",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_character_shadows",
+          "params": ["f64", "f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_portrait_shadow_range",
           "params": ["f64"],
           "returns": "f64"

@@ -1811,6 +1811,8 @@ pub struct Renderer {
     alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
     skin_profiles: skin_profile::SkinProfiles,
+    /// Character shadow tiles in use (crate::character_shadows).
+    character_shadows: crate::character_shadows::CharacterShadows,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
     pub scene_pipeline_prepassed: MeshPipelines,
     /// The retained scene nodes' depth prepass and prepassed pipeline: as
@@ -1981,6 +1983,12 @@ fn specialized_scene_shader_source(
     )
 }
 
+/// Whether the scene shader is the low-tier or mobile variant, whose shadow
+/// filters are their own (`mobile_shading`).
+pub(crate) fn scene_shading_reduced() -> bool {
+    low_tier::low_tier() || mobile_shading::mobile_shading_enabled()
+}
+
 fn specialized_scene_shader_source_from(
     base: std::borrow::Cow<'static, str>,
     clustered_lights_available: bool,
@@ -2004,6 +2012,13 @@ fn specialized_scene_shader_source_from(
         crate::virtual_shadows::directional_scene_shader(&source).into()
     } else if local_light_shadows::scene_receivers() {
         local_light_shadows::scene_shader(&source).into()
+    } else {
+        source
+    };
+    // Character shadow tiles, where they exist: decided once, before any
+    // pipeline (crate::character_shadows).
+    let source: std::borrow::Cow<'static, str> = if crate::character_shadows::decided() > 0 {
+        crate::character_shadows::scene_shader(&source).into()
     } else {
         source
     };
@@ -8797,6 +8812,7 @@ impl Renderer {
             },
             surface_profiles: Default::default(),
             skin_profiles: Default::default(),
+            character_shadows: Default::default(),
             scene_pipeline_prepassed,
             scene_node_depth_pipeline,
             scene_node_pipeline_prepassed,
