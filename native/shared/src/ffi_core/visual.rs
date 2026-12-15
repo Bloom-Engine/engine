@@ -385,6 +385,20 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_traced_gi(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_traced_gi", move || {
+                engine().renderer.set_traced_gi(on != 0.0);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_get_traced_gi_active() -> f64 {
+            $crate::ffi::guard("bloom_get_traced_gi_active", move || {
+                engine().renderer.traced_gi_active() as u8 as f64
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_room_box(
             index: f64,
             cx: f64,

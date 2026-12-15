@@ -142,6 +142,15 @@ pub fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_traced_gi(on: f64) -> f64 {
+    engine().renderer.set_traced_gi(on != 0.0);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_get_traced_gi_active() -> f64 {
+    engine().renderer.traced_gi_active() as u8 as f64
+}
+#[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn bloom_set_room_box(
     index: f64,

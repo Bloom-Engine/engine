@@ -53,6 +53,12 @@ impl Renderer {
         self.lighting_uniforms.bounce_terms[3] = self.bounce_terms_w();
     }
 
+    /// Whether the traced term carries the diffuse sky now: asked for (set_traced_gi), with SSGI on
+    /// and a hardware ray trace to carry it. False where it was asked for but cannot run.
+    pub fn traced_gi_active(&self) -> bool {
+        self.traced_gi_flag() != 0.0
+    }
+
     /// Whether the traced term carries the diffuse sky this frame: asked for, with SSGI on and a
     /// hardware ray trace to carry it. 1.0 or 0.0, for the lighting uniform's `bounce_terms.w`.
     pub(super) fn traced_gi_flag(&self) -> f32 {
