@@ -27,7 +27,8 @@ impl Device {
 
     /// How much of WebGPU this device checks: `Validation::Full` for a WebGPU-API program,
     /// `Default` (what the renderer runs with) otherwise. Commands recorded after it see it.
-    pub fn set_validation(&self, validation: crate::gpu::Validation) {
+    // `device_errors`' own path: an external backend over this one exports its own `Validation`.
+    pub fn set_validation(&self, validation: crate::gpu::device_errors::Validation) {
         let full = self.0.errors.set_validation(validation);
         self.0
             .core
