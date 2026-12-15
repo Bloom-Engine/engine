@@ -108,40 +108,47 @@ SWIFT
     ;;
 esac
 
-# 1. The library's GPU tests: one area each, every one printing its "ok" lines at its end.
-tests=(gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests
-  gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests)
+# 1. The library's tests, all of them (the vocabulary's and the checks' with the GPU tests): every
+# GPU test prints its "ok" lines at its end, and each of those lines is required here. Only a
+# test its backend does not compile is not asked for: `destroy_tests` (not on Direct3D 12) and
+# `depth_format_tests` (Vulkan's own). On Vulkan the backend's test rig runs in the same suite,
+# with BGPU_VULKAN_RIG_REQUIRED=1, and its two named tests must pass.
 lines=("^integer clears: ok$" "^mapping: map_async to write: ok$" "^mapping: mapped when made, gpu memory: ok$"
   "^error scopes: carried to a worker: ok$" "^error scopes: misuse: ok$" "^resolve: ok$" "^automatic layout: ok$"
-  "^stencil: ok$" "^stencil d32s8: ok$" "^occlusion: ok$" "^blend constant: ok$")
+  "^stencil: ok$" "^stencil d32s8: ok$" "^occlusion: ok$" "^blend constant: ok$" "^blend constant: set: ok$"
+  "^read-only depth: ok$" "^read-only depth: unsaid stencil: ok$" "^read-only depth: writes refused: ok$"
+  "^owned passes: ok$" "^owned passes: layer error: ok$" "^validation full: ok$" "^validation unbuilt: ok$"
+  "^validation features: ok$" "^every format: ok$" "^texture limits: ok$" "^texture data: ok$" "^refused depth: ok$"
+  "^uncaught: ok$" "^invalid copy: ok$" "^timestamps refused: ok$" "^aspect copies: ok$" "^device destroy: ok$")
+case "$target" in
+  warp) ;;
+  *) lines+=("^destroy refused: ok$") ;;
+esac
 case "$target" in
   lavapipe-*)
-    tests+=(gpu::read_only_depth_tests gpu::owned_pass_tests gpu::validation_tests gpu::destroy_tests
-      gpu::format_tests gpu::vulkan::native::adapter::depth_format_tests)
-    lines+=("^read-only depth: ok$" "^read-only depth: unsaid stencil: ok$" "^read-only depth: writes refused: ok$"
-      "^owned passes: ok$" "^depth24: ok$")
+    lines+=("^depth24: ok$" "^depth24: stencil copy: ok$")
+    export BGPU_VULKAN_RIG_REQUIRED=1
     ;;
 esac
-row library.log "bgpu's GPU tests on $target" \
-  cargo test --release --locked ${features[@]+"${features[@]}"} --lib -- --nocapture "${tests[@]}"
+row library.log "bgpu's library tests on $target" \
+  cargo test --release --locked ${features[@]+"${features[@]}"} --lib -- --nocapture
 for line in "${lines[@]}"; do
   need library.log "$line" "a library test did not reach its end"
 done
-quiet library.log
-
-# 2. On Vulkan, the backend's own test rig, which must find the validation layer and the device.
 case "$target" in
   lavapipe-*)
-    row vulkan-rig.log "Bloom's Vulkan test rig on lavapipe" \
-      env BGPU_VULKAN_RIG_REQUIRED=1 cargo test --release --locked ${features[@]+"${features[@]}"} --lib gpu::vulkan::
     for name in pass::tests::a_cached_pass_clears_its_targets \
       pipeline::tests::a_pipeline_draws_with_a_bind_group_into_a_cached_pass; do
-      need vulkan-rig.log "^test gpu::vulkan::$name \.\.\. ok" "the rig test $name did not run and pass"
+      need library.log "^test gpu::vulkan::$name \.\.\. ok" "the rig test $name did not run and pass"
     done
     ;;
 esac
+# The layer on, but not silent: the validation and format tests misuse the API on purpose.
+case "$target" in
+  lavapipe-*) need library.log "bloom vulkan: validation layer on" "the library tests ran without the validation layer" ;;
+esac
 
-# 3. The tests of bgpu's API (native/bgpu/tests): the golden pictures, device negotiation, ray
+# 2. The tests of bgpu's API (native/bgpu/tests): the golden pictures, device negotiation, ray
 # queries and refits, a second device, indirect draws, the platform upscaler.
 row api.log "bgpu's API tests on $target" \
   cargo test --release --locked ${features[@]+"${features[@]}"} --test golden --test device_negotiation --test refit_ordering \
@@ -160,7 +167,7 @@ case "$target" in
 esac
 quiet api.log
 
-# 4. On Linux, a window: an Xlib window on Xvfb, frames drawn and presented through four sizes.
+# 3. On Linux, a window: an Xlib window on Xvfb, frames drawn and presented through four sizes.
 if [ "$target" = lavapipe-linux ]; then
   command -v xvfb-run > /dev/null 2>&1 || nothing "xvfb-run is not installed, so no window was drawn to"
   row window.log "Bloom's Vulkan presenting to an Xlib window on Xvfb" \
