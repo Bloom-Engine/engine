@@ -84,7 +84,7 @@ lane_components() {
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows external-backend" ;;
-    hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress headless-capture" ;;
+    hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress headless-capture bgpu-metal-tests" ;;
     *)
       echo "unknown lane: $1" >&2
       return 2
@@ -974,6 +974,23 @@ run_component() {
         --backend "$BLOOM_VIRTUAL_STRESS_BACKEND" \
         --work "$vg_stress_work" \
         --out "$vg_stress_out"
+      ;;
+    bgpu-metal-tests)
+      # bgpu's GPU tests on Bloom's Metal: the lavapipe kit runs the same tests on Vulkan only, so a
+      # Metal-only gap (the constant blend factors once panicked at pipeline creation) went unseen.
+      hr "bgpu's GPU tests on Bloom's Metal"
+      mkdir -p metal-results
+      (
+        cd native/bgpu
+        BLOOM_GPU_TESTS_REQUIRED=1 \
+          cargo test --release --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests \
+          > ../../metal-results/bgpu-tests.log 2>&1 \
+          || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|panicked|expected" ../../metal-results/bgpu-tests.log | head -20; exit 1; }
+      ) || return 1
+      for line in "^integer clears: ok$" "^resolve: ok$" "^automatic layout: ok$" "^stencil: ok$" "^occlusion: ok$" "^blend constant: ok$"; do
+        grep -q "$line" metal-results/bgpu-tests.log \
+          || { echo "KIT PROVED NOTHING: '$line' is not in the Metal run's log" >&2; return 2; }
+      done
       ;;
     headless-capture)
       hr "a BLOOM_HEADLESS=1 macOS run (no pixel-exact) writes its capture"
