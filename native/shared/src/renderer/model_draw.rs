@@ -840,6 +840,14 @@ impl Renderer {
             None
         };
 
+        // PT-6 — the model's palette for the ray scene's pre-skin, kept past the frame's joint
+        // upload so a mesh that did not move can keep last frame's geometry (pt_dyn_still.rs).
+        let pose = if self.hw_rt_enabled {
+            self.pt_dyn_still.add_pose(&self.frame_joint_data[jstart..])
+        } else {
+            (0, 0)
+        };
+
         let vp = self.current_vp_matrix;
         for mesh_idx in 0..mesh_count {
             let slot = self.next_model_uniform_slot;
@@ -896,6 +904,8 @@ impl Renderer {
                     model: model_matrix,
                     wmin,
                     wmax,
+                    pose,
+                    morphed: morph_bases.get(mesh_idx).copied().unwrap_or(0.0) > 0.0,
                 });
             }
         }

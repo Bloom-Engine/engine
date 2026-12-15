@@ -52,6 +52,9 @@ pub(super) struct PtDynPool {
     v_end: u32,
     i_end: u32,
     frame: u64,
+    /// Bumped when the windows are laid out again or cleared: what they hold was written anew
+    /// (`pt_dyn_still.rs` keeps a window only within one layout).
+    pub(super) layouts: u64,
 }
 
 impl PtDynPool {
@@ -61,6 +64,7 @@ impl PtDynPool {
         self.by_key.clear();
         self.v_end = 0;
         self.i_end = 0;
+        self.layouts = self.layouts.wrapping_add(1);
     }
 }
 
@@ -277,6 +281,7 @@ impl Renderer {
         pool.wins = wins;
         pool.v_end = v_end;
         pool.i_end = i_end;
+        pool.layouts = pool.layouts.wrapping_add(1);
         // Room for half as much again, to the next power of two (and the
         // device's limit): growing is rare and lays the pool out again.
         let want_v = (u64::from(v_end) * 96 * 3 / 2).max(16);
