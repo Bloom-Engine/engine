@@ -99,6 +99,7 @@ mod occlusion;
 mod opaque_material_pass;
 mod perf_ab;
 mod planar_pass;
+mod platform_upscale;
 mod postfx_chain;
 mod pt_dyn_pool;
 mod pt_dyn_still;
@@ -901,6 +902,8 @@ pub struct Renderer {
     taa_history_written: bool,
     /// Whether the history's scene-color source was path traced.
     taa_history_pt_owned: bool,
+    /// The platform upscaler, in place of TAA and the upscale pass where on (platform_upscale.rs).
+    platform_upscale: platform_upscale::PlatformUpscale,
     /// Render-resolution multiplier in [0.15, 1.0]. The G-buffer,
     /// HDR, and composed RTs are sized to `surface * render_scale`;
     /// TAA (or the upscale pass) brings the output back up to the
@@ -8087,6 +8090,7 @@ impl Renderer {
             ..Default::default()
         });
 
+        let platform_upscale = platform_upscale::PlatformUpscale::new(&device);
         let mut renderer = Self {
             headless_target: if surface.is_none() {
                 Some(device.create_texture(&gpu::TextureDescriptor {
@@ -8296,6 +8300,7 @@ impl Renderer {
             taa_history_valid: false,
             taa_history_written: false,
             taa_history_pt_owned: false,
+            platform_upscale,
             render_scale: quality_preset::DEFAULT_RENDER_SCALE,
             // 1.0 = native output. Games that never touch it are unaffected.
             output_scale: 1.0,
@@ -9093,6 +9098,7 @@ impl Renderer {
             self.hiz_views = hiz_v;
             #[cfg(feature = "models3d")]
             self.invalidate_registered_virtual_hiz(true);
+            self.rebuild_platform_upscaler(width, height, rw, rh);
             self.recreate_taa_targets(width, height, rw, rh);
             let (sr_t, sr_v) = create_ssr_rt(&self.device, rw, rh);
             self.ssr_rt_texture = sr_t;
@@ -9146,7 +9152,7 @@ impl Renderer {
             let (sss_t, sss_v) = create_sss_rt(&self.device, width, height);
             self.sss_rt_texture = sss_t;
             self.sss_rt_view = sss_v;
-            let (up_t, up_v) = create_dof_rt(&self.device, width, height);
+            let (up_t, up_v) = self.create_upscale_rt(width, height);
             self.upscale_rt_texture = up_t;
             self.upscale_rt_view = up_v;
             let (cas_t, cas_v) = create_dof_rt(&self.device, width, height);
@@ -11468,9 +11474,10 @@ impl Renderer {
                 cam[1],
             ],
             forward: [forward_world[0], forward_world[1], forward_world[2], cam[2]],
-            intensity: [intensity, time, self.weather_params[0], 0.0],
+            intensity: [intensity, time, self.weather_params[0], self.sky_motion()],
             cloud: self.cloud_params,
             wind: self.lighting_uniforms.wind,
+            prev_vp: self.sky_prev_vp(),
         };
         self.sky_uniform_buffer.write(&self.queue, &uniforms);
         pass.set_pipeline(&self.sky_pipeline);
@@ -11950,10 +11957,11 @@ impl Renderer {
                 intensity,
                 self.lighting_uniforms.wind[3],
                 self.weather_params[0],
-                0.0,
+                self.sky_motion(),
             ],
             cloud: self.cloud_params,
             wind: self.lighting_uniforms.wind,
+            prev_vp: self.sky_prev_vp(),
         };
         self.sky_uniform_buffer.write(&self.queue, &uniforms);
 

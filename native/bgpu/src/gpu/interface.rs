@@ -98,6 +98,9 @@ mod device {
     fn create_buffer(device: &Device, desc: &BufferDescriptor<'_>) -> Buffer {
         device.create_buffer(desc)
     }
+    fn platform_upscaler_limits(device: &Device) -> Option<PlatformUpscalerLimits> {
+        device.platform_upscaler_limits()
+    }
     fn create_platform_upscaler(
         device: &Device,
         desc: &PlatformUpscalerDescriptor,

@@ -65,6 +65,8 @@ mod local_light_shadows;
 mod morph_targets;
 #[path = "golden_render/motion_producer_audit.rs"]
 mod motion_producer_audit;
+#[path = "golden_render/platform_upscaler.rs"]
+mod platform_upscaler;
 #[path = "golden_render/quality_presets.rs"]
 mod quality_presets;
 #[path = "golden_render/scene_cover.rs"]

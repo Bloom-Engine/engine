@@ -774,7 +774,7 @@ impl Renderer {
         // upscale_rt. Downstream post-FX (DoF/MB/SSS/composite) read
         // upscale_rt so the chain operates at full surface resolution.
         if self.render_scale < 0.999 && !self.taa_enabled {
-            self.record_upscale(encoder, profiler, PostFxSource::Composed);
+            self.record_upscale(encoder, profiler, PostFxSource::Composed, false);
         }
 
         // ============================================================
@@ -795,7 +795,16 @@ impl Renderer {
         let taa_dst_idx = self.taa_current_idx;
         let taa_src_idx = 1 - self.taa_current_idx;
 
-        if self.taa_enabled {
+        // The platform upscaler, where one is in use, in place of the TAA
+        // pass and the upscale pass (platform_upscale.rs): it writes
+        // upscale_rt, which the stages below then read.
+        let platform = self.taa_enabled && self.record_platform_upscale(encoder);
+        if platform {
+            // It writes alpha 1; the composite weighs AO by the scene's
+            // indirect weight in alpha, so that is carried around it.
+            self.record_upscale(encoder, profiler, PostFxSource::Composed, true);
+        }
+        if self.taa_enabled && !platform {
             // Effective temporal window scales with per-pixel sample
             // density (~render_scale²). At 0.5 → 0.0625 (~16-frame
             // window, close to the prior 0.05/20-frame); at 1.0 →
@@ -1064,7 +1073,7 @@ impl Renderer {
                 } else {
                     PostFxSource::Taa1
                 };
-                self.record_upscale(encoder, profiler, source);
+                self.record_upscale(encoder, profiler, source, false);
             }
         }
 
@@ -1394,7 +1403,10 @@ impl Renderer {
     /// upscales (TSR), else the render resolution (see taa_upscales). Resets
     /// the history and the jitter sequence.
     pub(super) fn recreate_taa_targets(&mut self, width: u32, height: u32, rw: u32, rh: u32) {
-        let (taa_w, taa_h) = if self.taa_upscales() {
+        // Unused while the platform upscaler is in use: 1x1 until a resize drops it.
+        let (taa_w, taa_h) = if self.platform_upscale.is_active() {
+            (1, 1)
+        } else if self.taa_upscales() {
             (width, height)
         } else {
             (rw, rh)
@@ -1435,7 +1447,9 @@ impl Renderer {
     /// the render resolution is lower, else `native` (the render-resolution
     /// scene, which is then the surface's size).
     fn resolved_postfx_source(&self, taa_idx: usize, native: PostFxSource) -> PostFxSource {
-        if self.render_scale < 0.999 && !(self.taa_enabled && self.taa_upscales()) {
+        if self.taa_enabled && self.platform_upscale.is_active() {
+            PostFxSource::Upscale
+        } else if self.render_scale < 0.999 && !(self.taa_enabled && self.taa_upscales()) {
             PostFxSource::Upscale
         } else if self.taa_enabled {
             if taa_idx == 0 {
@@ -1450,15 +1464,18 @@ impl Renderer {
 
     /// Upscale pass: a render-resolution `source` (the composed scene, or the
     /// TAA output when TAA resolves at the render resolution) → the
-    /// full-surface upscale_rt, with the `upscale_mode` filter.
+    /// full-surface upscale_rt, with the `upscale_mode` filter. With
+    /// `alpha_only`, after the platform upscaler: only alpha, bilinear.
     fn record_upscale(
         &mut self,
         encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         source: PostFxSource,
+        alpha_only: bool,
     ) {
+        let mode = if alpha_only { 0 } else { self.upscale_mode };
         let up = UpscaleParams {
-            params: [self.upscale_mode as f32, 0.0, 0.0, 0.0],
+            params: [mode as f32, 0.0, 0.0, 0.0],
         };
         self.upscale_uniform_buffer.write(&self.queue, &up);
         let slot = match source {
@@ -1491,18 +1508,30 @@ impl Renderer {
             });
             self.upscale_bind_group_cache[slot] = Some(bind_group);
         }
-        let upscale_ts = profiler.pass_timestamp_writes("upscale_pass");
+        let (label, load) = if alpha_only {
+            ("platform_upscale_alpha", gpu::LoadOp::Load)
+        } else {
+            ("upscale_pass", gpu::LoadOp::Clear(gpu::Color::TRANSPARENT))
+        };
+        let upscale_ts = profiler.pass_timestamp_writes(label);
         let mut pass = encoder.begin_render(&gpu::RenderTargets {
-            label: Some("upscale_pass"),
+            label: Some(label),
             color: &[Some(gpu::ColorTarget::new(
                 &self.upscale_rt_view,
-                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                load,
                 gpu::StoreOp::Store,
             ))],
             depth: None,
             timestamps: upscale_ts,
         });
-        pass.set_pipeline(&self.upscale_pipeline);
+        match self
+            .platform_upscale
+            .alpha_pipeline()
+            .filter(|_| alpha_only)
+        {
+            Some(pipeline) => pass.set_pipeline(pipeline),
+            None => pass.set_pipeline(&self.upscale_pipeline),
+        }
         pass.set_bind_group(
             0,
             self.upscale_bind_group_cache[slot]

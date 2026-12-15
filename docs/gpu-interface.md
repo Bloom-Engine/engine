@@ -591,15 +591,17 @@ not changed before.
 
 ## 5g. The platform upscaler
 
-An optional capability of the interface (RFC 0003, `docs/rfc/0003-platform-upscaler.md`): `Adapter::platform_upscaler_limits`,
-`Device::create_platform_upscaler`, `CommandEncoder::platform_upscale` (its own step between passes), with the vocabulary in
-`native/bgpu/src/gpu/vocab/upscaler.rs`. A backend without one declares `pub enum PlatformUpscaler {}`: the limits are `None`, nothing is
-made, and the renderer's `Option<PlatformUpscaler>` compiles to nothing. **Opt-in, and nothing in the renderer uses it yet**
-(the wiring and the switch are the RFC's second PR). `BLOOM_PLATFORM_UPSCALER=off` hides it.
+An optional capability of the interface (RFC 0003, `docs/rfc/0003-platform-upscaler.md`): `Adapter::platform_upscaler_limits`
+and the same on `Device` (the renderer holds only the device), `Device::create_platform_upscaler`,
+`CommandEncoder::platform_upscale` (its own step between passes), with the vocabulary in `native/bgpu/src/gpu/vocab/upscaler.rs`.
+A backend without one declares `pub enum PlatformUpscaler {}`: the limits are `None`, nothing is made, and the renderer's
+`Option<PlatformUpscaler>` compiles to nothing. **Opt-in, off by default:** the renderer uses it in place of TAA and the upscale
+pass when `set_platform_upscaler(true)` or `BLOOM_PLATFORM_UPSCALER=on` (`native/shared/src/renderer/platform_upscale.rs`);
+`BLOOM_PLATFORM_UPSCALER=off` hides it from the backend too.
 
 | Backend, OS | Upscaler | Run |
 |---|---|---|
-| Bloom's Metal, macOS 14 and later | MetalFX's temporal scaler (`MTLFXTemporalScaler`), opened at run time (dlopen), never linked | **Only an M1 Max has run it** (`tests/platform_upscaler.rs`). No other Apple GPU, no Intel or AMD Mac |
+| Bloom's Metal, macOS 14 and later | MetalFX's temporal scaler (`MTLFXTemporalScaler`), opened at run time (dlopen), never linked | **Only an M1 Max has run it** (`tests/platform_upscaler.rs`, and through the renderer `tests/golden_render/platform_upscaler.rs`). No other Apple GPU, no Intel or AMD Mac |
 | Bloom's Metal, macOS 13 | none: MetalFX has the scaler from 13.0, but the scale-range queries Bloom needs are 14.0, so the limits are `None` | compiled, never run |
 | Bloom's Metal, iOS / iPadOS 17 and later | the same scaler (the headers: 16.0, scale queries 17.0, reactive mask 17.4) | **compiled, never run**: no iPhone or iPad has run it |
 | Bloom's Metal, iOS 16 | none (no scale queries) | compiled, never run |

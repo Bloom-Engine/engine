@@ -692,6 +692,10 @@ pub(super) struct SkyUniforms {
     /// xy = wind direction in the XZ plane — the clouds drift downwind, the
     /// same way the grass is leaning.
     pub(super) wind: [f32; 4],
+    /// The previous frame's unjittered view-projection, for the sky's
+    /// rotation motion; read only when `intensity.w` is 1 (the platform
+    /// upscaler in use: platform_upscale.rs).
+    pub(super) prev_vp: [[f32; 4]; 4],
 }
 
 // EN-005 Phase 2 — uniforms for the procedural sky path.

@@ -5,7 +5,32 @@
   loading), with `tests/platform_upscaler.rs`. Nothing in the renderer uses it yet. Two changes from the design: the limits are
   `None` where MetalFX lacks the scale-range queries (macOS 13, iOS 16), since the range is not known there; and the
   capability report (`renderer/capabilities.rs`) comes with the renderer wiring, in the second PR.
-- **Second PR:** the renderer wiring, the switch and the proof (sections 2 and 5).
+- **Second PR (this state):** the renderer wiring, the switch and the proof (sections 2 and 5), in
+  `src/renderer/platform_upscale.rs` and `tests/golden_render/platform_upscaler.rs`. Off by default. What differs from the
+  design below, from building and measuring it (M1 Max, macOS 27.2):
+  - **The limits on the device too.** The renderer holds a `Device`, never the `Adapter`, so `Device::platform_upscaler_limits`
+    joins the seam (every backend, the external template, `interface.rs`).
+  - **No AO before the upscale.** MetalFX writes alpha 1 whatever the colour's alpha (measured in `tests/platform_upscaler.rs`).
+    Rather than move AO into compose, a bilinear alpha-only pass carries `composed_rt.a` (the indirect weight) into the
+    output, the weight the plain upscale gives the composite. AO stays after the upscale, as on every path; compose is
+    unchanged.
+  - **Reactive mask:** nothing new is allocated each frame. The translucent pass's `transparency-reactive` is handed over on
+    frames that have it, and a render-size mask cleared to 0 once on frames without.
+  - **Exposure:** a 1x1 R16Float, cleared to the manual multiplier when it changes, or copied from auto exposure's last value.
+  - **Jitter sign:** settled by the still-camera measurement: x negated, y kept (of Bloom's NDC jitter times half the size).
+    The other three signs are 3.4 to 6.2 dB further from the native frame.
+  - **The sky's motion:** written on the platform path only, as recommended. It brings a turning frame under a checkered sky
+    2.7 dB closer to native (39.3 against 36.6 dB). The design's statement that our TAA ignores sky velocity is wrong: its
+    heuristics read it (in an experiment, a sky velocity written moved its turning frame from 23.9 to 34.0 dB). The gate keeps TAA's
+    frames unchanged. The same measurement shows TAA's own sky far from native at 0.75 on a high-frequency sky (26.1 dB
+    still, 23.9 dB turning): a separate issue.
+  - **The pan:** at 2 cm a frame the motion's convention could not be told apart (flipped motion scored no worse); the test
+    pans 10 cm a frame (about 4 output pixels).
+  - **Dynamic input size:** not used yet; a render-scale change recreates the upscaler with the targets, as it recreates them.
+  - **For the default's comparison:** with `BLOOM_PLATFORM_UPSCALER=on` across the golden suite, 9 tests fail for reading
+    TAA's own diagnostics (which no longer run), and 4 on quality: at render scale 1.0, where MetalFX runs as the
+    anti-aliaser, native detail and settled flicker are past TAA's floors; at fractional scale, glossy textured detail
+    (5.19 against 7.25 for the reference) and fast-orbit recovery.
 
 **Aim.** Where Apple's MetalFX is available, Apple does the reconstruction and upscale, and later the denoising of the
 ray-traced lighting. Bloom's own reconstruction stays the path for every other backend, and the fallback on Apple

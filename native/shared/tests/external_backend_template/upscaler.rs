@@ -17,6 +17,10 @@ impl Adapter {
 }
 
 impl Device {
+    pub fn platform_upscaler_limits(&self) -> Option<PlatformUpscalerLimits> {
+        None
+    }
+
     pub fn create_platform_upscaler(
         &self,
         _desc: &PlatformUpscalerDescriptor,

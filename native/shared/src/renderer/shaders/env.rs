@@ -193,7 +193,10 @@ struct SkyUniforms {
     right:    vec4<f32>,  // xyz = right*tan(fovy/2)*aspect; w unused
     up:       vec4<f32>,  // xyz = up*tan(fovy/2);            w unused
     forward:  vec4<f32>,  // xyz = forward (unit);             w unused
-    intensity: vec4<f32>, // x = multiplier; yzw padding
+    intensity: vec4<f32>, // x = multiplier; w = 1: write the sky's rotation motion
+    cloud:    vec4<f32>,  // unused here (the procedural sky's)
+    wind:     vec4<f32>,  // unused here
+    prev_vp:  mat4x4<f32>, // previous unjittered view-projection, for the motion
 };
 
 @group(0) @binding(0) var<uniform> u: SkyUniforms;
@@ -235,6 +238,21 @@ fn linear_to_srgb_v(c: vec3<f32>) -> vec3<f32> {
     let lo = c * 12.92;
     let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
     return select(hi, lo, c <= cutoff);
+}
+
+// Zero (the sky held to the screen), or, while the platform upscaler is in
+// use (intensity.w = 1), where this direction was last frame: the sky moves
+// with the camera's turn, the convention of velocity_rt (current minus
+// previous NDC, halved).
+fn sky_motion(dir: vec3<f32>, ndc: vec2<f32>) -> vec2<f32> {
+    if (u.intensity.w < 0.5) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let prev = u.prev_vp * vec4<f32>(dir, 0.0);
+    if (prev.w <= 1e-5) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    return (ndc - prev.xy / prev.w) * 0.5;
 }
 
 struct SkyOut {
@@ -288,12 +306,12 @@ fn sky_fs(in: VsOut) -> SkyOut {
     // material G-buffer too: 0 metallic, 1 roughness — sky never
     // reflects, never gets reflected from (well, it gets sampled by
     // SSR via the HDR RT, but that's expected behavior).
-    // Sky is at infinity — zero velocity (stationary background).
+    // Sky is at infinity: zero velocity, or its rotation motion (sky_motion).
     // Sky albedo is zero — sky is the indirect-light source itself,
     // so SSGI rays landing on sky pixels must not multiply by anything
     // (otherwise the bounce would be tinted by background radiance,
     // which is wrong for a directional distant light).
-    return SkyOut(vec4<f32>(radiance, 1.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, 0.0), vec4<f32>(0.0));
+    return SkyOut(vec4<f32>(radiance, 1.0), vec2<f32>(0.0, 1.0), sky_motion(dir, in.ndc), vec4<f32>(0.0));
 }
 ";
 
@@ -719,9 +737,10 @@ struct SkyUniforms {
     right:    vec4<f32>,
     up:       vec4<f32>,
     forward:  vec4<f32>,
-    intensity: vec4<f32>, // x = scene-wide intensity multiplier, y = time (s), z = weather cloud cover (< 0 = unset)
+    intensity: vec4<f32>, // x = scene-wide intensity multiplier, y = time (s), z = weather cloud cover (< 0 = unset), w = 1: sky motion
     cloud:    vec4<f32>,  // x = shadow strength, y = deck height, z = scale, w = drift speed
     wind:     vec4<f32>,  // xy = wind direction in the XZ plane
+    prev_vp:  mat4x4<f32>, // previous unjittered view-projection (sky_motion)
 };
 
 struct SunUniforms {
@@ -773,6 +792,21 @@ fn sample_transmittance(r: f32, mu: f32) -> vec3<f32> {
     let v = clamp((r - GROUND_R) / (ATMOS_TOP - GROUND_R), 0.0, 1.0);
     let uu = clamp((mu + 1.0) * 0.5, 0.0, 1.0);
     return textureSampleLevel(transmittance_lut, lut_samp, vec2<f32>(uu, v), 0.0).rgb;
+}
+
+// Zero (the sky held to the screen), or, while the platform upscaler is in
+// use (intensity.w = 1), where this direction was last frame: the sky moves
+// with the camera's turn, the convention of velocity_rt (current minus
+// previous NDC, halved).
+fn sky_motion(dir: vec3<f32>, ndc: vec2<f32>) -> vec2<f32> {
+    if (u.intensity.w < 0.5) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let prev = u.prev_vp * vec4<f32>(dir, 0.0);
+    if (prev.w <= 1e-5) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    return (ndc - prev.xy / prev.w) * 0.5;
 }
 
 struct SkyOut {
@@ -864,7 +898,7 @@ fn sky_fs(in: VsOut) -> SkyOut {
     var out: SkyOut;
     out.color = vec4<f32>(radiance, 1.0);
     out.material = vec2<f32>(0.0, 0.0);
-    out.velocity = vec2<f32>(0.0, 0.0);
+    out.velocity = sky_motion(dir, in.ndc);
     out.albedo = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return out;
 }
