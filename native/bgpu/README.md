@@ -90,7 +90,7 @@ differences:
 - **What is missing**, RFC 0004 sections 6 and 8:
   - `map_async` that waits only for the buffer's own last use;
   - errors from recording commands (today most are panics);
-  - render bundles and `destroy()`.
+  - render bundles.
 
 ## A triangle
 
@@ -210,6 +210,24 @@ Both hold for the whole process, as the options do.
 bgpu reads no `BLOOM_*` variable; what an option does not say is bgpu's default. The `BGPU_*` variables are read
 only by `Options::from_env` and `InstanceDescriptor::with_env`, for a program that asks for them, and the
 `BGPU_MEASURE_*` ones only with the `measure` feature.
+
+## Conformance
+
+What every backend must do, and how to check it (RFC 0004, section 5):
+
+- **The API list**, [`src/gpu/api.rs`](src/gpu/api.rs): one entry per public type and method, compiled against
+  the backend and never called. A backend without one of them fails to build under the entry's name. A backend
+  written from scratch starts from [`tests/external_backend_template`](tests/external_backend_template), which
+  has every entry with a `todo!()` body.
+- **The tests**: the library's (`cargo test --lib`) and the API's in [`tests/`](tests), which use only bgpu's
+  public API. Ten golden pictures are among them (`tests/golden.rs`), judged by a tolerance: a mean channel
+  difference up to 2 of 255, and at most 1 % of channels more than 32 apart. `BGPU_UPDATE_GOLDEN=1` writes
+  new ones, and a failing picture leaves a `.actual.png` beside its golden.
+- **The kit**: `ci/kit.sh lavapipe-linux|lavapipe-windows|warp|metal` runs all of it on one device and holds
+  each test to the lines it prints when it has really run. It exits 0 when every row passed, 1 when a test
+  failed, and 2 with "KIT PROVED NOTHING: <why>" when a row ran nothing it could prove. CI runs it on all four
+  (`.github/workflows/bgpu.yml`); on another device, run it by hand.
+- **Device-free tests** say "skip: ..." and pass. `BGPU_TESTS_REQUIRED=1` makes a missing device a failure.
 
 ## Licence
 
