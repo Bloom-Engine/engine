@@ -6,8 +6,11 @@
 //! reader of the environment that stays, with `BGPU_*` names, for a program that wants it.
 //!
 //! **Process-wide.** Some values hold for the whole process, not for one instance: they are read
-//! where no device is at hand. `Instance::new` sets them; a second instance that says otherwise is
-//! a logged warning, and the later word holds. They are marked so below.
+//! where no device is at hand. `Instance::new` (`gpu/instance.rs`, before any backend's) sets
+//! them; a second instance that says otherwise is a logged warning, and the later word holds.
+//! They are marked so below. Until an instance says one, the old variable decides it; a change,
+//! from that to the instance's word or from one instance's to the next, holds for what is made or
+//! checked afterwards, not for what already was.
 
 use std::path::PathBuf;
 
@@ -93,7 +96,8 @@ impl Options {
     /// `BGPU_CHECK`, `BGPU_DEBUG_LAYER`, `BGPU_GPU_VALIDATION`, `BGPU_CHECK_BARRIERS`, `BGPU_INFO`,
     /// `BGPU_SURFACE_LOG`, `BGPU_PASS_STATS`, `BGPU_HLSL_ON_ERROR`; `BGPU_AGILITY=<folder>` and
     /// `BGPU_AGILITY_VERSION`. A switch is `1` (on) or `0` (off); unset or anything else says
-    /// nothing.
+    /// nothing. So `BGPU_NO_ARRAYS=0` uses arrays, where the old `BLOOM_*_NO_ARRAYS` meant
+    /// without them whatever its value.
     pub fn from_env() -> Self {
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
         let switch = |name: &str| match var(name).as_deref().map(str::trim) {
@@ -215,8 +219,8 @@ pub(crate) static NO_RESIDENCY_SETS: Switch = Switch::new("lacking.residency_set
 #[allow(dead_code)] // Read by some backends only.
 pub(crate) static NO_PLATFORM_UPSCALER: Switch = Switch::new("lacking.platform_upscaler");
 
-/// Sets the process-wide values `options` says: each backend's `Instance::new` calls it, an
-/// external backend's too.
+/// Sets the process-wide values `options` says: `gpu::Instance::new` calls it, before the
+/// backend's, whichever backend that is.
 pub(crate) fn apply(options: &Options) {
     CHECKS.set(options.debug.checks);
     PASS_STATS.set(options.debug.pass_stats);

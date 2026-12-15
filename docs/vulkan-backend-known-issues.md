@@ -255,8 +255,8 @@ that). Every node of the graph uses it; no node's declared steps drive a barrier
 ### What the tracker costs (measured 11 December, on MoltenVK)
 
 Instructions per frame in `end_frame`, 5 rounds, three builds of render-perf: as it is; asking for no layout
-(`BLOOM_MEASURE_NO_TRACKER` at build time: the tracker's bookkeeping gone, the barrier commands still
-recorded, each with only the all-memory barrier); recording no barrier at all (`BLOOM_MEASURE_NO_BARRIERS`).
+(`BGPU_MEASURE_NO_TRACKER` at build time: the tracker's bookkeeping gone, the barrier commands still
+recorded, each with only the all-memory barrier); recording no barrier at all (`BGPU_MEASURE_NO_BARRIERS`).
 Both switches work only where the driver ignores layouts and do not build off a Mac.
 
 | workload | as it is | no layout asked | no barrier recorded | spread |
@@ -497,7 +497,7 @@ per render pass costs time on this tiler.
    groups. Not the barriers (none, images only, memory only, one call each: no change), not the shader, not the
    bounds-check variant, not a pipeline bound before the barrier. wgpu never meets it, having a command buffer
    per pass. The backend now gives a compute pass a command buffer that has held no render pass on Qualcomm
-   drivers (`Core::dispatch_apart`; `BLOOM_VULKAN_DISPATCH_APART=1` or `=0` decides for any driver). With `=0`
+   drivers (`Core::dispatch_apart`; `BGPU_MEASURE_DISPATCH_APART=1` or `=0` decides for any driver). With `=0`
    the phone crashes again; with `=1` on the Mac the suite is unchanged (88 passed, 15 expected, 0 other; 0 of
    1,635 frames differ; validation as before). Whether newer Adreno drivers have the fault is not known.
 
@@ -541,7 +541,8 @@ crate's matter, not the backend's.
 On the Mac the GPU times of the two backends lie inside each other's spread (the computer was busy with other
 builds): nothing to conclude there but that the profiler works, with the same passes timed.
 
-**To try the dispatch fault on another Adreno:** any golden test with `BLOOM_VULKAN_DISPATCH_APART=0`. The
+**To try the dispatch fault on another Adreno:** any golden test with `BGPU_MEASURE_DISPATCH_APART=0`
+(a build with the `measure` feature). The
 commands are: begin a command buffer, a render pass in it, end the pass, bind a compute pipeline and its sets,
 `vkCmdDispatch`. `golden_shapes_2d` dies at its fourth dispatch, the first after a render pass.
 
@@ -589,7 +590,7 @@ overlaps one gets a `TRANSFER_WRITE` to `TRANSFER_WRITE` barrier first, copies t
    it where the device allows. Now so here: `VK_KHR_zero_initialize_workgroup_memory` is enabled where the
    device has `shaderZeroInitializeWorkgroupMemory`, and the shaders are cooked with naga's `Native` mode
    (`cook::Zeroing::ByDevice`, pack variants `checked-zero-device` and `robust-zero-device`). MoltenVK keeps none.
-   `BLOOM_VULKAN_ZERO_IN_SHADER=1` keeps the shader's zeroing, to compare.
+   `BGPU_MEASURE_ZERO_IN_SHADER=1` keeps the shader's zeroing, to compare.
 2. **Bounds clamped in the shader.** wgpu-hal leaves buffer and image accesses unclamped where the device has
    `robustBufferAccess2` and robust image access, and enables them; the backend clamped always and turned
    `robustBufferAccess` off. The clamps cost the shadow pass (1.487 against 1.457) and TAA (1.277 against

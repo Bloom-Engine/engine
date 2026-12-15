@@ -38,17 +38,19 @@ pub struct ImageState {
 }
 
 /// To measure what the tracker costs, and only where the driver ignores layouts (MoltenVK):
-/// a build with `BLOOM_MEASURE_NO_TRACKER` set asks for no layout, one with
-/// `BLOOM_MEASURE_NO_BARRIERS` also records no barrier at all. Never a build to keep.
-const MEASURE_NO_BARRIERS: bool = option_env!("BLOOM_MEASURE_NO_BARRIERS").is_some();
-const FULL_BARRIERS: bool = option_env!("BLOOM_MEASURE_FULL_BARRIERS").is_some();
+/// a build with the `measure` feature and `BGPU_MEASURE_NO_TRACKER` set asks for no layout, one
+/// with `BGPU_MEASURE_NO_BARRIERS` also records no barrier at all. Never a build to keep
+/// (`gpu/measure.rs`).
+const MEASURE: bool = cfg!(feature = "measure");
+const MEASURE_NO_BARRIERS: bool = MEASURE && option_env!("BGPU_MEASURE_NO_BARRIERS").is_some();
+const FULL_BARRIERS: bool = MEASURE && option_env!("BGPU_MEASURE_FULL_BARRIERS").is_some();
 const MEASURE_NO_TRACKER: bool =
-    MEASURE_NO_BARRIERS || option_env!("BLOOM_MEASURE_NO_TRACKER").is_some();
+    MEASURE_NO_BARRIERS || MEASURE && option_env!("BGPU_MEASURE_NO_TRACKER").is_some();
 // A real driver needs every one of them.
 #[cfg(not(target_vendor = "apple"))]
 const _: () = assert!(
     !MEASURE_NO_TRACKER,
-    "BLOOM_MEASURE_NO_TRACKER is for a Mac only"
+    "BGPU_MEASURE_NO_TRACKER is for a Mac only"
 );
 
 impl ImageState {
@@ -442,7 +444,7 @@ impl Recorder {
     /// to another layout, the dispatch waits for the compute stage's writes only: the barrier
     /// for all memory and all stages makes a driver wait for more (measured on RADV, 1 to
     /// 5 us of GPU time on a small pass). Everything recorded before those dispatches is
-    /// behind the full barrier that came before them. `BLOOM_MEASURE_FULL_BARRIERS` at build
+    /// behind the full barrier that came before them. `BGPU_MEASURE_FULL_BARRIERS` at build
     /// time keeps the full one, to compare.
     pub fn flush_for_dispatch(&mut self) {
         let commands = self.commands();

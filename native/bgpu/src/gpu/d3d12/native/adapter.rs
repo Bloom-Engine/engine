@@ -195,7 +195,6 @@ impl Instance {
         if !desc.backends.contains(Backends::DX12) {
             return Self(None);
         }
-        crate::gpu::vocab::apply_options(&desc.options);
         let (debug, devices) = debug_layer(desc.flags, &desc.options);
         let flags = match debug {
             true => DXGI_CREATE_FACTORY_DEBUG,

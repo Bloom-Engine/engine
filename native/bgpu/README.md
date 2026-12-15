@@ -154,12 +154,20 @@ let instance = gpu::Instance::new(gpu::InstanceDescriptor {
 });
 ```
 
+`InstanceDescriptor` is not `#[non_exhaustive]`, so that it can be written as a literal; write it with
+`..InstanceDescriptor::new_without_display_handle()` (or another constructor), as a field added later breaks a
+literal without it.
+
 `Options::from_env()` reads the same from `BGPU_*` variables (its documentation lists them), and
 `InstanceDescriptor::with_env()` adds what they say to what the program did not.
 
 **Process-wide.** The limit checks, the per-pass counts, the barrier checks, the HLSL on error, residency sets
 and the platform upscaler are read where no device is at hand, so they hold for the whole process.
-`Instance::new` sets them; a second instance that says otherwise is a logged warning, and the later word holds.
+`Instance::new` sets them, before any backend's; a second instance that says otherwise is a logged warning, and the
+later word holds. A change holds for what is made or checked afterwards.
+
+**Measurement.** A few switches change a backend only to compare it with itself. They are `BGPU_MEASURE_*`
+variables, read only with the `measure` feature, which is off by default (`src/gpu/measure.rs` lists them).
 
 ## Environment variables
 

@@ -44,6 +44,8 @@ external-backend = ["bgpu/external-backend"]
 # Tests only, with d3d12-backend: new memory is filled with garbage rather than zeroed by the
 # system, to prove that nothing reads what was never written (../bgpu/src/gpu/d3d12/native/uploads.rs).
 d3d12-garbage = ["d3d12-backend", "bgpu/d3d12-garbage"]
+# Measurement only, never for a build to keep: bgpu reads its BGPU_MEASURE_* variables (../bgpu/src/gpu/measure.rs).
+measure = ["bgpu/measure"]
 # Tests only, with metal-native: names the textures bound before their first write (../bgpu/src/gpu/metal/native/unwritten.rs).
 unwritten-check = ["metal-native", "bgpu/unwritten-check"]
 # On Apple's systems: Metal without wgpu (../bgpu/src/gpu/metal/native).
