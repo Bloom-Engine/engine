@@ -142,7 +142,14 @@ pub fn blend_factor(factor: BlendFactor) -> MTLBlendFactor {
         B::DstAlpha => M::DestinationAlpha,
         B::OneMinusDstAlpha => M::OneMinusDestinationAlpha,
         B::SrcAlphaSaturated => M::SourceAlphaSaturated,
-        other => panic!("gpu: no Metal blend factor for {other:?}"),
+        B::Constant => M::BlendColor,
+        B::OneMinusConstant => M::OneMinusBlendColor,
+        B::Src1 => M::Source1Color,
+        B::OneMinusSrc1 => M::OneMinusSource1Color,
+        B::Src1Alpha => M::Source1Alpha,
+        B::OneMinusSrc1Alpha => M::OneMinusSource1Alpha,
+        // No catch-all: a factor added to the vocabulary must be mapped here before this compiles
+        // (the constant factors once fell through to a panic at pipeline creation).
     }
 }
 
