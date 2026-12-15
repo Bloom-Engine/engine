@@ -66,7 +66,7 @@ struct Lighting {
     probe_step: vec4<f32>,
     probe_sh: array<mat4x4<f32>, 48>,
     bounce: vec4<f32>, // rgb + strength (set_bounce_light; 0 = off)
-    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid), z = 1: opaque vertex alpha occludes indirect light
+    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid), z = 1: opaque vertex alpha occludes indirect light, w = 1: traced room light carries the diffuse sky (set_traced_gi)
     bounce_origin: vec4<f32>, // x0, z0, 1/cell, cells a side (0 = no grid)
     bounce_cells: array<vec4<u32>, 128>, // two unorm8x4 words a cell: ground albedo rgb + sunlit share, walls rgb + view share
     room_count: vec4<f32>, // x = room lights in use this frame (set_room_box; 0 = off)
@@ -1579,18 +1579,23 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // surfaces that receive no direct light and are outside the IBL
     // environment's strongest region (e.g. shadowed interiors).
     var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;
+    // Traced room light (set_traced_gi): the traced term carries the diffuse sky, so the forward
+    // pass gives its own up here: the ambient seed, the irradiance volume, the bounce grid, the
+    // room lights and (below) the diffuse IBL. Direct light and specular are untouched.
+    let traced_diffuse = lighting.bounce_terms.w > 0.5;
+    if (traced_diffuse) { lit = vec3<f32>(0.0); }
     // (a room's surface, its indirect light baked per vertex: sky and street reach it through the openings, not from the sky its
     // normal faces, so the outdoor light's direction is averaged out and two walls meeting at a corner share light and colour)
     let room_surface = vertex_occlusion < 0.999;
-    if (lighting.probe_origin.w > 0.0) {
+    if (lighting.probe_origin.w > 0.0 && !traced_diffuse) {
         var ind = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a);
         if (room_surface) { ind = 0.5 * (ind + indirect_irradiance(in.world_pos, -n, lighting.ambient.rgb * lighting.ambient.a)); }
         lit = ind * light_diffuse * occlusion;
     }
     var bnc = bounce_irradiance(in.world_pos, n);
     if (room_surface) { bnc = 0.5 * (bnc + bounce_irradiance(in.world_pos, -n)); }
-    lit += bnc * light_diffuse * occlusion;
-    if (lighting.room_count.x > 0.5) {
+    if (!traced_diffuse) { lit += bnc * light_diffuse * occlusion; }
+    if (lighting.room_count.x > 0.5 && !traced_diffuse) {
         lit += room_light_irradiance(in.world_pos, n, in.clip_position.xy) * light_diffuse / PI;
     }
 
@@ -1749,7 +1754,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let f_ibl = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * fc_n;
     let diffuse_weight = select(1.0 - metallic, 1.0, has_spec_gloss);
     let kd = (vec3<f32>(1.0) - f_ibl) * diffuse_weight;
-    let ibl_diffuse = irradiance * base_color * kd * occlusion;
+    let ibl_diffuse = select(irradiance * base_color * kd * occlusion, vec3<f32>(0.0), traced_diffuse);
 
     // Pre-filtered specular sample at mip = roughness * (mips - 1).
     // All env_tex mips are GGX-prefiltered now that diffuse lives in
@@ -1850,6 +1855,18 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // diffuse term. The compensation above handles the metal case;
     // dielectric path is unchanged.
     let hdr_raw = lit + (ibl_diffuse + ibl_spec) * indirect_shadow + emissive;
+    // Traced room light: the diffuse the composite adds is ssgi x this, so it carries the same
+    // factors the forward diffuse IBL had: the diffuse colour, the Fresnel left after the
+    // specular (as the IBL's f_ibl) and the material's occlusion map; not the room's baked vertex
+    // occlusion, which the traced light replaces, and not indirect_shadow, the forward guess at
+    // the sky's visibility in the sun's shadow, which the rays see.
+    let traced_fc = pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    let traced_f = light_f0 + (max(vec3<f32>(1.0 - roughness), light_f0) - light_f0) * traced_fc;
+    let traced_albedo = clamp(
+        light_diffuse * (vec3<f32>(1.0) - traced_f) * mix(1.0, sampled_occlusion, material.uv_transforms[8].w),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
 
     // Final HDR scrub. Two things the rest of the chain can't
     // recover from:
@@ -1911,7 +1928,14 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         //             correct behaviour for AO (occludes indirect
         //             only). 1.0 where fully shadowed, 0.0 where
         //             sunlit. Sky shader overrides with 0.0.
-        vec4<f32>(ssr_base_color, 1.0 - shadow_factor),
+        // With traced room light the composite's ssgi x albedo is the whole diffuse sky, so a
+        // dielectric's albedo carries what the forward diffuse IBL multiplied by (traced_albedo).
+        // SSR reads this albedo as a metal's F0 (mix(0.04, albedo, metallic)), so a metal keeps
+        // its base colour: blended by metallic, exact at 0, as before at 1.
+        vec4<f32>(
+            select(ssr_base_color, mix(traced_albedo, ssr_base_color, metallic), traced_diffuse),
+            1.0 - shadow_factor,
+        ),
     );
 }
 

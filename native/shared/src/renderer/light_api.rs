@@ -72,8 +72,8 @@ impl Renderer {
                 0.0
             }
         };
-        let vo = self.lighting_uniforms.bounce_terms[2];
-        self.lighting_uniforms.bounce_terms = [ok(ground), ok(wall), vo, 0.0];
+        let [_, _, vo, traced] = self.lighting_uniforms.bounce_terms;
+        self.lighting_uniforms.bounce_terms = [ok(ground), ok(wall), vo, traced];
     }
 
     /// Opt-in, kept across frames: an OPAQUE material's vertex colour alpha

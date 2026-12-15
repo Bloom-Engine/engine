@@ -553,8 +553,11 @@ struct TraceParams {
     shadow_vps: array<mat4x4<f32>, 3>,
     shadow_splits: vec4<f32>,
     // x = comparison bias, y = shadows enabled, z = coherent card lighting,
-    // w unused.
+    // w = live instance records.
     shadow_params: vec4<f32>,
+    // Traced room light: x = 1 when a miss returns the environment, y = its intensity,
+    // z = the weather's cloud cover. Only this variant declares it (appended).
+    traced: vec4<f32>,
 };
 
 struct InstanceGiData {
@@ -597,6 +600,29 @@ const BLOOM_TRANSPARENT_GI: bool = false;
 @group(0) @binding(13) var shadow_samp: sampler_comparison;
 @group(0) @binding(14) var card_emissive_atlas: texture_2d<f32>;
 @group(0) @binding(15) var card_radiance_atlas: texture_2d<f32>;
+@group(0) @binding(16) var traced_env_tex: texture_2d<f32>;
+@group(0) @binding(17) var traced_env_samp: sampler;
+
+const TRACED_PI: f32 = 3.14159265358979;
+
+// The environment the forward pass lights with, in direction `dir`, as core.rs reads it:
+// `dir_to_equirect_uv` and `seamless_equirect_uv`, times the env intensity, through
+// `weather_sky_light`. One sky for the forward pass and the rays (ROOMLIGHT 7.2): a change to
+// either reading must be made to both, and the open-court golden test compares them.
+fn traced_sky(dir: vec3<f32>) -> vec3<f32> {
+    let d = normalize(dir);
+    let theta = acos(clamp(d.y, -1.0, 1.0));
+    let phi = atan2(d.z, d.x);
+    let raw_u = phi / (2.0 * TRACED_PI);
+    let half_texel = 0.5 / f32(textureDimensions(traced_env_tex, 0).x);
+    let uv = vec2<f32>(clamp(raw_u - floor(raw_u), half_texel, 1.0 - half_texel), theta / TRACED_PI);
+    let env = textureSampleLevel(traced_env_tex, traced_env_samp, uv, 0.0).rgb * u.traced.y;
+    let closed = smoothstep(0.45, 0.95, u.traced.z);
+    if (closed <= 0.0) { return env; }
+    let luminance = dot(env, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let overcast = vec3<f32>(0.96, 0.98, 1.04) * luminance * 0.8;
+    return mix(env, overcast, closed);
+}
 
 // Ticket 014 V7/V8 — WSRC lookup shared with the SDF path. V8
 // trilinear across the 8 neighbouring probes, nearest octel for
@@ -669,7 +695,13 @@ fn hw_gi_cap(raw_in: vec3<f32>) -> vec3<f32> {
     return raw;
 }
 
-fn hw_gi_miss(_origin_ws: vec3<f32>, _dir_ws: vec3<f32>, _max_t: f32) -> vec3<f32> {
+fn hw_gi_miss(_origin_ws: vec3<f32>, dir_ws: vec3<f32>, _max_t: f32) -> vec3<f32> {
+    // Traced room light: the forward pass has given its diffuse sky up, so a ray that leaves
+    // the scene brings the sky itself. Not capped: the cap is for bright hits, and capping the
+    // sky would make the traced sky dimmer than the forward sky it replaces.
+    if (u.traced.x > 0.5) {
+        return traced_sky(dir_ws);
+    }
     // SSGI owns local bounced radiance, not the receiver's direct environment.
     // The forward material pass already adds ambient + diffuse IBL. Returning
     // sky here counted that same open direction a second time and made small

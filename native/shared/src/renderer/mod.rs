@@ -1025,6 +1025,8 @@ pub struct Renderer {
     pub ssgi_radius: f32,
     /// SSGI master switch.
     pub ssgi_enabled: bool,
+    /// Traced room light, step 1 (`set_traced_gi`): opt-in, off by default.
+    pub(super) traced_gi: bool,
     /// Lazy one-layer physical-transmission continuation for the HW ray-query
     /// and SW SDF GI paths. The ordinary shader/pipeline stays selected when
     /// false, so opaque scenes execute the historical first-hit kernel.
@@ -5763,6 +5765,24 @@ impl Renderer {
                         },
                         count: None,
                     },
+                    // Traced room light: the environment the forward pass lights with, for a ray
+                    // that misses (`traced_sky_view`), and its sampler.
+                    gpu::BindGroupLayoutEntry {
+                        binding: 16,
+                        visibility: gpu::ShaderStages::COMPUTE,
+                        ty: gpu::BindingType::Texture {
+                            sample_type: gpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: gpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    gpu::BindGroupLayoutEntry {
+                        binding: 17,
+                        visibility: gpu::ShaderStages::COMPUTE,
+                        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
                 ],
             });
             let hw_pl_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
@@ -8352,6 +8372,7 @@ impl Renderer {
             ssgi_intensity: 1.0,
             ssgi_radius: 20.0,
             ssgi_enabled: true,
+            traced_gi: false,
             // BLOOM_PT env seeds the initial mode for headless/batch
             // verification runs (keypresses don't reach batch runs);
             // the game overrides it live via set_path_tracing.
@@ -11398,6 +11419,7 @@ impl Renderer {
         self.sky_bind_group = Some(bg);
         self.env_diffuse_texture = Some(diffuse_texture);
         self.lighting_bind_group = new_lighting_bg;
+        self.probe_trace_hw_bg_cache = [None, None];
         // EN-021 — the SSR bind group holds an env view; rebuild it when
         // a new HDR panorama is uploaded.
         self.ssr_bg_cache = None;
@@ -11735,6 +11757,8 @@ impl Renderer {
             self.make_lighting_bind_group("lighting_bg_panorama", &env_view, &diffuse_view);
         self.lighting_bind_group = new_bg;
         self.lighting_bg_is_procedural = false;
+        // The hardware trace's bind group holds the env view (traced room light's sky).
+        self.probe_trace_hw_bg_cache = [None, None];
         // EN-021 — the SSR bind group holds an env view; rebuild it when
         // the env source swaps.
         self.ssr_bg_cache = None;
@@ -11755,6 +11779,7 @@ impl Renderer {
         );
         self.lighting_bind_group = new_bg;
         self.lighting_bg_is_procedural = true;
+        self.probe_trace_hw_bg_cache = [None, None];
         // EN-021 — the SSR env-fallback binding should track the active
         // env source. (SSR keeps sampling sky_texture today; nulling the
         // cache here at least rebuilds against the current state on the
@@ -12772,6 +12797,8 @@ impl Renderer {
         self.lighting_uniforms.camera_pos[3] = preserved_env_intensity;
         self.lighting_uniforms.frame_misc = preserved_frame_misc;
         self.lighting_uniforms.bounce_terms[2] = preserved_vertex_occlusion;
+        // (set_traced_gi is a setting too: bounce_terms.w says the forward diffuse gives way)
+        self.lighting_uniforms.bounce_terms[3] = self.traced_gi_flag();
         // The weather is a setting, not per-frame state: it must be in the
         // block for every path that draws with it, including the direct 2D
         // one, which never runs the material system's begin-frame.
