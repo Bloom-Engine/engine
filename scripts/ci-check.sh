@@ -356,6 +356,9 @@ run_component() {
       else
         hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
         ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
+        # bgpu's integration tests (native/bgpu/tests) on that backend too: they were bloom-shared's.
+        hr "bgpu: cargo test --release --features $BLOOM_BACKEND_FEATURE --tests"
+        ( cd native/bgpu && cargo test --release --features "$BLOOM_BACKEND_FEATURE" --tests )
       fi
       ;;
     wasm-check)
@@ -486,12 +489,12 @@ run_component() {
       hr "Bloom's Vulkan on lavapipe: tools/vulkan_run.py --quick"
       BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan python3 tools/vulkan_run.py --quick
       # The backend's own unit tests (gpu::vulkan::*, the test rig in testing.rs): with
-      # BLOOM_VULKAN_RIG_REQUIRED=1 a missing validation layer or device fails them instead of a
+      # BGPU_VULKAN_RIG_REQUIRED=1 a missing validation layer or device fails them instead of a
       # "skip:" line, and the two rig tests must be among those that passed.
       hr "Bloom's Vulkan unit tests on lavapipe, validation layer required"
       (
         cd native/bgpu
-        BLOOM_VULKAN_RIG_REQUIRED=1 cargo test --release --features vulkan-backend --lib gpu::vulkan:: \
+        BGPU_VULKAN_RIG_REQUIRED=1 cargo test --release --features vulkan-backend --lib gpu::vulkan:: \
           > ../../vulkan-results/vulkan-unit.log 2>&1 \
           || { tail -60 ../../vulkan-results/vulkan-unit.log; exit 1; }
       )
@@ -504,15 +507,15 @@ run_component() {
         fi
       done
       # A window: an Xlib window on Xvfb, frames taken, drawn and presented through four sizes, a
-      # minimised window without a swapchain (tests/vulkan_surface.rs), validation layer on.
+      # minimised window without a swapchain (native/bgpu/tests/vulkan_surface.rs), validation layer on.
       hr "Bloom's Vulkan presenting to an Xlib window on Xvfb, validation layer on"
       if ! command -v xvfb-run >/dev/null 2>&1; then
         echo "KIT PROVED NOTHING: xvfb-run is not installed, so no window was drawn to" >&2
         return 2
       fi
       (
-        cd native/shared
-        BLOOM_VULKAN_INFO=1 BGPU_VALIDATION=1 xvfb-run -a -s "-screen 0 640x480x24" \
+        cd native/bgpu
+        BGPU_INFO=1 BGPU_VALIDATION=1 xvfb-run -a -s "-screen 0 640x480x24" \
           cargo test --release --features vulkan-backend --test vulkan_surface \
           > ../../vulkan-results/vulkan-surface.log 2>&1 \
           || { tail -60 ../../vulkan-results/vulkan-surface.log; exit 1; }
@@ -531,14 +534,14 @@ run_component() {
         return 1
       fi
       # The library's other GPU tests (transient pool, virtual geometry, occlusion, ...): they return
-      # early without a device. BLOOM_GPU_TESTS_REQUIRED=1 (src/test_device.rs) makes that a failure.
+      # early without a device. BGPU_TESTS_REQUIRED=1 (src/test_device.rs) makes that a failure.
       hr "the library's GPU tests on Bloom's Vulkan on lavapipe, a device required"
       (
         cd native/shared
-        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan cargo test --release \
+        BGPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan cargo test --release \
           --features vulkan-backend --lib -- --skip gpu::vulkan:: \
           > ../../vulkan-results/library-gpu.log 2>&1 \
-          || { grep -E "FAILED|panicked|BLOOM_GPU_TESTS_REQUIRED" ../../vulkan-results/library-gpu.log | head -40; exit 1; }
+          || { grep -E "FAILED|panicked|BGPU_TESTS_REQUIRED" ../../vulkan-results/library-gpu.log | head -40; exit 1; }
       ) || return 1
       grep -E "^test result" vulkan-results/library-gpu.log
       # Integer targets cleared to their integers, read back bit for bit (src/gpu/clear_tests.rs):
@@ -553,7 +556,7 @@ run_component() {
       hr "integer clears and mapping on Bloom's Vulkan on lavapipe, validation layer on"
       (
         cd native/bgpu
-        BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_VALIDATION=1 BGPU_INFO=1 BGPU_BACKEND=vulkan \
+        BGPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_VALIDATION=1 BGPU_INFO=1 BGPU_BACKEND=vulkan \
           cargo test --release --features vulkan-backend --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests gpu::read_only_depth_tests gpu::owned_pass_tests gpu::validation_tests gpu::destroy_tests gpu::format_tests \
           > ../../vulkan-results/integer-clears.log 2>&1 \
           || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|read-only depth|owned passes|validation full|validation unbuilt|validation features|every format|formats:|texture limits|texture data|refused depth|uncaught|invalid copy|timestamps refused|destroy refused|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
@@ -759,11 +762,11 @@ run_component() {
       fi
       # Ray queries on Bloom's Vulkan (on by default off Android; the golden suite above runs its
       # ray-query paths): one ray against a known triangle and one past it, validation layer on.
-      # BLOOM_REQUIRE_RAY_QUERY=1 makes a device without them a failure.
+      # BGPU_REQUIRE_RAY_QUERY=1 makes a device without them a failure (native/bgpu/tests).
       hr "a ray against a known triangle on Bloom's Vulkan, validation layer on"
       (
-        cd native/shared
-        BLOOM_REQUIRE_RAY_QUERY=1 BLOOM_VULKAN_INFO=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 BGPU_BACKEND=vulkan \
+        cd native/bgpu
+        BGPU_REQUIRE_RAY_QUERY=1 BGPU_INFO=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 BGPU_BACKEND=vulkan \
           cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture \
           > ../../vulkan-results/ray-query-native.log 2>&1 \
           || { tail -80 ../../vulkan-results/ray-query-native.log; exit 1; }
@@ -800,7 +803,7 @@ run_component() {
       hr "Bloom's Vulkan unit tests on lavapipe (Windows), validation layer required"
       (
         cd native/bgpu
-        BLOOM_VULKAN_RIG_REQUIRED=1 cargo test --release --features vulkan-backend --lib gpu::vulkan:: \
+        BGPU_VULKAN_RIG_REQUIRED=1 cargo test --release --features vulkan-backend --lib gpu::vulkan:: \
           > ../../vulkan-results/vulkan-unit.log 2>&1 \
           || { tail -60 ../../vulkan-results/vulkan-unit.log; exit 1; }
       )
@@ -814,8 +817,8 @@ run_component() {
       done
       hr "a ray against a known triangle on Bloom's Vulkan (Windows lavapipe), validation layer on"
       (
-        cd native/shared
-        BLOOM_REQUIRE_RAY_QUERY=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 \
+        cd native/bgpu
+        BGPU_REQUIRE_RAY_QUERY=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 \
           cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture \
           > ../../vulkan-results/ray-query-native.log 2>&1 \
           || { tail -80 ../../vulkan-results/ray-query-native.log; exit 1; }
@@ -1014,7 +1017,7 @@ run_component() {
       mkdir -p metal-results
       (
         cd native/bgpu
-        BLOOM_GPU_TESTS_REQUIRED=1 \
+        BGPU_TESTS_REQUIRED=1 \
           cargo test --release --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests \
           > ../../metal-results/bgpu-tests.log 2>&1 \
           || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|panicked|expected" ../../metal-results/bgpu-tests.log | head -20; exit 1; }

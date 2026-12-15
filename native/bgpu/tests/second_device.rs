@@ -13,7 +13,7 @@
 //! validation layer must stay silent about buffers and about what is left when
 //! a device is destroyed; without the layer the test still fails by crashing.
 
-use bloom_shared::gpu;
+use bgpu::gpu;
 use std::sync::Mutex;
 
 static MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -39,7 +39,7 @@ fn a_second_device_gets_no_buffer_of_the_first() {
     }
     let mut devices = 0;
     for round in 0..8u64 {
-        let mut descriptor = bloom_shared::gpu_env::descriptor();
+        let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle_from_env();
         descriptor.flags = descriptor.flags.with_env();
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),

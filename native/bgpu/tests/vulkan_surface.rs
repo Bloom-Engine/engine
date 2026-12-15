@@ -21,7 +21,7 @@ fn main() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod surface {
-    use bloom_shared::gpu;
+    use bgpu::gpu;
 
     const SIZE: u32 = 64;
 
@@ -46,8 +46,8 @@ mod surface {
     /// A Mac view with a Metal layer.
     #[cfg(target_os = "macos")]
     mod window {
-        use bloom_shared::gpu;
-        use bloom_shared::gpu::rwh;
+        use bgpu::gpu;
+        use bgpu::gpu::rwh;
         use objc2::{class, msg_send, runtime::AnyObject};
         #[link(name = "QuartzCore", kind = "framework")]
         #[link(name = "AppKit", kind = "framework")]
@@ -90,8 +90,8 @@ mod surface {
     /// An Xlib window on `DISPLAY`'s server. The calls are declared here: the crate has no X11 crate.
     #[cfg(target_os = "linux")]
     mod window {
-        use bloom_shared::gpu;
-        use bloom_shared::gpu::rwh;
+        use bgpu::gpu;
+        use bgpu::gpu::rwh;
         use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 
         #[link(name = "X11")]
@@ -187,7 +187,7 @@ mod surface {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::VULKAN,
             flags: gpu::InstanceFlags::default().with_env(),
-            ..bloom_shared::gpu_env::descriptor()
+            ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
         });
         let window = window::Window::new(SIZE);
         let surface = unsafe { instance.create_surface_unsafe(window.target()) }.unwrap();

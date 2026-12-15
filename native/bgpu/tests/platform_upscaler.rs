@@ -7,7 +7,7 @@
 //! black, and close to a bilinear upscale of the same frame (PSNR floor below). A Metal device
 //! without the scaler (MetalFX missing, or `supportsDevice:` says no) skips with a line saying so.
 
-use bloom_shared::gpu;
+use bgpu::gpu;
 
 const OUT: (u32, u32) = (128, 72);
 const IN: (u32, u32) = (96, 54);
@@ -17,7 +17,7 @@ const IN: (u32, u32) = (96, 54);
 const PSNR_FLOOR: f64 = 40.0;
 
 fn device() -> Option<(gpu::Adapter, gpu::Device, gpu::Queue)> {
-    let mut descriptor = bloom_shared::gpu_env::descriptor();
+    let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle_from_env();
     descriptor.flags = descriptor.flags.with_env();
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
@@ -190,7 +190,7 @@ fn platform_upscaler_upscales_a_still_frame() {
         for x in 0..IN.0 {
             let [r, g, b] = source(x, y);
             for c in [r, g, b, alpha(x)] {
-                pixels.extend_from_slice(&half::f16::from_f32(c).to_le_bytes());
+                pixels.extend_from_slice(&f16_bits(c).to_le_bytes());
             }
         }
     }
@@ -270,7 +270,7 @@ fn platform_upscaler_upscales_a_still_frame() {
             let want = bilinear(x, y);
             for (c, want) in want.iter().enumerate() {
                 let bytes = [data[at + 2 * c], data[at + 2 * c + 1]];
-                let got = half::f16::from_le_bytes(bytes).to_f32();
+                let got = f32_of(u16::from_le_bytes(bytes));
                 assert!(
                     got.is_finite(),
                     "output pixel ({x}, {y}) channel {c} is {got}"
@@ -282,7 +282,7 @@ fn platform_upscaler_upscales_a_still_frame() {
                 squared += d * d;
                 count += 1;
             }
-            let got = half::f16::from_le_bytes([data[at + 6], data[at + 7]]).to_f32();
+            let got = f32_of(u16::from_le_bytes([data[at + 6], data[at + 7]]));
             let sx = ((x as f32 + 0.5) * IN.0 as f32 / OUT.0 as f32 - 0.5).max(0.0);
             alpha_sum += got as f64;
             alpha_error += (got - (0.25 + 0.5 * (sx / (IN.0 - 1) as f32).min(1.0))).abs() as f64;
@@ -313,4 +313,48 @@ fn platform_upscaler_upscales_a_still_frame() {
         psnr >= PSNR_FLOOR,
         "PSNR {psnr:.2} dB under the floor {PSNR_FLOOR} dB"
     );
+}
+
+/// A half float's bits, rounded to the nearest (ties to even), as `half::f16::from_f32`: bgpu has
+/// no `half` crate.
+fn f16_bits(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exponent = ((bits >> 23) & 0xff) as i32;
+    let mantissa = bits & 0x7f_ffff;
+    if exponent == 0xff {
+        return sign | 0x7c00 | if mantissa != 0 { 0x200 } else { 0 };
+    }
+    let e = exponent - 127 + 15;
+    if e >= 0x1f {
+        return sign | 0x7c00;
+    }
+    // Rounds `value >> shift` to the nearest, ties to even.
+    let round = |value: u32, shift: u32| {
+        let kept = value >> shift;
+        let rest = value & ((1 << shift) - 1);
+        let halfway = 1 << (shift - 1);
+        kept + u32::from(rest > halfway || (rest == halfway && kept & 1 == 1))
+    };
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        return sign | round(mantissa | 0x80_0000, (14 - e) as u32) as u16;
+    }
+    // A carry out of the mantissa raises the exponent, as it should.
+    sign | round(((e as u32) << 23) | mantissa, 13) as u16
+}
+
+/// A half float's value, as `half::f16::to_f32`.
+fn f32_of(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let mantissa = f32::from(bits & 0x3ff);
+    match exponent {
+        0 => sign * mantissa * 2f32.powi(-24),
+        0x1f if mantissa == 0.0 => sign * f32::INFINITY,
+        0x1f => f32::NAN,
+        _ => sign * (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
+    }
 }

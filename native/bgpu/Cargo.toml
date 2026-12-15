@@ -105,3 +105,9 @@ web-sys = { version = "0.3", features = ["console", "HtmlCanvasElement"] }
 
 [dev-dependencies]
 pollster = "0.4"
+
+# AppKit wants the main thread: no test harness (tests/vulkan_surface.rs).
+[[test]]
+name = "vulkan_surface"
+harness = false
+required-features = ["vulkan-backend"]

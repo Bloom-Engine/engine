@@ -8,8 +8,8 @@
 //!
 //! Runs on a non-CPU GPU adapter and skips without one, like the golden suite.
 
-use bloom_shared::gpu;
-use bloom_shared::gpu::util::DeviceExt;
+use bgpu::gpu;
+use bgpu::gpu::util::DeviceExt;
 
 const DRAWS: u32 = 8;
 
@@ -35,7 +35,7 @@ fn device() -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         backend_options: gpu::BackendOptions::from_env_or_default(),
-        ..bloom_shared::gpu_env::descriptor()
+        ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

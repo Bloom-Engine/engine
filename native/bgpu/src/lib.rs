@@ -14,7 +14,7 @@ pub mod gpu;
 pub use gpu::*;
 
 /// The test-device helpers of the library tests of bgpu and of the crates that use it (feature
-/// `test-support`): a "skip:" line without a device, `BLOOM_GPU_TESTS_REQUIRED=1`, and one test at
+/// `test-support`): a "skip:" line without a device, `BGPU_TESTS_REQUIRED=1`, and one test at
 /// a time on WARP.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
