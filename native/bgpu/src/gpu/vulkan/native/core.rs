@@ -75,6 +75,9 @@ pub struct Core {
     closed: AtomicBool,
     /// Encoders and command buffers not submitted. They may name what is on the list.
     pub open: AtomicUsize,
+    /// The device's `Validation::Full`, for objects that see the core alone (`destroy`). Set with
+    /// the device's own (`Device::set_validation`), and as it, never unset.
+    pub full: AtomicBool,
 }
 
 /// What ray queries need of the device: the extensions' calls, as the instance is asked for
@@ -153,12 +156,25 @@ impl Core {
             list: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
             open: AtomicUsize::new(0),
+            full: AtomicBool::new(false),
         }
     }
 
     /// Everything dropped so far, for a submission to hold until it is done.
     pub fn take(&self) -> Dropped {
         std::mem::take(&mut *lock(&self.list))
+    }
+
+    /// Dropped as a dropped object is: after the work submitted so far is done, while no encoder
+    /// is open (`life.rs`).
+    pub fn drop_later(&self, object: Box<dyn Any + Send>) {
+        let mut list = lock(&self.list);
+        if self.closed.load(SeqCst) {
+            drop(list);
+            drop(object);
+        } else {
+            list.push(object);
+        }
     }
 
     pub fn put_back(&self, mut dropped: Dropped) {

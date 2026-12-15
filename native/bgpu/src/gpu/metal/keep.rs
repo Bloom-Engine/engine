@@ -17,6 +17,12 @@ impl List {
         std::mem::take(&mut *self.lock())
     }
 
+    /// Dropped as a dropped object is: after the work submitted so far is done, while no encoder
+    /// is open (`life.rs`).
+    pub fn push(&self, object: Box<dyn Any + Send + Sync>) {
+        self.lock().push(object);
+    }
+
     /// For objects that still may be named by commands not submitted.
     pub fn put_back(&self, dropped: Dropped) {
         self.lock().extend(dropped);

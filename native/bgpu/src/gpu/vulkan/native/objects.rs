@@ -81,8 +81,18 @@ pub struct Group {
     pub pass: AtomicU64,
     /// Its label while the checks are on (gpu/usage_check.rs).
     pub label: Option<Box<str>>,
+    /// Of the buffers and textures it names, with `Validation::Full` (`life.rs`).
+    pub lives: Box<[crate::gpu::life::Life]>,
     /// The buffers, views and samplers the set names: a set must not outlive them.
     _named: Vec<Box<dyn Any + Send + Sync>>,
+}
+
+impl Group {
+    /// What it names, for the message when one is destroyed (`life.rs`).
+    pub fn name(&self) -> String {
+        let label = self.label.as_deref().unwrap_or("(unlabeled)");
+        format!("a buffer or texture of bind group `{label}`")
+    }
 }
 
 impl std::fmt::Debug for Group {
@@ -361,11 +371,16 @@ impl Device {
             };
             entries.push((entry.binding, resource));
         }
+        let lives = match self.0.errors.full() {
+            true => crate::gpu::life::lives(desc),
+            false => Box::default(),
+        };
         let group = Group {
             raw: group::BindGroup::new(layout.clone(), &entries),
             shown: shown.into(),
             pass: AtomicU64::new(0),
             label: crate::gpu::usage_check::label(desc.label, self.0.errors.full()),
+            lives,
             _named: named,
         };
         let core = &self.0.core;

@@ -8,6 +8,7 @@ use super::core::{must, Com, Core, Kept};
 use super::device::Queue;
 use super::device::Shared;
 use crate::gpu::descriptors::{BindingResource, BufferBinding};
+use crate::gpu::life::Life;
 use crate::gpu::mapping::{self, MappedMut};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
 use crate::gpu::{BufferMapState, MapMode};
@@ -149,6 +150,8 @@ pub(super) struct Info {
     /// For messages (`Buffer::name`).
     label: Option<Box<str>>,
     map: Arc<mapping::Mapping>,
+    /// Destroyed (`destroy`).
+    life: Life,
 }
 
 impl PartialEq for Buffer {
@@ -188,6 +191,7 @@ impl Buffer {
                     heap != Heap::Device,
                     desc.size,
                 )),
+                life: Life::default(),
             }),
         )
     }
@@ -195,6 +199,17 @@ impl Buffer {
     #[inline(always)]
     pub(super) fn raw(&self) -> &Kept<RawBuffer> {
         &self.0
+    }
+
+    pub(crate) fn life(&self) -> &Life {
+        &self.1.life
+    }
+
+    /// WebGPU's `destroy`. Here it only marks the buffer, with or without `Validation::Full`:
+    /// mapping or writing it is an error from now on, and its memory goes with the last handle,
+    /// as a committed resource's memory goes only with the resource (`life.rs`).
+    pub fn destroy(&self) {
+        self.1.life.destroy();
     }
 
     pub(super) fn take_unzeroed(&self) -> bool {
@@ -302,6 +317,12 @@ impl<'a> BufferSlice<'a> {
         _mode: MapMode,
         callback: impl FnOnce(Result<(), crate::gpu::BufferAsyncError>) + Send + 'static,
     ) {
+        if self.buffer.1.life.destroyed() {
+            let name = self.buffer.name();
+            self.buffer
+                .invalid(format!("map_async: {name} is destroyed"));
+            return callback(Err(crate::gpu::BufferAsyncError));
+        }
         let map = self.buffer.1.map.clone();
         match self.buffer.1.shared.upgrade() {
             Some(shared) => {
@@ -338,6 +359,12 @@ impl<'a> BufferSlice<'a> {
     /// The first byte of the slice in memory the CPU sees, or in the CPU's copy of a buffer mapped
     /// when made.
     fn start(&self, to: &str) -> Option<*mut u8> {
+        if self.buffer.1.life.destroyed() {
+            let name = self.buffer.name();
+            self.buffer
+                .invalid(format!("{name} is destroyed: it cannot be mapped to {to}"));
+            return None;
+        }
         if let Some(start) = self.buffer.1.map.made_bytes(self.offset, self.size) {
             return Some(start);
         }

@@ -5,13 +5,14 @@ use super::device::Queue;
 use super::device::Shared;
 use super::memory::Allocation;
 use crate::gpu::descriptors::{BindingResource, BufferBinding};
+use crate::gpu::life::Life;
 use crate::gpu::mapping::{MappedMut, Mapping};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
 use crate::gpu::{BufferMapState, MapMode};
 use ash::vk;
 use std::borrow::Cow;
 use std::ops::{Bound, Deref, RangeBounds};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Weak};
 
 /// The Vulkan buffer and its memory, destroyed together.
@@ -20,15 +21,36 @@ pub struct RawBuffer {
     core: Arc<Core>,
     pub raw: vk::Buffer,
     pub allocation: Allocation,
+    /// Its memory is freed already (`destroy`): the buffer is never used again, and goes later.
+    freed: AtomicBool,
 }
 
 impl Drop for RawBuffer {
     fn drop(&mut self) {
         unsafe { self.core.raw.destroy_buffer(self.raw, None) };
-        lock(&self.core.memory).free(&self.core.raw, &self.allocation);
+        self.free_memory();
         self.core.count(|c| &c.buffers, -1);
-        self.core
-            .count(|c| &c.buffer_memory, -(self.allocation.size as isize));
+    }
+}
+
+impl RawBuffer {
+    /// Frees its memory, once. Before it drops only for a destroyed buffer (`life.rs`), which
+    /// nothing uses from then on: Vulkan lets a buffer outlive its memory if it is not used.
+    fn free_memory(&self) {
+        if !self.freed.swap(true, Relaxed) {
+            lock(&self.core.memory).free(&self.core.raw, &self.allocation);
+            self.core
+                .count(|c| &c.buffer_memory, -(self.allocation.size as isize));
+        }
+    }
+}
+
+/// Frees a destroyed buffer's memory when dropped, from the device's list (`Core::drop_later`).
+struct FreeBuffer(Arc<RawBuffer>);
+
+impl Drop for FreeBuffer {
+    fn drop(&mut self) {
+        self.0.free_memory();
     }
 }
 
@@ -59,6 +81,7 @@ impl RawBuffer {
             core: core.clone(),
             raw,
             allocation,
+            freed: AtomicBool::new(false),
         }
     }
 }
@@ -78,6 +101,8 @@ pub(super) struct Info {
     /// For messages (`Buffer::name`).
     label: Option<Box<str>>,
     map: Arc<Mapping>,
+    /// Destroyed (`destroy`).
+    life: Life,
 }
 
 /// The same buffer, not the same contents.
@@ -139,6 +164,7 @@ impl Buffer {
                 usage: desc.usage,
                 label: desc.label.map(Into::into),
                 map: Arc::new(Mapping::new(desc.mapped_at_creation, host, desc.size)),
+                life: Life::default(),
             }),
         )
     }
@@ -155,6 +181,25 @@ impl Buffer {
 
     pub(super) fn unzeroed(&self) -> bool {
         !self.1.zeroed.load(Relaxed)
+    }
+
+    pub(crate) fn life(&self) -> &Life {
+        &self.1.life
+    }
+
+    /// WebGPU's `destroy`. With `Validation::Full`, its memory is freed once the work submitted so
+    /// far is done, and a command buffer that names it is refused (`life.rs`); unless it is mapped
+    /// now, as a range of it may still be held. Without it nothing is freed early: the memory
+    /// goes with the last handle. Either way, mapping it is an error from now on.
+    pub fn destroy(&self) {
+        if !self.1.life.destroy() {
+            return;
+        }
+        let unmapped = self.1.map.state() == BufferMapState::Unmapped;
+        if unmapped && self.0.core().full.load(SeqCst) {
+            let core = self.0.core();
+            core.drop_later(Box::new(FreeBuffer(self.0.shared())));
+        }
     }
 
     pub(super) fn info(&self) -> Weak<Info> {
@@ -254,6 +299,12 @@ impl<'a> BufferSlice<'a> {
         _mode: MapMode,
         callback: impl FnOnce(Result<(), crate::gpu::BufferAsyncError>) + Send + 'static,
     ) {
+        if self.buffer.1.life.destroyed() {
+            let name = self.buffer.name();
+            self.buffer
+                .invalid(format!("map_async: {name} is destroyed"));
+            return callback(Err(crate::gpu::BufferAsyncError));
+        }
         let map = self.buffer.1.map.clone();
         match self.buffer.1.shared.upgrade() {
             Some(shared) => {
@@ -290,6 +341,12 @@ impl<'a> BufferSlice<'a> {
     /// The first byte of the slice in memory the CPU sees, or in the CPU's copy of a buffer mapped
     /// when made.
     fn start(&self, to: &str) -> Option<*mut u8> {
+        if self.buffer.1.life.destroyed() {
+            let name = self.buffer.name();
+            self.buffer
+                .invalid(format!("{name} is destroyed: it cannot be mapped to {to}"));
+            return None;
+        }
         if let Some(start) = self.buffer.1.map.made_bytes(self.offset, self.size) {
             return Some(start);
         }

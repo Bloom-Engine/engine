@@ -107,7 +107,7 @@ pub(crate) struct Invalid(Option<Box<str>>);
 
 #[cfg_attr(bloom_webgpu, allow(dead_code))]
 impl Invalid {
-    fn set(&mut self, why: &str) {
+    pub(crate) fn set(&mut self, why: &str) {
         if self.0.is_none() {
             self.0 = Some(why.into());
         }
@@ -177,8 +177,19 @@ impl DeviceErrors {
         self.full.load(Relaxed)
     }
 
-    pub(crate) fn set_validation(&self, validation: Validation) {
-        self.full.store(validation == Validation::Full, Relaxed);
+    /// One way: once `Full`, a device stays so, as memory freed early by `destroy` relies on its
+    /// checks from then on (`life.rs`). Asked back, a validation error. Whether it is `Full` now.
+    pub(crate) fn set_validation(&self, validation: Validation) -> bool {
+        if validation == Validation::Full {
+            self.full.store(true, Relaxed);
+        } else if self.full() {
+            self.invalid(
+                "set_validation(Default): a device with Validation::Full stays so (destroyed objects \
+                 freed early rely on its checks)"
+                    .into(),
+            );
+        }
+        self.full()
     }
 
     /// A validation error while commands are recorded. With `Validation::Full` it makes them
@@ -191,6 +202,29 @@ impl DeviceErrors {
             invalid.set(&description);
         }
         self.invalid(description);
+    }
+
+    /// A command names `life`, a buffer or texture (`what` says which, for the message). With
+    /// `Validation::Full` it is kept in `uses`, for the submit (`life.rs`), or, destroyed, is a
+    /// recording error. Whether the command may be recorded: without `Full` always, as nothing is
+    /// freed early then.
+    #[cfg_attr(any(bloom_webgpu, bloom_d3d12, bloom_external), allow(dead_code))]
+    pub(crate) fn uses(
+        &self,
+        invalid: &mut Invalid,
+        uses: &mut crate::gpu::life::Uses,
+        life: &crate::gpu::life::Life,
+        what: impl FnOnce() -> String,
+    ) -> bool {
+        if !self.full() {
+            return true;
+        }
+        if life.destroyed() {
+            self.recording(invalid, format!("{} is destroyed", what()));
+            return false;
+        }
+        uses.add(life);
+        true
     }
 
     /// At a submit: whether one of the command buffers is invalid (`recording`). If so it is

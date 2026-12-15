@@ -58,6 +58,14 @@ differences:
   texture drawn to and bound in one pass, depth targets included. With it, a recording error makes the command
   buffer invalid, and a submit carrying one submits nothing. A WebGPU-API program turns it on; the renderer
   leaves it off and pays nothing. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's other promises on top.
+  The switch is one way: a device with `Full` keeps it.
+- **`destroy()` frees memory early only with `Validation::Full`.** On Vulkan and Metal, `Buffer::destroy` and
+  `Texture::destroy` with `Full` free the memory once the work submitted so far is done; a command that
+  names the object afterwards is a recording error, and a command buffer recorded before and submitted
+  after is refused at the submit, as in WebGPU. **With validation off, `destroy()` frees no memory early:**
+  it marks the object (mapping or writing it is then an error) and the memory goes with the last handle,
+  as without `destroy`. A WebGPU-API program that counts on `destroy` for memory turns `Full` on. On
+  D3D12 `destroy` only marks the object for now, with or without `Full`. A mapped buffer is not freed early.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`
   buffer after `map_async`, and `Buffer::map_state()` gives WebGPU's `Unmapped`, `Pending` or `Mapped`.
   `map_async` calls back once all the work submitted before it is done, not only the work that used the

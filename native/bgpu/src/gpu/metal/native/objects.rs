@@ -5,6 +5,7 @@ use super::queue::Queue;
 use super::queue::Shared;
 use super::Device;
 use crate::gpu::descriptors::*;
+use crate::gpu::life::Life;
 use crate::gpu::mapping::{MappedMut, Mapping};
 use crate::gpu::metal::{self, GroupLayout, Kept, Resource, ShaderSource};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
@@ -27,6 +28,8 @@ struct Info {
     /// For messages (`Buffer::name`).
     label: Option<Box<str>>,
     map: Arc<Mapping>,
+    /// Destroyed (`destroy`).
+    life: Life,
 }
 
 /// The same buffer, not the same contents.
@@ -55,6 +58,7 @@ impl Buffer {
                 usage: desc.usage,
                 label: desc.label.map(Into::into),
                 map: Arc::new(Mapping::new(desc.mapped_at_creation, seen, desc.size)),
+                life: Life::default(),
             }),
         )
     }
@@ -62,6 +66,23 @@ impl Buffer {
     #[inline(always)]
     pub(super) fn raw(&self) -> &Kept<metal::Buffer> {
         &self.0
+    }
+
+    pub(crate) fn life(&self) -> &Life {
+        &self.1.life
+    }
+
+    /// WebGPU's `destroy`. With `Validation::Full`, its memory is emptied once the work submitted
+    /// so far is done, and a command buffer that names it is refused (`life.rs`); unless it is
+    /// mapped now, as a range of it may still be held. Without it nothing is freed early: the
+    /// memory goes with the last handle. Either way, mapping it is an error from now on.
+    pub fn destroy(&self) {
+        let shared = &self.1.shared;
+        let unmapped = self.1.map.state() == BufferMapState::Unmapped;
+        if self.1.life.destroy() && unmapped && shared.errors.full() {
+            let buffer = (*self.0).clone();
+            shared.list.push(Box::new(metal::Purge::Buffer(buffer)));
+        }
     }
 
     #[inline(always)]
@@ -153,6 +174,12 @@ impl<'a> BufferSlice<'a> {
         _mode: MapMode,
         callback: impl FnOnce(Result<(), crate::gpu::BufferAsyncError>) + Send + 'static,
     ) {
+        if self.buffer.1.life.destroyed() {
+            let name = self.buffer.name();
+            self.buffer
+                .invalid(format!("map_async: {name} is destroyed"));
+            return callback(Err(crate::gpu::BufferAsyncError));
+        }
         let map = self.buffer.1.map.clone();
         map.pending();
         self.buffer.1.shared.when_done(Box::new(move || {
@@ -184,6 +211,12 @@ impl<'a> BufferSlice<'a> {
     /// The first byte of the slice in shared storage, or in the CPU's copy of a buffer mapped when
     /// made.
     fn start(&self, to: &str) -> Option<*mut u8> {
+        if self.buffer.1.life.destroyed() {
+            let name = self.buffer.name();
+            self.buffer
+                .invalid(format!("{name} is destroyed: it cannot be mapped to {to}"));
+            return None;
+        }
         if let Some(start) = self.buffer.1.map.made_bytes(self.offset, self.size) {
             return Some(start);
         }
@@ -225,7 +258,18 @@ pub struct BindGroup(
     /// Its label and the parts of textures it shows, while the checks are on
     /// (gpu/usage_check.rs).
     pub(super) Option<Arc<(Option<Box<str>>, Vec<crate::gpu::usage_check::Part>)>>,
+    /// Of the buffers and textures it names, with `Validation::Full` (`life.rs`).
+    pub(super) Arc<[Life]>,
 );
+
+impl BindGroup {
+    /// What it names, for the message when one is destroyed (`life.rs`).
+    pub(super) fn name(&self) -> String {
+        let label = self.2.as_ref().and_then(|shown| shown.0.as_deref());
+        let label = label.unwrap_or("(unlabeled)");
+        format!("a buffer or texture of bind group `{label}`")
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct PipelineLayout(Arc<[Option<Arc<GroupLayout>>]>);
@@ -410,6 +454,10 @@ impl Device {
             Kept::with(&self.0.list, group, with),
             FreshGroup::new(fresh),
             shown,
+            match self.0.errors.full() {
+                true => crate::gpu::life::lives(desc).into(),
+                false => Arc::from([]),
+            },
         )
     }
 

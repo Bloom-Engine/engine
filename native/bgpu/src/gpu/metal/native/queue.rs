@@ -375,7 +375,12 @@ impl Queue {
             fresh.push(commands.fresh);
             kept.extend(commands.kept);
             open.push(commands.open);
-            invalid.push(commands.invalid);
+            let mut invalid_now = commands.invalid;
+            // It names what was destroyed since it was recorded (`life.rs`): invalid too.
+            if self.0.errors.full() && commands.uses.destroyed() {
+                invalid_now.set("it names a buffer or texture destroyed since it was recorded");
+            }
+            invalid.push(invalid_now);
         }
         // One is invalid (`Validation::Full`): none goes, as in WebGPU; the writes so far do.
         // Never committed, the command buffers and what was made for them alone just drop.

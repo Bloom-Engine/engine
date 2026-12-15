@@ -88,6 +88,26 @@ objects! {
     ResidencySet: MTLResidencySet;
 }
 
+/// Empties a destroyed buffer's or texture's memory when dropped, from the device's list
+/// (`life.rs`): Metal frees a purgeable resource's memory once it is emptied, and the object, never
+/// used again, goes with its last handle.
+#[derive(Debug)]
+pub enum Purge {
+    Buffer(Buffer),
+    Texture(Texture),
+}
+
+impl Drop for Purge {
+    #[allow(unused_unsafe)]
+    fn drop(&mut self) {
+        let empty = MTLPurgeableState::Empty;
+        match self {
+            Purge::Buffer(buffer) => unsafe { buffer.setPurgeableState(empty) },
+            Purge::Texture(texture) => unsafe { texture.setPurgeableState(empty) },
+        };
+    }
+}
+
 /// Copies and fills, until it is dropped.
 #[derive(Debug)]
 pub struct Blit(Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>);

@@ -28,7 +28,11 @@ impl Device {
     /// How much of WebGPU this device checks: `Validation::Full` for a WebGPU-API program,
     /// `Default` (what the renderer runs with) otherwise. Commands recorded after it see it.
     pub fn set_validation(&self, validation: crate::gpu::Validation) {
-        self.0.errors.set_validation(validation);
+        let full = self.0.errors.set_validation(validation);
+        self.0
+            .core
+            .full
+            .store(full, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// This thread's scopes on this device, to carry to a thread that works for this place (a
