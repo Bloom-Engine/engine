@@ -24,7 +24,7 @@ FIRST = "--first" in sys.argv
 EXE = ".exe" if os.name == "nt" else ""
 NATIVE = ["--features", "vulkan-backend"]
 WORKLOADS = ["static-ultra", "visibility-layered-overdraw", "material-draws"]
-VALIDATION = {"WGPU_VALIDATION": "1", "WGPU_DEBUG": "1"}
+VALIDATION = {"BGPU_VALIDATION": "1", "BGPU_DEBUG": "1"}
 notes = []
 # What a run could not prove at all (no adapter, nothing drawn, no validation layer): said in one
 # wording at the end ("KIT PROVED NOTHING: <why>"), and the tool then exits with 2. A person running this elsewhere must not
@@ -62,7 +62,7 @@ def print(*args, **options):
 
 def run(args, cwd, log, env=None):
     """Runs to the end whatever happens: a failure is a result to send back."""
-    full = dict(os.environ, WGPU_BACKEND="vulkan", **(env or {}))
+    full = dict(os.environ, BGPU_BACKEND="vulkan", **(env or {}))
     if os.name == "nt":
         full.setdefault("INTERPROCEDURAL_OPTIMIZATION", "OFF")
     print("  ", " ".join(args), flush=True)
@@ -106,7 +106,7 @@ def goldens(name, features, env=None, threads="2"):
         nothing.append(f"golden-{name}: no adapter line, so no test drew anything")
     elif not any(frames.iterdir()):
         nothing.append(f"golden-{name}: no frame was written")
-    if "WGPU_VALIDATION" in (env or {}) and "bloom vulkan: validation layer on" not in log:
+    if "BGPU_VALIDATION" in (env or {}) and "bloom vulkan: validation layer on" not in log:
         nothing.append(f"golden-{name}: the validation layer was not on, so its silence means nothing")
     return frames
 

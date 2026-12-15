@@ -438,7 +438,7 @@ mod tests {
     fn device() -> Option<(Device, Queue)> {
         let instance = crate::gpu::Instance::new(crate::gpu::InstanceDescriptor {
             backends: crate::gpu::Backends::all(),
-            ..crate::gpu::InstanceDescriptor::new_without_display_handle()
+            ..crate::gpu::InstanceDescriptor::new_without_display_handle_from_env()
         });
         let adapter = pollster::block_on(
             instance.request_adapter(&crate::gpu::RequestAdapterOptions::default()),

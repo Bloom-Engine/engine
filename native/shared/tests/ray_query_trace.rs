@@ -46,7 +46,7 @@ fn a_ray_hits_a_known_triangle_and_another_misses() {
     std::env::set_var("BLOOM_VULKAN_RAYS", "1");
     std::env::set_var("BLOOM_D3D12_RAYS", "1");
     let required = std::env::var("BLOOM_REQUIRE_RAY_QUERY").as_deref() == Ok("1");
-    // WGPU_VALIDATION=1 turns the validation layer on, as in the golden suite.
+    // BGPU_VALIDATION=1 turns the validation layer on, as in the golden suite.
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         ..bloom_shared::gpu_env::descriptor_from_env()

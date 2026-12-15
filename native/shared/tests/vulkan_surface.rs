@@ -3,7 +3,7 @@
 //! may outlive its swapchain and its surface, and a steady scene makes no framebuffer although the engine
 //! asks for a view of the image every frame.
 //!
-//! Run it as `docs/vulkan-backend-known-issues.md` says, with `WGPU_VALIDATION=1`: the test passes or fails on
+//! Run it as `docs/vulkan-backend-known-issues.md` says, with `BGPU_VALIDATION=1`: the test passes or fails on
 //! what it asserts, and the validation layer's messages are read in its output.
 //!
 //! On a Mac a view without a window is the surface. On Linux it is an Xlib window, on whatever X server

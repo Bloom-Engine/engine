@@ -297,6 +297,7 @@ pub enum RequestAdapterError {
         no_adapter_backends: Backends,
         incompatible_surface_backends: Backends,
     },
+    /// wgpu's, for a variable that named an adapter; no backend returns it.
     EnvNotSet,
 }
 
@@ -347,7 +348,9 @@ impl fmt::Display for RequestAdapterError {
                     write!(f, "{comma}{backend} {explanation}")?;
                 }
             }
-            RequestAdapterError::EnvNotSet => f.write_str("WGPU_ADAPTER_NAME not set")?,
+            RequestAdapterError::EnvNotSet => {
+                f.write_str("no adapter name in the environment (unused)")?
+            }
         }
         Ok(())
     }

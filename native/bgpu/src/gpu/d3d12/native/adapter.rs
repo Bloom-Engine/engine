@@ -100,7 +100,7 @@ fn software(desc: &DXGI_ADAPTER_DESC1) -> bool {
 }
 
 /// The debug layer, when validation is asked for: `InstanceFlags::VALIDATION` (as wgpu reads
-/// `WGPU_VALIDATION`), or `Diagnostics::layer`.
+/// `BGPU_VALIDATION`), or `Diagnostics::layer`.
 /// `Diagnostics::gpu_validation` adds the GPU-based
 /// validation. Needs `d3d12SDKLayers.dll`: the Windows feature "Graphics Tools", or an Agility
 /// SDK (`Options::agility`);
@@ -164,7 +164,8 @@ fn debug_layer(
     };
     unsafe { debug.EnableDebugLayer() };
     let gpu = options.debug.gpu_validation;
-    if gpu.unwrap_or(false) {
+    // wgpu's flag says the same, until the flags go.
+    if gpu.unwrap_or(false) || flags.contains(InstanceFlags::GPU_BASED_VALIDATION) {
         unsafe { debug.SetEnableGPUBasedValidation(true) };
     }
     (true, factory)

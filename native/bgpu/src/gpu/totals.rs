@@ -33,8 +33,7 @@ pub(crate) fn uploaded(to_buffer: bool, bytes: usize) {
 }
 
 /// `Diagnostics::pass_stats` (the engine's app_services/device_info.rs prints them): each render
-/// pass's counts by
-/// its label, `[passes, draws, triangles]`, since the previous `pass_totals`. Off, a pass keeps no
+/// pass's counts by its label, `[passes, draws, triangles]`, since the previous `pass_totals`. Off, a pass keeps no
 /// label and this stays empty.
 static BY_LABEL: Mutex<Vec<(Box<str>, [u64; 3])>> = Mutex::new(Vec::new());
 
@@ -83,8 +82,7 @@ pub(super) fn count_builds(add: impl FnOnce(&mut BuildTotals)) {
 }
 
 /// The ray-tracing build counts since the previous call. All zero unless `Diagnostics::pass_stats`
-/// is
-/// set.
+/// is set.
 pub fn build_totals() -> BuildTotals {
     std::mem::take(&mut *BUILDS.lock().unwrap_or_else(|e| e.into_inner()))
 }

@@ -12,7 +12,7 @@
 #   wgpu, the former reference, has no mode since issue 402 (step 2): a run is judged by the golden
 #   suite against the stored pictures.
 #
-#   -Validation  asks the backend for its validation layer (WGPU_VALIDATION=1, which Bloom's backends
+#   -Validation  asks the backend for its validation layer (BGPU_VALIDATION=1, which Bloom's backends
 #            read too). For D3D12 with GPU-based validation, install "Graphics Tools" first
 #            (Settings, System, Optional features; needs an administrator once). For Vulkan, the
 #            Vulkan SDK, or the Khronos layer's nightly build in a folder named by VK_ADD_LAYER_PATH.
@@ -103,7 +103,7 @@ if (-not (Select-String -Path (Join-Path $crate "Cargo.toml") -Pattern "^$featur
 Set-Location $crate
 $env:CARGO_TARGET_DIR = Join-Path $root "target\gpu-kit-$Backend"
 $env:BLOOM_FRAME_DUMP_DIR = Join-Path $Out "frames"
-if ($Validation) { $env:WGPU_VALIDATION = "1" }
+if ($Validation) { $env:BGPU_VALIDATION = "1" }
 foreach ($old in @("target\golden-artifacts", (Join-Path $Out "frames"), (Join-Path $Out "differs"))) {
     if (Test-Path $old) { Remove-Item -Recurse -Force $old }
 }
