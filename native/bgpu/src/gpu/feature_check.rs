@@ -149,7 +149,7 @@ pub(crate) fn instead<'a>(
     let mut usage = desc.usage;
     if format != INSTEAD {
         // No backend has storage of depth.
-        usage.remove(TextureUsages::STORAGE_BINDING);
+        usage.set(TextureUsages::STORAGE_BINDING, false);
     }
     let side = match desc.dimension {
         D::D1 => limits.max_texture_dimension_1d,
