@@ -1,0 +1,3 @@
+# bgpu's golden pictures that may fail on lavapipe (Mesa's software Vulkan), with why:
+#   <picture>  <why>
+# A picture listed here that passes says so in the log: take it off. None yet.
