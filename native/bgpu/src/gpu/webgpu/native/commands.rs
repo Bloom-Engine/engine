@@ -42,6 +42,13 @@ impl CommandBuffer {
 #[derive(Debug)]
 pub struct QuerySet(Handle);
 
+impl QuerySet {
+    /// WebGPU's `destroy`. Marks nothing and frees nothing early, with or without
+    /// `Validation::Full`: the queries go with the last handle, after the work that writes them.
+    /// A layer keeps the handle and refuses later use itself.
+    pub fn destroy(&self) {}
+}
+
 /// Where the next pass begun writes its timestamps (bloom_gpu.js keeps it until then).
 fn pass_timestamps(set: &QuerySet, beginning: Option<u32>, end: Option<u32>) {
     let none = u32::MAX;

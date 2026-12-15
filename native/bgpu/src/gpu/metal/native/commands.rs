@@ -95,6 +95,13 @@ const _: () = {
 #[derive(Clone, Debug)]
 pub struct QuerySet(Kept<Samples>);
 
+impl QuerySet {
+    /// WebGPU's `destroy`. Marks nothing and frees nothing early, with or without
+    /// `Validation::Full`: the queries go with the last handle, after the work that writes them.
+    /// A layer keeps the handle and refuses later use itself.
+    pub fn destroy(&self) {}
+}
+
 /// Timestamps in a counter sample buffer, or occlusion queries in a visibility result buffer of 8
 /// bytes a query, zeros at first.
 #[derive(Debug)]
@@ -578,6 +585,9 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+        if !pipeline.0.is_built() {
+            return self.6.errors.unbuilt(&mut *self.7);
+        }
         if let Some(aspects) = self.5 {
             let writes = pipeline.0.built().writes;
             if let Some(message) = crate::gpu::targets::writes_read_only(aspects, writes) {
@@ -658,18 +668,30 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.7.is_set() {
+            return;
+        }
         self.2.draw(&vertices, &instances);
         self.0.draw(vertices, instances);
     }
 
     #[inline(always)]
     pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.7.is_set() {
+            return;
+        }
         self.2.draw(&indices, &instances);
         self.0.draw_indexed(indices, base_vertex, instances);
     }
 
     #[inline(always)]
     pub fn draw_indirect(&mut self, arguments: &Buffer, at: u64) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.7.is_set() {
+            return;
+        }
         if !self.named(arguments) {
             return;
         }
@@ -679,6 +701,10 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.7.is_set() {
+            return;
+        }
         if !self.named(arguments) {
             return;
         }
@@ -687,6 +713,10 @@ impl RenderPass<'_> {
     }
 
     pub fn multi_draw_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.7.is_set() {
+            return;
+        }
         if !self.named(arguments) {
             return;
         }
@@ -697,6 +727,10 @@ impl RenderPass<'_> {
     }
 
     pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.7.is_set() {
+            return;
+        }
         if !self.named(arguments) {
             return;
         }
@@ -749,16 +783,27 @@ impl ComputePass<'_> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
+        if !pipeline.0.is_built() {
+            return self.2.errors.unbuilt(&mut *self.3);
+        }
         self.0.set_pipeline(&pipeline.0);
     }
 
     #[inline(always)]
     pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.3.is_set() {
+            return;
+        }
         self.0.dispatch_workgroups(x, y, z);
     }
 
     #[inline(always)]
     pub fn dispatch_workgroups_indirect(&mut self, arguments: &Buffer, at: u64) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.3.is_set() {
+            return;
+        }
         let errors = &self.2.errors;
         let name = || arguments.name();
         if !errors.uses(&mut *self.3, &mut *self.4, arguments.life(), name) {

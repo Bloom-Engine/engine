@@ -98,6 +98,13 @@ pub struct RawQuerySet(
 #[derive(Clone, Debug)]
 pub struct QuerySet(Kept<RawQuerySet>);
 
+impl QuerySet {
+    /// WebGPU's `destroy`. Marks nothing and frees nothing early, with or without
+    /// `Validation::Full`: the queries go with the last handle, after the work that writes them.
+    /// A layer keeps the handle and refuses later use itself.
+    pub fn destroy(&self) {}
+}
+
 fn stamp(list: &List, set: &QuerySet, index: u32) {
     unsafe { list.EndQuery(&set.0 .0 .0, D3D12_QUERY_TYPE_TIMESTAMP, index) };
 }
@@ -292,6 +299,8 @@ pub struct ComputePass<'encoder> {
     stamp: Option<(QuerySet, u32)>,
     /// What the next dispatch uses (`recorder::hazard`).
     uses: Vec<recorder::Use>,
+    /// Where its validation errors go (`DeviceErrors::unbuilt`).
+    shared: Arc<Shared>,
 }
 
 impl Device {
@@ -575,6 +584,7 @@ impl CommandEncoder {
             constants: None,
             stamp,
             uses: Vec::new(),
+            shared: self.shared.clone(),
         }
     }
 
@@ -769,7 +779,9 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
-        let pipeline = pipeline.0.as_ref().expect("gpu: a pipeline that was made");
+        let Some(pipeline) = pipeline.0.as_ref() else {
+            return self.shared.errors.unbuilt(&mut self.recorder.invalid);
+        };
         if let Some(aspects) = self.read_only_aspects {
             if let Some(message) = crate::gpu::targets::writes_read_only(aspects, pipeline.writes) {
                 return self
@@ -919,6 +931,10 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.prepare(vertices.start as i32, instances.start);
         self.recorder.tape.draw(
             vertices.end - vertices.start,
@@ -930,6 +946,10 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.prepare(base_vertex, instances.start);
         self.recorder.tape.draw_indexed(
             indices.end - indices.start,
@@ -1003,21 +1023,37 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn draw_indirect(&mut self, arguments: &Buffer, at: u64) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.indirect(false, arguments, at, 1, None);
     }
 
     #[inline(always)]
     pub fn draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.indirect(true, arguments, at, 1, None);
     }
 
     #[inline(always)]
     pub fn multi_draw_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.indirect(false, arguments, at, count, None);
     }
 
     #[inline(always)]
     pub fn multi_draw_indexed_indirect(&mut self, arguments: &Buffer, at: u64, count: u32) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.indirect(true, arguments, at, count, None);
     }
 
@@ -1029,6 +1065,10 @@ impl RenderPass<'_> {
         counter_at: u64,
         max: u32,
     ) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.indirect(false, arguments, at, max, Some((counter, counter_at)));
     }
 
@@ -1041,6 +1081,10 @@ impl RenderPass<'_> {
         counter_at: u64,
         max: u32,
     ) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.indirect(true, arguments, at, max, Some((counter, counter_at)));
     }
 }
@@ -1061,7 +1105,9 @@ impl ComputePass<'_> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
-        let pipeline = pipeline.0.as_ref().expect("gpu: a pipeline that was made");
+        let Some(pipeline) = pipeline.0.as_ref() else {
+            return self.shared.errors.unbuilt(&mut self.recorder.invalid);
+        };
         let list = &self.list;
         unsafe { list.SetPipelineState(&pipeline.raw.0) };
         if self.bindings.signature(&pipeline.signature) {
@@ -1112,12 +1158,20 @@ impl ComputePass<'_> {
 
     #[inline(always)]
     pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.before_dispatch([x, y, z], None);
         unsafe { self.list.Dispatch(x, y, z) };
     }
 
     #[inline(always)]
     pub fn dispatch_workgroups_indirect(&mut self, arguments: &Buffer, at: u64) {
+        // Invalid (`DeviceErrors::unbuilt`): there may be no pipeline to draw with.
+        if self.recorder.invalid.is_set() {
+            return;
+        }
         self.before_dispatch([0; 3], Some(id(&arguments.raw().raw.0)));
         let signature = &self.recorder.core.signatures.dispatch;
         unsafe {

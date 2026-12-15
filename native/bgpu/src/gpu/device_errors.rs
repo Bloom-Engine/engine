@@ -107,6 +107,11 @@ pub(crate) struct Invalid(Option<Box<str>>);
 
 #[cfg_attr(bloom_webgpu, allow(dead_code))]
 impl Invalid {
+    /// Something made it invalid: what it records from now on goes nowhere (`DeviceErrors::unbuilt`).
+    pub(crate) fn is_set(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) fn set(&mut self, why: &str) {
         if self.0.is_none() {
             self.0 = Some(why.into());
@@ -225,6 +230,20 @@ impl DeviceErrors {
         }
         uses.add(life);
         true
+    }
+
+    /// `set_pipeline` with a pipeline that failed to build, whose error was reported when it was
+    /// made. With `Validation::Full`, a recording error: the command buffer is invalid, and the
+    /// draws and dispatches recorded in it from then on are skipped, as none has a pipeline to run.
+    /// Without it, a panic, as a draw then would have none.
+    #[cfg_attr(any(bloom_webgpu, bloom_external), allow(dead_code))]
+    pub(crate) fn unbuilt(&self, invalid: &mut Invalid) {
+        if !self.full() {
+            panic!("gpu: set_pipeline with a pipeline that failed to build");
+        }
+        let why =
+            "set_pipeline: the pipeline failed to build (its error was reported when it was made)";
+        self.recording(invalid, why.into());
     }
 
     /// At a submit: whether one of the command buffers is invalid (`recording`). If so it is

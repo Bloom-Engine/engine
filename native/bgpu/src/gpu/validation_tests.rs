@@ -150,3 +150,115 @@ fn full_validation_refuses_a_pass_that_samples_what_it_draws_to() {
     }
     eprintln!("validation full: ok");
 }
+
+/// A pipeline that failed to build, set in a pass with `Validation::Full`: a validation error
+/// and not a panic. The draw after it is skipped, and the submit carrying it submits nothing; the
+/// colour target keeps the red of the submit before. Also `QuerySet::destroy`, which only exists.
+#[test]
+fn full_validation_refuses_a_pipeline_that_failed_to_build() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    device.set_validation(gpu::Validation::Full);
+
+    let usage = gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC;
+    let colour = target(&device, 1, usage);
+    let colour_view = colour.create_view(&Default::default());
+    let clear = |colour: gpu::Color| {
+        [Some(gpu::ColorTarget::new(
+            &colour_view,
+            gpu::LoadOp::Clear(colour),
+            gpu::StoreOp::Store,
+        ))]
+    };
+    let mut encoder =
+        device.create_command_encoder(&gpu::CommandEncoderDescriptor { label: Some("red") });
+    let red = clear(gpu::Color::RED);
+    encoder.begin_render(&gpu::RenderTargets {
+        label: Some("red"),
+        color: &red,
+        depth: None,
+        timestamps: None,
+    });
+    queue.submit([encoder.finish()]);
+
+    // Not WGSL: the module and the pipeline are errors when made.
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
+        label: Some("not wgsl"),
+        source: gpu::ShaderSource::Wgsl("this is not a shader".into()),
+    });
+    let layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        label: Some("empty"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("unbuilt"),
+        layout: Some(&layout),
+        vertex: gpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: gpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: gpu::MultisampleState::default(),
+        fragment: Some(gpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(gpu::TextureFormat::Rgba8Unorm.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    assert!(
+        pollster::block_on(scope.pop()).is_some(),
+        "an error when made"
+    );
+
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("green"),
+    });
+    let green = clear(gpu::Color::GREEN);
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
+            label: Some("with an unbuilt pipeline"),
+            color: &green,
+            depth: None,
+            timestamps: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    let error = pollster::block_on(scope.pop()).expect("an error at set_pipeline");
+    let error = error.to_string();
+    assert!(error.contains("failed to build"), "{error}");
+
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    queue.submit([encoder.finish()]);
+    let error = pollster::block_on(scope.pop()).expect("an error at submit");
+    assert!(error.to_string().contains("a command buffer is invalid"));
+
+    let set = device.create_query_set(&gpu::QuerySetDescriptor {
+        label: Some("destroyed"),
+        ty: gpu::QueryType::Occlusion,
+        count: 1,
+    });
+    set.destroy();
+
+    let encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("read back"),
+    });
+    let (bytes, row) = read(&device, &queue, encoder, &colour);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let at = (y * row + x * 4) as usize;
+            assert_eq!(bytes[at..at + 4], [255, 0, 0, 255], "texel ({x}, {y})");
+        }
+    }
+    eprintln!("validation unbuilt: ok");
+}
