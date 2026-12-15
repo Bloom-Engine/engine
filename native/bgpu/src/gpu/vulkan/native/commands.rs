@@ -510,7 +510,7 @@ impl CommandEncoder {
         {
             return;
         }
-        if let Some(why) = super::copies::refused(&to) {
+        if let Some(why) = crate::gpu::copy_check::refused(to.texture.format(), to.aspect) {
             let invalid = &mut self.recorder.as_mut().expect("gpu: an encoder").invalid;
             return self
                 .shared
@@ -533,7 +533,7 @@ impl CommandEncoder {
         {
             return;
         }
-        if let Some(why) = super::copies::refused(&from) {
+        if let Some(why) = crate::gpu::copy_check::refused(from.texture.format(), from.aspect) {
             let invalid = &mut self.recorder.as_mut().expect("gpu: an encoder").invalid;
             return self
                 .shared

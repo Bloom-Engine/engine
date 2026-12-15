@@ -16,20 +16,6 @@ fn aspect(texture: &Texture, aspect: TextureAspect) -> vk::ImageAspectFlags {
     }
 }
 
-/// Why WebGPU refuses a copy between `at` and a buffer, if it does: `at`'s aspect has no bytes
-/// in a buffer. The depth of the "24plus" formats (which are one Vulkan format on one device and
-/// another on the next: `DepthFormats`), and both aspects of a depth-stencil format at once.
-pub fn refused(at: &TexelCopyTextureInfo<'_>) -> Option<String> {
-    let format = at.texture.format();
-    format.block_copy_size(Some(at.aspect)).is_none().then(|| {
-        format!(
-            "a copy of the {:?} aspect of {format:?} to or from a buffer: WebGPU has no bytes \
-             for it (copy one aspect, and not the depth of Depth24Plus formats)",
-            at.aspect
-        )
-    })
-}
-
 /// The part of `at`'s mip that `size` names: layers of an array, depth of a 3D texture.
 fn part(
     at: &TexelCopyTextureInfo<'_>,
