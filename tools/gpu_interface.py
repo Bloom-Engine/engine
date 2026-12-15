@@ -24,6 +24,9 @@ ROOT = Path(__file__).resolve().parent.parent
 GPU = ROOT / "native/bgpu/src/gpu"
 BACKENDS = ("metal/native", "vulkan/native", "d3d12/native", "webgpu/native")
 INTERFACE = GPU / "interface.rs"
+# The template of an external backend with no base (every body todo!()): it must have every method
+# interface.rs lists plainly, or the external-backend CI step stops compiling (as after #510).
+TEMPLATE = ROOT / "native/shared/tests/external_backend_template"
 SEARCHED = ROOT / "native"
 NOT_SEARCHED = ("native/bgpu/src/gpu/", "native/third_party/")
 
@@ -52,6 +55,15 @@ def exported_types(backend):
         if m.group(1) in ("super", "crate", "self"):
             continue
         names.update(n for n in re.findall(r"\b([A-Z]\w*)\b", m.group(2)))
+    return names
+
+
+def template_types():
+    """The type names the template's `pub mod native` exports (`pub use super::module::{...}`)."""
+    src = (TEMPLATE / "mod.rs").read_text(encoding="utf-8")
+    names = set()
+    for m in re.finditer(r"pub use super::\w+::(\{[^}]*\}|\w+);", src):
+        names.update(re.findall(r"\b([A-Z]\w*)\b", m.group(1)))
     return names
 
 
@@ -191,6 +203,17 @@ def main():
                             "list it under the cfg it applies under, or put it in EXCLUDED with why")
         elif not have[key]:
             problems.append(f"interface.rs lists {key[0]}::{m} plainly, but not every backend has it: give it its cfg")
+    # GPU / an absolute path is that path: `methods` reads the template's folder as a backend's.
+    types = template_types()
+    if not types:
+        print("gpu_interface: the external template's mod.rs exports no types: the parse is broken")
+        return 1
+    template = {(snake(t), m) for t, m in methods(TEMPLATE, types)}
+    by_module = {snake(t) for t in types}
+    for module, m in sorted(have):
+        if not have[(module, m)] and module in by_module and (module, m) not in template:
+            problems.append(f"the external template ({TEMPLATE.relative_to(ROOT).as_posix()}) lacks {module}::{m}, "
+                            "which interface.rs lists: add it, its body todo!()")
     wanted = {(snake(t), m) for t, m in every | only}
     for module, m in sorted(set(have) - wanted):
         problems.append(f"interface.rs lists {module}::{m}, which the code outside gpu/ does not call or no backend has")
