@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn disabled_controller_never_steps() {
-        let mut drs = DrsController::new();
+        let drs = DrsController::new();
         // Don't enable. Even with a huge frame time the controller
         // should be a no-op (no renderer reference passed: skip via
         // early return — exercised by reading enabled state).
