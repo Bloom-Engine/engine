@@ -61,9 +61,31 @@ unsafe extern "system" fn heard(
     vk::FALSE
 }
 
+/// The Vulkan loader: where the system's search finds it, else, on a Mac, where Homebrew puts
+/// it (`/opt/homebrew/lib` on Apple's chips, `/usr/local/lib` on Intel), which dyld does not
+/// search by itself; MoltenVK is found through it (portability, below). No loader: said, and
+/// no Vulkan adapter.
+fn entry() -> Option<ash::Entry> {
+    let error = match unsafe { ash::Entry::load() } {
+        Ok(entry) => return Some(entry),
+        Err(error) => error,
+    };
+    #[cfg(target_os = "macos")]
+    for path in [
+        "/opt/homebrew/lib/libvulkan.1.dylib",
+        "/usr/local/lib/libvulkan.1.dylib",
+    ] {
+        if let Ok(entry) = unsafe { ash::Entry::load_from(path) } {
+            return Some(entry);
+        }
+    }
+    log::warn!("bloom vulkan: no Vulkan loader ({error}), so no Vulkan adapter");
+    None
+}
+
 fn load(flags: InstanceFlags, options: crate::gpu::Options) -> Option<Loaded> {
     unsafe {
-        let entry = ash::Entry::load().ok()?;
+        let entry = entry()?;
         let has = |list: &[vk::ExtensionProperties], name: &CStr| {
             list.iter().any(|e| e.extension_name_as_c_str() == Ok(name))
         };
