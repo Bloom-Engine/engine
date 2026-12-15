@@ -347,4 +347,5 @@ mod tests {
         let b = request(source, "k", Stage::Compute, (3, 1));
         let text = cooked::hash(source.as_bytes());
         assert_ne!(a.key(text, &[]), b.key(text, &[]));
-    }}
+    }
+}

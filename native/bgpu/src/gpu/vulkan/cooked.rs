@@ -278,4 +278,5 @@ mod tests {
             variant(Checks::InShader, Zeroing::ByDevice)
         );
         println!("cooker {:02x?}", cooker());
-    }}
+    }
+}

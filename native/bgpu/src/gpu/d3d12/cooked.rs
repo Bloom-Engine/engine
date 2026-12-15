@@ -267,4 +267,5 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{entry} {model:?}: {error}"));
             }
         }
-    }}
+    }
+}
