@@ -193,6 +193,11 @@ const WAIT_LIMIT: u32 = 1000;
 
 impl Surface<'_> {
     pub fn get_capabilities(&self, _adapter: &Adapter) -> SurfaceCapabilities {
+        self.capabilities()
+    }
+
+    /// As `get_capabilities`, which no adapter changes here (`configure`).
+    fn capabilities(&self) -> SurfaceCapabilities {
         let mut present_modes = vec![PresentMode::Fifo];
         if self.tearing {
             present_modes.push(PresentMode::Immediate);
@@ -235,6 +240,13 @@ impl Surface<'_> {
         shared.settle();
         if config.width == 0 || config.height == 0 {
             return;
+        }
+        // What WebGPU refuses (`Validation::Full`): an error, and no swap chain until the next
+        // configuration; without it, a format not offered still panics (`buffer_format`).
+        if shared.errors.full() {
+            if let Some(why) = crate::gpu::feature_check::surface(&self.capabilities(), config) {
+                return shared.errors.invalid(why);
+            }
         }
         let (interval, present) = match config.present_mode {
             PresentMode::Immediate | PresentMode::AutoNoVsync if self.tearing => {
