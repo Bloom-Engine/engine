@@ -67,6 +67,23 @@ row() {
   grep -E "^test result" "$out/$log" | tail -3
 }
 
+# On Windows, Git's bash has /usr/bin/link (coreutils) before MSVC's link.exe, and rustc then
+# links with the wrong program ("/usr/bin/link: extra operand"). Where a Visual Studio environment
+# is set up (VCToolsInstallDir, as ilammy/msvc-dev-cmd sets it), MSVC's bin folder goes first, and
+# the kit stops if `link` is still not MSVC's. Without that environment rustc finds MSVC by itself.
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    if [ -n "${VCToolsInstallDir:-}" ]; then
+      msvc_bin="$(cygpath -u "${VCToolsInstallDir}bin/HostX64/x64")"
+      export PATH="$msvc_bin:$PATH"
+      case "$(command -v link)" in
+        "$msvc_bin/link" | "$msvc_bin/link.exe") echo "link: $msvc_bin/link" ;;
+        *) failed "MSVC link.exe is not first on PATH (found $(command -v link))" ;;
+      esac
+    fi
+    ;;
+esac
+
 export BGPU_TESTS_REQUIRED=1 BGPU_INFO=1
 # Spelled ${features[@]+...} where used: macOS's bash 3.2 calls an empty array unbound under set -u.
 features=()
