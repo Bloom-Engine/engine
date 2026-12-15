@@ -15,8 +15,9 @@
 //! Two calls:
 //! - [`store_capacity`] (`setCharacterShadowCapacity`), before the window: how
 //!   many tiles the cascade array holds. Each costs one cascade-sized Depth32
-//!   layer: 16 MB at 2048 (4 MB at 1024). With 0, the default, nothing of this
-//!   module exists in the renderer: no layer, no binding, no shader text.
+//!   layer (`setShadowMapSize`): 16 MB at 2048, 64 MB at 4096, 4 MB at 1024. With
+//!   0, the default, nothing of this module exists in the renderer: no layer, no
+//!   binding, no shader text.
 //! - `Renderer::set_character_shadows(count, range)`: how many of those tiles
 //!   are in use, for the nearest characters within `range` metres.
 //!
@@ -244,6 +245,11 @@ pub(crate) struct CharacterShadows {
     pub(crate) fits: Vec<(u32, TileFit)>,
     /// The parameters last written to binding 7.
     pub(crate) written: Option<Params>,
+    /// Characters whose tile has been dropped for too many casters (logged once each).
+    pub(crate) overflow_logged: Vec<u32>,
+    /// Scratch kept between frames: the frame's casters and one tile's caster uniforms.
+    pub(crate) casters: Vec<Caster>,
+    pub(crate) uniform_data: Vec<u8>,
 }
 
 /// What the tiles need to know of one shadow caster of the frame.
@@ -327,6 +333,14 @@ impl CharacterShadows {
                     params: tile_params(&fit, lo, hi),
                     casters: tile_casters,
                 });
+            } else if !self.overflow_logged.contains(&key) {
+                // its receivers fall back to the cascades: say why, once per character
+                self.overflow_logged.push(key);
+                log::warn!(
+                    "character shadows: a character's tile has {} casters (at most {TILE_MAX_CASTERS}); \
+                     it keeps the cascades' shadow while it has more",
+                    tile_casters.len()
+                );
             }
         }
         self.fits = fits;
@@ -334,13 +348,15 @@ impl CharacterShadows {
     }
 }
 
-/// Binding 7's contents for this frame's tiles.
-pub(crate) fn params_for(plans: &[TilePlan]) -> Params {
+/// Binding 7's contents for this frame's tiles. `temporal`: the frame is
+/// resolved by temporal AA, so the filter's noise may move on each frame (without
+/// it the noise stays put, and a still picture does not turn to grain).
+pub(crate) fn params_for(plans: &[TilePlan], temporal: bool) -> Params {
     let mut params = Params {
         count: [
             plans.len() as u32,
             crate::shadows::NUM_CASCADES as u32,
-            0,
+            u32::from(temporal),
             0,
         ],
         tiles: [bytemuck::Zeroable::zeroed(); MAX_TILES as usize],

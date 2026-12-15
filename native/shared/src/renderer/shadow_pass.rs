@@ -1747,15 +1747,16 @@ impl Renderer {
             // after joint_flush (this frame's poses), from the whole caster list.
             if let Some(tiles) = self.shadow_map.character.as_ref() {
                 profiler.begin("character_shadow_tiles");
-                let casters: Vec<crate::character_shadows::Caster> = shadow_nodes
-                    .iter()
-                    .map(|e| crate::character_shadows::Caster {
+                let mut casters = std::mem::take(&mut self.character_shadows.casters);
+                casters.clear();
+                casters.extend(shadow_nodes.iter().map(|e| {
+                    crate::character_shadows::Caster {
                         wmin: e.wmin,
                         wmax: e.wmax,
                         character: (e.skinned && e.wmin[0] <= e.wmax[0])
                             .then(|| e.joint_offset.to_bits()),
-                    })
-                    .collect();
+                    }
+                }));
                 let true_dir = [
                     self.lighting_uniforms.light_dir[0],
                     self.lighting_uniforms.light_dir[1],
@@ -1769,8 +1770,11 @@ impl Renderer {
                 );
                 let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
                 let region = stride * crate::character_shadows::TILE_MAX_CASTERS;
+                self.character_shadows.casters = casters;
+                let mut uniform_data = std::mem::take(&mut self.character_shadows.uniform_data);
                 for (tile, plan) in plans.iter().enumerate() {
-                    let mut uniform_data = vec![0u8; stride * plan.casters.len().max(1)];
+                    uniform_data.clear();
+                    uniform_data.resize(stride * plan.casters.len().max(1), 0);
                     for (slot, &ei) in plan.casters.iter().enumerate() {
                         let entry = &shadow_nodes[ei];
                         let uniforms = crate::shadows::ShadowUniforms {
@@ -1797,6 +1801,7 @@ impl Renderer {
                             &uniform_data[..plan.casters.len() * stride],
                         );
                     }
+                    let tile_ts = profiler.pass_timestamp_writes("character_shadow_tiles");
                     let mut tile_pass = encoder.begin_render(&gpu::RenderTargets {
                         label: Some("character_shadow_tile"),
                         color: &[],
@@ -1805,7 +1810,7 @@ impl Renderer {
                             gpu::LoadOp::Clear(1.0),
                             gpu::StoreOp::Store,
                         )),
-                        timestamps: None,
+                        timestamps: tile_ts,
                     });
                     let mut current_kind: Option<(u8, VertexLayout)> = None;
                     for (slot, &ei) in plan.casters.iter().enumerate() {
@@ -1855,7 +1860,8 @@ impl Renderer {
                         );
                     }
                 }
-                let params = crate::character_shadows::params_for(&plans);
+                self.character_shadows.uniform_data = uniform_data;
+                let params = crate::character_shadows::params_for(&plans, self.taa_enabled);
                 if self.character_shadows.written != Some(params) {
                     self.queue
                         .write_buffer(&tiles.params_buffer, 0, bytemuck::bytes_of(&params));

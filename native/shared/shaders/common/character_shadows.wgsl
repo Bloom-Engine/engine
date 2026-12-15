@@ -9,7 +9,8 @@ struct CharacterShadowTile {
     hi: vec4<f32>,
 };
 struct CharacterShadows {
-    // x: tiles in use; y: the array layer of the first
+    // x: tiles in use; y: the array layer of the first; z: 1 when temporal AA
+    // resolves the frame (the filter noise moves on each frame)
     count: vec4<u32>,
     tiles: array<CharacterShadowTile, 8>,
 };
@@ -17,11 +18,13 @@ struct CharacterShadows {
 // The least depth bias of a tile receiver, in metres.
 const TILE_MIN_BIAS: f32 = 0.003;
 
-// Interleaved gradient noise (Jimenez 2014) on the screen pixel, moved on each
-// frame so that temporal AA averages the rotations of the discs below.
+// Interleaved gradient noise (Jimenez 2014) on the screen pixel. With temporal
+// AA it moves on each frame, so that the AA averages the rotations of the discs
+// below; without, it stays put.
 fn character_tile_noise(frag_xy: vec2<f32>) -> f32 {
     let dt = lighting.frame_misc.x;
-    let frame = select(0.0, floor(lighting.wind.w / dt + 0.5), dt > 0.0);
+    let temporal = character_shadows.count.z != 0u && dt > 0.0;
+    let frame = select(0.0, floor(lighting.wind.w / dt + 0.5), temporal);
     let p = floor(frag_xy) + 5.588238 * (frame % 64.0);
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }

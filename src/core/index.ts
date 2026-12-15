@@ -162,7 +162,7 @@ export function setEyeMaterialProfile(suffix: string, value: number): boolean {
 }
 declare function bloom_set_character_shadow_capacity(tiles: number): number;
 /** Reserve high-resolution sun shadow tiles for nearby characters (0-8). Call before initWindow, like setShadowMapSize:
- * each tile is one more shadow-map-sized depth layer (16 MB at 2048, 4 MB at 1024). False after the window exists. */
+ * each tile is one more depth layer the size of the cascades (setShadowMapSize): 16 MB at 2048, 64 MB at 4096, 4 MB at 1024. False after the window exists. */
 export function setCharacterShadowCapacity(tiles: number): boolean {
   return bloom_set_character_shadow_capacity(tiles) !== 0;
 }
