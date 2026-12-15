@@ -255,6 +255,9 @@ pub struct InstanceDescriptor {
     pub flags: InstanceFlags,
     pub backend_options: BackendOptions,
     pub display: Option<Box<dyn DisplayHandle>>,
+    /// What the program says to bgpu (`Options`): which adapter, what to do without, what to
+    /// check and print.
+    pub options: super::Options,
 }
 
 impl InstanceDescriptor {
@@ -264,6 +267,7 @@ impl InstanceDescriptor {
             flags: InstanceFlags::default(),
             backend_options: BackendOptions::default(),
             display: None,
+            options: super::Options::default(),
         }
     }
 
@@ -287,6 +291,8 @@ impl InstanceDescriptor {
             backends: self.backends.with_env(),
             flags: self.flags.with_env(),
             backend_options: self.backend_options.with_env(),
+            // What the program said, then the `BGPU_*` variables.
+            options: self.options.or(super::Options::from_env()),
             ..self
         }
     }

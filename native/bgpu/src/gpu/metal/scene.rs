@@ -66,8 +66,11 @@ fn key(mesh: &Kept<AccelerationStructure>) -> usize {
 /// Whether the system has residency sets, and they are not turned off.
 fn residency_sets(device: &ProtocolObject<dyn MTLDevice>) -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let off = *OFF
-        .get_or_init(|| std::env::var("BLOOM_METAL_RESIDENCY_SET").is_ok_and(|v| v.trim() == "0"));
+    // `Lacking::residency_sets`, process-wide; unsaid, the variable.
+    let legacy = || std::env::var("BLOOM_METAL_RESIDENCY_SET").is_ok_and(|v| v.trim() == "0");
+    let off = crate::gpu::vocab::NO_RESIDENCY_SETS
+        .get()
+        .unwrap_or_else(|| *OFF.get_or_init(legacy));
     let object: &objc2::runtime::AnyObject = device.as_ref();
     !off && object
         .class()
