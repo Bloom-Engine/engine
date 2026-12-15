@@ -201,7 +201,8 @@ pass.set_pipeline(&p); pass.set_bind_group(..); pass.set_vertex_buffer(..); pass
 - Resolve targets (`ColorTarget::with_resolve_target`) and stencil (`DepthTarget::with_stencil`, `set_stencil_reference`)
   came with their first user, a WebGPU-API program; the renderer uses neither. A stencil left unsaid follows the depth's
   load and is stored. Still missing: depth slices, and on Metal a view of a depth-stencil texture's stencil alone for
-  sampling (`X32_Stencil8`).
+  sampling (`X32_Stencil8`), and copies to and from a depth-stencil texture that choose an aspect (Metal and Direct3D 12
+  copy one aspect a call).
 - The surface returns `SurfaceFrame { view, index }`.
 
 | | `begin_render` |
