@@ -5,7 +5,7 @@
 //! golden suite through it must give the Vulkan run's results.
 //!
 //! A real external backend declares the same names in its own `native` (the list in
-//! `native/bgpu/src/gpu/interface.rs` is what they must do), wrapping or replacing the base's, or with no base.
+//! `native/bgpu/src/gpu/api.rs` is what they must do), wrapping or replacing the base's, or with no base.
 
 pub mod native {
     // `external::native` in `gpu`: two levels up is `gpu`, where the base is.

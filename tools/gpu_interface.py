@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
-"""What a GPU backend must provide: the list in native/bgpu/src/gpu/interface.rs, kept to what the renderer uses.
+"""bgpu's two lists of what a GPU backend provides, kept to the backends and to the engine's calls.
 
-    python3 tools/gpu_interface.py           print the pairs (type, method) the list must hold, and how it differs
-    python3 tools/gpu_interface.py --check   exit 1 if the list and the pairs differ (CI, the gpu-facade job)
+    python3 tools/gpu_interface.py               print the engine's pairs (type, method), and how the lists differ
+    python3 tools/gpu_interface.py --check       exit 1 if either list is off (CI, the gpu-facade job)
+    python3 tools/gpu_interface.py --check-api   the same for bgpu's API list alone
+    python3 tools/gpu_interface.py --self-test   show that a pair taken out of each list is reported
 
-The pairs: every `pub fn` in an inherent `impl` of a type one of Bloom's four native backends exports (Metal, Vulkan,
-Direct3D 12, WebGPU: the names in its `native/mod.rs`) whose name is called anywhere outside native/bgpu/src/gpu
-(`.name(` or `::name(`: the library, its tests, the platform crates), less the pairs in `EXCLUDED`. A pair all four
-have must be in the list as it is; a pair only some have must be in it under a `#[cfg(...)]` that says where it
-applies. The list: interface.rs's `mod <type>` blocks, one function per method, named as the method.
+The pairs: every `pub fn` in an inherent `impl` of a type one of bgpu's four native backends exports (Metal, Vulkan,
+Direct3D 12, WebGPU: the names in its `native/mod.rs`). A pair all four have must be in a list as it is; a pair only
+some have must be in it under a `#[cfg(...)]` that says where it applies. A list: its `mod <type>` blocks, one
+function per method, named as the method.
 
-So a renderer change that starts calling a backend method the list lacks fails, and so does a list entry nothing
-calls. This checks names; Rust checks the types, by compiling the list against every backend.
+- bgpu's API (native/bgpu/src/gpu/api.rs): every pair, less the pairs in `API_EXCLUDED`. It is the work list of a
+  backend written from scratch, and the external template (native/bgpu/tests/external_backend_template) must have
+  every pair it lists plainly.
+- The engine's (native/shared/src/gpu_interface.rs): the pairs whose name is called anywhere outside bgpu's
+  backends (`.name(` or `::name(`: the engine library, its tests, the platform crates, bgpu's tests), less the pairs
+  in `EXCLUDED`; each must be in the API list too.
+
+So a backend method added to all four and not to the API fails, a renderer change that starts calling a method the
+engine's list lacks fails, and so does an engine entry nothing calls. This checks names; Rust checks the types, by
+compiling both lists against every backend.
 """
 import re
 import sys
@@ -23,12 +32,20 @@ from gpu_facade import tokenize  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 GPU = ROOT / "native/bgpu/src/gpu"
 BACKENDS = ("metal/native", "vulkan/native", "d3d12/native", "webgpu/native")
-INTERFACE = GPU / "interface.rs"
+API = GPU / "api.rs"
+INTERFACE = ROOT / "native/shared/src/gpu_interface.rs"
 # The template of an external backend with no base (every body todo!()): it must have every method
-# interface.rs lists plainly, or the external-backend CI step stops compiling (as after #510).
-TEMPLATE = ROOT / "native/shared/tests/external_backend_template"
+# api.rs lists plainly, or the external-backend CI step stops compiling (as after #510).
+TEMPLATE = ROOT / "native/bgpu/tests/external_backend_template"
 SEARCHED = ROOT / "native"
-NOT_SEARCHED = ("native/bgpu/src/gpu/", "native/third_party/")
+# The backends, the engine's list (it calls every method it lists), and the external template and stubs (a
+# backend, not a caller).
+NOT_SEARCHED = (
+    "native/bgpu/src/gpu/",
+    "native/third_party/",
+    "native/shared/src/gpu_interface.rs",
+    "native/bgpu/tests/external_backend_",
+)
 
 # A name is taken as called if anything outside the folder calls it, so a name called on something else keeps its pair
 # in: that only makes the list ask more of a backend, never less. A pair that must be left out goes here, with why.
@@ -39,6 +56,13 @@ EXCLUDED = {
     ("QuerySet", "destroy"): "not the renderer's; the one call of that name outside gpu/ is watchOS's scene::destroy",
     ("RenderPipeline", "get_bind_group_layout"): "WebGPU's alone; the calls are on compute pipelines, listed there",
     ("ErrorScope", "pop"): "the scope's type is not exported by every backend; device::push_error_scope's entry pops it",
+}
+
+# Pairs bgpu's API leaves out, with why.
+API_EXCLUDED = {
+    ("Device", "framebuffers_made"): "Vulkan's own test hook (native/bgpu/tests/vulkan_surface.rs)",
+    ("ErrorScope", "pop"): "the scope's type is not exported by every backend; device::push_error_scope's entry pops it",
+    ("CarriedErrorScopes", "run"): "the type is not exported by every backend; device::carry_error_scopes's entry runs it",
 }
 
 
@@ -138,10 +162,15 @@ def snake(name):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
-def listed():
-    """{(type, method): under a cfg} for every function in interface.rs's `mod <type>` blocks, by the module's
-    snake-case name."""
-    src, code = code_tokens(INTERFACE)
+# A cfg that keeps an entry from the external-backend seam alone (its types are the external backend's own): the
+# entry is plain for the four backends, and not asked of the template.
+SEAM_ONLY = "not(bloom_external)"
+
+
+def listed(path):
+    """{(type, method): under a cfg} for every function in a list's `mod <type>` blocks, by the module's
+    snake-case name. A `#[cfg(not(bloom_external))]` gives SEAM_ONLY, which `held` takes as plain."""
+    src, code = code_tokens(path)
     text = lambda t: src[t[1]:t[2]]
     pairs, i = {}, 0
     while i < len(code):
@@ -159,6 +188,10 @@ def listed():
                     cfg = text(code[back]) == "]" and any(
                         text(code[n]) == "cfg" and text(code[n - 1]) == "[" for n in range(max(back - 40, 0), back)
                     )
+                    if cfg:
+                        start = max(n for n in range(max(back - 40, 0), back) if text(code[n]) == "cfg")
+                        if "".join(text(t) for t in code[start + 2:back - 1]) == SEAM_ONLY:
+                            cfg = SEAM_ONLY
                     pairs[(module, text(code[k + 1]))] = cfg
                 k += 1
             i = k
@@ -167,68 +200,119 @@ def listed():
     return pairs
 
 
-def main():
-    check = "--check" in sys.argv[1:]
-    per_backend = []
-    for backend in BACKENDS:
-        types = exported_types(backend)
-        if not types:
-            print(f"gpu_interface: {backend}/mod.rs exports no types: the parse is broken")
-            return 1
-        per_backend.append(methods(backend, types))
-    common = set.intersection(*per_backend)
-    some = set.union(*per_backend) - common
-    called = called_names()
-    for pair in EXCLUDED:
-        if pair not in common | some:
-            print(f"gpu_interface: EXCLUDED names {pair[0]}::{pair[1]}, which no backend has: take it out")
-            return 1
-    every = {(t, m) for t, m in common if m in called and (t, m) not in EXCLUDED}
-    only = {(t, m) for t, m in some if m in called and (t, m) not in EXCLUDED}
-    if len(every) < 20:
-        print(f"gpu_interface: only {len(every)} pairs found: the parse is broken")
-        return 1
-    have = listed()
+def held(name, have, every, only):
+    """What is wrong with a list that must hold `every` plainly and `only` under a cfg, and nothing else."""
     problems = []
     for t, m in sorted(every):
         key = (snake(t), m)
         if key not in have:
-            problems.append(f"interface.rs lacks {key[0]}::{m}, which the code outside gpu/ calls and every backend has")
-        elif have[key]:
-            problems.append(f"interface.rs lists {key[0]}::{m} under a cfg, but every backend has it: list it plainly")
+            problems.append(f"{name} lacks {key[0]}::{m}, which every backend has")
+        elif have[key] and have[key] != SEAM_ONLY:
+            problems.append(f"{name} lists {key[0]}::{m} under a cfg, but every backend has it: list it plainly")
     for t, m in sorted(only):
         key = (snake(t), m)
         if key not in have:
-            problems.append(f"interface.rs lacks {key[0]}::{m}, which the code outside gpu/ calls and some backends have: "
-                            "list it under the cfg it applies under, or put it in EXCLUDED with why")
-        elif not have[key]:
-            problems.append(f"interface.rs lists {key[0]}::{m} plainly, but not every backend has it: give it its cfg")
+            problems.append(f"{name} lacks {key[0]}::{m}, which some backends have: "
+                            "list it under the cfg it applies under, or exclude it with why")
+        elif have[key] in (False, SEAM_ONLY):
+            problems.append(f"{name} lists {key[0]}::{m} plainly, but not every backend has it: give it its cfg")
+    wanted = {(snake(t), m) for t, m in every | only}
+    for module, m in sorted(set(have) - wanted):
+        problems.append(f"{name} lists {module}::{m}, which it should not: no backend has it, or it is excluded"
+                        + (", or the code outside bgpu does not call it" if name == "gpu_interface.rs" else ""))
+    return problems
+
+
+def pairs():
+    """(every, some): the pairs all four backends have, and those only some have."""
+    per_backend = []
+    for backend in BACKENDS:
+        types = exported_types(backend)
+        if not types:
+            raise SystemExit(f"gpu_interface: {backend}/mod.rs exports no types: the parse is broken")
+        per_backend.append(methods(backend, types))
+    common = set.intersection(*per_backend)
+    return common, set.union(*per_backend) - common
+
+
+def api_problems(common, some, api):
+    problems = held("api.rs", api, common - API_EXCLUDED.keys(), some - API_EXCLUDED.keys())
     # GPU / an absolute path is that path: `methods` reads the template's folder as a backend's.
     types = template_types()
     if not types:
-        print("gpu_interface: the external template's mod.rs exports no types: the parse is broken")
-        return 1
+        raise SystemExit("gpu_interface: the external template's mod.rs exports no types: the parse is broken")
     template = {(snake(t), m) for t, m in methods(TEMPLATE, types)}
     by_module = {snake(t) for t in types}
-    for module in sorted({module for (module, m), cfg in have.items() if not cfg} - by_module):
-        problems.append(f"the external template exports no type for {module}, which interface.rs lists plainly: "
+    for module in sorted({module for (module, m), cfg in api.items() if not cfg} - by_module):
+        problems.append(f"the external template exports no type for {module}, which api.rs lists plainly: "
                         "add it to its mod.rs, with its methods")
-    for module, m in sorted(have):
-        if not have[(module, m)] and module in by_module and (module, m) not in template:
+    for module, m in sorted(api):
+        if not api[(module, m)] and module in by_module and (module, m) not in template:
             problems.append(f"the external template ({TEMPLATE.relative_to(ROOT).as_posix()}) lacks {module}::{m}, "
-                            "which interface.rs lists: add it, its body todo!()")
-    wanted = {(snake(t), m) for t, m in every | only}
-    for module, m in sorted(set(have) - wanted):
-        problems.append(f"interface.rs lists {module}::{m}, which the code outside gpu/ does not call or no backend has")
-    if not check:
-        for t, m in sorted(every):
-            print(f"{t}::{m}")
-        for t, m in sorted(only):
-            print(f"{t}::{m} (some backends)")
+                            "which api.rs lists: add it, its body todo!()")
+    return problems
+
+
+def engine_problems(common, some, api, have):
+    called = called_names()
+    every = {(t, m) for t, m in common if m in called and (t, m) not in EXCLUDED}
+    only = {(t, m) for t, m in some if m in called and (t, m) not in EXCLUDED}
+    if len(every) < 20:
+        raise SystemExit(f"gpu_interface: only {len(every)} pairs found: the parse is broken")
+    problems = held("gpu_interface.rs", have, every, only)
+    for module, m in sorted(set(have) - set(api)):
+        problems.append(f"gpu_interface.rs lists {module}::{m}, which api.rs does not: the engine's list is a subset")
+    return every, only, problems
+
+
+def self_test(common, some, api, have):
+    """Each list, one entry taken out, must be reported; and the lists as they are must not."""
+    failures = 0
+    for name, check, listing in (
+        ("api.rs", lambda a: api_problems(common, some, a), api),
+        ("gpu_interface.rs", lambda h: engine_problems(common, some, api, h)[2], have),
+    ):
+        plain = sorted(k for k, cfg in listing.items() if not cfg)
+        if not plain:
+            print(f"gpu_interface self-test: {name} has no plain entries: the parse is broken")
+            return 1
+        for key in (plain[0], plain[len(plain) // 2], plain[-1]):
+            short = {k: v for k, v in listing.items() if k != key}
+            found = [p for p in check(short) if f"lacks {key[0]}::{key[1]}," in p]
+            print(f"gpu_interface self-test: {name} without {key[0]}::{key[1]}: "
+                  + ("reported" if found else "NOT REPORTED"))
+            failures += not found
+    return 1 if failures else 0
+
+
+def main():
+    args = sys.argv[1:]
+    common, some = pairs()
+    for pair in EXCLUDED.keys() | API_EXCLUDED.keys():
+        if pair not in common | some:
+            print(f"gpu_interface: an exclusion names {pair[0]}::{pair[1]}, which no backend has: take it out")
+            return 1
+    api, have = listed(API), listed(INTERFACE)
+    if "--self-test" in args:
+        return self_test(common, some, api, have)
+    problems = api_problems(common, some, api)
+    summary = (f"gpu_interface: api.rs {sum(not c for c in api.values())} plain, "
+               f"{sum(c == SEAM_ONLY for c in api.values())} past the seam only, "
+               f"{sum(bool(c) and c != SEAM_ONLY for c in api.values())} under a cfg, "
+               f"{len(API_EXCLUDED)} excluded")
+    if "--check-api" not in args:
+        every, only, engine = engine_problems(common, some, api, have)
+        problems += engine
+        if "--check" not in args:
+            for t, m in sorted(every):
+                print(f"{t}::{m}")
+            for t, m in sorted(only):
+                print(f"{t}::{m} (some backends)")
+        summary += (f"; the engine's: {len(every)} pairs every backend has, {len(only)} under a cfg, "
+                    f"{len(EXCLUDED)} excluded")
     for problem in problems:
         print(f"gpu_interface: {problem}")
-    print(f"gpu_interface: {len(every)} pairs every backend has, {len(only)} under a cfg, {len(EXCLUDED)} excluded, "
-          f"{len(problems)} problem(s)")
+    print(f"{summary}; {len(problems)} problem(s)")
     return 1 if problems else 0
 
 

@@ -288,8 +288,9 @@ run_component() {
       # Its own job too, so a red contracts job cannot hide it.
       hr "render backend layer: no direct wgpu use outside native/bgpu/src/gpu; no backend names wgpu"
       python3 tools/gpu_facade.py --check
-      hr "what a backend provides: src/gpu/interface.rs against the methods the renderer calls"
+      hr "what a backend provides: bgpu's api.rs against the backends, the engine's gpu_interface.rs against its calls"
       python3 tools/gpu_interface.py --check
+      python3 tools/gpu_interface.py --self-test
       ;;
     fmt)
       hr "bloom-shared: cargo fmt --check"
@@ -340,7 +341,7 @@ run_component() {
         hr "bloom-shared: cargo check --features external-backend,d3d12-backend (the stub over Direct3D 12)"
         (
           cd native/shared
-          stub="$(cygpath -m "$PWD/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$PWD/tests/external_backend_stub_d3d12")"
+          stub="$(cygpath -m "$PWD/../bgpu/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$PWD/../bgpu/tests/external_backend_stub_d3d12")"
           BLOOM_EXTERNAL_BACKEND="$stub" cargo check --release --features external-backend,d3d12-backend --lib --tests
         )
       else
@@ -460,21 +461,21 @@ run_component() {
       ;;
     external-backend)
       # The seam for a backend whose source is outside this repository (docs/gpu-interface.md, "An
-      # external backend"): the stub in native/shared/tests/external_backend_stub, over the Vulkan
+      # external backend"): the stub in native/bgpu/tests/external_backend_stub, over the Vulkan
       # base, built through the seam, and the golden suite on lavapipe through it, held to the
       # list the Vulkan run is held to. The seam cannot rot without this going red.
-      # The template of an external backend with no base (native/shared/tests/external_backend_template,
+      # The template of an external backend with no base (native/bgpu/tests/external_backend_template,
       # every body todo!()): the library and its tests must compile through it, so the shape the
       # first private backends have is built, and the template cannot fall behind the engine.
       hr "the no-base template through the external-backend seam: cargo check, library and tests"
       ( cd native/shared &&
-        BLOOM_EXTERNAL_BACKEND="$ROOT/native/shared/tests/external_backend_template" \
+        BLOOM_EXTERNAL_BACKEND="$ROOT/native/bgpu/tests/external_backend_template" \
           cargo check --release --features external-backend --lib --tests ) || return 1
       hr "the golden suite through the external-backend seam (the stub over Bloom's Vulkan) on lavapipe"
       mkdir -p vulkan-results
       ext=0
       BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan EXTERNAL_GOLDENS_LOG="$ROOT/vulkan-results/golden-external.log" \
-        tools/external_goldens.sh --base vulkan native/shared/tests/external_backend_stub --test-threads=2 || ext=$?
+        tools/external_goldens.sh --base vulkan native/bgpu/tests/external_backend_stub --test-threads=2 || ext=$?
       if [ "$ext" -eq 2 ]; then
         return 2
       fi

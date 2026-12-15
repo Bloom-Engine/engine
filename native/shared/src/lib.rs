@@ -38,6 +38,9 @@ pub mod file_map;
 // Bloom's GPU layer, its own crate since RFC 0004 step 1 (native/bgpu): the same `crate::gpu` paths.
 pub use bgpu::gpu;
 pub use bgpu::vertex_attr_array;
+// What the renderer calls on bgpu, compiled against every backend and never called: a backend
+// without one of them fails there, under its name (the engine's subset of bgpu's API).
+mod gpu_interface;
 pub mod handles;
 pub mod input;
 pub mod locale;

@@ -31,6 +31,12 @@ pub struct RenderPipeline {}
 #[derive(Clone, Debug)]
 pub struct ComputePipeline {}
 
+impl RenderPipeline {
+    pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
+        todo!()
+    }
+}
+
 impl ComputePipeline {
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
         todo!()

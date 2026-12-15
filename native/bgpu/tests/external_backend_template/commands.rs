@@ -46,6 +46,14 @@ impl CommandEncoder {
     pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
         todo!()
     }
+    /// `begin_render`, with `queries` the pass's occlusion queries.
+    pub fn begin_render_occluded(
+        &mut self,
+        targets: &RenderTargets<'_>,
+        queries: &QuerySet,
+    ) -> RenderPass<'_> {
+        todo!()
+    }
     pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
         todo!()
     }
@@ -97,7 +105,19 @@ impl CommandEncoder {
     }
 }
 
+impl QuerySet {
+    pub fn destroy(&self) {
+        todo!()
+    }
+}
+
 impl RenderPass<'_> {
+    pub fn begin_occlusion_query(&mut self, index: u32) {
+        todo!()
+    }
+    pub fn end_occlusion_query(&mut self) {
+        todo!()
+    }
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
         todo!()
     }

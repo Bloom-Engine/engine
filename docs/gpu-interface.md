@@ -668,19 +668,24 @@ static dispatch, inlined as they are, nothing virtual and no crate boundary.
   `mod.rs` that declares `pub mod native` with the names a built-in backend's `native` has (`Instance`, `Adapter`,
   `Device`, `Queue`, `Buffer`, ..., `frame_ended`, `util`). `build.rs` writes `#[path = "<folder>/mod.rs"] mod external;`
   into `$OUT_DIR/external_backend.rs`, which `native/bgpu/src/gpu/mod.rs` includes; `gpu::` then exports `external::native::*`.
-- **Where to start.** `native/shared/tests/external_backend_template`: a backend with no base, one file per area, every
+- **Where to start.** `native/bgpu/tests/external_backend_template`: a backend with no base, one file per area, every
   body `todo!()`. Copy the folder. CI compiles the library and its tests through it, so it is always complete.
-- **What it must provide.** `native/bgpu/src/gpu/interface.rs`: one entry per type and method the engine uses, compiled in every
-  build and never called. A missing or mismatched method is a compile error under the entry's name: the work list.
-  `tools/gpu_interface.py --check` (the gpu-facade job) holds the list to the methods the code outside `native/bgpu/src/gpu` calls
-  (the library, its tests and the platform crates):
-  - those every native backend has, listed plainly;
+- **What it must provide.** bgpu's API list, `native/bgpu/src/gpu/api.rs`: one entry per public type and method of the
+  backends, compiled in every build and never called. A missing or mismatched method is a compile error under the entry's
+  name: the work list. `tools/gpu_interface.py --check` (the gpu-facade job) holds it to the backends:
+  - the methods every native backend has, listed plainly;
   - those only some have, under the `#[cfg]` where they apply: `Adapter::is_surface_supported` (every backend but
-    Metal's: the Windows and Android crates call it), `Instance::create_surface` (the browser's two backends).
-    `Device::on_uncaptured_error` is listed plainly since every backend has it (Metal's came with
-    `gpu/device_errors.rs`);
-  - and, in the script's `EXCLUDED`, with why, those left out: `Device::framebuffers_made` is Vulkan's own test hook;
-    the others are names called on something else.
+    Metal's), `Device::same` (every backend but Direct3D 12's), `Device::report_validation_error` (the native ones),
+    `Instance::create_surface` (the browser's);
+  - two under `#[cfg(not(bloom_external))]`, `Device::set_validation` and `Device::carry_error_scopes`: every backend
+    has them, but their types are an external backend's own, so the seam does not ask for them;
+  - and, in the script's `API_EXCLUDED`, with why, those left out: `Device::framebuffers_made` is Vulkan's own test
+    hook, and two take types not every backend exports by name (their entries use them another way).
+
+  The engine keeps its own list, `native/shared/src/gpu_interface.rs`: the subset its renderer calls, held to the calls
+  in the code outside bgpu's backends (the library, its tests, the platform crates, bgpu's tests), with the script's
+  `EXCLUDED`. A backend that fills only that subset runs the engine; one that fills `api.rs` is a bgpu backend.
+  `--self-test` shows that an entry taken out of either list is reported.
 - **A base.** With exactly one of `d3d12-backend` or `vulkan-backend`, that backend is compiled as the base: its cfg
   (`bloom_d3d12`, `bloom_vulkan`) is set, so the code outside `gpu::` takes its paths (the prewarm threads, the planned
   graph steps), but its types are not exported; the folder's are. The folder is a child of `gpu`, so it sees the base's
@@ -705,16 +710,16 @@ static dispatch, inlined as they are, nothing virtual and no crate boundary.
   when the pass ends) and `compute_pass()` at each compute pass. They are visible to the folder, a child of `gpu`; Bloom's
   Metal and WebGPU use them. A backend that does not reads zero there, and nothing else depends on them.
 - **Proof here.**
-  - `native/shared/tests/external_backend_template` is compiled with no base (`cargo check` of the library and its
+  - `native/bgpu/tests/external_backend_template` is compiled with no base (`cargo check` of the library and its
     tests; the `external-backend` component).
-  - `native/shared/tests/external_backend_stub` fills the seam over the Vulkan base by re-exporting the base's types.
+  - `native/bgpu/tests/external_backend_stub` fills the seam over the Vulkan base by re-exporting the base's types.
     The `vulkan-lavapipe` job (component `external-backend`) builds through it and runs the golden suite on lavapipe,
     held to `tests/golden_lavapipe_expected.txt` as the Vulkan run is.
-  - `native/shared/tests/external_backend_stub_d3d12` is the same over the Direct3D 12 base, compiled only (`cargo
+  - `native/bgpu/tests/external_backend_stub_d3d12` is the same over the Direct3D 12 base, compiled only (`cargo
     check`, the Windows `d3d12-backend` lane), since the golden suite skips on a runner without a GPU.
   - `tools/external_goldens.sh [--base vulkan|d3d12] <folder>` runs the golden suite against any external backend: 0
     all passed, 1 some failed, 2 with `KIT PROVED NOTHING` when no test ran.
-  - The stubs do not prove that a backend written from scratch fills every method; `interface.rs`, compiled against
+  - The stubs do not prove that a backend written from scratch fills every method; `api.rs`, compiled against
     every built-in backend, does, and the template shows it can be filled with no base.
 
 ## 7. A console API of the Vulkan/D3D12 kind

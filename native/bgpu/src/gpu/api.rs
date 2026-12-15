@@ -1,15 +1,19 @@
-//! What a backend provides: one entry per type and method the renderer uses, each a function
-//! that calls it with its real arguments and result. Compiled in every build and never called,
-//! so it costs nothing; a backend that lacks a method or has it in another shape fails here, under
-//! the entry's name, before the renderer's own errors. That makes it the work list of a backend
-//! written from scratch (an external one: docs/gpu-interface.md).
+//! bgpu's API: one entry per type and method that every backend provides, each a function that
+//! calls it with its real arguments and result. Compiled in every build and never called, so it
+//! costs nothing; a backend that lacks a method or has it in another shape fails here, under the
+//! entry's name. It is the work list of a backend written from scratch (an external one:
+//! docs/gpu-interface.md, and its template in native/bgpu/tests/external_backend_template), and
+//! the API a program written against bgpu may count on, whatever the backend.
 //!
 //! It cannot drift: Rust compiles it against every backend, and `tools/gpu_interface.py --check`
-//! (CI, the gpu-facade job) holds its `mod <type>` blocks to the methods the code outside `gpu/`
-//! calls (the library, its tests, the platform crates): plainly the ones every native backend has,
-//! under a `#[cfg]` the ones only some have, and the script's `EXCLUDED` says why any is left
-//! out. A result type that not every backend exports by name (a future, a mapped range, an error
-//! scope) is checked by using it as the renderer does.
+//! (CI, the gpu-facade job) holds its `mod <type>` blocks to the public methods of the backends'
+//! types: plainly the ones every native backend has, under a `#[cfg]` the ones only some have,
+//! and the script's `API_EXCLUDED` says why any is left out (a test hook, a type not every backend
+//! exports by name). A result type that not every backend exports by name (a future, a mapped
+//! range, an error scope) is checked by using it as a program does.
+//!
+//! The engine keeps its own list, of what its renderer calls (native/shared/src/gpu_interface.rs):
+//! a subset of this one, held to the engine's calls.
 #![allow(dead_code)]
 
 use super::*;
@@ -177,6 +181,29 @@ mod device {
     fn get_internal_counters(device: &Device) -> InternalCounters {
         device.get_internal_counters()
     }
+    fn set_device_lost_callback(device: &Device) {
+        device.set_device_lost_callback(|_: DeviceLostReason, _: String| {})
+    }
+    /// Every backend but the browser's, whose errors are the browser's.
+    #[cfg(not(bloom_webgpu))]
+    fn report_validation_error(device: &Device, description: String) {
+        device.report_validation_error(description)
+    }
+    /// Every backend but Direct3D 12's.
+    #[cfg(not(bloom_d3d12))]
+    fn same(device: &Device, other: &Device) -> bool {
+        device.same(other)
+    }
+    /// Not through an external backend, which has its own `Validation` (`gpu/mod.rs`).
+    #[cfg(not(bloom_external))]
+    fn set_validation(device: &Device, validation: Validation) {
+        device.set_validation(validation)
+    }
+    /// Not through an external backend, which has its own `CarriedErrorScopes` (`gpu/mod.rs`).
+    #[cfg(not(bloom_external))]
+    fn carry_error_scopes(device: &Device) -> u32 {
+        device.carry_error_scopes().run(|| 0)
+    }
 }
 
 mod queue {
@@ -221,6 +248,12 @@ mod buffer {
     fn unmap(buffer: &Buffer) {
         buffer.unmap()
     }
+    fn map_state(buffer: &Buffer) -> BufferMapState {
+        buffer.map_state()
+    }
+    fn destroy(buffer: &Buffer) {
+        buffer.destroy()
+    }
 }
 
 mod buffer_slice {
@@ -233,10 +266,27 @@ mod buffer_slice {
         let bytes: &[u8] = &mapped;
         bytes.len()
     }
+    fn get_mapped_range_mut(slice: &BufferSlice<'_>) -> usize {
+        let mut mapped = slice.get_mapped_range_mut();
+        let bytes: &mut [u8] = &mut mapped;
+        bytes.len()
+    }
 }
 
 mod texture {
     use super::*;
+    fn destroy(texture: &Texture) {
+        texture.destroy()
+    }
+    fn depth_or_array_layers(texture: &Texture) -> u32 {
+        texture.depth_or_array_layers()
+    }
+    fn dimension(texture: &Texture) -> TextureDimension {
+        texture.dimension()
+    }
+    fn sample_count(texture: &Texture) -> u32 {
+        texture.sample_count()
+    }
     fn create_view(texture: &Texture, desc: &TextureViewDescriptor<'_>) -> TextureView {
         texture.create_view(desc)
     }
@@ -279,6 +329,13 @@ mod compute_pipeline {
 
 mod command_encoder {
     use super::*;
+    fn begin_render_occluded<'e>(
+        encoder: &'e mut CommandEncoder,
+        targets: &RenderTargets<'_>,
+        queries: &QuerySet,
+    ) -> RenderPass<'e> {
+        encoder.begin_render_occluded(targets, queries)
+    }
     fn platform_upscale(
         encoder: &mut CommandEncoder,
         upscaler: &mut PlatformUpscaler,
@@ -389,6 +446,12 @@ mod render_pass {
     }
     fn set_scissor_rect(pass: &mut RenderPass<'_>, x: u32, y: u32, w: u32, h: u32) {
         pass.set_scissor_rect(x, y, w, h)
+    }
+    fn begin_occlusion_query(pass: &mut RenderPass<'_>, index: u32) {
+        pass.begin_occlusion_query(index)
+    }
+    fn end_occlusion_query(pass: &mut RenderPass<'_>) {
+        pass.end_occlusion_query()
     }
     fn set_stencil_reference(pass: &mut RenderPass<'_>, reference: u32) {
         pass.set_stencil_reference(reference)
@@ -504,5 +567,19 @@ mod tlas_instance {
     use super::*;
     fn new(blas: &Blas, transform: [f32; 12], custom_data: u32, mask: u8) -> TlasInstance {
         TlasInstance::new(blas, transform, custom_data, mask)
+    }
+}
+
+mod query_set {
+    use super::*;
+    fn destroy(set: &QuerySet) {
+        set.destroy()
+    }
+}
+
+mod render_pipeline {
+    use super::*;
+    fn get_bind_group_layout(pipeline: &RenderPipeline, index: u32) -> BindGroupLayout {
+        pipeline.get_bind_group_layout(index)
     }
 }
