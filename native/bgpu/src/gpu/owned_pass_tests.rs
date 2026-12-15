@@ -123,9 +123,9 @@ fn owned_passes_give_their_encoder_back() {
     eprintln!("owned passes: ok");
 }
 
-/// On Metal the backend's passes and encoder are `Send`, so the owned passes are: a layer keeps
-/// them in a `Mutex` in a registry that wants `Send + Sync`.
-#[cfg(bloom_metal)]
+/// On Metal and Direct3D 12 the backend's passes and encoder are `Send`, so the owned passes
+/// are: a layer keeps them in a `Mutex` in a registry that wants `Send + Sync`.
+#[cfg(any(bloom_metal, bloom_d3d12))]
 const _: fn() = || {
     fn send<T: Send>() {}
     send::<gpu::OwnedRenderPass>();

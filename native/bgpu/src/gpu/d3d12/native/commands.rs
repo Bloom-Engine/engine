@@ -119,7 +119,10 @@ struct Bound {
 
 /// What both kinds of pass bind.
 struct Bindings {
-    signature: *const Signature,
+    /// The address of the root signature the list was last given, only compared: an address
+    /// and not a pointer, so a pass is `Send` (the pass keeps that signature in `pipeline`, so
+    /// the address is not another's while it is compared).
+    signature: usize,
     groups: [Option<Bound>; MAX_GROUPS],
     /// Groups to give the list before the next draw or dispatch.
     dirty: u8,
@@ -128,7 +131,7 @@ struct Bindings {
 impl Bindings {
     fn new() -> Self {
         Self {
-            signature: std::ptr::null(),
+            signature: 0,
             groups: [None; MAX_GROUPS],
             dirty: 0,
         }
@@ -156,7 +159,7 @@ impl Bindings {
     /// A pipeline of `signature`: true if it is another root signature, which the list is
     /// to be given; every group is given again.
     fn signature(&mut self, signature: &Arc<Signature>) -> bool {
-        let new = Arc::as_ptr(signature);
+        let new = Arc::as_ptr(signature) as usize;
         if new == self.signature {
             return false;
         }
