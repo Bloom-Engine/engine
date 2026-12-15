@@ -14,9 +14,12 @@ param(
     [Parameter(Mandatory = $true)][string]$Out
 )
 # Not "Stop": under Windows PowerShell 5.1 a native tool's stderr line ("Compiling ...") is an error
-# record when the output is redirected. Every native command's exit code is checked instead, and the
-# tools run through cmd so their stderr is plain text.
+# record when the output is redirected. Every native command's exit code is checked instead. Commands
+# with a path go to the tool directly (a path in a cmd /c string breaks on a space); cargo test, which
+# has none, runs through cmd so its stderr is plain text.
 $ErrorActionPreference = "Continue"
+# Exits even inside the try below: PowerShell runs the finally on exit, so the worktree and the
+# variables are cleaned up. Keep it an exit, not a return.
 function Fail([string]$why) { Write-Output "cook proof failed: $why"; exit 1 }
 if (-not (Test-Path $Requests)) { Fail "no folder $Requests" }
 $Requests = (Resolve-Path $Requests).Path
@@ -24,10 +27,10 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $root = (Get-Location).Path
 $main = Join-Path $Out "main-worktree"
-& cmd /c "git fetch -q origin main 2>&1"
+git fetch -q origin main
 if ($LASTEXITCODE -ne 0) { Fail "git fetch ($LASTEXITCODE)" }
-if (Test-Path $main) { & cmd /c "git worktree remove --force `"$main`" 2>&1" }
-& cmd /c "git worktree add -q --detach `"$main`" origin/main 2>&1"
+if (Test-Path $main) { git worktree remove --force $main }
+git worktree add -q --detach $main origin/main
 if ($LASTEXITCODE -ne 0) { Fail "git worktree add ($LASTEXITCODE)" }
 $code = 1
 try {
@@ -42,15 +45,15 @@ try {
     if ($tested -ne 0) { Fail "main's ignored test ($tested)" }
     Write-Output "== this checkout's bloom-cook shaders"
     $pack = Join-Path $Out "bloom-cook.pack"
-    & cmd /c "cargo run --release --manifest-path tools\bloom-cook\Cargo.toml --features d3d12-backend -- shaders --target d3d12 --requests `"$Requests`" --out `"$pack`" --about `"cook proof`" 2>&1"
+    & cargo run --release --manifest-path tools\bloom-cook\Cargo.toml --features d3d12-backend -- shaders --target d3d12 --requests $Requests --out $pack --about "cook proof"
     if ($LASTEXITCODE -ne 0) { Fail "bloom-cook shaders ($LASTEXITCODE)" }
-    & cmd /c "python tools\pack_compare.py `"$(Join-Path $Out 'main.pack')`" `"$pack`" 2>&1"
+    & python tools\pack_compare.py (Join-Path $Out "main.pack") $pack
     $code = $LASTEXITCODE
 } finally {
     Set-Location $root
     foreach ($name in @("BLOOM_COOK_REQUESTS", "BLOOM_COOK_PACK", "BLOOM_COOK_ABOUT")) {
         Remove-Item "Env:$name" -ErrorAction SilentlyContinue
     }
-    & cmd /c "git worktree remove --force `"$main`" 2>&1"
+    git worktree remove --force $main
 }
 exit $code
