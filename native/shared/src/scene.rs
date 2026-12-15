@@ -334,6 +334,10 @@ pub struct SceneNode {
     /// frame it is shown costs nothing. Set by the world streamer for the
     /// nodes of a tile that is coming in; nothing draws a warm node.
     pub(crate) warm: bool,
+    /// Frames hidden and not warm in a row, and whether the node gave its
+    /// geometry back and has not had its BLAS since (`residency.rs`).
+    hidden_frames: u32,
+    reshown: bool,
     /// Out of the ray scene: no GI cards, no BLAS, no TLAS instance. Set by
     /// the world streamer for a tile's far stand-in, which lies beyond what
     /// traced light reaches and would otherwise cost card texels and ray
@@ -536,6 +540,8 @@ impl SceneNode {
             lods: Vec::new(),
             active_lod: -1,
             warm: false,
+            hidden_frames: 0,
+            reshown: false,
             no_ray_scene: false,
             batched: false,
             uniform_shared: false,
@@ -737,6 +743,9 @@ pub struct SceneGraph {
     batch_order: Vec<f64>,
     batch_order_dirty: bool,
     batch_count: u32,
+    /// Hidden nodes giving their geometry back, and warm and re-shown nodes'
+    /// BLAS builds ahead of the queue (`residency.rs`).
+    residency: residency::State,
 }
 
 impl SceneGraph {
@@ -780,6 +789,7 @@ impl SceneGraph {
             batch_order: Vec::new(),
             batch_order_dirty: false,
             batch_count: 0,
+            residency: residency::State::default(),
         }
     }
 
@@ -1910,6 +1920,8 @@ impl SceneGraph {
         let retired_gpu_geometry = &mut self.retired_gpu_geometry;
         let shared_mesh_cache = &mut self.shared_mesh_cache;
         let gpu_driven_scene_active = self.gpu_driven_scene_active;
+        let hidden_residency = self.residency.hidden_frames;
+        let mut reshow = residency::Reshow::for_frame(&self.residency);
         let mut visible_count: u32 = 0;
         self.has_transparent_nodes = false;
         self.has_layered_transparent_nodes = false;
@@ -1934,7 +1946,13 @@ impl SceneGraph {
                 }
                 node.gpu_geometry = None;
             }
+            if residency::hidden_and_due(node, hidden_residency) {
+                residency::release(node, shared_gpu_resources);
+            }
             if !(node.visible || node.warm) || node.indices().is_empty() {
+                continue;
+            }
+            if !reshow.admit_upload(node) {
                 continue;
             }
             if !node.visible
@@ -1944,7 +1962,8 @@ impl SceneGraph {
                 && node.lods.is_empty()
             {
                 // warm and already prepared: nothing to do until it is
-                // shown or its geometry changes
+                // shown or its geometry changes (or its BLAS is built)
+                reshow.note(handle, node);
                 continue;
             }
             if node.visible && !node.gi_only && node.material.alpha_mode == MaterialAlphaMode::Blend
@@ -2252,6 +2271,7 @@ impl SceneGraph {
                 node.gpu_index_count = node.indices().len() as u32;
                 node.gpu_vertex_count = node.vertex_count() as u32;
                 node.geo_dirty = false;
+                residency::note_reupload(node, reused_resources);
 
                 // Ticket 014 V4 — flat normal/albedo + card-slot
                 // allocation now happen regardless of `hw_rt`. The SW
@@ -2426,6 +2446,7 @@ impl SceneGraph {
                     }
                 }
             }
+            reshow.note(handle, node);
             if needs_secondary_uv && node.gpu_secondary_uv_vb.is_none() {
                 node.gpu_secondary_uv_vb = node.secondary_tex_coords().map(|coords| {
                     device.create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -2555,6 +2576,14 @@ impl SceneGraph {
 
             visible_count += 1;
         }
+
+        let nodes = &self.nodes;
+        residency::finish_frame(
+            &mut self.pending_blas_builds,
+            &mut self.residency,
+            reshow,
+            |h| nodes.get(h).and_then(|n| n.gpu_resource_key),
+        );
 
         // Phase 2: ensure pool is large enough. Grow with 2x + padding
         // so this branch is rare once the scene has stabilized.
@@ -3255,7 +3284,9 @@ pub(crate) mod cull_stats;
 mod draw_lists;
 mod helpers;
 mod node_vertices;
+mod residency;
 mod shared_mesh;
 use helpers::*;
 pub(crate) use helpers::{aabb_outside_frustum, extract_frustum_planes};
+pub use residency::residency_metric;
 use shared_mesh::{node_geometry_key, SharedMeshCache};

@@ -70,6 +70,21 @@ impl Renderer {
         self.cached_model_motion.slot = 0;
     }
 
+    /// Drop what is kept per animation handle (`key`, as passed to
+    /// `set_joint_matrices_scaled`): its last pose for motion vectors, its
+    /// last morph weights and its morphed vertex buffers. For an animation
+    /// that is freed; a handle used again starts with no history.
+    pub fn forget_animation(&mut self, key: u64) {
+        self.skin_prev_palettes.remove(&key);
+        self.morph.forget_animation(key);
+    }
+
+    /// How many animation handles have a kept pose and how many morphed
+    /// vertex buffers are live (for leak checks).
+    pub fn animation_history_counts(&self) -> (usize, usize) {
+        (self.skin_prev_palettes.len(), self.morph.instance_count())
+    }
+
     pub(super) fn reset_model_motion_history(&mut self) {
         self.material_system.reset_motion_history();
         self.cached_model_motion.previous.clear();

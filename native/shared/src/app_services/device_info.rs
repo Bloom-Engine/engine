@@ -30,11 +30,15 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 /// Metal device has allocated for the process, 21 textures, 22 vertex buffers, 23 index
 /// buffers, 24 uniform buffers, 25 other buffers (storage, indirect, copies), 26 the staging
 /// memory writes go through, 27 meshes' acceleration structures (BLAS), 28 scenes' (TLAS).
+/// Hidden scene nodes' residency (`SceneGraph::set_hidden_residency`, every backend): 29 MiB
+/// of geometry given back so far, 30 MiB uploaded again so far, 31 nodes uploaded again
+/// last frame.
 pub fn device_metric(what: u32) -> f64 {
     match what {
         4 | 5 => imp::memory(what),
         6 => memory_pressure() as f64,
         20..=28 => gpu_memory(what),
+        29..=31 => crate::scene::residency_metric(what - 29),
         10..=13 => frame_counter(what - 10),
         14 => ANIM_FRAME[0].load(Ordering::Relaxed) as f64 / 1.0e6,
         15 => ANIM_FRAME[1].load(Ordering::Relaxed) as f64,

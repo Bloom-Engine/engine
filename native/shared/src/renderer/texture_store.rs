@@ -451,16 +451,16 @@ impl Renderer {
     }
 
     pub fn unload_texture(&mut self, idx: u32) {
-        // Replace the slot's texture with a 1×1 white placeholder so the
-        // heavyweight texture drops (wgpu releases the VRAM once the
-        // queue is done with it). The previous implementation only
-        // zeroed the size entry and kept the texture alive forever —
-        // load/unload cycles grew VRAM unboundedly.
+        // Point the slot at slot 0's 1×1 white texture and its bind group, so
+        // the heavyweight texture drops (the backend frees it once the queue
+        // is done with it). Shared, not a white texture of its own per slot:
+        // on Bloom's Metal each of those counted 128 bytes that never came
+        // back, which tests/animation_unload.rs finds after five rounds.
         //
         // Slots are intentionally NOT reused: a stale bind_group_idx
         // held by a scene material renders white rather than ever
         // aliasing a texture loaded later. The retired slot costs a
-        // handful of bytes, not VRAM.
+        // handful of bytes of CPU memory, no GPU memory.
         let i = idx as usize;
         if i == 0 || i >= self.textures.len() {
             return;
@@ -472,43 +472,8 @@ impl Renderer {
                 .retire_texture(&self.queue, old_id);
             self.global_texture_ids[i] = TextureId::FALLBACK;
         }
-        let white = self.device.create_texture_with_data(
-            &self.queue,
-            &gpu::TextureDescriptor {
-                label: Some("unloaded_texture_placeholder"),
-                size: gpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: gpu::TextureDimension::D2,
-                // Matches register_texture's non-sRGB convention.
-                format: gpu::TextureFormat::Rgba8Unorm,
-                usage: gpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            gpu::util::TextureDataOrder::LayerMajor,
-            &[255, 255, 255, 255],
-        );
-        let view = white.create_view(&gpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("unloaded_texture_placeholder_bg"),
-            layout: &self.texture_bind_group_layout,
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(&view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-        self.textures[i] = white;
-        self.texture_bind_groups[i] = bind_group;
+        self.textures[i] = self.textures[0].clone();
+        self.texture_bind_groups[i] = self.texture_bind_groups[0].clone();
         self.texture_sizes[i] = (0, 0);
     }
 

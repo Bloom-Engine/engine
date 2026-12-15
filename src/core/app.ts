@@ -114,6 +114,8 @@ export function getFrameCounter(what: number): number { return bloom_get_device_
  * acceleration structures (BLAS), 8 scenes' (TLAS). A buffer counts once, by the first of its usages in that order.
  * Freed memory leaves the count when the GPU is done with it. If 0 grows while 1 to 8 do not, the growth is
  * memory those kinds do not count (drawables, pipelines, the driver's own).
+ * On every backend, for setSceneHiddenResidency: 9 MiB of hidden nodes' geometry given back so far, 10 MiB uploaded
+ * again when they showed, 11 nodes uploaded again last frame (thrash: 10 climbing while 11 is often above 0).
  */
 export function getGpuMemoryMb(what: number): number { return bloom_get_device_metric(20 + what); }
 

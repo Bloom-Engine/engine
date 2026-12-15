@@ -523,6 +523,17 @@ pub fn bloom_instantiate_animation(src: f64) -> f64 {
 }
 
 #[wasm_bindgen]
+pub fn bloom_free_animation(handle: f64) -> f64 {
+    let eng = engine();
+    eng.renderer.forget_animation(handle.to_bits());
+    if eng.models.free_animation(handle) {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+#[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn bloom_update_model_animation(
     handle: f64,

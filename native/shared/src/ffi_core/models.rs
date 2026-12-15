@@ -671,6 +671,24 @@ macro_rules! __bloom_ffi_models {
             0.0
         }
 
+        // bloom_free_animation — let an animation instance or a loaded clip
+        // set go, with what the renderer keeps for it. 1 when it was live.
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_free_animation(handle: f64) -> f64 {
+            $crate::ffi::guard("bloom_free_animation", move || {
+                let eng = engine();
+                eng.renderer.forget_animation(handle.to_bits());
+                if eng.models.free_animation(handle) { 1.0 } else { 0.0 }
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_free_animation(_handle: f64) -> f64 {
+            $crate::ffi::feature_off_warn_once("bloom_free_animation", "models3d");
+            0.0
+        }
+
         // bloom_update_model_animation  [source: linux; gated: models3d]
         #[cfg(feature = "models3d")]
         #[no_mangle]

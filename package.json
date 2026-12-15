@@ -1670,6 +1670,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_free_animation",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_update_model_animation",
           "params": [
             "f64",
@@ -2918,6 +2925,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_hardware_rays",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_occlusion_culling",
           "params": [
             "f64"
@@ -3969,6 +3983,33 @@
         },
         {
           "name": "bloom_scene_set_visible",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_scene_set_hidden_residency",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_scene_set_warm_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_scene_warm_pending",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_scene_set_warm",
           "params": [
             "f64",
             "f64"

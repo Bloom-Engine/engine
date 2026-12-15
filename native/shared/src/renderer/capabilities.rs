@@ -288,9 +288,19 @@ pub fn forced_renderer_tier() -> Option<RendererCapabilityTier> {
         .and_then(|value| RendererCapabilityTier::from_override(&value))
 }
 
+/// Whether a renderer made from now on may use hardware ray queries (and
+/// so build acceleration structures). Set before the window opens.
+static HARDWARE_RAYS_ALLOWED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_hardware_rays_allowed(on: bool) {
+    HARDWARE_RAYS_ALLOWED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn hardware_ray_query_enabled(features: gpu::Features) -> bool {
     features.contains(gpu::Features::EXPERIMENTAL_RAY_QUERY)
         && RendererCapabilities::forced_path_allowed(RendererCapabilityTier::HighEnd)
+        && HARDWARE_RAYS_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn capability_tier_markdown() -> String {
