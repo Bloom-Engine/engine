@@ -189,12 +189,12 @@ pub fn pack(
         let text = cooked::hash(request.wgsl.as_bytes());
         let label = format!("{:?} {:?}", request.stage, request.entry);
         for (checks, zero) in &variants {
-            let variant = variant_name(*checks, *zero);
+            let named = variant_name(*checks, *zero);
             let (name, words) = match spirv(&request, *checks, *zero) {
                 Ok(cooked) => cooked,
                 Err(error) => {
                     let first = error.lines().next().unwrap_or_default();
-                    refused.push(format!("naga: {label} {variant}: {first}"));
+                    refused.push(format!("naga: {label} {named}: {first}"));
                     continue;
                 }
             };
@@ -225,7 +225,7 @@ pub fn pack(
                 if first.contains("VUID-StandaloneSpirv-None-10684") {
                     known += 1;
                 } else {
-                    refused.push(format!("spirv-val: {label} {name} {variant}: {first}"));
+                    refused.push(format!("spirv-val: {label} {name} {named}: {first}"));
                     continue;
                 }
             }
