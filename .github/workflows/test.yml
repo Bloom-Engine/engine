@@ -626,10 +626,8 @@ jobs:
           # Bloom's targets (issue 402) and have no rows.
           - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
           - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
-          # Bloom's Vulkan by name (the feature), and wgpu by name: the reference the emulator kit
-          # compares against (tools/ci/android_emulator_kit.sh).
+          # Bloom's Vulkan by name (the feature). wgpu has no row since issue 402 (step 2).
           - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,vulkan-backend" }
-          - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras,wgpu-backend" }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -871,7 +869,7 @@ jobs:
   # target_arch=wasm32, and web physics is bridged to JoltPhysics.js at
   # runtime rather than a native Jolt static lib.
   # ---------------------------------------------------------------------------
-  # The Android golden kit on an x86_64 emulator (KVM), Bloom's Vulkan against wgpu's
+  # The Android golden kit on an x86_64 emulator (KVM), Bloom's Vulkan against the stored pictures
   # (tools/ci/android_emulator_kit.sh). Not gating: its line goes to the job summary. On pushes to
   # main and on pull requests that touch Android or Bloom's Vulkan.
   android-emulator:
@@ -904,9 +902,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-linux-android
-      - name: Python packages for the frame comparison
-        if: steps.paths.outputs.run == 'true'
-        run: python3 -m pip install --break-system-packages numpy pillow
       - name: android / golden kit on an x86_64 emulator
         if: steps.paths.outputs.run == 'true'
         uses: reactivecircus/android-emulator-runner@v2
