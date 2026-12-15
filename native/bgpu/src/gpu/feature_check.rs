@@ -62,6 +62,19 @@ pub(crate) fn texture(features: Features, desc: &TextureDescriptor<'_>) -> Optio
     ))
 }
 
+/// Why `desc` may not be made by a backend that has no format for one of its formats (`has`
+/// says which it has): checked always, not only with `Validation::Full`, as the texture could not
+/// be made at all. Then the texture is made of `INSTEAD`, invalid.
+pub(crate) fn unmapped(
+    has: impl Fn(TextureFormat) -> bool,
+    desc: &TextureDescriptor<'_>,
+) -> Option<String> {
+    let formats = std::iter::once(&desc.format).chain(desc.view_formats);
+    let format = formats.copied().find(|format| !has(*format))?;
+    let label = desc.label.unwrap_or("(unlabeled)");
+    Some(format!("texture {label:?}: this backend has no {format:?}"))
+}
+
 /// What a texture that may not be made is made of: every usage allows it.
 pub(crate) const INSTEAD: TextureFormat = TextureFormat::Rgba8Unorm;
 

@@ -231,10 +231,14 @@ impl Device {
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
         // A format of a feature the device was not asked for (`Validation::Full`): an error, and an
         // invalid texture of a plain format.
-        let refused = match self.0.errors.full() {
-            true => crate::gpu::feature_check::texture(self.0.features, desc),
-            false => None,
-        };
+        // A format this backend has none of: an error, never a panic, with or without it.
+        let has = |format| crate::gpu::vulkan::convert::try_format(format).is_some();
+        let refused = crate::gpu::feature_check::unmapped(has, desc).or_else(|| {
+            let full = self.0.errors.full();
+            let lacks = || crate::gpu::feature_check::texture(self.0.features, desc);
+            // Even with the feature, one the device cannot make (its format properties).
+            full.then(|| lacks().or_else(|| Texture::unmakeable(&self.0.core, desc)))?
+        });
         let instead;
         let desc = match &refused {
             Some(why) => {
