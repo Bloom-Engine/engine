@@ -260,3 +260,76 @@ fn split_views_draw_every_material_draw_from_its_own_slot() {
         }
     }
 }
+
+/// Issue 430's probe, run by hand (`tools/war_probe.sh`): is a refit of a skinned mesh ordered after
+/// the previous frame's trace through it? On Metal with a residency set, trace passes name the
+/// TLAS but not the meshes, and hazard tracking orders encoders only by what they name.
+///
+/// Twelve skinned boxes change pose every frame (a stretch and a shear by joint, never rigid, so
+/// every frame refits every one) under the realtime path tracer (mode 2), whose history carries a
+/// corrupted frame into the later ones. Three headless frames are in flight, so frame N's trace
+/// can overlap frame N+1's refit. The last frame's hash is printed: across runs it must match that of
+/// the serialized arm (`WAR_PROBE_WAIT=1`: each frame waits for the device first) and of the
+/// named-meshes arm (`BLOOM_METAL_RESIDENCY_SET=0`).
+#[test]
+#[ignore = "a probe for issue 430: tools/war_probe.sh runs it in its three arms"]
+fn probe_refit_after_trace_is_ordered() {
+    const FRAMES: u32 = 40;
+    const BOXES: u64 = 12;
+    let _guard = lock_rt_goldens();
+    let Some((mut eng, _)) = try_engine_rt().expect("ray-query device") else {
+        eprintln!("skip: no ray-query adapter");
+        return;
+    };
+    let (floor_v, floor_i) = cube_verts(0.5, [0.6, 0.6, 0.6, 1.0]);
+    let floor = eng.scene.create_node();
+    eng.scene.update_geometry(floor, floor_v, floor_i);
+    let mut transform = IDENTITY;
+    transform[0][0] = 16.0;
+    transform[1][1] = 0.2;
+    transform[2][2] = 16.0;
+    transform[3][1] = -0.1;
+    eng.scene.set_transform(floor, transform);
+    let handle = |k: u64| 0x7AA5_4300 + k;
+    for k in 0..BOXES {
+        assert!(eng
+            .renderer
+            .cache_model_if_static(handle(k), &[skinned_box([0.2, 0.9, 0.2])]));
+    }
+    eng.renderer.set_path_tracing(2);
+    eng.renderer.set_path_tracing_seed(0);
+    eng.renderer.reset_path_tracing_history(0);
+    let wait = std::env::var("WAR_PROBE_WAIT").is_ok_and(|v| v == "1");
+    let mut frame = 0u32;
+    let (_, _, data) = render(&mut eng, FRAMES, |eng| {
+        if wait {
+            let _ = eng.renderer.device.poll(gpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+        }
+        draw_pt_static_frame(eng);
+        for k in 0..BOXES {
+            let phase = frame as f32 * 0.7 + k as f32;
+            let mut pose = IDENTITY;
+            pose[1][1] = 1.0 + 0.3 * phase.sin();
+            pose[1][0] = 0.4 * phase.cos();
+            let x = -2.75 + 0.5 * k as f32;
+            let z = if k % 2 == 0 { -0.6 } else { 0.6 };
+            eng.renderer
+                .set_joint_matrices_scaled(handle(k), &[pose], 1.0, [x, 1.0, z], 0.0, 1.0);
+            eng.renderer
+                .draw_model_cached_skinned(handle(k), [0.0; 3], 1.0, [1.0; 4]);
+        }
+        frame += 1;
+    });
+    // FNV-1a: stable across runs and builds, unlike the standard library's hasher.
+    let hash = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mean = data.iter().map(|&b| b as f64).sum::<f64>() / data.len() as f64;
+    eprintln!(
+        "war-probe hash {hash:016x} mean {mean:.3} frames {FRAMES} residency_set={} wait={wait}",
+        std::env::var("BLOOM_METAL_RESIDENCY_SET").unwrap_or_else(|_| "default".into()),
+    );
+}
