@@ -5,10 +5,11 @@
 //! barriers.
 //!
 //! A 64 x 64 grid of vertices is moved every frame by a compute pass, its BLAS refitted, and 4096
-//! rays traced against it into that frame's part of a results buffer: 40 frames submitted without
+//! rays traced against it into that frame's part of a results buffer: 200 frames submitted without
 //! waiting, so frame N's trace can overlap frame N+1's refit, then the same frames each waited
 //! for. Every frame's hits must be on that frame's surface (computed here too), and the two runs
-//! must agree. `BGPU_REFIT_FRAMES` sets another frame count.
+//! must agree. 200, not fewer: at 40, Metal's missing residency hazard (fixed in #525) passed several
+//! runs in a row. `BGPU_REFIT_FRAMES` sets another frame count.
 //!
 //! Without ray queries on the adapter the test says so and passes, unless
 //! `BGPU_REQUIRE_RAY_QUERY=1`.
@@ -116,7 +117,7 @@ fn refits_are_ordered(lacking_residency_sets: Option<bool>, what: &str) {
     let frames: u32 = std::env::var("BGPU_REFIT_FRAMES")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(40);
+        .unwrap_or(200);
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features: rays,
         experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
