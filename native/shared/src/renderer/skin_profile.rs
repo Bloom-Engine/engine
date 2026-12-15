@@ -104,19 +104,7 @@ impl Renderer {
             self.froxel.is_some(),
             self.shadow_map.virtual_map.requested(),
         );
-        let source = base
-            .replace("struct VertexInputScene {", "struct VertexInputScene {\n    @location(7) skin_weight: f32,")
-            .replace("struct VertexOutputScene {", "struct VertexOutputScene {\n    @location(7) skin_weight: f32,")
-            .replace("o.uv = in.uv;", "o.uv = in.uv; o.skin_weight = in.skin_weight;")
-            .replace("out.uv = in.uv;", "out.uv = in.uv; out.skin_weight = in.skin_weight;")
-            .replace("fn shade_pbr_f0(", "fn skin_base_brdf(")
-            .replace("fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {",
-                     "fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {\n    skin_weight = in.skin_weight;");
-        let source = format!(
-            "{}\n{}",
-            source,
-            include_str!("../../shaders/common/skin_profile.wgsl")
-        );
+        let source = skin_shader_source(&base);
         let layout = self
             .device
             .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
@@ -147,9 +135,9 @@ impl Renderer {
                 &shader,
                 &shader,
                 Some(gpu::VertexBufferLayout {
-                    array_stride: 4,
+                    array_stride: 8,
                     step_mode: gpu::VertexStepMode::Vertex,
-                    attributes: &gpu::vertex_attr_array![7 => Float32],
+                    attributes: &gpu::vertex_attr_array![7 => Float32x2],
                 }),
                 prepassed,
                 if prepassed {
@@ -160,5 +148,69 @@ impl Renderer {
                 "skin_material",
             )
         })
+    }
+}
+
+/// Replace `from` with `to`, which must occur exactly once: a renamed anchor in
+/// the scene shader would otherwise drop the skin profile without a word.
+fn replace_once(source: &str, from: &str, to: &str) -> String {
+    let count = source.matches(from).count();
+    assert_eq!(
+        count, 1,
+        "skin profile: shader anchor {from:?} found {count} times"
+    );
+    source.replacen(from, to, 1)
+}
+
+/// The skin variant of a specialised scene shader: the per-vertex skin buffer
+/// (location 7: x the boundary weight, y the bind-pose curvature, divided by
+/// the draw's scale, which the un-normalized transformed normal carries; under
+/// non-uniform scale that length depends on the normal's direction, which is
+/// accepted for characters) and
+/// the profile's direct BRDF in place of the ordinary one.
+fn skin_shader_source(base: &str) -> String {
+    const EDITS: [(&str, &str); 6] = [
+        ("struct VertexInputScene {", "struct VertexInputScene {\n    @location(7) skin_weight: vec2<f32>,"),
+        ("struct VertexOutputScene {", "struct VertexOutputScene {\n    @location(7) skin_weight: vec2<f32>,"),
+        ("o.uv = in.uv;", "o.uv = in.uv; o.skin_weight = vec2<f32>(in.skin_weight.x, in.skin_weight.y / max(length(nrm4.xyz), 1e-6));"),
+        ("out.uv = in.uv;", "out.uv = in.uv; out.skin_weight = vec2<f32>(in.skin_weight.x, in.skin_weight.y / max(length((u.model * vec4<f32>(in.normal, 0.0)).xyz), 1e-6));"),
+        ("fn shade_pbr_f0(", "fn skin_base_brdf("),
+        ("fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {",
+         "fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {\n    skin_weight = in.skin_weight.x; skin_curvature = in.skin_weight.y;"),
+    ];
+    let source = EDITS.iter().fold(base.to_owned(), |source, (from, to)| {
+        replace_once(&source, from, to)
+    });
+    format!(
+        "{}\n{}",
+        source,
+        include_str!("../../shaders/common/skin_profile.wgsl")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_skin_anchor_matches_once_in_every_scene_variant() {
+        for clustered in [false, true] {
+            for virtual_shadows in [false, true] {
+                let base = specialized_scene_shader_source_from(
+                    mobile_shading::scene_shader(SCENE_SHADER),
+                    clustered,
+                    virtual_shadows,
+                );
+                let skin = skin_shader_source(&base);
+                assert!(skin.contains("skin_curvature = in.skin_weight.y;"));
+                let module = gpu::naga::front::wgsl::parse_str(&skin).expect("skin shader parses");
+                gpu::naga::valid::Validator::new(
+                    gpu::naga::valid::ValidationFlags::all(),
+                    gpu::naga::valid::Capabilities::all(),
+                )
+                .validate(&module)
+                .expect("skin shader validates");
+            }
+        }
     }
 }
