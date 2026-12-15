@@ -72,6 +72,10 @@ pub fn format(format: TextureFormat) -> vk::Format {
         T::Rg11b10Ufloat => F::B10G11R11_UFLOAT_PACK32,
         T::Depth16Unorm => F::D16_UNORM,
         T::Depth32Float => F::D32_SFLOAT,
+        // "24plus" is a least, and D24_UNORM_S8_UINT is missing on AMD: as on Metal, 32-bit.
+        T::Depth24Plus => F::D32_SFLOAT,
+        T::Depth24PlusStencil8 | T::Depth32FloatStencil8 => F::D32_SFLOAT_S8_UINT,
+        T::Stencil8 => F::S8_UINT,
         T::Bc1RgbaUnorm => F::BC1_RGBA_UNORM_BLOCK,
         T::Bc1RgbaUnormSrgb => F::BC1_RGBA_SRGB_BLOCK,
         T::Bc3RgbaUnorm => F::BC3_UNORM_BLOCK,
@@ -121,6 +125,20 @@ pub fn is_depth(format: vk::Format) -> bool {
 
 pub fn samples(count: u32) -> vk::SampleCountFlags {
     vk::SampleCountFlags::from_raw(count)
+}
+
+pub fn stencil_operation(operation: crate::gpu::StencilOperation) -> vk::StencilOp {
+    use crate::gpu::StencilOperation as S;
+    match operation {
+        S::Keep => vk::StencilOp::KEEP,
+        S::Zero => vk::StencilOp::ZERO,
+        S::Replace => vk::StencilOp::REPLACE,
+        S::Invert => vk::StencilOp::INVERT,
+        S::IncrementClamp => vk::StencilOp::INCREMENT_AND_CLAMP,
+        S::DecrementClamp => vk::StencilOp::DECREMENT_AND_CLAMP,
+        S::IncrementWrap => vk::StencilOp::INCREMENT_AND_WRAP,
+        S::DecrementWrap => vk::StencilOp::DECREMENT_AND_WRAP,
+    }
 }
 
 pub fn compare(function: crate::gpu::CompareFunction) -> vk::CompareOp {

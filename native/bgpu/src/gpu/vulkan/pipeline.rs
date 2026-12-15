@@ -87,6 +87,7 @@ impl RenderPipeline {
                 format,
                 load: Load::Load,
                 store: true,
+                stencil: None,
             })
         };
         let mut shape = PassShape {
@@ -181,7 +182,23 @@ impl RenderPipeline {
                     .depth_write_enable(state.depth_write_enabled.unwrap_or_default())
                     .depth_compare_op(convert::compare(state.depth_compare.unwrap_or_default()));
             }
-            assert!(!state.stencil.is_enabled(), "gpu: no stencil on Vulkan yet");
+            if state.stencil.is_enabled() {
+                let stencil = &state.stencil;
+                // The reference is dynamic (`RenderPass::set_stencil_reference`).
+                let face = |face: &crate::gpu::StencilFaceState| {
+                    vk::StencilOpState::default()
+                        .compare_op(convert::compare(face.compare))
+                        .fail_op(convert::stencil_operation(face.fail_op))
+                        .depth_fail_op(convert::stencil_operation(face.depth_fail_op))
+                        .pass_op(convert::stencil_operation(face.pass_op))
+                        .compare_mask(stencil.read_mask)
+                        .write_mask(stencil.write_mask)
+                };
+                depth = depth
+                    .stencil_test_enable(true)
+                    .front(face(&stencil.front))
+                    .back(face(&stencil.back));
+            }
             if state.bias.is_enabled() {
                 raster = raster
                     .depth_bias_enable(true)
@@ -424,6 +441,7 @@ mod tests {
             format,
             load: Load::Clear,
             store: true,
+            stencil: None,
         });
         let pass = passes.render_pass(&shape);
         let framebuffer_of = |passes: &mut Passes, view| {

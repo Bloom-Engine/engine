@@ -198,7 +198,10 @@ pass.set_pipeline(&p); pass.set_bind_group(..); pass.set_vertex_buffer(..); pass
 - The load op is an argument. The 8 passes that choose it per frame pass the one they want.
 - The store op has no default: `Store` and `Discard` are the same amount of typing, and a pass has to say one. Most passes
   say `Store` today. The graph knows the last use, so the op can later be **derived**; that changes a backend's work, not the picture, and is a separate step.
-- No resolve targets, stencil or depth slices: the renderer uses none. They are added with their first user.
+- Resolve targets (`ColorTarget::with_resolve_target`) and stencil (`DepthTarget::with_stencil`, `set_stencil_reference`)
+  came with their first user, a WebGPU-API program; the renderer uses neither. A stencil left unsaid follows the depth's
+  load and is stored. Still missing: depth slices, and on Metal a view of a depth-stencil texture's stencil alone for
+  sampling (`X32_Stencil8`).
 - The surface returns `SurfaceFrame { view, index }`.
 
 | | `begin_render` |
