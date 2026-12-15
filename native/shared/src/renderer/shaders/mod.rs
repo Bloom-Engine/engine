@@ -40,11 +40,15 @@ pub(super) use ssgi_resolve::SSGI_PROBE_RESOLVE_WGSL;
 mod ssr;
 pub(super) use ssr::{SSR_SHADER_WGSL, SSR_TEMPORAL_SHADER_WGSL};
 mod pt;
+mod pt_atrous;
+mod pt_skin;
 #[cfg(test)]
 mod sky_depth_tests;
 #[cfg(test)]
 pub(super) use pt::PT_KERNEL_WGSL;
-pub(super) use pt::{pt_fault_constants, pt_kernel_variant, PT_ATROUS_WGSL, PT_SKIN_WGSL};
+pub(super) use pt::{pt_fault_constants, pt_kernel_variant};
+pub(super) use pt_atrous::PT_ATROUS_WGSL;
+pub(super) use pt_skin::PT_SKIN_WGSL;
 
 /// Naga's Metal lowering completes a query in `rayQueryInitialize`; its
 /// non-modern `rayQueryProceed` only reads a `ready` flag that never clears.

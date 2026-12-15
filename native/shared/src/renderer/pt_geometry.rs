@@ -140,7 +140,9 @@ impl Renderer {
     ) -> bool {
         let vertex_bytes = (std::mem::size_of_val(vertices)).max(16) as u64;
         let index_bytes = (std::mem::size_of_val(indices)).max(16) as u64;
-        let maximum = self.pt_geometry_budget(self.pt_active()).buffer_bytes;
+        let maximum = self
+            .pt_geometry_budget(self.pt_kernel_wanted())
+            .buffer_bytes;
         let Some(vertex_allocation) = buffer_allocation_size(vertex_bytes, maximum) else {
             return false;
         };

@@ -118,6 +118,9 @@ struct InstanceGiData {
 // reprojection follows it instead of the camera-only prev_vp math,
 // exactly like TAA, so moving skinned characters keep their history.
 @group(0) @binding(22) var velocity_tex: texture_2d<f32>;
+// Traced room light (mode 3, the traced diffuse): the environment the forward pass lights with.
+@group(0) @binding(23) var gi_env_tex: texture_2d<f32>;
+@group(0) @binding(24) var gi_env_samp: sampler;
 
 // Reprojection of the current surface into the previous frame's trace
 // grid — computed once per texel (module privates because both the
@@ -250,7 +253,14 @@ const PT_VSTRIDE: u32 = 24u;
 struct HitAttrs {
     normal_os: vec3<f32>,
     uv: vec2<f32>,
+    // Vertex colour (rgb; its alpha is the raster's room occlusion, not a colour).
+    color: vec3<f32>,
 };
+
+fn vert_color(slot: u32) -> vec3<f32> {
+    let o = slot * PT_VSTRIDE + 6u;
+    return vec3<f32>(geo_v[o], geo_v[o + 1u], geo_v[o + 2u]);
+}
 
 fn vert_normal_os(slot: u32) -> vec3<f32> {
     let o = slot * PT_VSTRIDE + 3u;
@@ -274,6 +284,7 @@ fn fetch_hit_attrs(geo: vec4<u32>, prim: u32, bary: vec2<f32>) -> HitAttrs {
     var a: HitAttrs;
     a.normal_os = w * vert_normal_os(s0) + bary.x * vert_normal_os(s1) + bary.y * vert_normal_os(s2);
     a.uv = w * vert_uv(s0) + bary.x * vert_uv(s1) + bary.y * vert_uv(s2);
+    a.color = w * vert_color(s0) + bary.x * vert_color(s1) + bary.y * vert_color(s2);
     return a;
 }
 
@@ -411,6 +422,23 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
     return u.sky_color.rgb * mix(0.45, 1.35, t);
 }
 
+// The traced diffuse's sky (mode 3): the environment the forward pass lights with, as core.rs
+// reads it (dir_to_equirect_uv, seamless_equirect_uv, mip 0, times the env intensity in
+// sky_color.w, through weather_sky_light with the cloud cover in sun_color.w). One sky for the
+// rays and the forward pass (ROOMLIGHT 7.2); ssgi.rs traced_sky reads it the same way.
+fn gi_sky(dir: vec3<f32>) -> vec3<f32> {
+    let d = normalize(dir);
+    let theta = acos(clamp(d.y, -1.0, 1.0));
+    let raw_u = atan2(d.z, d.x) / 6.28318530718;
+    let half_texel = 0.5 / f32(textureDimensions(gi_env_tex, 0).x);
+    let uv = vec2<f32>(clamp(raw_u - floor(raw_u), half_texel, 1.0 - half_texel), theta / 3.14159265359);
+    let env = textureSampleLevel(gi_env_tex, gi_env_samp, uv, 0.0).rgb * u.sky_color.w;
+    let closed = smoothstep(0.45, 0.95, u.sun_color.w);
+    if (closed <= 0.0) { return env; }
+    let luminance = dot(env, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return mix(env, vec3<f32>(0.96, 0.98, 1.04) * luminance * 0.8, closed);
+}
+
 // ---- GGX BRDF sampling (PT-2; port of bloom-reference sample_brdf) --------
 
 fn fresnel_schlick3(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
@@ -477,6 +505,14 @@ fn sample_brdf(
     metallic: f32,
 ) -> BrdfSample {
     var out: BrdfSample;
+    if (pt_cosine_next) {
+        // Mode 3's first bounce: cosine about the surface, weight (cos / pdf, no BRDF) 1.
+        pt_cosine_next = false;
+        out.dir = cosine_sample(n, rand_2f());
+        out.weight = vec3<f32>(1.0);
+        out.valid = true;
+        return out;
+    }
     out.valid = false;
     let alpha = max(roughness * roughness, 1e-3);
     let m = onb(n); // columns (t, bt, n): local -> world
@@ -685,9 +721,17 @@ fn nee_diffuse(n: vec3<f32>, view: vec3<f32>, ldir: vec3<f32>, ndl: f32,
     return diffuse_albedo * burley_diffuse(ndl, ndv, ldh, rough) * ndl;
 }
 
+// Mode 3, the traced diffuse: the primary's direct light is the raster's (direct_light returns
+// 0 while set), and the first bounce is a cosine ray about the surface (sample_brdf, once).
+var<private> pt_skip_direct: bool = false;
+var<private> pt_cosine_next: bool = false;
+
 fn direct_light(p: vec3<f32>, n: vec3<f32>, sun_r2: vec2<f32>,
                 view: vec3<f32>, full_alb: vec3<f32>, rough: f32, metal: f32,
                 with_points: bool) -> vec3<f32> {
+    if (pt_skip_direct) {
+        return vec3<f32>(0.0);
+    }
     var diffuse = vec3<f32>(0.0);
     var spec = vec3<f32>(0.0);
 
@@ -1234,10 +1278,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let use_restir = u.ext.w == 1u && u.cfg.x >= 2.0;
     // Sun + point lights, diffuse AND specular (nee_spec inside) — the
     // GGX highlight rides the same visibility as the diffuse term.
+    // Mode 3, the traced diffuse: no direct light at the primary (the raster draws it); what is
+    // gathered is the light arriving there, one cosine ray, so its mean is irradiance over pi.
+    // (the layered kernel replaces these two statements by their text: pt_skip_direct and
+    // pt_cosine_next carry mode 3 into direct_light and sample_brdf instead)
+    let gi_mode = u.cfg.x == 3.0;
+    pt_skip_direct = gi_mode;
     var radiance = direct_light(
         p0 + n0 * 0.02, n0, sun_r2, view_cur,
         albedo0, rough_cur, metal_cur, !use_restir,
     );
+    pt_skip_direct = false;
+    // and its first bounce is a cosine ray about the surface, weight 1 (sample_brdf)
+    pt_cosine_next = gi_mode;
     if (use_restir) {
         radiance += restir_point_light(
             gid.y * u.size.x + gid.x, p0 + n0 * 0.02, n0, view_cur,
@@ -1268,7 +1321,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let hit = rayQueryGetCommittedIntersection(&rq);
 
         if (hit.kind == RAY_QUERY_INTERSECTION_NONE) {
-            radiance += throughput * sky_radiance(dir);
+            if (gi_mode) {
+                radiance += throughput * gi_sky(dir);
+            } else {
+                radiance += throughput * sky_radiance(dir);
+            }
             break;
         }
 
@@ -1288,6 +1345,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 alb_hit = inst.albedo * pt_tex_sample(inst.geo.w, attrs.uv);
             } else {
                 alb_hit = albedo_at_hit(inst, hit_os, dir);
+            }
+            // The traced diffuse takes the vertex colour too, as the raster's base colour does.
+            if (gi_mode) {
+                alb_hit *= clamp(attrs.color, vec3<f32>(0.0), vec3<f32>(1.0));
             }
         } else {
             var nf = inst.normal_ws;
@@ -1354,17 +1415,24 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // output store IRRADIANCE (radiance demodulated by the primary
         // albedo) so the wavelet passes filter lighting only; the
         // final pass re-multiplies by the full-res G-buffer albedo.
+        // (mode 3 gathers irradiance over pi with no albedo in it: nothing to divide out)
         var irr = radiance / max(albedo0, vec3<f32>(0.05));
+        if (gi_mode) {
+            irr = radiance;
+        }
         // Firefly clamp — the one practical deviation from the paper
         // (reference implementations keep one too): it must bind in
         // IRRADIANCE space, because dividing by a dark albedo
         // amplifies radiance outliers up to 20x. Sunlit irradiance
         // sits around 1-3; 4 leaves real highlights alone.
         let irr_luma = dot(irr, vec3<f32>(0.2126, 0.7152, 0.0722));
-        if (irr_luma > 4.0) {
-            irr *= 4.0 / irr_luma;
+        // The traced diffuse's samples are light arriving, not lit albedo: a sunlit wall seen by
+        // one ray is a real sample, so its clamp sits higher (16).
+        let irr_cap = select(4.0, 16.0, gi_mode);
+        if (irr_luma > irr_cap) {
+            irr *= irr_cap / irr_luma;
         }
-        let l_new = min(irr_luma, 4.0);
+        let l_new = min(irr_luma, irr_cap);
 
         // Reprojection: 2x2 BILINEAR taps around the reprojected
         // position, each tap validated for geometric consistency
@@ -1667,329 +1735,3 @@ pub(in crate::renderer) fn pt_fault_constants(fault: Option<&str>) -> &'static s
 #[cfg(test)]
 #[path = "pt_tests.rs"]
 mod pt_kernel_variant_tests;
-
-/// PT-3b — SVGF wavelet filter (Schied et al. 2017) for the realtime
-/// mode. Four `cs_mid` à-trous iterations (steps 1/2/4/8) run on the
-/// trace grid over the temporally-accumulated irradiance; `cs_final`
-/// joint-bilaterally upsamples to full resolution and re-modulates the
-/// G-buffer albedo. Buffers: src/dst = (irradiance rgb, luminance
-/// variance w); `geo` = the kernel's moments buffer (mu1, mu2, history
-/// length, raw depth) — static across iterations, it carries the depth
-/// for edge-stopping and the sky marker (depth = far plane).
-///
-/// The luminance edge-stop is VARIANCE-DRIVEN: sigma_l scales with the
-/// per-texel noise estimate, so grainy regions blur hard while
-/// converged shading detail survives. Variance travels with the signal,
-/// filtered by the squared weights, shrinking each iteration exactly as
-/// the residual noise does. This replaces the old fixed sigma schedule,
-/// the despeckle clamp and the history spike clamp — with a correct
-/// variance estimate none of those are needed.
-pub(in crate::renderer) const PT_ATROUS_WGSL: &str = r#"
-struct AtrousParams {
-    // x = step (texels), y = 1.0 on the FIRST iteration (enables the
-    // short-history spatial variance fallback), z/w = trace dims
-    p: vec4<f32>,
-    // x/y = full G-buffer dims (cs_final upsamples trace -> full when
-    // they differ), z/w unused.
-    p2: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> ap: AtrousParams;
-@group(0) @binding(1) var<storage, read> src: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read_write> dst: array<vec4<f32>>;
-@group(0) @binding(3) var out_hdr_a: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(4) var depth_full: texture_depth_2d;
-// Full-res G-buffer albedo: cs_final re-modulates the filtered
-// irradiance with it (SVGF demodulation keeps textures crisp).
-@group(0) @binding(5) var albedo_full: texture_2d<f32>;
-// Kernel moments buffer: (mu1, mu2, history length, raw depth).
-@group(0) @binding(6) var<storage, read> geo: array<vec4<f32>>;
-
-fn lin_depth_a(d: f32) -> f32 {
-    return 0.02 / max(1.0 - d, 1e-6);
-}
-
-fn luma_of(c: vec3<f32>) -> f32 {
-    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-}
-
-// B3-spline kernel weight for |offset| 0/1/2.
-fn kern(d: i32) -> f32 {
-    let a = abs(d);
-    if (a == 0) { return 0.375; }
-    if (a == 1) { return 0.25; }
-    return 0.0625;
-}
-
-// SVGF luminance sigma (paper value).
-const SIGMA_L: f32 = 4.0;
-
-fn filter_at(px: vec2<i32>, w: i32, h: i32, step: i32, first: bool) -> vec4<f32> {
-    let cidx = u32(px.y) * u32(w) + u32(px.x);
-    let g_c = geo[cidx];
-    let center = src[cidx];
-    if (g_c.w >= 0.9999999) {
-        return center;
-    }
-    let zc = lin_depth_a(g_c.w);
-    let lc = luma_of(center.rgb);
-
-    // Center variance. Temporal variance from a young history (< 4
-    // frames, e.g. right after a disocclusion) is meaningless — the
-    // paper substitutes a spatial luminance-variance estimate there.
-    var var_c = max(center.w, 0.0);
-    if (first && g_c.z < 4.0) {
-        var s1 = 0.0;
-        var s2 = 0.0;
-        var cnt = 0.0;
-        for (var dy = -1; dy <= 1; dy = dy + 1) {
-            for (var dx = -1; dx <= 1; dx = dx + 1) {
-                let q = px + vec2<i32>(dx, dy);
-                if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) {
-                    continue;
-                }
-                let qi = u32(q.y) * u32(w) + u32(q.x);
-                if (geo[qi].w >= 0.9999999) {
-                    continue;
-                }
-                let lq = luma_of(src[qi].rgb);
-                s1 += lq;
-                s2 += lq * lq;
-                cnt += 1.0;
-            }
-        }
-        if (cnt > 1.0) {
-            let mu = s1 / cnt;
-            var_c = max(var_c, max(s2 / cnt - mu * mu, 0.0));
-        }
-        // Variance boost: a young history's estimate is unreliable in
-        // BOTH directions, and underestimating is the expensive error
-        // (a 1-spp outlier with variance 0 survives every iteration as
-        // a false edge). Floor it so fresh texels blend spatially until
-        // their temporal estimate matures.
-        var_c = max(var_c, 0.25);
-    }
-
-    // 3x3 gaussian prefilter of the variance (paper 4.2): keeps a
-    // single hot texel from stopping its own smoothing.
-    var vsum = var_c * 0.25;
-    var vwsum = 0.25;
-    for (var dy = -1; dy <= 1; dy = dy + 1) {
-        for (var dx = -1; dx <= 1; dx = dx + 1) {
-            if (dx == 0 && dy == 0) {
-                continue;
-            }
-            let q = px + vec2<i32>(dx, dy);
-            if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) {
-                continue;
-            }
-            let qi = u32(q.y) * u32(w) + u32(q.x);
-            if (geo[qi].w >= 0.9999999) {
-                continue;
-            }
-            let gw = select(0.0625, 0.125, dx == 0 || dy == 0);
-            vsum += max(src[qi].w, 0.0) * gw;
-            vwsum += gw;
-        }
-    }
-    let sigma_l_denom = SIGMA_L * sqrt(max(vsum / vwsum, 0.0)) + 1e-3;
-
-    // Depth gradient (central differences on linear depth) scales the
-    // depth edge-stop so steep-slope surfaces stay connected while
-    // depth discontinuities still stop the filter (paper eq. 3).
-    var dzdx = 0.0;
-    var dzdy = 0.0;
-    if (px.x > 0 && px.x < w - 1) {
-        dzdx = (lin_depth_a(geo[cidx + 1u].w) - lin_depth_a(geo[cidx - 1u].w)) * 0.5;
-    }
-    if (px.y > 0 && px.y < h - 1) {
-        dzdy = (lin_depth_a(geo[cidx + u32(w)].w) - lin_depth_a(geo[cidx - u32(w)].w)) * 0.5;
-    }
-
-    var sum = vec3<f32>(0.0);
-    var sum_v = 0.0;
-    var wsum = 0.0;
-    for (var dy = -2; dy <= 2; dy = dy + 1) {
-        for (var dx = -2; dx <= 2; dx = dx + 1) {
-            let q = px + vec2<i32>(dx, dy) * step;
-            if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) {
-                continue;
-            }
-            let qi = u32(q.y) * u32(w) + u32(q.x);
-            let g_q = geo[qi];
-            if (g_q.w >= 0.9999999) {
-                continue;
-            }
-            let s = src[qi];
-            let zq = lin_depth_a(g_q.w);
-            let z_denom = abs(dzdx) * f32(abs(dx) * step)
-                + abs(dzdy) * f32(abs(dy) * step)
-                + 0.01 * zc + 1e-4;
-            let wz = exp(-abs(zq - zc) / z_denom);
-            let wl = exp(-abs(luma_of(s.rgb) - lc) / sigma_l_denom);
-            let wgt = kern(dx) * kern(dy) * wz * wl;
-            sum += s.rgb * wgt;
-            // Variance contracts with the SQUARED weights — the
-            // estimate shrinks exactly as the filtered noise does.
-            sum_v += max(s.w, 0.0) * wgt * wgt;
-            wsum += wgt;
-        }
-    }
-    if (wsum < 1e-6) {
-        return center;
-    }
-    return vec4<f32>(sum / wsum, sum_v / (wsum * wsum));
-}
-
-@compute @workgroup_size(8, 8, 1)
-fn cs_mid(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let w = i32(ap.p.z);
-    let h = i32(ap.p.w);
-    if (i32(gid.x) >= w || i32(gid.y) >= h) {
-        return;
-    }
-    let px = vec2<i32>(i32(gid.x), i32(gid.y));
-    dst[gid.y * u32(w) + gid.x] = filter_at(px, w, h, i32(ap.p.x), ap.p.y > 0.5);
-}
-
-// Final pass runs at FULL resolution: depth-guided joint-bilateral
-// upsample of the filtered irradiance, re-modulated by the full-res
-// G-buffer albedo. Sky pixels (full-res depth at far plane) are never
-// written so the raster sky survives. When the trace grid IS the full
-// grid it degenerates to a plain modulate-and-write.
-@compute @workgroup_size(8, 8, 1)
-fn cs_final(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let fw = i32(ap.p2.x);
-    let fh = i32(ap.p2.y);
-    if (i32(gid.x) >= fw || i32(gid.y) >= fh) {
-        return;
-    }
-    let px = vec2<i32>(i32(gid.x), i32(gid.y));
-    let d = textureLoad(depth_full, px, 0);
-    if (d >= 0.9999999) {
-        return;
-    }
-    let hw = i32(ap.p.z);
-    let hh = i32(ap.p.w);
-    let alb = max(textureLoad(albedo_full, px, 0).rgb, vec3<f32>(0.05));
-    if (hw == fw) {
-        let cidx = gid.y * u32(fw) + gid.x;
-        if (geo[cidx].w >= 0.9999999) {
-            return;
-        }
-        textureStore(out_hdr_a, px, vec4<f32>(src[cidx].rgb * alb, 1.0));
-        return;
-    }
-    // 3x3 taps around the trace texel, weighted by SUB-TEXEL tent distance
-    // and relative linear-depth agreement with THIS full-res pixel. The
-    // weights used to centre on the CONTAINING texel (integer mapping, no
-    // fractional phase), which reconstructed the lighting as trace-texel-
-    // sized constant blocks — and because the trace grid's sample phase
-    // rotates every frame, the block boundaries CRAWLED under motion (the
-    // residual "pixelated while moving" indoors). Tent weights at the
-    // continuous position make this a true bilinear-plus-depth joint
-    // bilateral: smooth gradients, stable under the phase rotation. The
-    // epsilon keeps thin foreground geometry (whose taps all mismatch)
-    // softly averaged rather than black.
-    let zc = lin_depth_a(d);
-    // Generalized ratio mapping (trace grid is budget-capped, not
-    // always exactly half of full res), texel centres aligned.
-    let fx = (f32(px.x) + 0.5) * f32(hw) / f32(fw) - 0.5;
-    let fy = (f32(px.y) + 0.5) * f32(hh) / f32(fh) - 0.5;
-    let bx = i32(floor(fx));
-    let by = i32(floor(fy));
-    let frx = fx - f32(bx);
-    let fry = fy - f32(by);
-    var sum = vec3<f32>(0.0);
-    var wsum = 0.0;
-    for (var dy = -1; dy <= 1; dy = dy + 1) {
-        for (var dx = -1; dx <= 1; dx = dx + 1) {
-            let qx = bx + dx;
-            let qy = by + dy;
-            if (qx < 0 || qy < 0 || qx >= hw || qy >= hh) {
-                continue;
-            }
-            let qi = u32(qy) * u32(hw) + u32(qx);
-            if (geo[qi].w >= 0.9999999) {
-                continue;
-            }
-            let s = src[qi];
-            let wx = max(0.0, 1.0 - abs(f32(dx) - frx));
-            let wy = max(0.0, 1.0 - abs(f32(dy) - fry));
-            let wz = exp(-abs(lin_depth_a(geo[qi].w) - zc) / (0.08 * zc + 0.02));
-            let wgt = wx * wy * wz + 1e-5;
-            sum += s.rgb * wgt;
-            wsum += wgt;
-        }
-    }
-    if (wsum < 1e-6) {
-        return;
-    }
-    textureStore(out_hdr_a, px, vec4<f32>((sum / wsum) * alb, 1.0));
-}
-"#;
-
-/// PT-6 — compute pre-skin: poses one skinned mesh into its PT geometry
-/// megabuffer window (world space; the joint palette bakes placement).
-/// The CPU wrote the bind-pose vertex data into the window this frame;
-/// this pass overwrites position + normal, leaving color/uv untouched.
-/// The BLAS for the dynamic instance then reads the same window
-/// (first_vertex offset), so intersection and hit shading share bytes.
-pub(in crate::renderer) const PT_SKIN_WGSL: &str = r#"
-struct SkinParams {
-    // Places the rare rigid (weightless) verts, same as the raster VS.
-    model: mat4x4<f32>,
-    // x = megabuffer vertex slot base (Vertex3D units), y = vertex
-    // count, z = joint palette base offset, w unused.
-    p: vec4<u32>,
-};
-struct SkinJoints {
-    m: array<mat4x4<f32>, 1024>,
-};
-@group(0) @binding(0) var<uniform> sp: SkinParams;
-@group(0) @binding(1) var<storage, read> src_v: array<f32>;
-@group(0) @binding(2) var<storage, read_write> dst_v: array<f32>;
-@group(0) @binding(3) var<uniform> joints: SkinJoints;
-
-@compute @workgroup_size(64, 1, 1)
-fn cs_skin(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= sp.p.y) { return; }
-    // Vertex3D words: pos +0, normal +3, color +6, uv +10, joints +12,
-    // weights +16, tangent +20 (stride 24 f32).
-    let s = i * 24u;
-    let d = (sp.p.x + i) * 24u;
-    let pos = vec4<f32>(src_v[s], src_v[s + 1u], src_v[s + 2u], 1.0);
-    let nrm = vec4<f32>(src_v[s + 3u], src_v[s + 4u], src_v[s + 5u], 0.0);
-    let w = vec4<f32>(
-        src_v[s + 16u], src_v[s + 17u], src_v[s + 18u], src_v[s + 19u],
-    );
-    var wp: vec3<f32>;
-    var wn: vec3<f32>;
-    if (w.x + w.y + w.z + w.w > 0.01) {
-        // Same palette blend as the raster VS (core.rs vs_main_scene).
-        let j0 = u32(src_v[s + 12u]) + sp.p.z;
-        let j1 = u32(src_v[s + 13u]) + sp.p.z;
-        let j2 = u32(src_v[s + 14u]) + sp.p.z;
-        let j3 = u32(src_v[s + 15u]) + sp.p.z;
-        let m0 = joints.m[j0];
-        let m1 = joints.m[j1];
-        let m2 = joints.m[j2];
-        let m3 = joints.m[j3];
-        wp = ((m0 * pos) * w.x + (m1 * pos) * w.y
-            + (m2 * pos) * w.z + (m3 * pos) * w.w).xyz;
-        wn = ((m0 * nrm) * w.x + (m1 * nrm) * w.y
-            + (m2 * nrm) * w.z + (m3 * nrm) * w.w).xyz;
-    } else {
-        wp = (sp.model * pos).xyz;
-        wn = (sp.model * nrm).xyz;
-    }
-    let ln = length(wn);
-    if (ln > 1e-6) { wn = wn / ln; }
-    dst_v[d] = wp.x;
-    dst_v[d + 1u] = wp.y;
-    dst_v[d + 2u] = wp.z;
-    dst_v[d + 3u] = wn.x;
-    dst_v[d + 4u] = wn.y;
-    dst_v[d + 5u] = wn.z;
-}
-"#;

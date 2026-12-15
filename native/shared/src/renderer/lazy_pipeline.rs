@@ -593,7 +593,7 @@ impl super::Renderer {
             self.dof_enabled,
             self.motion_blur_enabled,
             self.sss_enabled,
-            self.pt_mode > 0,
+            self.pt_kernel_wanted(),
         ];
         let signature = flags
             .iter()
@@ -702,7 +702,7 @@ impl super::Renderer {
             if self.sss_enabled {
                 wanted.push(self.sss_pipeline.warm_handle());
             }
-            if self.pt_mode > 0 {
+            if self.pt_kernel_wanted() {
                 wanted.extend(
                     [
                         &self.pt_pipeline,

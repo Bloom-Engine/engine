@@ -66,7 +66,7 @@ struct Lighting {
     probe_step: vec4<f32>,
     probe_sh: array<mat4x4<f32>, 48>,
     bounce: vec4<f32>, // rgb + strength (set_bounce_light; 0 = off)
-    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid), z = 1: opaque vertex alpha occludes indirect light, w = 1: traced room light carries the diffuse sky (set_traced_gi)
+    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid), z = 1: opaque vertex alpha occludes indirect light, w bits: 1 = traced room light carries the diffuse sky (set_traced_gi), 2 = no env specular (set_env_specular)
     bounce_origin: vec4<f32>, // x0, z0, 1/cell, cells a side (0 = no grid)
     bounce_cells: array<vec4<u32>, 128>, // two unorm8x4 words a cell: ground albedo rgb + sunlit share, walls rgb + view share
     room_count: vec4<f32>, // x = room lights in use this frame (set_room_box; 0 = off)
@@ -1582,7 +1582,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // Traced room light (set_traced_gi): the traced term carries the diffuse sky, so the forward
     // pass gives its own up here: the ambient seed, the irradiance volume, the bounce grid, the
     // room lights and (below) the diffuse IBL. Direct light and specular are untouched.
-    let traced_diffuse = lighting.bounce_terms.w > 0.5;
+    // (bounce_terms.w bits: 1 = traced diffuse, 2 = no env specular; set_env_specular)
+    let bounce_flags = u32(lighting.bounce_terms.w + 0.5);
+    let traced_diffuse = (bounce_flags & 1u) != 0u;
     if (traced_diffuse) { lit = vec3<f32>(0.0); }
     // (a room's surface, its indirect light baked per vertex: sky and street reach it through the openings, not from the sky its
     // normal faces, so the outdoor light's direction is averaged out and two walls meeting at a corner share light and colour)
@@ -1613,7 +1615,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // from going pitch-black regardless of IBL intensity.
     // (a room's surface: no such floor. Its bounce is baked into its vertices and the room lights; 3 % of the sun on every
     // wall that faces it was the warm cream of one wall against the grey of the next, a hard change at the corner)
-    let direct_shadow_raw = mix(select(0.03, 0.0, room_surface), 1.0, shadow_factor);
+    // (and with traced room light none either: the rays bring the bounce, and 3 % of the sun in a
+    // shut room is a leak)
+    let direct_shadow_raw = mix(select(0.03, 0.0, room_surface || traced_diffuse), 1.0, shadow_factor);
     let legacy_dir = normalize(lighting.light_dir.xyz);
     // Cloud deck (common/clouds.wgsl). Folded into the SUN shadow only: a cloud
     // blocks the sun, it does not stop the sky from being blue. Multiplying it
@@ -1834,7 +1838,11 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // the default 0 leaves every existing scene as it was).
     // (Direct specular is already skipped for these materials above, for the same reason.)
     let foliage_spec_occ = select(1.0, 1.0 - lighting.frame_misc.w, alpha_cutoff > 0.0);
-    let ibl_spec = ibl_spec_raw * spec_occ * cap2 * (1.0 - ssr_own) * foliage_spec_occ;
+    let ibl_spec = select(
+        ibl_spec_raw * spec_occ * cap2 * (1.0 - ssr_own) * foliage_spec_occ,
+        vec3<f32>(0.0),
+        (bounce_flags & 2u) != 0u,
+    );
     //IBL_STRIP_END
 
     // Indirect-shadow attenuation. 0.15 — deep enough that windows

@@ -71,7 +71,23 @@ impl Renderer {
         surf_w: u32,
         surf_h: u32,
     ) {
-        if !self.pt_active() {
+        self.record_pt_pass_mode(encoder, profiler, surf_w, surf_h, false);
+    }
+
+    /// The kernel as the frame (`gi` false: progressive or realtime, `pt_mode`) or as the traced
+    /// diffuse (`gi` true, kernel mode 3: traced_gi.rs), written to the SSGI target.
+    pub(super) fn record_pt_pass_mode(
+        &mut self,
+        encoder: &mut gpu::CommandEncoder,
+        profiler: &mut crate::profiler::Profiler,
+        surf_w: u32,
+        surf_h: u32,
+        gi: bool,
+    ) {
+        // The kernel's mode: the traced diffuse is 3 and runs as realtime does (half grid,
+        // accumulation, a-trous), with its own sky, demodulation and output.
+        let mode = if gi { 3 } else { self.pt_mode };
+        if !self.pt_active() && !gi {
             // Leaving PT (or never entering it) invalidates history so
             // re-enabling starts a fresh accumulation, not a stale one.
             self.pt_accum_count = 0;
@@ -94,7 +110,8 @@ impl Renderer {
         // current renderer. Select the extra pipeline only for lobes whose
         // transport is qualified, preserving the exact base path otherwise.
         self.tell_pt_layered_fit();
-        let layered_active = self.pt_layered_transport_active();
+        // (the traced diffuse runs the base kernel: its mode is not in the layered variants)
+        let layered_active = !gi && self.pt_layered_transport_active();
         let layered_sheen = self.pt_layered_sheen_active();
         let layered_anisotropy = layered_active && self.pt_layered_anisotropy_active();
         let layered_iridescence = layered_active && self.pt_layered_iridescence_active();
@@ -173,7 +190,7 @@ impl Renderer {
                 }
             }
         }
-        if moved && self.pt_mode == 1 {
+        if moved && mode == 1 {
             self.pt_accum_count = 0;
         }
         // PT-3 — the uniform needs LAST frame's VP for history
@@ -191,7 +208,7 @@ impl Renderer {
         let mut tlas_reset = false;
         if self.tlas_built_version != self.pt_last_tlas_version {
             self.pt_last_tlas_version = self.tlas_built_version;
-            if self.pt_mode == 1 {
+            if mode == 1 {
                 self.pt_accum_count = 0;
                 tlas_reset = true;
             }
@@ -202,7 +219,7 @@ impl Renderer {
         // dispatch entirely. During combat the TLAS bumps every frame
         // (enemy transforms), so without the tlas_reset arm progressive
         // paid the full-res trace cost while displaying raster.
-        if self.pt_mode == 1 && (moved || tlas_reset) {
+        if mode == 1 && (moved || tlas_reset) {
             self.pt_wrote_frame = false;
             return;
         }
@@ -218,7 +235,9 @@ impl Renderer {
         // multiplying the ray budget — the upsampler handles arbitrary
         // trace-to-full ratios. Progressive stays uncapped: quality is
         // its entire point.
-        let (trace_w, trace_h) = if self.pt_mode >= 2 {
+        let (trace_w, trace_h) = if gi {
+            self.traced_gi_grid()
+        } else if mode >= 2 {
             (surf_w.div_ceil(2).min(960), surf_h.div_ceil(2).min(540))
         } else {
             (surf_w, surf_h)
@@ -324,7 +343,7 @@ impl Renderer {
             lights[i * 2 + 1] = pl.color; // rgb + intensity
         }
 
-        let max_bounces = if self.pt_mode == 2 { 2.0 } else { 8.0 };
+        let max_bounces = if mode >= 2 { 2.0 } else { 8.0 };
         let cam = self.current_camera_pos;
         // current_inv_vp_matrix is stored transposed relative to what
         // WGSL's `M * v` needs (the composed VP inherits mat4_multiply's
@@ -360,17 +379,19 @@ impl Renderer {
                 ld[2] * sun_inv_len,
                 0.0,
             ],
+            // w: the weather's cloud cover, for the traced diffuse's sky (weather_sky_light).
             sun_color: [
                 lc[0] * sun_intensity,
                 lc[1] * sun_intensity,
                 lc[2] * sun_intensity,
-                0.0,
+                self.weather_params[0],
             ],
+            // w: the environment's intensity (set_env_intensity), for the traced diffuse's sky.
             sky_color: [
                 amb[0] * sky_intensity,
                 amb[1] * sky_intensity,
                 amb[2] * sky_intensity,
-                0.0,
+                self.lighting_uniforms.camera_pos[3],
             ],
             // size.z: PT's OWN frame counter, not taa_frame_index —
             // the TAA index freezes when TAA is disabled (settings,
@@ -383,12 +404,7 @@ impl Renderer {
                 self.pt_frame_index ^ self.pt_rng_seed,
                 self.pt_accum_count,
             ],
-            cfg: [
-                self.pt_mode as f32,
-                max_bounces,
-                light_count as f32,
-                self.pt_debug,
-            ],
+            cfg: [mode as f32, max_bounces, light_count as f32, self.pt_debug],
             // ext.z: hybrid sun — realtime mode samples the raster
             // shadow cascades instead of tracing sun rays (crisp
             // noise-free direct shadows). Progressive keeps traced sun
@@ -396,17 +412,13 @@ impl Renderer {
             ext: [
                 surf_w,
                 surf_h,
-                if self.pt_mode >= 2 && self.shadow_map.enabled {
+                if mode == 2 && self.shadow_map.enabled {
                     1
                 } else {
                     0
                 },
                 // PT-4 experimental flag (BLOOM_PT_RESTIR=1), realtime only.
-                if self.pt_restir && self.pt_mode >= 2 {
-                    1
-                } else {
-                    0
-                },
+                if self.pt_restir && mode == 2 { 1 } else { 0 },
             ],
             // RAW upload, unlike inv_vp: the shadow VPs are consumed as
             // M*v by every existing WGSL user (scene shader, WSRC
@@ -421,6 +433,20 @@ impl Renderer {
         // ---- bind groups (lazy; nulled on resize / TLAS or instance
         // buffer recreation). Two ping-pong variants: bg[i] reads accum
         // buffer i (binding 8) and writes buffer 1-i (binding 13).
+        // What the kernel (binding 9) and the a-trous's last pass (binding 3) write: the frame, or
+        // the SSGI target the composite reads this frame. Bind groups made for the other go.
+        let target_key = Some((gi, self.probe_history_idx));
+        if self.pt_bg_gi != target_key {
+            self.pt_bg_gi = target_key;
+            self.pt_bg = [None, None];
+            self.pt_atrous_bgs = Default::default();
+        }
+        let out_view = if gi {
+            self.ssgi_rt_views[self.probe_history_idx].clone()
+        } else {
+            self.hdr_rt_view.clone()
+        };
+        let traced_sky = self.traced_sky_view();
         for i in 0..2 {
             if self.pt_bg[i].is_some() {
                 continue;
@@ -475,7 +501,7 @@ impl Renderer {
                 },
                 gpu::BindGroupEntry {
                     binding: 9,
-                    resource: gpu::BindingResource::TextureView(&self.hdr_rt_view),
+                    resource: gpu::BindingResource::TextureView(&out_view),
                 },
                 gpu::BindGroupEntry {
                     binding: 10,
@@ -553,6 +579,14 @@ impl Renderer {
                     binding: 22,
                     resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                 },
+                gpu::BindGroupEntry {
+                    binding: 23,
+                    resource: gpu::BindingResource::TextureView(&traced_sky),
+                },
+                gpu::BindGroupEntry {
+                    binding: 24,
+                    resource: gpu::BindingResource::Sampler(&self.sky_sampler),
+                },
             ];
             self.pt_bg[i] = Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("pt_bg"),
@@ -619,7 +653,7 @@ impl Renderer {
         let written_idx = 1 - self.pt_accum_idx;
         self.pt_accum_idx = written_idx;
         #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
-        if self.pt_mode >= 2 && self.pending_quality_capture_dir.is_some() {
+        if mode == 2 && self.pending_quality_capture_dir.is_some() {
             self.record_pt_temporal_diagnostics(encoder, written_idx, trace_w, trace_h);
         }
 
@@ -633,7 +667,7 @@ impl Renderer {
         // carries every spike forward, once-filtered history does not.
         // Progressive mode converges on its own and writes hdr
         // directly from the kernel.
-        if self.pt_mode >= 2
+        if mode >= 2
             && self.pt_debug == 0.0
             && self.pt_atrous_mid_pipeline.is_some()
             && self.pt_atrous_scratch.is_some()
@@ -644,7 +678,12 @@ impl Renderer {
                 let first = if i == 0 { 1.0f32 } else { 0.0 };
                 let p = [
                     [*step, first, trace_w as f32, trace_h as f32],
-                    [surf_w as f32, surf_h as f32, 0.0, 0.0],
+                    // The traced diffuse writes its own grid (p2.z = 1), no upsample.
+                    if gi {
+                        [trace_w as f32, trace_h as f32, 1.0, 0.0]
+                    } else {
+                        [surf_w as f32, surf_h as f32, 0.0, 0.0]
+                    },
                 ];
                 self.queue
                     .write_buffer(&self.pt_atrous_params_bufs[i], 0, bytemuck::bytes_of(&p));
@@ -688,7 +727,7 @@ impl Renderer {
                                 },
                                 gpu::BindGroupEntry {
                                     binding: 3,
-                                    resource: gpu::BindingResource::TextureView(&self.hdr_rt_view),
+                                    resource: gpu::BindingResource::TextureView(&out_view),
                                 },
                                 gpu::BindGroupEntry {
                                     binding: 4,
@@ -745,14 +784,20 @@ impl Renderer {
                 }
                 pass.set_pipeline(self.pt_atrous_final_pipeline.as_ref().unwrap());
                 pass.set_bind_group(0, self.pt_atrous_bgs[written_idx][5].as_ref().unwrap(), &[]);
-                pass.dispatch_workgroups((surf_w + 7) / 8, (surf_h + 7) / 8, 1);
+                let (out_w, out_h) = if gi {
+                    (trace_w, trace_h)
+                } else {
+                    (surf_w, surf_h)
+                };
+                pass.dispatch_workgroups(out_w.div_ceil(8), out_h.div_ceil(8), 1);
             }
         }
         // Mirrors the kernel's write threshold: mode 1 leaves the raster
         // frame on screen until 8 samples exist (u.size.w carried the
         // pre-increment count), so SSGI/SSR must keep running for those
         // frames — the gates downstream check pt_owns_frame().
-        self.pt_wrote_frame = self.pt_debug != 0.0 || self.pt_mode >= 2 || self.pt_accum_count >= 8;
+        self.pt_wrote_frame =
+            !gi && (self.pt_debug != 0.0 || self.pt_mode >= 2 || self.pt_accum_count >= 8);
         self.pt_accum_count = self.pt_accum_count.saturating_add(1);
         self.pt_frame_index = self.pt_frame_index.wrapping_add(1);
 
