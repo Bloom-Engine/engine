@@ -9,6 +9,7 @@
 #   ./scripts/ci-check.sh --hardware
 #   ./scripts/ci-check.sh --software --component vulkan-lavapipe
 #   ./scripts/ci-check.sh --software --component vulkan-lavapipe-windows
+#   ./scripts/ci-check.sh --software --component cook-proof-d3d12
 #   ./scripts/ci-check.sh --quick --component clippy
 #   ./scripts/ci-check.sh --list
 #
@@ -83,7 +84,7 @@ lane_components() {
     full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-backend package-check" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
-    software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows external-backend" ;;
+    software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows external-backend cook-proof-d3d12" ;;
     hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress headless-capture bgpu-metal-tests" ;;
     *)
       echo "unknown lane: $1" >&2
@@ -810,6 +811,43 @@ run_component() {
         echo "the cook proof failed: the packs differ or a cook failed (above)" >&2
         return 1
       fi
+      ;;
+    cook-proof-d3d12)
+      # RFC 0004 step 4a's proof on Direct3D 12: the shader requests golden_shapes_2d makes on
+      # Bloom's Direct3D 12 (WARP on a runner), cooked by the old cooker (the ignored test at
+      # 64e47b40) and by `bloom-cook shaders --target d3d12`, must make the same pack, byte for
+      # byte (tools/cook_proof.ps1, tools/pack_compare.py). The golden picture is not judged here:
+      # the requests are recorded as the pipelines are made. DXC: BLOOM_DXC_DIR (the job fetches
+      # the official release, pinned).
+      if [ "$host_crate" != "windows" ]; then
+        echo "KIT PROVED NOTHING: cook-proof-d3d12 runs on Windows (this is $host_os)" >&2
+        return 2
+      fi
+      if [ -z "${BLOOM_DXC_DIR:-}" ] || [ ! -f "$(cygpath -u "$BLOOM_DXC_DIR")/dxcompiler.dll" ]; then
+        echo "KIT PROVED NOTHING: BLOOM_DXC_DIR does not name a folder with dxcompiler.dll" >&2
+        return 2
+      fi
+      local proof="target/ci/cook-proof"
+      rm -rf "$proof" && mkdir -p "$proof"
+      hr "golden_shapes_2d on Bloom's Direct3D 12, recording its shader requests"
+      (
+        cd native/shared
+        BLOOM_COOK_RECORD="$(cygpath -w "$ROOT/$proof/requests")" BLOOM_GOLDEN_CPU=1 \
+          cargo test --release --test golden_render -- --exact golden_shapes_2d --nocapture \
+          > "../../$proof/record.log" 2>&1
+      ) || echo "(golden_shapes_2d did not pass; its requests are what counts here)"
+      grep -E "golden adapter:|^test result|panicked" "$proof/record.log" | head -8 || true
+      local count
+      count="$(find "$proof/requests" -name '*.request' 2>/dev/null | wc -l | tr -d ' ')"
+      if [ "$count" -eq 0 ]; then
+        tail -60 "$proof/record.log" || true
+        echo "KIT PROVED NOTHING: golden_shapes_2d recorded no shader requests on Bloom's Direct3D 12" >&2
+        return 2
+      fi
+      echo "$count requests recorded"
+      hr "the old cooker and bloom-cook shaders, the same pack"
+      powershell -NoProfile -ExecutionPolicy Bypass -File tools/cook_proof.ps1 \
+        "$proof/requests" "$proof/packs" || return 1
       ;;
     vulkan-lavapipe-windows)
       # Bloom's Vulkan on Windows on Mesa's lavapipe (mesa-dist-win, VK_DRIVER_FILES) with the

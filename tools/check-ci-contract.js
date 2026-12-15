@@ -14,7 +14,7 @@ const expectedLanes = new Map([
   ["full", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-backend", "package-check"]],
   ["web", ["wasm-check", "wasm-build", "browser-smoke"]],
   ["cross", ["target-check"]],
-  ["software", ["vulkan-lavapipe", "vulkan-lavapipe-windows", "external-backend"]],
+  ["software", ["vulkan-lavapipe", "vulkan-lavapipe-windows", "external-backend", "cook-proof-d3d12"]],
   ["hardware", ["example-compile", "quality-check", "quality-faults", "quality-run", "fractional-native-throughput", "virtual-geometry-stress", "headless-capture", "bgpu-metal-tests"]],
 ]);
 
@@ -65,6 +65,7 @@ const workflowCommands = [
   "./scripts/ci-check.sh --software --component vulkan-lavapipe",
   "./scripts/ci-check.sh --software --component external-backend",
   "./scripts/ci-check.sh --software --component vulkan-lavapipe-windows",
+  "./scripts/ci-check.sh --software --component cook-proof-d3d12",
   "./scripts/ci-check.sh --quick --component quality-contract",
   "./scripts/ci-check.sh --hardware --component example-compile",
   "./scripts/ci-check.sh --hardware --component quality-check",
@@ -191,7 +192,7 @@ for (const evidencePath of [
     failures += 1;
   }
 }
-if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 19) {
+if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 20) {
   console.error("FAIL  every Tests job must upload failure evidence");
   failures += 1;
 }

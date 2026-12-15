@@ -224,31 +224,10 @@ jobs:
           Write-Host "DXC ${version}: $($dll.DirectoryName)"
           "BLOOM_DXC_DIR=$($dll.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Record golden_shapes_2d's shader requests on Bloom's Direct3D 12
-        shell: pwsh
+      - name: software / cook-proof-d3d12
         run: |
-          $requests = Join-Path $env:GITHUB_WORKSPACE "target\ci\cook-proof\requests"
-          New-Item -ItemType Directory -Force -Path (Split-Path $requests) | Out-Null
-          $env:BLOOM_COOK_RECORD = $requests
-          $env:BLOOM_GOLDEN_CPU = "1"
-          Set-Location native\shared
-          & cmd /c "cargo test --release --test golden_render -- --exact golden_shapes_2d --nocapture > ..\..\target\ci\cook-proof\record.log 2>&1"
-          $tested = $LASTEXITCODE
-          Set-Location $env:GITHUB_WORKSPACE
-          Select-String -Path target\ci\cook-proof\record.log -Pattern "golden adapter:|^test result|bloom_d3d12|panicked" | Select-Object -First 8 | ForEach-Object { $_.Line }
-          $count = @(Get-ChildItem -Path $requests -Filter *.request -ErrorAction SilentlyContinue).Count
-          Write-Host "golden_shapes_2d exited $tested; $count requests recorded"
-          if ($count -eq 0) {
-            Get-Content target\ci\cook-proof\record.log -Tail 60
-            Write-Error "CI PROVED NOTHING: golden_shapes_2d recorded no shader requests on Bloom's Direct3D 12"
-            exit 1
-          }
-
-      - name: Cook both ways and compare
-        shell: pwsh
-        run: |
-          & powershell -NoProfile -ExecutionPolicy Bypass -File tools\cook_proof.ps1 target\ci\cook-proof\requests target\ci\cook-proof\packs
-          exit $LASTEXITCODE
+          ./scripts/ci-check.sh --software --component cook-proof-d3d12
+          node tools/ci-ran.js --software cook-proof-d3d12
 
       - name: Upload failure evidence
         if: failure()
