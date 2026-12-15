@@ -61,10 +61,16 @@ checked() {
   if grep -qE "golden adapter: .*\(Vulkan, Cpu\)" "$log"; then
     nothing "$what ran on a software Vulkan (Cpu): this kit is for a real GPU"
   fi
-  if grep -q "gpu validation:" "$log"; then
-    fail "$what: the validation layer spoke ($(grep -c 'gpu validation:' "$log") lines, first: $(grep -m1 'gpu validation:' "$log" | cut -c1-200))"
+  # Bloom's own summary of the naga messages it hides (core.rs, wgpu issue 7696) is not the
+  # layer speaking: that one line, and only it, is left out. Any other message still fails.
+  local spoke
+  spoke=$(grep "gpu validation:" "$log" | grep -vE "$naga_summary" || true)
+  if [ -n "$spoke" ]; then
+    fail "$what: the validation layer spoke ($(printf '%s\n' "$spoke" | wc -l | tr -d ' ') lines, first: $(printf '%s\n' "$spoke" | head -1 | cut -c1-200))"
   fi
 }
+# native/shared/src/gpu/vulkan/native/core.rs, `impl Drop for Loaded`.
+naga_summary='gpu validation: [0-9]+ messages of VUID-StandaloneSpirv-None-10684 were not shown \(naga, wgpu issue 7696\)$'
 
 echo "== a. the golden suite on Bloom's Vulkan, ray queries required"
 ( cd "$shared" && BLOOM_FRAME_DUMP_DIR="$out/frames-vulkan" cargo test --release --features vulkan-backend \
