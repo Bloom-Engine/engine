@@ -1,0 +1,578 @@
+//! `loadModelAsync` against `loadModel`: the same model, textures made over
+//! frames within the budget, and a load stopped halfway leaving nothing.
+//!
+//! Each needs a non-CPU GPU adapter and skips without one, as the golden suite.
+
+use super::*;
+use crate::compressed_texture::{BlockFormat, CompressedImage};
+use crate::engine::EngineState;
+use crate::gpu;
+
+fn try_engine() -> Option<EngineState> {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        ..crate::gpu_env::descriptor()
+    });
+    let adapter =
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
+            .ok()?;
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
+        return None;
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+        required_limits: adapter.limits(),
+        required_features: adapter.features(),
+        ..Default::default()
+    }))
+    .ok()?;
+    Some(EngineState::new(Renderer::new_headless(
+        device, queue, 64, 64,
+    )))
+}
+
+/// A BC7 image of `size` with every level down to 1x1, its blocks numbered
+/// from `seed`.
+fn bc7(size: u32, seed: u8) -> Vec<u8> {
+    let levels = (0..=size.ilog2())
+        .map(|level| {
+            let dim = (size >> level).max(1);
+            let bytes = BlockFormat::Bc7.level_bytes(dim, dim);
+            (0..bytes)
+                .map(|i| (i as u8).wrapping_mul(31) ^ seed ^ level as u8)
+                .collect()
+        })
+        .collect();
+    CompressedImage {
+        format: BlockFormat::Bc7,
+        width: size,
+        height: size,
+        srgb: true,
+        levels,
+    }
+    .to_ktx2()
+    .unwrap()
+}
+
+fn png(size: u32) -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(size, size, |x, y| {
+        image::Rgba([(x * 4) as u8, (y * 4) as u8, 128, ((x + y) * 2) as u8])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
+    let mut json = json.as_bytes().to_vec();
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    let mut bin = bin.to_vec();
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let total = 12 + 8 + json.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"BIN\0");
+    out.extend_from_slice(&bin);
+    out
+}
+
+/// A model of one triangle in `materials.len()` primitives, with the images
+/// `images` (embedded: `Ok(bytes, extras)`; beside the file: `Err(uri, extras)`),
+/// written to `dir/name` with the files beside it. Returns its path.
+fn write_model(
+    dir: &Path,
+    name: &str,
+    images: &[(Result<Vec<u8>, (&str, Vec<u8>)>, &str, &str)],
+    materials: &[&str],
+) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut bin = Vec::new();
+    for v in [[0f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]] {
+        v.iter()
+            .for_each(|c| bin.extend_from_slice(&c.to_le_bytes()));
+    }
+    for _ in 0..3 {
+        [0f32, 0., 1.]
+            .iter()
+            .for_each(|c| bin.extend_from_slice(&c.to_le_bytes()));
+    }
+    for uv in [[0f32, 0.], [1., 0.], [0., 1.]] {
+        uv.iter()
+            .for_each(|c| bin.extend_from_slice(&c.to_le_bytes()));
+    }
+    for i in 0u32..3 {
+        bin.extend_from_slice(&i.to_le_bytes());
+    }
+    let mut views = vec![
+        r#"{"buffer":0,"byteOffset":0,"byteLength":36}"#.to_string(),
+        r#"{"buffer":0,"byteOffset":36,"byteLength":36}"#.to_string(),
+        r#"{"buffer":0,"byteOffset":72,"byteLength":24}"#.to_string(),
+        r#"{"buffer":0,"byteOffset":96,"byteLength":12}"#.to_string(),
+    ];
+    let mut image_json = Vec::new();
+    for (source, mime, extras) in images {
+        let extras = if extras.is_empty() {
+            String::new()
+        } else {
+            format!(r#","extras":{{"bloomContentHash":"{extras}"}}"#)
+        };
+        match source {
+            Ok(bytes) => {
+                while bin.len() % 4 != 0 {
+                    bin.push(0);
+                }
+                views.push(format!(
+                    r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+                    bin.len(),
+                    bytes.len()
+                ));
+                bin.extend_from_slice(bytes);
+                image_json.push(format!(
+                    r#"{{"bufferView":{},"mimeType":"{mime}"{extras}}}"#,
+                    views.len() - 1
+                ));
+            }
+            Err((uri, bytes)) => {
+                std::fs::write(dir.join(uri), bytes).unwrap();
+                image_json.push(format!(r#"{{"uri":"{uri}"{extras}}}"#));
+            }
+        }
+    }
+    let textures: Vec<String> = (0..images.len())
+        .map(|i| format!(r#"{{"source":{i}}}"#))
+        .collect();
+    let primitives: Vec<String> = (0..materials.len())
+        .map(|m| {
+            format!(
+                r#"{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}},"indices":3,"material":{m}}}"#
+            )
+        })
+        .collect();
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},
+        "buffers":[{{"byteLength":{}}}],
+        "bufferViews":[{}],
+        "accessors":[
+          {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+          {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}},
+          {{"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"}},
+          {{"bufferView":3,"componentType":5125,"count":3,"type":"SCALAR"}}],
+        "images":[{}],
+        "textures":[{}],
+        "materials":[{}],
+        "meshes":[{{"primitives":[{}]}}],
+        "nodes":[{{"mesh":0}}],
+        "scenes":[{{"nodes":[0]}}],"scene":0}}"#,
+        bin.len().div_ceil(4) * 4,
+        views.join(","),
+        image_json.join(","),
+        textures.join(","),
+        materials.join(","),
+        primitives.join(",")
+    );
+    let path = dir.join(name);
+    std::fs::write(&path, glb(&json, &bin)).unwrap();
+    path
+}
+
+const H0: &str = "000102030405060708090a0b0c0d0e0f";
+const H1: &str = "101112131415161718191a1b1c1d1e1f";
+const H3: &str = "303132333435363738393a3b3c3d3e3f";
+
+/// Every kind of image `loadModel` handles: shared KTX2 colour and normal maps
+/// in the file, a PNG feeding an alpha mask, a KTX2 beside the file, and one
+/// with no hash.
+fn every_kind(dir: &Path) -> PathBuf {
+    write_model(
+        dir,
+        "model.glb",
+        &[
+            (Ok(bc7(1024, 1)), "image/ktx2", H0),
+            (Ok(bc7(256, 2)), "image/ktx2", H1),
+            (Ok(png(64)), "image/png", ""),
+            (Err(("side.ktx2", bc7(128, 3))), "image/ktx2", H3),
+            (Ok(bc7(64, 4)), "image/ktx2", ""),
+        ],
+        &[
+            r#"{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"normalTexture":{"index":1}}"#,
+            r#"{"alphaMode":"MASK","alphaCutoff":0.5,"pbrMetallicRoughness":{"baseColorTexture":{"index":2}}}"#,
+            r#"{"emissiveTexture":{"index":3},"occlusionTexture":{"index":4},"emissiveFactor":[1,1,1]}"#,
+        ],
+    )
+}
+
+fn scratch(test: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("bloom_models_async_{test}_{}", std::process::id()))
+}
+
+/// Load `path` with `loadModelAsync`, running frames until it is in. Returns the
+/// handle and the frames it took.
+fn load_async(eng: &mut EngineState, path: &Path) -> (f64, u32) {
+    let handle = {
+        let EngineState {
+            ref mut async_models,
+            ref mut models,
+            ref mut renderer,
+            ..
+        } = *eng;
+        async_models.request(path, models, renderer)
+    };
+    assert!(handle != 0.0, "the file is read");
+    let mut frames = 0;
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        assert!(
+            eng.async_models.progress(&eng.models, handle) >= 0.0,
+            "the load does not fail"
+        );
+        assert!(
+            eng.models.get(handle).is_none(),
+            "nothing reads it before it is in"
+        );
+        pump(eng);
+        frames += 1;
+        assert!(frames < 10_000, "the load ends");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    (handle, frames)
+}
+
+fn pump(eng: &mut EngineState) {
+    let EngineState {
+        ref mut async_models,
+        ref mut models,
+        ref mut renderer,
+        ref mut scene,
+        ..
+    } = *eng;
+    async_models.pump(models, renderer, scene);
+}
+
+fn load_sync(eng: &mut EngineState, path: &Path) -> f64 {
+    let data = std::fs::read(path).unwrap();
+    let EngineState {
+        ref mut models,
+        ref mut renderer,
+        ..
+    } = *eng;
+    models.load_model_with_textures_from_source_path(&data, path, renderer)
+}
+
+type TextureLevels = (gpu::TextureFormat, u32, u32, Vec<Vec<u8>>);
+
+/// What a model is, its texture slots replaced by the textures' contents.
+fn describe(eng: &EngineState, handle: f64) -> Vec<String> {
+    let model = eng.models.get(handle).expect("loaded");
+    let texture = |slot: Option<u32>| -> Option<TextureLevels> {
+        slot.map(|slot| eng.renderer.texture_levels_for_test(slot))
+    };
+    model
+        .meshes
+        .iter()
+        .map(|m| {
+            format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} | {:?} {:?} {:?} {:?} {:?}",
+                m.material_name,
+                bytemuck::cast_slice::<_, u8>(&m.vertices.to_vertices()),
+                m.indices,
+                m.metallic_factor,
+                m.roughness_factor,
+                m.emissive_factor,
+                m.alpha_mode,
+                m.alpha_cutoff,
+                m.alpha_coverage_mips,
+                m.double_sided,
+                m.transmission,
+                m.layered_pbr,
+                m.specular_glossiness_factor,
+                texture(m.texture_idx),
+                texture(m.normal_texture_idx),
+                texture(m.metallic_roughness_texture_idx),
+                texture(m.emissive_texture_idx),
+                texture(m.occlusion_texture_idx),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_async_load_makes_what_load_model_makes() {
+    for streaming in [false, true] {
+        let (Some(mut sync), Some(mut asynchronous)) = (try_engine(), try_engine()) else {
+            eprintln!("skipped: no non-CPU GPU adapter");
+            return;
+        };
+        let dir = scratch(&format!("parity_{streaming}"));
+        let path = every_kind(&dir);
+        for eng in [&mut sync, &mut asynchronous] {
+            eng.renderer
+                .set_texture_streaming(if streaming { 256.0 } else { 0.0 });
+        }
+        let a = load_sync(&mut sync, &path);
+        let (b, _) = load_async(&mut asynchronous, &path);
+        assert_eq!(
+            describe(&sync, a),
+            describe(&asynchronous, b),
+            "streaming {streaming}"
+        );
+        assert_eq!(
+            sync.renderer.texture_streaming_bytes(),
+            asynchronous.renderer.texture_streaming_bytes(),
+            "the same textures stream (streaming {streaming})"
+        );
+        if streaming {
+            assert!(
+                sync.renderer.texture_streaming_bytes().1 > 0,
+                "something streams"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn an_async_load_shares_textures_and_the_import_as_load_model_does() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("share");
+    let path = every_kind(&dir);
+    let copy = dir.join("copy.glb");
+    std::fs::copy(&path, &copy).unwrap();
+    let a = load_sync(&mut eng, &path);
+    // another file with the same images: the hashed ones in it are shared
+    let (b, _) = load_async(&mut eng, &copy);
+    let (ma, mb) = (
+        &eng.models.get(a).unwrap().meshes,
+        &eng.models.get(b).unwrap().meshes,
+    );
+    assert_eq!(
+        ma[0].texture_idx, mb[0].texture_idx,
+        "the colour map is shared"
+    );
+    assert_eq!(
+        ma[0].normal_texture_idx, mb[0].normal_texture_idx,
+        "the normal map is shared"
+    );
+    assert_ne!(
+        ma[2].occlusion_texture_idx, mb[2].occlusion_texture_idx,
+        "no hash, no sharing"
+    );
+    // the same file again: the import itself is shared, at once
+    let (c, frames) = load_async(&mut eng, &path);
+    assert_eq!(frames, 0, "a file loaded before is in at once");
+    assert!(Arc::ptr_eq(
+        &eng.models.get(a).unwrap().meshes[0],
+        &eng.models.get(c).unwrap().meshes[0]
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn textures_are_made_within_the_budget_over_frames() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("budget");
+    const N: usize = 8;
+    let images: Vec<_> = (0..N)
+        .map(|i| (Ok(bc7(1024, 10 + i as u8)), "image/ktx2", ""))
+        .collect();
+    let materials: Vec<String> = (0..N)
+        .map(|i| format!(r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":{i}}}}}}}"#))
+        .collect();
+    let materials: Vec<&str> = materials.iter().map(String::as_str).collect();
+    let path = write_model(&dir, "big.glb", &images, &materials);
+    let one = BlockFormat::Bc7.level_bytes(1024, 1024) * 4 / 3; // about a chain's bytes
+                                                                // two textures a frame: the second passes the budget
+    eng.async_models.set_upload_budget(one + one / 2);
+    let handle = {
+        let EngineState {
+            ref mut async_models,
+            ref mut models,
+            ref mut renderer,
+            ..
+        } = eng;
+        async_models.request(&path, models, renderer)
+    };
+    // the threads' half first
+    let started = std::time::Instant::now();
+    while eng.async_models.progress(&eng.models, handle) < 0.5 {
+        assert!(started.elapsed().as_secs() < 30, "the threads finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let mut frames = 0;
+    let mut last = 0.5;
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        let before = eng.renderer.texture_count();
+        pump(&mut eng);
+        frames += 1;
+        let progress = eng.async_models.progress(&eng.models, handle);
+        assert!(progress >= last, "progress only grows");
+        last = progress;
+        if !eng.async_models.is_ready(&eng.models, handle) {
+            assert_eq!(
+                eng.renderer.texture_count() - before,
+                2,
+                "two textures a frame"
+            );
+        }
+        assert!(frames <= N as u32, "the load ends");
+    }
+    assert_eq!(frames, N as u32 / 2, "N textures, two a frame");
+    assert_eq!(eng.async_models.progress(&eng.models, handle), 1.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unloading_a_loading_model_stops_it_and_leaves_nothing() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("cancel");
+    let path = every_kind(&dir);
+    // the slots made after `from` that still hold a texture (an unloaded one is 0x0);
+    // the process's GPU memory count is no measure here, the tests run side by side
+    let held = |eng: &EngineState, from: usize| {
+        eng.renderer.texture_sizes_debug()[from..]
+            .iter()
+            .filter(|&&size| size != (0, 0))
+            .count()
+    };
+    let settle = |eng: &mut EngineState| {
+        for _ in 0..3 {
+            eng.begin_frame();
+            eng.end_frame();
+        }
+    };
+    settle(&mut eng);
+    let baseline = eng.renderer.texture_count();
+    let request = |eng: &mut EngineState| {
+        let EngineState {
+            ref mut async_models,
+            ref mut models,
+            ref mut renderer,
+            ..
+        } = *eng;
+        async_models.request(&path, models, renderer)
+    };
+    let cancel = |eng: &mut EngineState, handle: f64| {
+        let EngineState {
+            ref mut async_models,
+            ref mut models,
+            ref mut renderer,
+            ..
+        } = *eng;
+        async_models.cancel(handle, models, renderer)
+    };
+    // while the threads read it
+    let first = request(&mut eng);
+    assert!(cancel(&mut eng, first));
+    assert!(!cancel(&mut eng, first), "once");
+    assert_eq!(eng.async_models.progress(&eng.models, first), -1.0);
+    assert!(!eng.async_models.is_ready(&eng.models, first));
+    // halfway through making its textures, one a frame
+    eng.async_models.set_upload_budget(1);
+    let second = request(&mut eng);
+    assert_ne!(second, first, "a stale handle stays stale");
+    let started = std::time::Instant::now();
+    while eng.async_models.progress(&eng.models, second) <= 0.5 {
+        assert!(started.elapsed().as_secs() < 30, "the threads finish");
+        pump(&mut eng);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    pump(&mut eng);
+    assert!(!eng.async_models.is_ready(&eng.models, second));
+    assert!(held(&eng, baseline) > 0, "some textures were made");
+    assert!(cancel(&mut eng, second));
+    // the threads' late results for the first go nowhere
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    for _ in 0..3 {
+        pump(&mut eng);
+    }
+    settle(&mut eng);
+    assert_eq!(held(&eng, baseline), 0, "every texture it made is gone");
+    assert!(eng.models.get(first).is_none() && eng.models.get(second).is_none());
+    // and a load after them is whole
+    eng.async_models.set_upload_budget(DEFAULT_UPLOAD_BUDGET);
+    let (third, _) = load_async(&mut eng, &path);
+    assert_eq!(eng.models.get(third).unwrap().meshes.len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_scene_attach_asked_while_loading_is_done_and_keeps_what_the_game_set_since() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("attach");
+    let path = every_kind(&dir);
+    let node = eng.scene.create_node();
+    let other = eng.scene.create_node();
+    let handle = {
+        let EngineState {
+            ref mut async_models,
+            ref mut models,
+            ref mut renderer,
+            ..
+        } = eng;
+        async_models.request(&path, models, renderer)
+    };
+    assert!(
+        eng.async_models.read_while_loading(handle, "test"),
+        "it reads as loading"
+    );
+    let EngineState {
+        ref mut async_models,
+        ref scene,
+        ..
+    } = eng;
+    assert!(async_models.defer_attach(handle, scene, node, 0));
+    assert!(async_models.defer_attach(handle, scene, other, 2));
+    // the game tints the node and turns its shadow off after asking
+    eng.scene.set_material_color(node, 1.0, 0.0, 0.0, 1.0);
+    eng.scene.set_cast_shadow(node, false);
+    // and attaches something else to the other node now: that one wins
+    eng.async_models.attached_now(other, None);
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        pump(&mut eng);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let model = eng.models.get(handle).unwrap();
+    let n = eng.scene.nodes.get(node).unwrap();
+    assert!(Arc::ptr_eq(
+        n.shared_model_mesh_for_test().unwrap(),
+        &model.meshes[0]
+    ));
+    assert_eq!(
+        n.material.color,
+        [1.0, 0.0, 0.0],
+        "the tint set since is kept"
+    );
+    assert!(!n.cast_shadow, "so is the shadow flag");
+    assert_eq!(
+        n.material.texture_idx,
+        model.meshes[0].texture_idx.unwrap(),
+        "the rest is the mesh's"
+    );
+    assert!(eng
+        .scene
+        .nodes
+        .get(other)
+        .unwrap()
+        .shared_model_mesh_for_test()
+        .is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

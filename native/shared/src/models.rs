@@ -756,6 +756,22 @@ impl ModelManager {
         self.models.get(handle)
     }
 
+    /// The earlier import of `source_path` (see `load_model_with_textures_from_source_path`),
+    /// if the file is unchanged and its meshes are alive.
+    pub(crate) fn share_source(&mut self, source_path: &std::path::Path, file_data: &[u8]) -> Option<ModelData> {
+        self.source_cache.share(source_path, file_data)
+    }
+
+    /// Remember `model` as the import of `source_path`, for later loads of the file to share.
+    pub(crate) fn remember_source(
+        &mut self,
+        source_path: &std::path::Path,
+        file_data: &[u8],
+        model: &ModelData,
+    ) {
+        self.source_cache.remember(source_path, file_data, model);
+    }
+
     /// Return the axis-aligned bounding box of a loaded model as
     /// `(min_xyz, max_xyz)`. Used by editors to size move/rotate gizmos,
     /// auto-frame the camera on selection, and snap placed entities onto

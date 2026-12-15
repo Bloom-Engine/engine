@@ -1199,6 +1199,34 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_load_model_async",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_is_model_ready",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_model_load_progress",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_model_upload_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_draw_model",
           "params": [
             "f64",

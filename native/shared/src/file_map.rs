@@ -26,6 +26,10 @@ enum Inner {
     Owned(Vec<u8>),
 }
 
+// SAFETY: a read-only mapping (or an owned Vec) is plain memory, readable from
+// any thread; nothing writes through it, and it is unmapped once, on drop.
+unsafe impl Send for FileBytes {}
+
 impl Deref for FileBytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {

@@ -1,4 +1,4 @@
-import { spawn, parallelMap } from 'perry/thread';
+import { parallelMap } from 'perry/thread';
 import { Color, Model, Vec3, Mat4, BoundingBox } from '../core/types';
 
 // FFI declarations
@@ -389,6 +389,9 @@ export function genMeshSplineRibbon(points: number[], widths: number[]): Model {
   return makeModel(handle);
 }
 
+/** The model's bounds. A model still loading (loadModelAsync, before isModelReady) has none yet and reads as a
+ *  box at the origin, as an unknown model does: place and cull with it only once it is ready. In debug builds,
+ *  or with BLOOM_DEBUG_ASYNC=1, reading it early logs once per model. */
 export function getModelBounds(model: Model): BoundingBox {
   return {
     min: {
@@ -1469,28 +1472,55 @@ export function setJointTest(joint: number, angle: number): boolean {
 
 declare function bloom_stage_model(path: number): number;
 declare function bloom_commit_model(handle: number): number;
+declare function bloom_load_model_async(path: number): number;
+declare function bloom_is_model_ready(handle: number): number;
+declare function bloom_model_load_progress(handle: number): number;
+declare function bloom_set_model_upload_budget(megabytes: number): number;
 
-export async function loadModelAsync(path: string): Promise<Model> {
+/**
+ * Start loading a model and return it at once; threads read and prepare it, and each frame makes up to
+ * setModelUploadBudget of its textures, so a large load spreads over frames instead of stopping one. The result is
+ * what loadModel makes of the file (and a file already loaded is shared at once, as loadModel shares it).
+ *
+ * Until isModelReady(model):
+ * - draws of it draw nothing;
+ * - getModelBounds reads a box at the origin, mesh and material counts 0, findJoint -1, morph counts 0 (logged
+ *   once per model in debug builds or with BLOOM_DEBUG_ASYNC=1): place and cull with it once it is ready;
+ * - attachModelToNode and attachModelLodToNode are kept and done when it is ready, in the order asked;
+ * - attachVirtualGeometry and attachVirtualModelToNode refuse (false, with a log line): call them once ready;
+ * - settings kept by model (setModelFoliageWind and the like) are kept, as for any model;
+ * - unloadModel stops the load.
+ * A file that cannot be read gives model handle 0 at once; one that cannot be loaded makes modelLoadProgress -1.
+ * An .obj loads now, as loadModel. On the web models come as bytes, and this returns handle 0 as loadModel does.
+ *
+ * (This replaces an earlier loadModelAsync that returned a Promise; `await loadModelAsync(path)` still compiles and
+ * gives the model at once, not yet ready.)
+ */
+export function loadModelAsync(path: string): Model {
   const pathLower = (path as string).toLowerCase();
   if (pathLower.endsWith('.obj')) {
-    const parsed = await spawn(() => {
-      const text: string = bloom_read_file(path as any) as any;
-      return text ? parseOBJ(text) : null;
-    });
-    if (parsed) {
-      const handle = bloom_create_mesh(
-        parsed.vertices as any,
-        parsed.vertices.length / 12,
-        parsed.indices as any,
-        parsed.indices.length,
-      );
-      return makeModel(handle, 1, 1);
-    }
-    return makeModel(0);
+    return loadModel(path);
   }
-  const stagingHandle = await spawn(() => bloom_stage_model(path as any));
-  const handle = bloom_commit_model(stagingHandle);
-  return makeModel(handle);
+  return makeModel(bloom_load_model_async(path as any));
+}
+
+/** Whether the model is in: true for any loaded model, false while loadModelAsync loads it, and for a failed or
+ *  unknown one. */
+export function isModelReady(model: Model): boolean {
+  return bloom_is_model_ready(model.handle) !== 0;
+}
+
+/** How far loadModelAsync is with the model: 0 to 1 while it loads, 1 when ready, -1 when the load failed (or the
+ *  model is unknown). Reading and preparing its images is the first half, making their textures the second. */
+export function modelLoadProgress(model: Model): number {
+  return bloom_model_load_progress(model.handle);
+}
+
+/** Megabytes of texture uploads loadModelAsync makes a frame (default 64); at least one texture a frame, however
+ *  large. Lower spreads a load over more frames, higher finishes it sooner. False where nothing loads over frames
+ *  (the web). */
+export function setModelUploadBudget(megabytes: number): boolean {
+  return bloom_set_model_upload_budget(megabytes) !== 0;
 }
 
 export function stageModels(paths: string[]): number[] {

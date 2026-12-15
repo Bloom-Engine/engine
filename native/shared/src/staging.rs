@@ -28,6 +28,10 @@ pub struct StagedTexture {
     /// world streamer's tiles): `data` is then empty and `compressed` None,
     /// and whoever commits the model reads what it needs from there.
     pub source: Option<StagedImageSource>,
+    /// The image is the base colour of an alpha-MASK material. `loadModel`
+    /// then never uploads it as blocks: it is decoded, for the coverage mips
+    /// (`load_gltf_with_textures`). `loadModelAsync` keeps to that.
+    pub feeds_alpha_mask: bool,
 }
 
 /// A staged image left in its file: a byte range of `path`.
@@ -141,6 +145,7 @@ pub fn decode_and_stage_texture(file_data: &[u8]) -> f64 {
         alpha_coverage_reference: None,
         compressed: None,
         source: None,
+        feeds_alpha_mask: false,
     })
 }
 

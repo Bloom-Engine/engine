@@ -10,6 +10,16 @@ use super::Renderer;
 use crate::gpu;
 use crate::gpu::util::DeviceExt;
 
+/// What a model's texture is made for: sampling, and the upload. Unit tests
+/// also read it back (`texture_levels_for_test`).
+#[cfg(not(test))]
+const MODEL_TEXTURE_USAGE: gpu::TextureUsages =
+    gpu::TextureUsages::TEXTURE_BINDING.union(gpu::TextureUsages::COPY_DST);
+#[cfg(test)]
+const MODEL_TEXTURE_USAGE: gpu::TextureUsages = gpu::TextureUsages::TEXTURE_BINDING
+    .union(gpu::TextureUsages::COPY_DST)
+    .union(gpu::TextureUsages::COPY_SRC);
+
 /// Upload bytes an import stages before it waits for the GPU to take them
 /// (`flush_import_uploads`).
 const IMPORT_STAGING_LIMIT: u64 = 256 << 20;
@@ -359,7 +369,7 @@ impl Renderer {
                     sample_count: 1,
                     dimension: gpu::TextureDimension::D2,
                     format: gpu::TextureFormat::Rgba8Unorm,
-                    usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+                    usage: MODEL_TEXTURE_USAGE,
                     view_formats: &[],
                 },
                 gpu::util::TextureDataOrder::LayerMajor,
@@ -378,7 +388,7 @@ impl Renderer {
                 sample_count: 1,
                 dimension: gpu::TextureDimension::D2,
                 format: gpu::TextureFormat::Rgba8Unorm,
-                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+                usage: MODEL_TEXTURE_USAGE,
                 view_formats: &[],
             });
             let mut lw = width;
@@ -663,6 +673,78 @@ impl Renderer {
     }
 
     /// Q1: Get a reference to an internal texture by index.
+    /// The texture in `slot` as (format, width, height, every level's bytes,
+    /// rows tightly packed, in blocks for a block format). Unit tests only.
+    #[cfg(test)]
+    pub(crate) fn texture_levels_for_test(
+        &self,
+        slot: u32,
+    ) -> (gpu::TextureFormat, u32, u32, Vec<Vec<u8>>) {
+        let texture = &self.textures[slot as usize];
+        let format = texture.format();
+        let (bw, bh) = format.block_dimensions();
+        let block = format.block_copy_size(None).unwrap_or(4);
+        let mut levels = Vec::new();
+        for level in 0..texture.mip_level_count() {
+            let w = (texture.width() >> level).max(1);
+            let h = (texture.height() >> level).max(1);
+            let (cols, rows) = (w.div_ceil(bw), h.div_ceil(bh));
+            let row = cols * block;
+            let padded = row.div_ceil(256) * 256;
+            let buffer = self.device.create_buffer(&gpu::BufferDescriptor {
+                label: Some("texture_levels_for_test"),
+                size: u64::from(padded * rows),
+                usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = self
+                .device
+                .create_command_encoder(&gpu::CommandEncoderDescriptor { label: None });
+            encoder.copy_texture_to_buffer(
+                gpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level,
+                    origin: gpu::Origin3d::ZERO,
+                    aspect: gpu::TextureAspect::All,
+                },
+                gpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: gpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(rows),
+                    },
+                },
+                gpu::Extent3d {
+                    width: cols * bw,
+                    height: rows * bh,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.queue.submit(std::iter::once(encoder.finish()));
+            let slice = buffer.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(gpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+            let _ = self.device.poll(gpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            rx.recv().unwrap().expect("maps");
+            let mapped = slice.get_mapped_range();
+            let mut bytes = Vec::with_capacity((row * rows) as usize);
+            for r in 0..rows as usize {
+                let start = r * padded as usize;
+                bytes.extend_from_slice(&mapped[start..start + row as usize]);
+            }
+            drop(mapped);
+            buffer.unmap();
+            levels.push(bytes);
+        }
+        (format, texture.width(), texture.height(), levels)
+    }
+
     pub fn get_texture_ref(&self, index: usize) -> Option<&gpu::Texture> {
         self.textures.get(index)
     }
@@ -776,7 +858,7 @@ impl Renderer {
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
             format,
-            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+            usage: MODEL_TEXTURE_USAGE,
             view_formats: &[],
         }))
     }

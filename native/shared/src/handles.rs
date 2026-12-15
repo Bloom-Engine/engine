@@ -79,6 +79,59 @@ impl<T> HandleRegistry<T> {
         }
     }
 
+    /// A handle for an item that is not there yet (a model loading on a
+    /// thread): every lookup of it fails, as for a freed one, until
+    /// [`fill`](Self::fill) puts the item in, or
+    /// [`release_reserved`](Self::release_reserved) gives the slot up.
+    pub fn reserve(&mut self) -> f64 {
+        if let Some(idx) = self.free_list.pop() {
+            self.items[idx] = None;
+            self.encode(idx)
+        } else {
+            self.items.push(None);
+            self.generations.push(0);
+            self.encode(self.items.len() - 1)
+        }
+    }
+
+    /// The slot of a reserved handle that is still reserved (empty, of this
+    /// generation).
+    fn reserved_slot(&self, handle: f64) -> Option<usize> {
+        if !(handle.is_finite() && handle > 0.0) {
+            return None;
+        }
+        let v = handle as u64;
+        let slot = (v & SLOT_MASK) as usize;
+        if slot == 0 || slot > self.items.len() {
+            return None;
+        }
+        let idx = slot - 1;
+        (self.generations[idx] == v >> GEN_SHIFT && self.items[idx].is_none()).then_some(idx)
+    }
+
+    /// Put `item` into the reserved `handle`. False (and `item` dropped) when
+    /// the handle is not a reserved one.
+    pub fn fill(&mut self, handle: f64, item: T) -> bool {
+        match self.reserved_slot(handle) {
+            Some(idx) => {
+                self.items[idx] = Some(item);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Give up a reserved handle that was never filled: it becomes invalid, as
+    /// a freed one does, and its slot is reused.
+    pub fn release_reserved(&mut self, handle: f64) -> bool {
+        let Some(idx) = self.reserved_slot(handle) else {
+            return false;
+        };
+        self.generations[idx] = (self.generations[idx] + 1) % GEN_WRAP;
+        self.free_list.push(idx);
+        true
+    }
+
     /// Get a reference to the item at the given handle.
     pub fn get(&self, handle: f64) -> Option<&T> {
         self.decode(handle).and_then(|idx| self.items[idx].as_ref())

@@ -70,6 +70,8 @@ pub mod far_shadow;
 pub mod frame_callbacks;
 pub mod geometry;
 pub mod models;
+#[cfg(feature = "models3d")]
+pub mod models_async;
 pub mod morph_targets;
 pub mod particles;
 pub mod picking;

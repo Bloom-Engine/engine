@@ -1,0 +1,1003 @@
+//! Models loaded on threads (`loadModelAsync`).
+//!
+//! `loadModel` reads, parses and uploads a model in one call on the main
+//! thread: a scene switch that loads a few hundred megabytes of models stops
+//! the game for seconds. Here the call returns a model handle at once. Loader
+//! threads read the file, parse it with the staged importer (the world
+//! streamer's) and prepare every image (the KTX2 levels to upload, or decoded
+//! texels with their mips). The main thread then makes the textures at the
+//! start of each frame, no more than the upload budget a frame
+//! (`setModelUploadBudget`, at least one texture), and puts the model into its
+//! handle when the last one is in. The result is what `loadModel` makes of the
+//! same file: the same meshes and materials, textures shared by content with
+//! other models, streamed textures where streaming is on, and the same source
+//! cache (a file already loaded is shared at once).
+//!
+//! Until the model is in, its handle behaves as an unknown one for the calls
+//! that read it (draws draw nothing, bounds are the origin, counts are 0),
+//! with a warning once per handle in debug builds or with `BLOOM_DEBUG_ASYNC`.
+//! Attaching it to a scene node is kept and done when it is in; the calls that
+//! need the model's data now (virtual geometry) refuse with a log line.
+//! Settings kept by handle (foliage wind and the like) are kept as for any
+//! model. `unloadModel` of a loading model cancels the load.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+use crate::file_map::FileBytes;
+use crate::models::{ModelData, ModelManager};
+use crate::renderer::shared_textures::{ModelShares, SharedTextureKey};
+use crate::renderer::texture_store::{build_rgba_mip_chain, RgbaMipChain};
+use crate::renderer::texture_streaming::{prepare_compressed, PreparedCompressed, StreamSource};
+use crate::renderer::Renderer;
+use crate::scene::SceneGraph;
+use crate::staging::StagedTexture;
+
+/// Upload bytes a frame by default (`setModelUploadBudget`).
+pub const DEFAULT_UPLOAD_BUDGET: usize = 64 << 20;
+/// Loader threads.
+const THREADS: usize = 2;
+
+/// One image of a loading model, as a loader thread left it.
+pub(crate) enum Tex {
+    /// A texture another model held when the load was asked: nothing was read.
+    /// Taken at commit; prepared then, on the main thread, if it went meanwhile.
+    Shared {
+        key: SharedTextureKey,
+        staged: StagedTexture,
+    },
+    /// KTX2 levels to upload as blocks. `key`: shared by content; `own`: the
+    /// image is in the model's own file (only those are offered for sharing,
+    /// as `loadModel` does).
+    Compressed {
+        prepared: PreparedCompressed,
+        key: Option<SharedTextureKey>,
+        own: bool,
+        staged: StagedTexture,
+    },
+    /// Decoded texels with their mips.
+    Rgba(RgbaMipChain),
+    /// An image the importer already holds (a `data:` URI, a loose glTF's
+    /// buffer): registered as `commitModel` registers it.
+    Inline(StagedTexture),
+    Failed,
+}
+
+impl Tex {
+    fn upload_bytes(&self) -> usize {
+        match self {
+            Tex::Shared { .. } | Tex::Failed => 0,
+            Tex::Compressed { prepared, .. } => prepared.upload_bytes(),
+            Tex::Rgba(chain) => chain.data.len(),
+            Tex::Inline(staged) => match &staged.compressed {
+                Some(image) => image.levels.iter().map(Vec::len).sum(),
+                None => staged.data.len(),
+            },
+        }
+    }
+}
+
+/// The key an image is shared by, as `loadModel` takes it
+/// (`shared_textures::image_key`): its content hash and use, never for an
+/// image that feeds an alpha mask.
+fn share_key(staged: &StagedTexture) -> Option<SharedTextureKey> {
+    if staged.feeds_alpha_mask || staged.alpha_coverage_reference.is_some() {
+        return None;
+    }
+    let hash = staged.source.as_ref()?.content_hash?;
+    Some((hash, staged.is_normal, staged.is_srgb))
+}
+
+fn read_range(path: &Path, offset: u64, length: u64) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = vec![0u8; usize::try_from(length).ok()?];
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Decode an image to texels with mips, as `loadModel` registers a decoded one.
+fn decode_chain(staged: &StagedTexture, bytes: &[u8], name: &str) -> Tex {
+    match crate::models::decode_image_rgba(bytes, name) {
+        Some((rgba, width, height)) => Tex::Rgba(build_rgba_mip_chain(
+            width,
+            height,
+            &rgba,
+            staged.is_normal,
+            staged.is_srgb,
+            staged.alpha_coverage_reference,
+        )),
+        None => Tex::Failed,
+    }
+}
+
+/// Prepare one staged image without the renderer. `model` is the model's file
+/// (its images stream where streaming is on, as `loadModel` streams them);
+/// `shared`, the keys of the textures shared when the load was asked.
+pub(crate) fn prepare(
+    staged: StagedTexture,
+    model: &Path,
+    streaming: bool,
+    shared: &HashSet<SharedTextureKey>,
+    decoded: &mut HashMap<(PathBuf, u64), Arc<(Vec<u8>, u32, u32)>>,
+) -> Tex {
+    let Some(source) = staged.source.clone() else {
+        // texels already decoded: their mips here, off the main thread
+        if staged.compressed.is_none() && !staged.data.is_empty() {
+            return Tex::Rgba(build_rgba_mip_chain(
+                staged.width,
+                staged.height,
+                &staged.data,
+                staged.is_normal,
+                staged.is_srgb,
+                staged.alpha_coverage_reference,
+            ));
+        }
+        return Tex::Inline(staged);
+    };
+    let own = source.path == model;
+    let key = share_key(&staged);
+    if let Some(key) = key.filter(|key| shared.contains(key)) {
+        return Tex::Shared { key, staged };
+    }
+    if !staged.feeds_alpha_mask {
+        let stream_source = StreamSource {
+            path: source.path.clone(),
+            offset: source.offset,
+            length: source.length,
+        };
+        // only an image inside the model's own file streams (`loadModel` has no
+        // file range for the others)
+        if let Some(prepared) = prepare_compressed(&stream_source, streaming && own) {
+            return Tex::Compressed {
+                prepared,
+                key,
+                own,
+                staged,
+            };
+        }
+    }
+    // decoded: once for an image the model uses as several variants (a mask's
+    // coverage levels)
+    let id = (source.path.clone(), source.offset);
+    let image = match decoded.get(&id) {
+        Some(image) => image.clone(),
+        None => {
+            let Some(bytes) = read_range(&source.path, source.offset, source.length) else {
+                return Tex::Failed;
+            };
+            let name = source.path.to_string_lossy();
+            let Some(image) = crate::models::decode_image_rgba(&bytes, &name) else {
+                return Tex::Failed;
+            };
+            let image = Arc::new(image);
+            decoded.insert(id, image.clone());
+            image
+        }
+    };
+    let (rgba, width, height) = &*image;
+    Tex::Rgba(build_rgba_mip_chain(
+        *width,
+        *height,
+        rgba,
+        staged.is_normal,
+        staged.is_srgb,
+        staged.alpha_coverage_reference,
+    ))
+}
+
+/// What one loading model asks of a loader thread.
+struct Job {
+    handle: u64,
+    path: PathBuf,
+    data: FileBytes,
+    streaming: bool,
+    shared: Arc<HashSet<SharedTextureKey>>,
+    progress: Arc<Progress>,
+}
+
+/// How far a loader thread is with a model; also how it is told to stop.
+#[derive(Default)]
+struct Progress {
+    cancelled: AtomicBool,
+    images: AtomicU32,
+    prepared: AtomicU32,
+}
+
+struct Done {
+    handle: u64,
+    data: FileBytes,
+    loaded: Option<(ModelData, Vec<Tex>)>,
+}
+
+fn run_job(job: Job) -> Done {
+    let Job {
+        handle,
+        path,
+        data,
+        streaming,
+        shared,
+        progress,
+    } = job;
+    let staged = crate::models::load_gltf_staged_referenced(&data, &path);
+    let loaded = staged.and_then(|staged| {
+        progress
+            .images
+            .store(staged.textures.len() as u32, Ordering::Relaxed);
+        let mut decoded = HashMap::new();
+        let mut textures = Vec::with_capacity(staged.textures.len());
+        for texture in staged.textures {
+            if progress.cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            textures.push(prepare(texture, &path, streaming, &shared, &mut decoded));
+            progress.prepared.fetch_add(1, Ordering::Relaxed);
+        }
+        Some((staged.model, textures))
+    });
+    Done {
+        handle,
+        data,
+        loaded,
+    }
+}
+
+struct Loader {
+    jobs: Sender<Job>,
+    done: Receiver<Done>,
+}
+
+impl Loader {
+    /// `None` where threads cannot be started (the web).
+    fn start() -> Option<Self> {
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
+        let (jobs, inbox) = channel::<Job>();
+        let (outbox, done) = channel::<Done>();
+        let inbox = Arc::new(Mutex::new(inbox));
+        for index in 0..THREADS {
+            let (inbox, outbox) = (inbox.clone(), outbox.clone());
+            std::thread::Builder::new()
+                .name(format!("bloom-model-load-{index}"))
+                .spawn(move || loop {
+                    let job = match inbox.lock().unwrap().recv() {
+                        Ok(job) => job,
+                        Err(_) => break,
+                    };
+                    if outbox.send(run_job(job)).is_err() {
+                        break;
+                    }
+                })
+                .ok()?;
+        }
+        Some(Self { jobs, done })
+    }
+}
+
+/// A scene attach asked of a loading model, done when it is in.
+#[derive(Clone, Debug)]
+pub enum Deferred {
+    /// `asked`: the node's material and shadow flag when the attach was asked
+    /// (what the game sets on the node after that is kept over the attach).
+    Attach {
+        node: f64,
+        mesh: usize,
+        asked: Option<(crate::scene::PbrMaterial, bool)>,
+    },
+    AttachLod {
+        node: f64,
+        mesh: usize,
+        lod: usize,
+        max_coverage: f32,
+    },
+}
+
+impl Deferred {
+    fn replaces(&self, other: &Deferred) -> bool {
+        match (self, other) {
+            (Deferred::Attach { node: a, .. }, Deferred::Attach { node: b, .. }) => a == b,
+            (
+                Deferred::AttachLod {
+                    node: a, lod: la, ..
+                },
+                Deferred::AttachLod {
+                    node: b, lod: lb, ..
+                },
+            ) => a == b && la == lb,
+            _ => false,
+        }
+    }
+}
+
+enum State {
+    /// On a loader thread.
+    Reading,
+    /// Another load of the same file is under way (`leader`): this one shares
+    /// its import when it is in, as a second `loadModel` of a file does.
+    Following { leader: u64 },
+    /// Its textures being made, `next` the first not made yet.
+    Committing {
+        data: FileBytes,
+        model: Box<ModelData>,
+        textures: Vec<Tex>,
+        slots: Vec<u32>,
+        shares: ModelShares,
+        total: usize,
+        made: usize,
+    },
+}
+
+struct Pending {
+    path: PathBuf,
+    state: State,
+    progress: Arc<Progress>,
+    deferred: Vec<Deferred>,
+}
+
+/// The engine's loading models.
+pub struct AsyncModels {
+    loader: Option<Loader>,
+    started: bool,
+    pending: HashMap<u64, Pending>,
+    /// Commit order: the order of the requests.
+    order: VecDeque<u64>,
+    failed: HashSet<u64>,
+    warned: HashSet<u64>,
+    budget: usize,
+}
+
+impl Default for AsyncModels {
+    fn default() -> Self {
+        Self {
+            loader: None,
+            started: false,
+            pending: HashMap::new(),
+            order: VecDeque::new(),
+            failed: HashSet::new(),
+            warned: HashSet::new(),
+            budget: DEFAULT_UPLOAD_BUDGET,
+        }
+    }
+}
+
+fn debug_async() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        cfg!(debug_assertions)
+            || std::env::var("BLOOM_DEBUG_ASYNC").is_ok_and(|v| !v.is_empty() && v != "0")
+    })
+}
+
+impl AsyncModels {
+    /// Bytes of textures made a frame (at least one texture a frame).
+    pub fn set_upload_budget(&mut self, bytes: usize) {
+        self.budget = bytes;
+    }
+
+    pub fn is_pending(&self, handle: f64) -> bool {
+        self.pending.contains_key(&handle.to_bits())
+    }
+
+    /// Whether the model is in: false while it loads, and for a failed or
+    /// unknown handle.
+    pub fn is_ready(&self, models: &ModelManager, handle: f64) -> bool {
+        !self.is_pending(handle) && models.get(handle).is_some()
+    }
+
+    /// 0 to 1 while loading (reading and preparing the images is the first
+    /// half, making them the second), 1 when in, -1 for a failed load or an
+    /// unknown handle.
+    pub fn progress(&self, models: &ModelManager, handle: f64) -> f64 {
+        let Some(pending) = self.pending.get(&handle.to_bits()) else {
+            return if models.get(handle).is_some() {
+                1.0
+            } else {
+                -1.0
+            };
+        };
+        let read = || {
+            let images = pending.progress.images.load(Ordering::Relaxed);
+            let prepared = pending.progress.prepared.load(Ordering::Relaxed);
+            if images == 0 {
+                0.0
+            } else {
+                0.5 * f64::from(prepared.min(images)) / f64::from(images)
+            }
+        };
+        match &pending.state {
+            State::Reading => read(),
+            State::Following { leader } => {
+                self.pending
+                    .get(leader)
+                    .map_or(0.0, |leader| match &leader.state {
+                        State::Committing { total, made, .. } => {
+                            0.5 + 0.5 * (*made as f64 / (*total).max(1) as f64)
+                        }
+                        _ => 0.0,
+                    })
+            }
+            State::Committing { total, made, .. } => {
+                0.5 + 0.5 * (*made as f64 / (*total).max(1) as f64)
+            }
+        }
+    }
+
+    /// A call that reads the model was made while it loads: say so once per
+    /// handle where debugging is asked for. True when the handle is loading.
+    pub fn read_while_loading(&mut self, handle: f64, call: &str) -> bool {
+        if !self.is_pending(handle) {
+            return false;
+        }
+        if debug_async() && self.warned.insert(handle.to_bits()) {
+            eprintln!(
+                "bloom: {call} on a model still loading (loadModelAsync): it reads as an empty \
+                 model until isModelReady; wait for it"
+            );
+        }
+        true
+    }
+
+    /// `bloom_scene_attach_model` of a loading model: kept for when it is in.
+    /// False when the handle is not loading.
+    pub fn defer_attach(
+        &mut self,
+        handle: f64,
+        scene: &SceneGraph,
+        node: f64,
+        mesh: usize,
+    ) -> bool {
+        self.defer(
+            handle,
+            Deferred::Attach {
+                node,
+                mesh,
+                asked: scene.attach_state(node),
+            },
+        )
+    }
+
+    /// `bloom_scene_attach_model_lod` of a loading model: kept for when it is in.
+    pub fn defer_attach_lod(
+        &mut self,
+        handle: f64,
+        node: f64,
+        mesh: usize,
+        lod: usize,
+        max_coverage: f32,
+    ) -> bool {
+        self.defer(
+            handle,
+            Deferred::AttachLod {
+                node,
+                mesh,
+                lod,
+                max_coverage,
+            },
+        )
+    }
+
+    fn defer(&mut self, handle: f64, deferred: Deferred) -> bool {
+        if !self.is_pending(handle) {
+            return false;
+        }
+        // the later attach to a node wins, as it would have
+        self.forget(&deferred);
+        self.pending
+            .get_mut(&handle.to_bits())
+            .unwrap()
+            .deferred
+            .push(deferred);
+        true
+    }
+
+    /// An attach to `node` was done now (`lod`: as that reduced-detail level):
+    /// an earlier one kept for a loading model would undo it when the model is
+    /// in, so it goes.
+    pub fn attached_now(&mut self, node: f64, lod: Option<usize>) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let done = match lod {
+            None => Deferred::Attach {
+                node,
+                mesh: 0,
+                asked: None,
+            },
+            Some(lod) => Deferred::AttachLod {
+                node,
+                mesh: 0,
+                lod,
+                max_coverage: 0.0,
+            },
+        };
+        self.forget(&done);
+    }
+
+    fn forget(&mut self, deferred: &Deferred) {
+        for pending in self.pending.values_mut() {
+            pending.deferred.retain(|d| !deferred.replaces(d));
+        }
+    }
+
+    /// Start loading the model file `path` (already resolved). Returns its
+    /// handle, or 0 when the file cannot be read. Where no thread can be
+    /// started the model loads now, as `loadModel`.
+    pub fn request(
+        &mut self,
+        path: &Path,
+        models: &mut ModelManager,
+        renderer: &mut Renderer,
+    ) -> f64 {
+        // SAFETY: an asset file, not rewritten while one model loads from it.
+        let Ok(data) = (unsafe { crate::file_map::read(path) }) else {
+            eprintln!("bloom: loadModelAsync: cannot read {}", path.display());
+            return 0.0;
+        };
+        if let Some(shared) = models.share_source(path, &data) {
+            return models.models.alloc(shared);
+        }
+        if !self.started {
+            self.started = true;
+            self.loader = Loader::start();
+        }
+        if self.loader.is_none() {
+            if !renderer.texture_streaming_on() {
+                data.will_need_all();
+            }
+            return models.load_model_with_textures_from_source_path(&data, path, renderer);
+        }
+        let handle = models.models.reserve();
+        let bits = handle.to_bits();
+        let leader = self
+            .pending
+            .iter()
+            .find(|(_, p)| p.path == path && !matches!(p.state, State::Following { .. }))
+            .map(|(&leader, _)| leader);
+        let progress = Arc::new(Progress::default());
+        let state = match leader {
+            Some(leader) => State::Following { leader },
+            None => {
+                self.submit(bits, path, data, renderer, &progress);
+                State::Reading
+            }
+        };
+        self.pending.insert(
+            bits,
+            Pending {
+                path: path.to_path_buf(),
+                state,
+                progress,
+                deferred: Vec::new(),
+            },
+        );
+        self.order.push_back(bits);
+        handle
+    }
+
+    fn submit(
+        &self,
+        handle: u64,
+        path: &Path,
+        data: FileBytes,
+        renderer: &Renderer,
+        progress: &Arc<Progress>,
+    ) {
+        let job = Job {
+            handle,
+            path: path.to_path_buf(),
+            data,
+            streaming: renderer.texture_streaming_on(),
+            shared: Arc::new(renderer.shared_texture_keys()),
+            progress: progress.clone(),
+        };
+        if let Some(loader) = &self.loader {
+            // the threads live as long as the loader; a send fails only if one panicked
+            let _ = loader.jobs.send(job);
+        }
+    }
+
+    /// `unloadModel` of a loading model: the load stops, what it made goes, and
+    /// the handle becomes invalid. False when the handle is not loading.
+    pub fn cancel(
+        &mut self,
+        handle: f64,
+        models: &mut ModelManager,
+        renderer: &mut Renderer,
+    ) -> bool {
+        let bits = handle.to_bits();
+        let Some(pending) = self.pending.remove(&bits) else {
+            return false;
+        };
+        self.order.retain(|&h| h != bits);
+        pending.progress.cancelled.store(true, Ordering::Relaxed);
+        if let State::Committing { slots, .. } = pending.state {
+            release_slots(renderer, &slots);
+        }
+        models.models.release_reserved(handle);
+        self.hand_over(bits, &pending.path, models, renderer);
+        true
+    }
+
+    /// The load `leader` ended without a model to share: the first load that
+    /// followed it reads the file itself, and the others follow that one.
+    fn hand_over(
+        &mut self,
+        leader: u64,
+        path: &Path,
+        models: &mut ModelManager,
+        renderer: &mut Renderer,
+    ) {
+        let followers: Vec<u64> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|h| {
+                matches!(self.pending.get(h), Some(Pending { state: State::Following { leader: l }, .. }) if *l == leader)
+            })
+            .collect();
+        let Some((&first, rest)) = followers.split_first() else {
+            return;
+        };
+        // SAFETY: as in `request`.
+        match unsafe { crate::file_map::read(path) } {
+            Ok(data) => {
+                let progress = self.pending[&first].progress.clone();
+                self.submit(first, path, data, renderer, &progress);
+                self.pending.get_mut(&first).unwrap().state = State::Reading;
+                for h in rest {
+                    self.pending.get_mut(h).unwrap().state = State::Following { leader: first };
+                }
+            }
+            Err(_) => {
+                for h in followers {
+                    self.fail(h, models, renderer);
+                }
+            }
+        }
+    }
+
+    fn fail(&mut self, bits: u64, models: &mut ModelManager, renderer: &mut Renderer) {
+        let Some(pending) = self.pending.remove(&bits) else {
+            return;
+        };
+        self.order.retain(|&h| h != bits);
+        eprintln!(
+            "bloom: loadModelAsync: cannot load {}",
+            pending.path.display()
+        );
+        if let State::Committing { slots, .. } = &pending.state {
+            release_slots(renderer, slots);
+        }
+        models.models.release_reserved(f64::from_bits(bits));
+        self.failed.insert(bits);
+        // the ones that waited on this load fail with it, as a load of the file would
+        let followers: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| matches!(p.state, State::Following { leader } if leader == bits))
+            .map(|(&h, _)| h)
+            .collect();
+        for h in followers {
+            self.fail(h, models, renderer);
+        }
+    }
+
+    /// The frame's share: take what the loader threads finished, make textures
+    /// up to the budget, and put the finished models into their handles.
+    pub fn pump(
+        &mut self,
+        models: &mut ModelManager,
+        renderer: &mut Renderer,
+        scene: &mut SceneGraph,
+    ) {
+        if self.pending.is_empty() {
+            return;
+        }
+        if let Some(loader) = &self.loader {
+            let finished: Vec<Done> = loader.done.try_iter().collect();
+            for done in finished {
+                let Some(pending) = self.pending.get_mut(&done.handle) else {
+                    continue; // cancelled
+                };
+                match done.loaded {
+                    Some((model, textures)) => {
+                        let total = textures.iter().map(Tex::upload_bytes).sum::<usize>();
+                        let count = textures.len();
+                        pending.state = State::Committing {
+                            data: done.data,
+                            model: Box::new(model),
+                            textures,
+                            slots: Vec::with_capacity(count),
+                            shares: ModelShares::default(),
+                            total,
+                            made: 0,
+                        };
+                    }
+                    None => self.fail(done.handle, models, renderer),
+                }
+            }
+        }
+        // the shared-texture calls note what they take for a `loadModel` in
+        // progress; none is, so the note is cleared again at the end
+        renderer.shared_import_begin();
+        let mut spent = 0usize;
+        let mut made_any = false;
+        let order: Vec<u64> = self.order.iter().copied().collect();
+        for bits in order {
+            let budget = self.budget;
+            let Some(pending) = self.pending.get_mut(&bits) else {
+                continue;
+            };
+            let path = &pending.path;
+            let State::Committing {
+                textures,
+                slots,
+                shares,
+                made,
+                ..
+            } = &mut pending.state
+            else {
+                continue;
+            };
+            while slots.len() < textures.len() {
+                if made_any && spent >= budget {
+                    break;
+                }
+                let tex = std::mem::replace(&mut textures[slots.len()], Tex::Failed);
+                let bytes = tex.upload_bytes();
+                slots.push(commit(tex, renderer, shares, path));
+                spent += bytes;
+                *made += bytes;
+                made_any = true;
+            }
+            if slots.len() < textures.len() {
+                break; // the budget is spent: on next frame
+            }
+            self.finish(bits, models, scene);
+        }
+        renderer.shared_import_end(true);
+    }
+
+    fn finish(&mut self, bits: u64, models: &mut ModelManager, scene: &mut SceneGraph) {
+        let Some(pending) = self.pending.remove(&bits) else {
+            return;
+        };
+        self.order.retain(|&h| h != bits);
+        let State::Committing {
+            data, model, slots, ..
+        } = pending.state
+        else {
+            return;
+        };
+        let mut model = *model;
+        remap_textures(&mut model, &slots);
+        models.remember_source(&pending.path, &data, &model);
+        let handle = f64::from_bits(bits);
+        let mut deferred = pending.deferred;
+        if models.models.fill(handle, model) {
+            apply_deferred(models, scene, handle, &mut deferred);
+        }
+        // the loads of the same file that waited: they share this import
+        let followers: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| matches!(p.state, State::Following { leader } if leader == bits))
+            .map(|(&h, _)| h)
+            .collect();
+        for follower in followers {
+            let Some(waiting) = self.pending.remove(&follower) else {
+                continue;
+            };
+            self.order.retain(|&h| h != follower);
+            let follower_handle = f64::from_bits(follower);
+            let filled = models
+                .share_source(&waiting.path, &data)
+                .is_some_and(|shared| models.models.fill(follower_handle, shared));
+            match filled {
+                true => {
+                    let mut deferred = waiting.deferred;
+                    apply_deferred(models, scene, follower_handle, &mut deferred);
+                }
+                false => {
+                    models.models.release_reserved(follower_handle);
+                    self.failed.insert(follower);
+                    eprintln!(
+                        "bloom: loadModelAsync: cannot load {}",
+                        waiting.path.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A model's hold on its texture slots goes (a cancelled or failed load).
+fn release_slots(renderer: &mut Renderer, slots: &[u32]) {
+    let mut seen = HashSet::new();
+    for &slot in slots {
+        if slot != 0 && seen.insert(slot) {
+            renderer.release_model_texture(slot);
+        }
+    }
+}
+
+/// Make one texture; its slot (0, the white texture, when it cannot be made, as
+/// `loadModel` gives).
+fn commit(tex: Tex, renderer: &mut Renderer, shares: &mut ModelShares, model: &Path) -> u32 {
+    match tex {
+        Tex::Failed => 0,
+        Tex::Rgba(chain) => renderer.register_texture_mip_chain(&chain),
+        Tex::Inline(staged) => staged.register(renderer),
+        Tex::Shared { key, staged } => {
+            if let Some(slot) = renderer.shared_texture_hold(shares, Some(key)) {
+                return slot;
+            }
+            // unloaded since the load was asked: prepared here, then
+            let streaming = renderer.texture_streaming_on();
+            let tex = prepare(
+                staged,
+                model,
+                streaming,
+                &HashSet::new(),
+                &mut HashMap::new(),
+            );
+            commit(tex, renderer, shares, model)
+        }
+        Tex::Compressed {
+            prepared,
+            key,
+            own,
+            staged,
+        } => {
+            // another model may have made it since the load was asked
+            if let Some(slot) = renderer.shared_texture_hold(shares, key) {
+                return slot;
+            }
+            match renderer.register_prepared_compressed(prepared, staged.is_normal, staged.is_srgb)
+            {
+                Some(slot) => {
+                    if own {
+                        renderer.shared_texture_register(shares, key, slot);
+                    }
+                    slot
+                }
+                // the adapter lacks the block format: decoded, as `loadModel` does
+                None => {
+                    let Some(source) = &staged.source else {
+                        return 0;
+                    };
+                    let Some(bytes) = read_range(&source.path, source.offset, source.length) else {
+                        return 0;
+                    };
+                    match decode_chain(&staged, &bytes, &source.path.to_string_lossy()) {
+                        Tex::Rgba(chain) => renderer.register_texture_mip_chain(&chain),
+                        _ => 0,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Point a staged model's texture references (1-based staged indices; 0 is the
+/// white texture, as the importer writes it) at the renderer slots made for
+/// them, every one: the base, normal, metal-roughness, emissive, occlusion,
+/// transmission and layered-material textures.
+pub(crate) fn remap_textures(model: &mut ModelData, slots: &[u32]) {
+    let remap = |index: &mut Option<u32>| {
+        if let Some(i) = *index {
+            *index = Some(match i as usize {
+                0 => 0,
+                s => slots.get(s - 1).copied().unwrap_or(0),
+            });
+        }
+    };
+    let binding = |b: &mut Option<crate::models::MaterialTextureBinding>| {
+        if let Some(b) = b {
+            remap(&mut b.runtime_texture_idx);
+        }
+    };
+    for mesh in &mut model.meshes {
+        let mesh = Arc::make_mut(mesh);
+        remap(&mut mesh.texture_idx);
+        remap(&mut mesh.normal_texture_idx);
+        remap(&mut mesh.metallic_roughness_texture_idx);
+        remap(&mut mesh.emissive_texture_idx);
+        remap(&mut mesh.occlusion_texture_idx);
+        binding(&mut mesh.transmission.texture);
+        binding(&mut mesh.transmission.thickness_texture);
+        let l = &mut mesh.layered_pbr;
+        for b in [
+            &mut l.clearcoat_texture,
+            &mut l.clearcoat_roughness_texture,
+            &mut l.clearcoat_normal_texture,
+            &mut l.specular_texture,
+            &mut l.specular_color_texture,
+            &mut l.sheen_color_texture,
+            &mut l.sheen_roughness_texture,
+            &mut l.anisotropy_texture,
+            &mut l.iridescence_texture,
+            &mut l.iridescence_thickness_texture,
+        ] {
+            binding(b);
+        }
+    }
+}
+
+/// Attach mesh `mesh` of `model` to scene node `node`, as `bloom_scene_attach_model`.
+pub(crate) fn attach(model: &ModelData, scene: &mut SceneGraph, node: f64, mesh: usize) -> bool {
+    let Some(data) = model.meshes.get(mesh) else {
+        return false;
+    };
+    scene.attach_model_mesh(
+        node,
+        Arc::clone(data),
+        model.mesh_transform(mesh),
+        model.mesh_cast_shadow(mesh),
+    );
+    true
+}
+
+/// As [`attach`], as a node's reduced-detail level (`bloom_scene_attach_model_lod`).
+pub(crate) fn attach_lod(
+    model: &ModelData,
+    scene: &mut SceneGraph,
+    node: f64,
+    mesh: usize,
+    lod: usize,
+    max_coverage: f32,
+) -> bool {
+    let Some(data) = model.meshes.get(mesh) else {
+        return false;
+    };
+    scene.set_lod_model_mesh(node, lod, Arc::clone(data), max_coverage);
+    true
+}
+
+fn apply_deferred(
+    models: &ModelManager,
+    scene: &mut SceneGraph,
+    handle: f64,
+    deferred: &mut Vec<Deferred>,
+) {
+    let Some(model) = models.get(handle) else {
+        return;
+    };
+    for d in deferred.drain(..) {
+        let done = match &d {
+            Deferred::Attach { node, mesh, asked } => {
+                let before = scene.attach_state(*node);
+                let done = attach(model, scene, *node, *mesh);
+                if let (true, Some(asked), Some(before)) = (done, asked, before) {
+                    scene.keep_changes_since(*node, asked, &before);
+                }
+                done
+            }
+            Deferred::AttachLod {
+                node,
+                mesh,
+                lod,
+                max_coverage,
+            } => attach_lod(model, scene, *node, *mesh, *lod, *max_coverage),
+        };
+        if !done {
+            eprintln!(
+                "bloom: loadModelAsync: the model has {} meshes; an attach of mesh {} asked while \
+                 it loaded is not done",
+                model.meshes.len(),
+                match d {
+                    Deferred::Attach { mesh, .. } | Deferred::AttachLod { mesh, .. } => mesh,
+                }
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "models_async_tests.rs"]
+mod tests;

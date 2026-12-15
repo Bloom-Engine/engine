@@ -417,6 +417,12 @@ pub struct LodLevel {
 }
 
 impl SceneNode {
+    /// The model mesh attached to the node, if any. Unit tests only.
+    #[cfg(test)]
+    pub(crate) fn shared_model_mesh_for_test(&self) -> Option<&Arc<MeshData>> {
+        self.shared_model_mesh.as_ref()
+    }
+
     /// The level of detail drawn this frame: -1 for the base geometry, else an index into `lods`.
     pub fn active_lod(&self) -> i32 {
         self.active_lod
@@ -1005,6 +1011,63 @@ impl SceneGraph {
     /// Attach one immutable model primitive and copy its authored material
     /// contract onto a retained node. Both the scalar-node FFI and native
     /// instance-batch ingestion use this path so their results stay identical.
+    /// What an attach of a model mesh sets on a node that the game may also
+    /// set itself: its material and whether it casts shadows.
+    pub(crate) fn attach_state(&self, node: f64) -> Option<(PbrMaterial, bool)> {
+        self.nodes
+            .get(node)
+            .map(|n| (n.material.clone(), n.cast_shadow))
+    }
+
+    /// An attach made late (a model that was loading, `models_async`) keeps what
+    /// the game set on the node after asking for it: every material field, and
+    /// the shadow flag, that changed from `asked` (the node then) to `before` (the
+    /// node just before the attach) is put back over what the attach set.
+    pub(crate) fn keep_changes_since(
+        &mut self,
+        node: f64,
+        asked: &(PbrMaterial, bool),
+        before: &(PbrMaterial, bool),
+    ) {
+        let Some(n) = self.nodes.get_mut(node) else {
+            return;
+        };
+        let (was, now, into) = (&asked.0, &before.0, &mut n.material);
+        macro_rules! keep {
+            ($($field:ident),*) => {$(
+                if was.$field != now.$field {
+                    into.$field = now.$field.clone();
+                }
+            )*};
+        }
+        keep!(
+            color,
+            roughness,
+            metalness,
+            opacity,
+            emissive,
+            double_sided,
+            alpha_mode,
+            transmission,
+            layered_pbr,
+            alpha_cutoff,
+            alpha_coverage_mips,
+            texture_idx,
+            normal_texture_idx,
+            metallic_roughness_texture_idx,
+            specular_glossiness_factor,
+            emissive_texture_idx,
+            occlusion_texture_idx,
+            texture_transforms,
+            normal_scale,
+            occlusion_strength
+        );
+        n.mat_dirty = true;
+        if asked.1 != before.1 {
+            self.set_cast_shadow(node, before.1);
+        }
+    }
+
     pub fn attach_model_mesh(
         &mut self,
         node_handle: f64,
