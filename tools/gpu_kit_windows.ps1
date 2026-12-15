@@ -13,8 +13,8 @@
 #   suite against the stored pictures.
 #
 #   -CookProof  d3d12 only: the suites record their shader requests (BLOOM_COOK_RECORD) into
-#            <folder>\requests, and tools\cook_proof.ps1 then cooks them both with main's ignored test
-#            and with bloom-cook, and compares the packs (RFC 0004 step 4a). Needs DXC (BLOOM_DXC_DIR).
+#            <folder>\requests, and tools\cook_proof.ps1 then cooks them twice with bloom-cook and
+#            compares the packs (RFC 0004 step 4c). Needs DXC (BLOOM_DXC_DIR).
 #   -Validation  asks the backend for its validation layer (BGPU_VALIDATION=1, which Bloom's backends
 #            read too). For D3D12 with GPU-based validation, install "Graphics Tools" first
 #            (Settings, System, Optional features; needs an administrator once). For Vulkan, the

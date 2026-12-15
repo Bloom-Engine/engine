@@ -177,11 +177,12 @@ jobs:
           name: gpu-kit-windows
 
   # ---------------------------------------------------------------------------
-  # The cook proof on Direct3D 12 (RFC 0004 step 4a): the shader requests
+  # The cook check on Direct3D 12 (RFC 0004 step 4c): the shader requests
   # golden_shapes_2d makes on Bloom's Direct3D 12 (WARP, the runner's software
-  # adapter), cooked by the old cooker (the ignored test at 64e47b40) and by
-  # `bloom-cook shaders --target d3d12`, must make the same pack, byte for byte
-  # (tools/cook_proof.ps1, tools/pack_compare.py). DXC is the official release,
+  # adapter), cooked twice by `bloom-cook shaders --target d3d12`: every one
+  # cooks, and the packs are the same bytes (tools/cook_proof.ps1,
+  # tools/pack_compare.py). Until 4c it compared against the old cooker, whose
+  # packs were the same bytes (main, run 49586372582). DXC is the official release,
   # pinned by version and sha256. The golden picture itself is not judged here:
   # the requests are recorded as the pipelines are made.
   # ---------------------------------------------------------------------------

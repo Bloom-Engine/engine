@@ -135,7 +135,7 @@ administrator rights (Graphics Tools, for the debug layer, were installed by the
 - **The library's unit tests do not link on Windows** (Perry's `js_string_from_bytes`,
   called by `ffi::guard`), with or without the feature. They were run here with
   `RUSTFLAGS="-C link-arg=/FORCE:UNRESOLVED"`, for the check only: the tests under `gpu::`
-  pass, and `pack_requests` made the pack below.
+  pass, and `pack_requests` (the ignored test step 4c of RFC 0004 removed) made the pack below.
 - **`motion_producer_audit::procedural_foliage_wind…` is not the same twice.** Its 5 frames
   differ between two runs of the same backend, wgpu's as well as this one (up to 141 levels
   on 17 % of the pixels). Every comparison below counts them as differing.
@@ -182,10 +182,10 @@ while the game starts.
      `BLOOM_D3D12_SHADER_MODEL=6.0` and once without. The two models ask for different
      shaders: below 6.8 the first-instance fix-up is a compute shader of its own, and a 6.8
      run never asks for it.
-  2. `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run>"`
-     and the `cooked::tests::pack_requests` test of `bloom-shared` with `d3d12-backend`
-     (its comment has the command). It cooks each request in 6.0 and 6.8, and DXC
-     validates and signs each module.
+  2. `bloom-cook shaders --target d3d12 --requests <folder> --out <file> --about "<which run>"`
+     (built with `--features d3d12-backend`; `--dxc-folder` names DXC's folder). It cooks
+     each request in 6.0 and 6.8, and DXC validates and signs each module. (Then the ignored
+     test `cooked::tests::pack_requests`, which RFC 0004 step 4c replaced by the tool.)
 - **Checked:** the requests of the golden suite and of the indirect and visibility-buffer
   tests, recorded on both models: 329 requests, 330 modules, 5.7 MB, none refused. Then the
   same tests with that pack and `BLOOM_COOK_STRICT=1`, on each model: every shader came
@@ -193,12 +193,11 @@ while the game starts.
   results matched those without the pack (99 passed, the one above failed). The frames were
   bit-identical to the run without a pack on the same model, except the 5 that never repeat.
   The golden suite took 28 s with the pack and 32–34 s without.
-- **The cooker is a test, not a tool yet.** A tool would need:
-  - a `[[bin]]` (or `tools/` crate) that takes the two folders and the about text as
-    arguments, instead of the environment, and calls what `pack_requests` calls;
-  - DXC beside it (`BLOOM_DXC_DIR`).
-
-  Being a test is also why it is caught by the link failure above.
+- **The cooker is a tool** since RFC 0004 step 4: `bloom-cook shaders --target d3d12`
+  (`tools/bloom-cook`, `--features d3d12-backend`), over `gpu::cook::pack`; DXC's folder is
+  `--dxc-folder`. It made the same pack, byte for byte, as the test it replaced (main, run
+  49586372582), and the test is gone (step 4c), so the link failure above no longer touches
+  cooking.
 - **Only Windows can cook a pack.** `d3d12-cook` builds only on Windows: it loads
   `dxcompiler.dll` and `dxil.dll` through the `windows` crate (`LoadLibraryW`,
   `DxcCreateInstance` over COM). The rest is not tied to Windows:

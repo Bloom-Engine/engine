@@ -278,7 +278,7 @@ one pipeline-overridable constant (`BLOOM_DETAILED_SURFACE`, 3 modules); no imme
 pipeline's layouts); what is cooked is Metal's compile of the result. A request's text is the translated MSL; the variant is the system, the language
 version and the hash of `metal/cooked.rs`. With a pack (`BLOOM_COOKED_SHADERS` through the engine's `gpu_env`, the option `shaders.pack`, or `use_pack`) a library is loaded with `newLibraryWithData`. A miss, or
 a metallib that does not load, is compiled in the process as before, with a line on stderr naming the request; `BLOOM_COOK_STRICT=1` makes a miss an
-error. The pack is made by `metal::cooked::tests::pack_requests`, run by hand on a `BLOOM_COOK_RECORD` folder (`xcrun metal` / `metallib`,
+error. The pack is made by `bloom-cook shaders --target metal` (`tools/bloom-cook`, on a Mac) from a `BLOOM_COOK_RECORD` folder (`xcrun metal` / `metallib`,
 `-std=metal3.x`, the lowest system version with that language, `-fpreserve-invariance`; fast math is the default of both compilers).
 
 Measured on an M1 Max (12 December 2026):
@@ -312,7 +312,7 @@ Rulings and planned work:
   `PRIMITIVE_INDEX`, Apple7 and Macs, the visibility buffer; ray queries; the sampled-texture, storage-buffer and binding-array limits of each GPU
   family); (3) iOS's compile-time choices (no volumetric fog grid, no local-light shadows, smaller atmosphere tables); (4) the game's own choices by
   platform. **A Mac recording does not cover iPhones or iPads**: each GPU family is recorded on a device of it. Packs from several devices add up
-  (`pack_requests` takes several request folders; a request is named by its key, so the same one from two devices is cooked once, and different
+  (`bloom-cook shaders --requests` takes several folders, comma-separated; a request is named by its key, so the same one from two devices is cooked once, and different
   MSL for the same system and language version simply sits beside it). A family nobody recorded misses and compiles in the process as without a
   pack, so shipping with partial coverage is safe, only slower there. Order: the Mac first; then record, cook, run strictly and measure the cold
   start on the iPad in one session; then an iPhone.
