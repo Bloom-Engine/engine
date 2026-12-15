@@ -616,6 +616,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_ssgi_intensity(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_ray_skin_cut(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_blas_build_triangle_budget(_p0: f64) -> f64 {
     0.0
 }

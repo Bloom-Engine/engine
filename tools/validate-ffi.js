@@ -104,6 +104,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_cover_budgets',
   'bloom_set_ssgi_intensity',
   'bloom_set_ssgi_radius',
+  'bloom_set_ray_skin_cut',
   'bloom_set_blas_build_triangle_budget',
   'bloom_set_dof',
   'bloom_set_quality_preset',

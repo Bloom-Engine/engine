@@ -28,6 +28,8 @@ export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,
   isGamepadButtonReleasedAt, gamepadRumbleAt,
 } from './pads';
+// Skinned meshes in the ray scene (also from the package root).
+export { setRaySkinCut } from './ray_skin';
 // How fast new meshes join the ray scene (also from the package root).
 export { setBlasBuildTriangleBudget, getBlasPending } from './ray_scene';
 

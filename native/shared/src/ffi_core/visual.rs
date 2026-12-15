@@ -938,6 +938,18 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_ray_skin_cut  [renderer/pt_dyn_still.rs]: past `far` metres from the camera,
+        // or behind it past `behind`, a skinned mesh keeps its last pose in the ray scene, moved
+        // with its body (0 turns either off; both 0, the default: no cut).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_ray_skin_cut(far: f64, behind: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_ray_skin_cut", move || {
+                engine()
+                    .renderer
+                    .set_ray_skin_cut(far as f32, behind as f32);
+            })
+        }
+
         // bloom_set_blas_build_triangle_budget  [renderer/ray_scene_budget.rs]: triangles of new
         // BLAS admitted to the ray scene a frame (0, the default: one BLAS a frame). An open
         // streamed world's own budget holds until it closes.
