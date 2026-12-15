@@ -15,6 +15,7 @@ use super::buffer::Buffer;
 use super::core::{must, Com, Core, Kept};
 use super::counts::Counted;
 use super::descriptors::{Indices, Range as HeapRange};
+use super::device::Shared;
 use super::recorder::{self, ImageState, Layout};
 use super::{convert, Device};
 use crate::gpu::d3d12::cook::{self, Own, SAMPLER_HEAP, SAMPLER_INDEX_REGISTER, SPECIAL_SPACE};
@@ -499,7 +500,13 @@ pub struct RawCompute {
 pub struct RenderPipeline(pub(super) Kept<Counted<Option<RawRender>>>);
 
 #[derive(Clone)]
-pub struct ComputePipeline(pub(super) Kept<Counted<Option<RawCompute>>>, Layouts);
+pub struct ComputePipeline(
+    pub(super) Kept<Counted<Option<RawCompute>>>,
+    Layouts,
+    /// For `get_bind_group_layout`'s empty layouts. Not counted: an object must not keep its
+    /// device's owner alive from the list of dropped objects.
+    std::sync::Weak<Shared>,
+);
 
 impl std::fmt::Debug for RenderPipeline {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -514,9 +521,23 @@ impl std::fmt::Debug for ComputePipeline {
 }
 
 impl ComputePipeline {
+    /// The layout of group `index`, as WebGPU's `getBindGroupLayout`: an empty one for a group its
+    /// layout leaves out. At the device's `max_bind_groups` or past it, a validation error, and an
+    /// empty layout.
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
-        let layout = self.1[index as usize].clone();
-        BindGroupLayout(layout.expect("gpu: a group of the layout"))
+        if let Some(Some(layout)) = self.1.get(index as usize) {
+            return BindGroupLayout(layout.clone());
+        }
+        let device = Device(self.2.upgrade().expect("gpu: the pipeline's device"));
+        let groups = device.0.limits.max_bind_groups;
+        if index >= groups {
+            let message = format!("get_bind_group_layout({index}): the device has {groups} groups");
+            device.0.errors.invalid(message);
+        }
+        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[],
+        })
     }
 }
 
@@ -986,7 +1007,7 @@ impl Device {
             }
         };
         let made = Counted::new(core, |c| &c.compute_pipelines, made);
-        ComputePipeline(Kept::new(core, made), layouts)
+        ComputePipeline(Kept::new(core, made), layouts, Arc::downgrade(&self.0))
     }
 
     fn layouts_of(&self, used: Vec<(u32, BindGroupLayoutEntry)>) -> Layouts {

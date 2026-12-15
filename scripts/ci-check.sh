@@ -563,7 +563,8 @@ run_component() {
         && grep -q "^mapping: mapped when made, gpu memory: ok$" vulkan-results/integer-clears.log \
         || { echo "KIT PROVED NOTHING: the mapping tests did not reach their end" >&2; return 2; }
       grep -q "^error scopes: carried to a worker: ok$" vulkan-results/integer-clears.log \
-        || { echo "KIT PROVED NOTHING: the error-scope test did not reach its end" >&2; return 2; }
+        && grep -q "^error scopes: misuse: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the error-scope tests did not reach their end" >&2; return 2; }
       if grep -q "gpu validation:" vulkan-results/integer-clears.log; then
         echo "the validation layer spoke during the integer clears" >&2
         return 1

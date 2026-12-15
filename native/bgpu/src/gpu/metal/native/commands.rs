@@ -86,10 +86,15 @@ impl Device {
     }
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
-        assert!(
-            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
-            "gpu: only timestamps"
-        );
+        // Made as timestamps all the same, so what uses it records harmlessly.
+        if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) {
+            let ty = desc.ty;
+            let message = format!(
+                "query set {:?}: {ty:?} queries are not supported",
+                desc.label
+            );
+            self.0.errors.invalid(message);
+        }
         let out = MTLCounterSampleBufferDescriptor::new();
         out.setStorageMode(MTLStorageMode::Shared);
         unsafe { out.setSampleCount(desc.count as usize) };

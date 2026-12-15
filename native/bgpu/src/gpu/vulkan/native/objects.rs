@@ -7,6 +7,7 @@
 use super::buffer::Buffer;
 use super::core::{Core, Kept};
 use super::counts::Counted;
+use super::device::Shared;
 use super::recorder::ImageState;
 use super::Device;
 use crate::gpu::descriptors::{
@@ -109,6 +110,9 @@ pub struct RenderPipeline(pub(super) Kept<Counted<Option<pipeline::RenderPipelin
 pub struct ComputePipeline(
     pub(super) Kept<Counted<Option<pipeline::ComputePipeline>>>,
     Layouts,
+    /// For `get_bind_group_layout`'s empty layouts. Not counted: an object must not keep its
+    /// device's owner alive from the list of dropped objects.
+    std::sync::Weak<Shared>,
 );
 
 impl std::fmt::Debug for RenderPipeline {
@@ -139,9 +143,23 @@ pub struct Sampler(Kept<RawSampler>);
 pub type SamplerKey = SamplerDescriptor<'static>;
 
 impl ComputePipeline {
+    /// The layout of group `index`, as WebGPU's `getBindGroupLayout`: an empty one for a group its
+    /// layout leaves out. At the device's `max_bind_groups` or past it, a validation error, and an
+    /// empty layout.
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
-        let layout = self.1[index as usize].clone();
-        BindGroupLayout(layout.expect("gpu: a group of the layout"))
+        if let Some(Some(layout)) = self.1.get(index as usize) {
+            return BindGroupLayout(layout.clone());
+        }
+        let device = Device(self.2.upgrade().expect("gpu: the pipeline's device"));
+        let groups = device.0.limits.max_bind_groups;
+        if index >= groups {
+            let message = format!("get_bind_group_layout({index}): the device has {groups} groups");
+            device.0.errors.invalid(message);
+        }
+        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[],
+        })
     }
 }
 
@@ -484,7 +502,7 @@ impl Device {
             }
         };
         let made = Counted::new(core, |c| &c.compute_pipelines, made);
-        ComputePipeline(Kept::new(core, made), layouts)
+        ComputePipeline(Kept::new(core, made), layouts, Arc::downgrade(&self.0))
     }
 
     fn layouts_of(&self, used: Vec<(u32, BindGroupLayoutEntry)>) -> Layouts {

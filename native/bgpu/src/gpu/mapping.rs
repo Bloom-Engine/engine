@@ -104,26 +104,47 @@ impl Mapping {
 
 /// Bytes of a mapped buffer, to write: a buffer with `MAP_WRITE`, or one mapped when made.
 #[derive(Debug)]
-pub struct MappedMut<'a>(&'a mut [u8]);
+pub struct MappedMut<'a>(Bytes<'a>);
+
+#[derive(Debug)]
+enum Bytes<'a> {
+    Buffer(&'a mut [u8]),
+    /// The buffer was not mapped: a validation error was reported, and what is written here goes
+    /// nowhere.
+    Nowhere(Vec<u8>),
+}
 
 impl<'a> MappedMut<'a> {
     /// # Safety
     /// `start` points at `size` bytes that stay valid and unaliased for `'a`.
     pub(crate) unsafe fn new(start: *mut u8, size: u64) -> Self {
-        Self(unsafe { std::slice::from_raw_parts_mut(start, size as usize) })
+        Self(Bytes::Buffer(unsafe {
+            std::slice::from_raw_parts_mut(start, size as usize)
+        }))
+    }
+
+    /// For a buffer that was not mapped, after its validation error.
+    pub(crate) fn nowhere(size: u64) -> Self {
+        Self(Bytes::Nowhere(vec![0; size as usize]))
     }
 }
 
 impl std::ops::Deref for MappedMut<'_> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        self.0
+        match &self.0 {
+            Bytes::Buffer(bytes) => bytes,
+            Bytes::Nowhere(bytes) => bytes,
+        }
     }
 }
 
 impl std::ops::DerefMut for MappedMut<'_> {
     fn deref_mut(&mut self) -> &mut [u8] {
-        self.0
+        match &mut self.0 {
+            Bytes::Buffer(bytes) => bytes,
+            Bytes::Nowhere(bytes) => bytes,
+        }
     }
 }
 

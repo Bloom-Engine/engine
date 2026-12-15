@@ -148,11 +148,15 @@ impl Device {
     }
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
-        assert!(
-            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
-            "gpu: only timestamp queries on Vulkan, not {:?}",
-            desc.ty
-        );
+        // Made as timestamps all the same, so what uses it records harmlessly.
+        if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) {
+            let ty = desc.ty;
+            let message = format!(
+                "query set {:?}: {ty:?} queries are not supported",
+                desc.label
+            );
+            self.0.errors.invalid(message);
+        }
         let core = &self.0.core;
         let info = vk::QueryPoolCreateInfo::default()
             .query_type(vk::QueryType::TIMESTAMP)
