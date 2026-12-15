@@ -2039,6 +2039,19 @@ impl Renderer {
     /// texture readable via the screenshot path. Used by the golden-image
     /// tests and available for server-side rendering.
     pub fn new_headless(device: gpu::Device, queue: gpu::Queue, width: u32, height: u32) -> Self {
+        Self::new_headless_scaled(device, queue, width, height, width, height)
+    }
+
+    /// Headless, with a logical (points) size apart from the offscreen target's pixels: a hidden
+    /// window's backing scale, so its frames are the visible window's.
+    pub fn new_headless_scaled(
+        device: gpu::Device,
+        queue: gpu::Queue,
+        width: u32,
+        height: u32,
+        logical_width: u32,
+        logical_height: u32,
+    ) -> Self {
         let surface_config = gpu::SurfaceConfiguration {
             // COPY_SRC: bloom_take_screenshot reads the swapchain back;
             // without it the readback copy is a swallowed validation
@@ -2052,7 +2065,7 @@ impl Renderer {
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
-        Self::new_impl(device, queue, None, surface_config, width, height)
+        Self::new_impl(device, queue, None, surface_config, logical_width, logical_height)
     }
 
     fn new_impl(

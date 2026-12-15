@@ -84,7 +84,7 @@ lane_components() {
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
     software) printf '%s\n' "vulkan-lavapipe vulkan-lavapipe-windows external-backend" ;;
-    hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress" ;;
+    hardware) printf '%s\n' "example-compile quality-check quality-faults quality-run fractional-native-throughput virtual-geometry-stress headless-capture" ;;
     *)
       echo "unknown lane: $1" >&2
       return 2
@@ -958,6 +958,11 @@ run_component() {
         --backend "$BLOOM_VIRTUAL_STRESS_BACKEND" \
         --work "$vg_stress_work" \
         --out "$vg_stress_out"
+      ;;
+    headless-capture)
+      hr "a BLOOM_HEADLESS=1 macOS run (no pixel-exact) writes its capture"
+      python3 tools/quality/headless_capture.py \
+        --out "${BLOOM_HEADLESS_CAPTURE_OUT:-tools/quality/out/ci-headless-capture}"
       ;;
     *)
       echo "unknown component: $CURRENT_COMPONENT" >&2

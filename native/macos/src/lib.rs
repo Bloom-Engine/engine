@@ -282,9 +282,9 @@ pub extern "C" fn bloom_init_window(
     let title = str_from_header(title_ptr);
     let mtm = MainThreadMarker::from(unsafe { MainThreadMarker::new_unchecked() });
 
-    // Headless mode: BLOOM_HEADLESS=1 keeps the NSWindow + CAMetalLayer
-    // alive (wgpu's Metal backend requires a CAMetalLayer-backed view)
-    // but hides the window and suppresses dock icon / focus. Needed
+    // Headless mode: BLOOM_HEADLESS=1 keeps an NSWindow (input, size and
+    // backing scale come from it) but hides it, suppresses dock icon / focus,
+    // and renders offscreen (below). Needed
     // so an agent can spin up the renderer in a batch loop without
     // stealing the user's focus on every sample.
     let headless = std::env::var("BLOOM_HEADLESS")
@@ -358,8 +358,8 @@ pub extern "C" fn bloom_init_window(
 
     if headless {
         // Alpha 0 + off-screen origin + prohibited-activation app
-        // policy = fully invisible window that still backs the
-        // CAMetalLayer wgpu renders into. Don't call
+        // policy = fully invisible window; frames are drawn offscreen,
+        // not into its layer. Don't call
         // `makeKeyAndOrderFront` — that brings it to front.
         unsafe {
             let _: () = msg_send![&window, setAlphaValue: 0.0_f64];
@@ -426,11 +426,18 @@ pub extern "C" fn bloom_init_window(
     };
     // Before the first pipeline: the app's cooked shaders, if it ships them.
     gpu::use_bundled_cooked_shaders();
-    let engine_state = if headless_pixel_exact {
-        bloom_shared::attach::attach_headless_engine(
+    // Headless draws offscreen, with no surface: Bloom's Metal surface hands no drawable to a
+    // window that is ordered out (surface.rs `hidden`), so a surface on the hidden window skipped
+    // every frame and no capture was ever written. The pixels are the window's backing size, as a
+    // visible window's would be (scale 1 under BLOOM_HEADLESS_PIXEL_EXACT); each frame then follows
+    // the window's size as for a visible one.
+    let engine_state = if headless {
+        bloom_shared::attach::attach_headless_engine_scaled(
             gpu::Backends::METAL,
             width as u32,
             height as u32,
+            ((width * scale) as u32).max(1),
+            ((height * scale) as u32).max(1),
         )
         .expect("Failed to attach headless engine")
     } else {
