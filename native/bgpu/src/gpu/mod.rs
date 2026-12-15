@@ -177,9 +177,10 @@ pub fn say_cooked_counts() {
 /// The pack in the app's own resources, for Bloom's Metal: `shaders/metal.pack` in
 /// `Contents/Resources` of a Mac app, or beside the executable of an iPhone, iPad, Apple TV
 /// or Vision Pro app. Says in one line whether one is used. A program outside an app, or a
-/// run with `BLOOM_COOKED_SHADERS`, which names its own: nothing. The other backends: nothing.
+/// run with a pack in use already (`shaders.pack`, `Instance::use_shader_pack`): nothing. The
+/// other backends: nothing.
 pub fn use_bundled_cooked_shaders() -> Option<usize> {
-    if !cfg!(bloom_metal) || std::env::var_os("BLOOM_COOKED_SHADERS").is_some() {
+    if !cfg!(bloom_metal) || cooked::counts().is_some() {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
@@ -231,7 +232,7 @@ pub use vocab::{
     BufferAddress, BufferAsyncError, BufferBindingType, BufferSize, Color, ColorTargetState,
     ColorWrites, CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode,
     ComputePassDescriptor, ComputePassTimestampWrites, CoreCounters, CreateBlasDescriptor,
-    CreateTlasDescriptor, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceLostReason,
+    CookedShaders, CreateTlasDescriptor, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceLostReason,
     DeviceType, Diagnostics, DisplayHandle, Dx12BackendOptions, Dx12Compiler, Error, ErrorFilter,
     ErrorSource, ExperimentalFeatures, Extent2d, Extent3d, Face, Features, FilterMode, FrontFace,
     HalCounters, IndexFormat, InstanceDescriptor, InstanceFlags, InternalCounter, InternalCounters,

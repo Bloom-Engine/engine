@@ -635,7 +635,10 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     surface.configure(&device, &surface_config);
 
     // Before the first pipeline: the app's cooked shaders, if it ships them.
-    gpu::use_bundled_cooked_shaders();
+    // A pack named by BLOOM_COOKED_SHADERS (`gpu_env`) comes in place of the app's.
+    if bloom_shared::gpu_env::options().shaders.pack.is_none() {
+        gpu::use_bundled_cooked_shaders();
+    }
     let mut renderer = Renderer::new(
         device,
         queue,

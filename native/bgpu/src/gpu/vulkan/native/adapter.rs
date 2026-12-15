@@ -295,10 +295,10 @@ impl Adapter {
     /// access (`robustImageAccess2`, or `VK_EXT_image_robustness`). The shaders are then cooked
     /// without clamps of their own (`cook::Checks::ByDevice`): on a Radeon 760M (RADV) the
     /// clamps cost the shadow and TAA passes 2 to 5 %. `Some(true)` if image access comes from
-    /// `VK_EXT_image_robustness` rather than robustness2. `BLOOM_COOK_CHECKS=checked` keeps
-    /// the shaders' clamps, to compare.
+    /// `VK_EXT_image_robustness` rather than robustness2. The option
+    /// `debug.shader_checks` keeps the shaders' clamps, to compare.
     fn robust(&self) -> Option<bool> {
-        if std::env::var("BLOOM_COOK_CHECKS").as_deref() == Ok("checked")
+        if crate::gpu::vocab::SHADER_CHECKS.get() == Some(true)
             || self.supported().robust_buffer_access != vk::TRUE
         {
             return None;

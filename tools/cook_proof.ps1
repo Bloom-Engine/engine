@@ -1,5 +1,6 @@
 # RFC 0004 step 4a's proof on Windows, for Direct3D 12: one folder of recorded shader requests, cooked
-# by main's ignored test (d3d12::cooked::tests::pack_requests, in a worktree of origin/main) and by
+# by the old cooker (the ignored test d3d12::cooked::tests::pack_requests at 64e47b40, the last commit
+# before gpu::cook; -Base <commit> names another), in a worktree, and by
 # this checkout's `bloom-cook shaders --target d3d12`, gives the same pack, byte for byte, compared in
 # the same run (tools/pack_compare.py). Run from the repository's root, in a "Developer PowerShell for
 # VS 2022", with DXC's dxcompiler.dll and dxil.dll where the backend finds them (BLOOM_DXC_DIR):
@@ -11,7 +12,8 @@
 # tools\gpu_kit_windows.ps1 d3d12 <folder> -CookProof records one and runs this.
 param(
     [Parameter(Mandatory = $true)][string]$Requests,
-    [Parameter(Mandatory = $true)][string]$Out
+    [Parameter(Mandatory = $true)][string]$Out,
+    [string]$Base = "64e47b40"
 )
 # Not "Stop": under Windows PowerShell 5.1 a native tool's stderr line ("Compiling ...") is an error
 # record when the output is redirected. Every native command's exit code is checked instead. Commands
@@ -26,28 +28,32 @@ $Requests = (Resolve-Path $Requests).Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $root = (Get-Location).Path
-$main = Join-Path $Out "main-worktree"
-git fetch -q origin main
-if ($LASTEXITCODE -ne 0) { Fail "git fetch ($LASTEXITCODE)" }
+$main = Join-Path $Out "base-worktree"
+# A shallow CI checkout has only its own commit: fetch the base by its hash.
+git cat-file -e "$Base^{commit}" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    git fetch -q --depth 1 origin $Base
+    if ($LASTEXITCODE -ne 0) { Fail "git fetch $Base ($LASTEXITCODE)" }
+}
 if (Test-Path $main) { git worktree remove --force $main }
-git worktree add -q --detach $main origin/main
+git worktree add -q --detach $main $Base
 if ($LASTEXITCODE -ne 0) { Fail "git worktree add ($LASTEXITCODE)" }
 $code = 1
 try {
-    Write-Output "== main's ignored test"
+    Write-Output "== the old cooker's ignored test, at $Base"
     $env:BLOOM_COOK_REQUESTS = $Requests
-    $env:BLOOM_COOK_PACK = Join-Path $Out "main.pack"
+    $env:BLOOM_COOK_PACK = Join-Path $Out "base.pack"
     $env:BLOOM_COOK_ABOUT = "cook proof"
     Set-Location (Join-Path $main "native\bgpu")
     & cmd /c "cargo test --release --features d3d12-backend --lib d3d12::cooked::tests::pack_requests -- --ignored --nocapture 2>&1"
     $tested = $LASTEXITCODE
     Set-Location $root
-    if ($tested -ne 0) { Fail "main's ignored test ($tested)" }
+    if ($tested -ne 0) { Fail "the old cooker's ignored test ($tested)" }
     Write-Output "== this checkout's bloom-cook shaders"
     $pack = Join-Path $Out "bloom-cook.pack"
     & cargo run --release --manifest-path tools\bloom-cook\Cargo.toml --features d3d12-backend -- shaders --target d3d12 --requests $Requests --out $pack --about "cook proof"
     if ($LASTEXITCODE -ne 0) { Fail "bloom-cook shaders ($LASTEXITCODE)" }
-    & python tools\pack_compare.py (Join-Path $Out "main.pack") $pack
+    & python tools\pack_compare.py (Join-Path $Out "base.pack") $pack
     $code = $LASTEXITCODE
 } finally {
     Set-Location $root

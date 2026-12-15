@@ -22,6 +22,22 @@ impl Instance {
         super::vocab::apply_options(&desc.options);
         Self(backend::Instance::new(desc))
     }
+
+    /// Every shader request a pipeline makes from now on goes to `sink`, for `gpu::cook::pack`
+    /// to cook offline (`gpu::cook::FolderSink` writes them to a folder). Process-wide, as the
+    /// option `shaders.record`: in place of any sink before, for every instance.
+    pub fn record_shader_requests(&self, sink: impl super::cook::ShaderRequestSink) {
+        super::cooked::record_into(Some(std::sync::Arc::new(sink)));
+    }
+
+    /// The shaders of the pipelines made from now on are taken from `pack` where it has them;
+    /// the others are cooked in the process and said on stderr, or, if `strict`, are errors.
+    /// Process-wide, as the options `shaders.pack` and `shaders.strict`: in place of any pack
+    /// before, for every instance. The number of modules in the pack.
+    pub fn use_shader_pack(&self, pack: super::cook::ShaderPack, strict: bool) -> usize {
+        super::vocab::SHADERS_STRICT.set(Some(strict));
+        super::cooked::use_shader_pack(pack.pack)
+    }
 }
 
 impl std::ops::Deref for Instance {

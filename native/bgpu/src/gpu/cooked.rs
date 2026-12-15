@@ -5,23 +5,23 @@
 //! layout gives to arrays without one, and whatever else the backend's cooker must know: a
 //! `Request`. Three steps:
 //!
-//! 1. A run with `BLOOM_COOK_RECORD=<folder>` writes every request it makes to the folder,
-//!    one file each. A game's run does the same as a test's: a pack holds what its runs
+//! 1. A run that records (`Instance::record_shader_requests`, or the option
+//!    `shaders.record=<folder>`) writes every request it makes to the folder, one file each. A game's run does the same as a test's: a pack holds what its runs
 //!    asked for and nothing else.
 //! 2. The backend's offline step cooks each request in every variant its devices may want
 //!    and writes a pack (`write_pack`): `gpu::cook::pack`, which `bloom-cook shaders` runs.
 //!    Vulkan's is `vulkan/cooked.rs`, Metal's `metal/cooked.rs`, Direct3D 12's
 //!    `d3d12/cooked.rs`.
-//! 3. A run with a pack (`use_pack`, or `BLOOM_COOKED_SHADERS=<file>` for tests) takes its
-//!    modules from it. A request that is not in it is said on stderr and cooked in the
-//!    process as before, or with `BLOOM_COOK_STRICT=1` is an error. `counts` says how many
+//! 3. A run with a pack (`Instance::use_shader_pack`, the option `shaders.pack=<file>`, or
+//!    `use_pack`) takes its modules from it. A request that is not in it is said on stderr
+//!    and cooked in the process as before, or in a strict run (`shaders.strict`) is an error. `counts` says how many
 //!    came from where.
 //!
 //! A pack never stops a start. One that cannot be read (missing, cut short, changed: it
 //! ends with a hash of the rest) is not used; one made by another cooker, or with none of
 //! the variants this device wants, is not used for that backend. Each is said in one line
-//! on stderr, and the shaders are cooked in the process as without a pack; with
-//! `BLOOM_COOK_STRICT=1` they are errors.
+//! on stderr, and the shaders are cooked in the process as without a pack; in a strict run
+//! they are errors.
 //!
 //! A module's key is a hash of the request and of the backend's variant bytes, which must
 //! hold a version of its cooker: a pack made by another cooker then misses and cannot be
@@ -35,7 +35,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 pub type Key = [u64; 2];
 
@@ -182,9 +182,11 @@ pub fn read(bytes: &[u8]) -> Option<Request<'_>> {
 // ------------------------------------------------------------------ the pack
 
 const PACK: &[u8; 8] = b"BLPACK02";
-/// Where each module is in the pack's file.
-struct Pack {
-    file: Mutex<File>,
+/// Where each module is in the pack's bytes.
+pub(crate) struct Pack {
+    bytes: Source,
+    /// The file it was read from, if it was.
+    path: Option<PathBuf>,
     /// Which run asked for what is in it, in its maker's words.
     about: String,
     /// Each backend's section: its cooker and the names of its variants.
@@ -203,10 +205,32 @@ struct Pack {
 /// each module its key, the length of its name, the bytes of its payload, the name, the
 /// payload; last, `hash` of all before it. A text is a length and UTF-8. The text about it
 /// goes out with the game: no names of people, computers or folders in it.
-fn open(path: &Path) -> std::io::Result<Pack> {
+pub(crate) fn open(path: &Path) -> std::io::Result<Pack> {
     let mut file = File::open(path)?;
     let mut all = Vec::new();
     file.read_to_end(&mut all)?;
+    // The file is kept, not its bytes: a module is read when it is asked for.
+    let mut pack = index(&all)?;
+    pack.bytes = Source::File(Mutex::new(file));
+    pack.path = Some(path.to_owned());
+    Ok(pack)
+}
+
+/// A pack from its bytes, kept.
+pub(crate) fn from_bytes(all: Vec<u8>) -> std::io::Result<Pack> {
+    let mut pack = index(&all)?;
+    pack.bytes = Source::Bytes(all);
+    Ok(pack)
+}
+
+/// Where a pack's modules are read from.
+enum Source {
+    File(Mutex<File>),
+    Bytes(Vec<u8>),
+}
+
+/// The pack's index, checked against its hash; its bytes are the caller's to give it.
+fn index(all: &[u8]) -> std::io::Result<Pack> {
     let bad = |what: &str| {
         let what = format!("not a whole pack of shaders: {what}");
         std::io::Error::new(std::io::ErrorKind::InvalidData, what)
@@ -252,7 +276,8 @@ fn open(path: &Path) -> std::io::Result<Pack> {
         return Err(bad());
     }
     Ok(Pack {
-        file: Mutex::new(file),
+        bytes: Source::Bytes(Vec::new()),
+        path: None,
         about,
         sections,
         places,
@@ -262,6 +287,16 @@ fn open(path: &Path) -> std::io::Result<Pack> {
 }
 
 impl Pack {
+    /// How many modules it holds.
+    pub(crate) fn modules(&self) -> usize {
+        self.places.len()
+    }
+
+    /// Which run asked for what is in it, in its maker's words.
+    pub(crate) fn about(&self) -> &str {
+        &self.about
+    }
+
     /// Whether this backend's section is for this build and this device: made by `cooker`,
     /// with the variant `variant_name`. Said once when it is not.
     fn fits(&self, tag: [u8; 4], cooker: &[u8], variant_name: &str) -> Result<(), String> {
@@ -311,12 +346,17 @@ impl Pack {
     /// The entry point's name in the module, and the module.
     fn get(&self, tag: [u8; 4], key: Key) -> Option<(String, Vec<u8>)> {
         let (place, name, payload) = *self.places.get(&(tag, key))?;
-        let mut bytes = vec![0; name as usize + payload as usize];
-        {
-            let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
-            file.seek(SeekFrom::Start(place)).ok()?;
-            file.read_exact(&mut bytes).ok()?;
-        }
+        let length = name as usize + payload as usize;
+        let mut bytes = match &self.bytes {
+            Source::File(file) => {
+                let mut bytes = vec![0; length];
+                let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
+                file.seek(SeekFrom::Start(place)).ok()?;
+                file.read_exact(&mut bytes).ok()?;
+                bytes
+            }
+            Source::Bytes(all) => all.get(place as usize..)?.get(..length)?.to_vec(),
+        };
         let payload = bytes.split_off(name as usize);
         Some((String::from_utf8(bytes).ok()?, payload))
     }
@@ -374,36 +414,52 @@ pub fn pack_bytes(
 static FOUND: AtomicU64 = AtomicU64::new(0);
 static MISSED: AtomicU64 = AtomicU64::new(0);
 
-struct Settings {
-    pack: RwLock<Option<Pack>>,
-    record: Option<PathBuf>,
-    strict: bool,
+/// The pack in use, and where requests are recorded: process-wide, set by an instance
+/// (`apply`, `use_shader_pack`, `record_into`) or by `use_pack`.
+static PACK: RwLock<Option<Pack>> = RwLock::new(None);
+static RECORD: RwLock<Option<Arc<dyn crate::gpu::cook::ShaderRequestSink>>> = RwLock::new(None);
+
+/// Whether a request not in the pack is an error (`shaders.strict`).
+fn strict() -> bool {
+    crate::gpu::vocab::SHADERS_STRICT.get() == Some(true)
 }
 
-fn settings() -> &'static Settings {
-    static SETTINGS: OnceLock<Settings> = OnceLock::new();
-    SETTINGS.get_or_init(|| {
-        let strict = std::env::var_os("BLOOM_COOK_STRICT").is_some();
-        let pack = std::env::var_os("BLOOM_COOKED_SHADERS").map(PathBuf::from);
-        // A pack that cannot be read is said and not used; a strict run stops on it.
-        let pack = pack.and_then(|path| match opened(&path) {
-            Ok(pack) => Some(pack),
-            Err(error) => {
-                stop_if_strict(strict, &path, &error);
-                not_used(&path, &error);
-                None
-            }
-        });
-        let record = std::env::var_os("BLOOM_COOK_RECORD").map(PathBuf::from);
-        if let Some(folder) = &record {
-            let _ = std::fs::create_dir_all(folder);
+/// What an instance's options say of cooked shaders (`CookedShaders`), after `strict` is set:
+/// a folder to record into, a pack to use. The pack in use already is not read again.
+pub(crate) fn apply(options: &crate::gpu::CookedShaders) {
+    if let Some(folder) = &options.record {
+        let sink = crate::gpu::cook::FolderSink::new(folder);
+        record_into(Some(Arc::new(sink)));
+    }
+    let Some(path) = &options.pack else {
+        return;
+    };
+    let pack = PACK.read().unwrap_or_else(|e| e.into_inner());
+    if pack.as_ref().and_then(|pack| pack.path.as_deref()) == Some(path.as_path()) {
+        return;
+    }
+    drop(pack);
+    // A pack that cannot be read is said and not used; a strict run stops on it.
+    match opened(path) {
+        Ok(pack) => *PACK.write().unwrap_or_else(|e| e.into_inner()) = Some(pack),
+        Err(error) => {
+            stop_if_strict(strict(), path, &error);
+            not_used(path, &error);
         }
-        Settings {
-            pack: RwLock::new(pack),
-            record,
-            strict,
-        }
-    })
+    }
+}
+
+/// Requests are recorded into `sink` from now on; `None`: no longer.
+pub(crate) fn record_into(sink: Option<Arc<dyn crate::gpu::cook::ShaderRequestSink>>) {
+    *RECORD.write().unwrap_or_else(|e| e.into_inner()) = sink;
+}
+
+/// `pack` is the pack in use from now on, in place of any before; the number of its modules.
+pub(crate) fn use_shader_pack(pack: Pack) -> usize {
+    let (modules, about) = (pack.places.len(), &pack.about);
+    eprintln!("gpu shaders: a pack of {modules} cooked modules ({about})");
+    *PACK.write().unwrap_or_else(|e| e.into_inner()) = Some(pack);
+    modules
 }
 
 fn opened(path: &Path) -> std::io::Result<Pack> {
@@ -433,22 +489,22 @@ fn not_used(path: &Path, error: &std::io::Error) {
 /// read is said on stderr and not used, and the error is returned: the app goes on.
 pub fn use_pack(path: &Path) -> std::io::Result<()> {
     let pack = opened(path).inspect_err(|error| not_used(path, error))?;
-    *settings().pack.write().unwrap_or_else(|e| e.into_inner()) = Some(pack);
+    *PACK.write().unwrap_or_else(|e| e.into_inner()) = Some(pack);
     Ok(())
 }
 
 /// The app's pack if it has one: `use_pack` on `path` if a file is there, and nothing,
 /// not even a line, if none is. The number of modules if one is used. A strict run stops on
-/// a pack that is there but cannot be read, as it does on one named by `BLOOM_COOKED_SHADERS`.
+/// a pack that is there but cannot be read, as it does on one named by `shaders.pack`.
 pub fn use_pack_if_there(path: &Path) -> Option<usize> {
     if !path.is_file() {
         return None;
     }
     if let Err(error) = use_pack(path) {
-        stop_if_strict(settings().strict, path, &error);
+        stop_if_strict(strict(), path, &error);
         return None;
     }
-    let pack = settings().pack.read().unwrap_or_else(|e| e.into_inner());
+    let pack = PACK.read().unwrap_or_else(|e| e.into_inner());
     pack.as_ref().map(|pack| pack.places.len())
 }
 
@@ -457,7 +513,7 @@ pub fn use_pack_if_there(path: &Path) -> Option<usize> {
 /// strict run, which cooks nothing in the process.
 pub fn not_loaded(what: String) -> Result<(), String> {
     moved_to_missed();
-    if settings().strict {
+    if strict() {
         return Err(what);
     }
     eprintln!("gpu shaders: {what}; cooked now");
@@ -479,7 +535,7 @@ pub fn say_counts() {
 
 /// (from the pack, cooked in the process), if a pack is in use.
 pub fn counts() -> Option<(u64, u64)> {
-    let pack = settings().pack.read().unwrap_or_else(|e| e.into_inner());
+    let pack = PACK.read().unwrap_or_else(|e| e.into_inner());
     pack.as_ref()?;
     Some((FOUND.load(Relaxed), MISSED.load(Relaxed)))
 }
@@ -496,41 +552,33 @@ pub fn find(
     variant_name: &str,
     cooker: &[u8],
 ) -> Result<Option<(String, Vec<u8>)>, String> {
-    let settings = settings();
-    if let Some(folder) = &settings.record {
-        // One file for each request, whatever the variant. Written whole or not at all.
-        let [a, b] = request.key(text, &[]);
-        let path = folder.join(format!("{a:016x}{b:016x}.request"));
-        if !path.exists() {
-            static NUMBER: AtomicU64 = AtomicU64::new(0);
-            let number = NUMBER.fetch_add(1, Relaxed);
-            let part = folder.join(format!(".{}-{number}.part", std::process::id()));
-            if std::fs::write(&part, request.written()).is_ok() {
-                let _ = std::fs::rename(&part, &path);
-            }
-        }
+    let sink = RECORD.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(sink) = sink {
+        // Each time, whatever the variant: the sink keeps one of each (`ShaderRequest::name`).
+        sink.record(&crate::gpu::cook::ShaderRequest::of(request));
     }
-    let pack = settings.pack.read().unwrap_or_else(|e| e.into_inner());
+    let strict = strict();
+    let pack = PACK.read().unwrap_or_else(|e| e.into_inner());
     let Some(pack) = pack.as_ref() else {
         return Ok(None);
     };
     if let Err(what) = pack.fits(request.tag, cooker, variant_name) {
         MISSED.fetch_add(1, Relaxed);
-        return if settings.strict { Err(what) } else { Ok(None) };
+        return if strict { Err(what) } else { Ok(None) };
     }
     if let Some(found) = pack.get(request.tag, request.key(text, variant)) {
         FOUND.fetch_add(1, Relaxed);
         return Ok(Some(found));
     }
     MISSED.fetch_add(1, Relaxed);
-    // Said every time, so that the pack can be completed: a run with BLOOM_COOK_RECORD
-    // writes the request itself.
+    // Said every time, so that the pack can be completed: a run that records writes the
+    // request itself.
     let (stage, entry) = (request.stage, request.entry);
     let what = format!(
         "not in the pack of cooked shaders: {stage:?} {entry:?} of text {:016x}{:016x}, variant {variant_name}, constants {:?}, arrays {:?}",
         text[0], text[1], request.constants, request.arrays
     );
-    if settings.strict {
+    if strict {
         return Err(what);
     }
     eprintln!("gpu shaders: {what}; cooked now");
@@ -614,6 +662,50 @@ mod tests {
         .unwrap();
         let bytes = std::fs::read(&path).unwrap();
         (path, bytes)
+    }
+
+    /// A pack from its bytes gives what the same pack from its file gives; bytes cut short are
+    /// not a pack.
+    #[test]
+    fn a_pack_from_bytes_gives_what_its_file_gives() {
+        let (path, mut bytes) = a_pack("bytes");
+        let file = open(&path).unwrap();
+        let kept = from_bytes(bytes.clone()).unwrap();
+        let module = Some(("main".to_owned(), vec![7; 100]));
+        assert_eq!(file.get(*b"TEST", [1, 2]), module);
+        assert_eq!(kept.get(*b"TEST", [1, 2]), module);
+        assert_eq!(kept.get(*b"TEST", [2, 1]), None);
+        assert_eq!((kept.modules(), kept.about()), (1, "a test"));
+        bytes.pop();
+        let error = crate::gpu::cook::ShaderPack::from_bytes(bytes).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A folder sink writes a request once, named as it always was, and the folder reads back.
+    #[test]
+    fn a_folder_sink_keeps_one_file_a_request() {
+        use crate::gpu::cook::{FolderSink, ShaderRequest, ShaderRequestSink};
+        let folder = std::env::temp_dir().join(format!("bloom-sink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let sink = FolderSink::new(&folder);
+        let asked = request(2.0);
+        let recorded = ShaderRequest::of(&asked);
+        sink.record(&recorded);
+        sink.record(&recorded);
+        let [a, b] = asked.key(hash(asked.wgsl.as_bytes()), &[]);
+        assert_eq!(recorded.name(), format!("{a:016x}{b:016x}"));
+        let files: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        let named = folder.join(format!("{}.request", recorded.name()));
+        assert_eq!(files, vec![named.clone()]);
+        assert_eq!(std::fs::read(&named).unwrap(), asked.written());
+        let back = crate::gpu::cook::requests_in(&[&folder]).unwrap();
+        assert_eq!(back, vec![recorded]);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// A module that came from the pack but was not loaded counts as cooked in the process.

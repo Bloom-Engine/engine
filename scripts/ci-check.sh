@@ -780,6 +780,36 @@ run_component() {
         echo "the ray query test made the validation layer speak (above)" >&2
         return 1
       fi
+      # The cook proof (RFC 0004 step 4a): the requests one golden test records on Bloom's Vulkan,
+      # cooked by the old cooker (the ignored test at 64e47b40) and by bloom-cook shaders in this
+      # job, must make the same pack, byte for byte (tools/cook_proof.sh, tools/pack_compare.py).
+      hr "the cook proof on Bloom's Vulkan: the old cooker and bloom-cook shaders, the same pack"
+      if ! command -v spirv-val >/dev/null 2>&1; then
+        echo "KIT PROVED NOTHING: spirv-val is not installed (package spirv-tools), so nothing was cooked" >&2
+        return 2
+      fi
+      rm -rf vulkan-results/cook-requests
+      (
+        cd native/shared
+        BLOOM_COOK_RECORD="$PWD/../../vulkan-results/cook-requests" BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan \
+          cargo test --release --features vulkan-backend --test golden_render -- --exact golden_shapes_2d \
+          > ../../vulkan-results/cook-record.log 2>&1 \
+          || { tail -40 ../../vulkan-results/cook-record.log; exit 1; }
+      ) || return 1
+      if ! ls vulkan-results/cook-requests/*.request >/dev/null 2>&1; then
+        echo "KIT PROVED NOTHING: golden_shapes_2d recorded no shader requests" >&2
+        return 2
+      fi
+      echo "$(ls vulkan-results/cook-requests/*.request | wc -l | tr -d ' ') requests recorded"
+      cook_status=0
+      tools/cook_proof.sh vulkan vulkan-results/cook-requests vulkan-results/cook-proof \
+        > vulkan-results/cook-proof.log 2>&1 || cook_status=$?
+      grep -E "requests|^packs|differ|identical" vulkan-results/cook-proof.log | tail -8 || true
+      if [ "$cook_status" -ne 0 ]; then
+        tail -40 vulkan-results/cook-proof.log
+        echo "the cook proof failed: the packs differ or a cook failed (above)" >&2
+        return 1
+      fi
       ;;
     vulkan-lavapipe-windows)
       # Bloom's Vulkan on Windows on Mesa's lavapipe (mesa-dist-win, VK_DRIVER_FILES) with the

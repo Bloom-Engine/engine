@@ -26,6 +26,24 @@ pub struct Options {
     pub debug: Diagnostics,
     /// Direct3D 12: make devices with this Agility SDK.
     pub agility: Option<Agility>,
+    /// Cooked shaders: the pack to take them from, and where to record what is asked.
+    pub shaders: CookedShaders,
+}
+
+/// Cooked shaders (`gpu::cook`): made offline from the requests a run recorded, taken from a pack
+/// at run time. All process-wide. Vulkan, Direct3D 12, Metal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CookedShaders {
+    /// Each shader request is written to this folder, one `.request` file each, for
+    /// `gpu::cook::pack` (`Instance::record_shader_requests` with a `gpu::cook::FolderSink`).
+    pub record: Option<PathBuf>,
+    /// The pack the shaders are taken from (`Instance::use_shader_pack`). One that cannot be read
+    /// is said on stderr and not used, unless `strict`.
+    pub pack: Option<PathBuf>,
+    /// A shader not in the pack is an error, not cooked in the process; a pack that cannot be
+    /// read is a panic.
+    pub strict: Option<bool>,
 }
 
 /// What to do without, though the device has it: `Some(true)` does without, `Some(false)` uses it
@@ -68,6 +86,9 @@ pub struct Diagnostics {
     pub pass_stats: Option<bool>,
     /// The HLSL of a shader the compiler refused, printed. Direct3D 12. Process-wide.
     pub hlsl_on_error: Option<bool>,
+    /// The shaders keep their own bounds checks where the device would check the accesses
+    /// itself (robustness2), to compare. Vulkan. Process-wide.
+    pub shader_checks: Option<bool>,
 }
 
 /// An Agility SDK: the folder of `D3D12Core.dll` (`build/native/bin/x64` of the package
@@ -93,8 +114,9 @@ impl Options {
     /// The `BGPU_*` variables: `BGPU_ADAPTER=<part of a name>`; `BGPU_NO_ARRAYS`, `BGPU_NO_RAYS`,
     /// `BGPU_SHADER_MODEL_6_0`, `BGPU_NO_RESIDENCY_SETS`, `BGPU_NO_PLATFORM_UPSCALER`;
     /// `BGPU_CHECK`, `BGPU_DEBUG_LAYER`, `BGPU_GPU_VALIDATION`, `BGPU_CHECK_BARRIERS`, `BGPU_INFO`,
-    /// `BGPU_SURFACE_LOG`, `BGPU_PASS_STATS`, `BGPU_HLSL_ON_ERROR`; `BGPU_AGILITY=<folder>` and
-    /// `BGPU_AGILITY_VERSION`. A switch is `1` (on) or `0` (off); unset or anything else says
+    /// `BGPU_SURFACE_LOG`, `BGPU_PASS_STATS`, `BGPU_HLSL_ON_ERROR`, `BGPU_SHADER_CHECKS`;
+    /// `BGPU_AGILITY=<folder>` and `BGPU_AGILITY_VERSION`; `BGPU_SHADERS_RECORD=<folder>`,
+    /// `BGPU_SHADERS_PACK=<file>`, `BGPU_SHADERS_STRICT`. A switch is `1` (on) or `0` (off); unset or anything else says
     /// nothing. So `BGPU_NO_ARRAYS=0` uses arrays, where the old `BLOOM_*_NO_ARRAYS` meant
     /// without them whatever its value.
     pub fn from_env() -> Self {
@@ -129,15 +151,21 @@ impl Options {
                 surface_log: switch("BGPU_SURFACE_LOG"),
                 pass_stats: switch("BGPU_PASS_STATS"),
                 hlsl_on_error: switch("BGPU_HLSL_ON_ERROR"),
+                shader_checks: switch("BGPU_SHADER_CHECKS"),
             },
             agility,
+            shaders: CookedShaders {
+                record: var("BGPU_SHADERS_RECORD").map(PathBuf::from),
+                pack: var("BGPU_SHADERS_PACK").map(PathBuf::from),
+                strict: switch("BGPU_SHADERS_STRICT"),
+            },
         }
     }
 
     /// These, with what `other` says where these say nothing.
     pub fn or(self, other: Self) -> Self {
-        let (l, d) = (self.lacking, self.debug);
-        let (ol, od) = (other.lacking, other.debug);
+        let (l, d, s) = (self.lacking, self.debug, self.shaders);
+        let (ol, od, os) = (other.lacking, other.debug, other.shaders);
         Self {
             adapter: self.adapter.or(other.adapter),
             lacking: Lacking {
@@ -156,8 +184,14 @@ impl Options {
                 surface_log: d.surface_log.or(od.surface_log),
                 pass_stats: d.pass_stats.or(od.pass_stats),
                 hlsl_on_error: d.hlsl_on_error.or(od.hlsl_on_error),
+                shader_checks: d.shader_checks.or(od.shader_checks),
             },
             agility: self.agility.or(other.agility),
+            shaders: CookedShaders {
+                record: s.record.or(os.record),
+                pack: s.pack.or(os.pack),
+                strict: s.strict.or(os.strict),
+            },
         }
     }
 }
@@ -189,7 +223,7 @@ impl Switch {
     }
 
     /// An instance says `value`. A second that says otherwise is warned of; its word holds.
-    fn set(&self, value: Option<bool>) {
+    pub(crate) fn set(&self, value: Option<bool>) {
         let Some(on) = value else {
             return;
         };
@@ -217,6 +251,9 @@ pub(crate) static HLSL_ON_ERROR: Switch = Switch::new("debug.hlsl_on_error");
 pub(crate) static NO_RESIDENCY_SETS: Switch = Switch::new("lacking.residency_sets");
 #[allow(dead_code)] // Read by some backends only.
 pub(crate) static NO_PLATFORM_UPSCALER: Switch = Switch::new("lacking.platform_upscaler");
+#[allow(dead_code)] // Read by some backends only.
+pub(crate) static SHADER_CHECKS: Switch = Switch::new("debug.shader_checks");
+pub(crate) static SHADERS_STRICT: Switch = Switch::new("shaders.strict");
 
 /// Sets the process-wide values `options` says: `gpu::Instance::new` calls it, before the
 /// backend's, whichever backend that is.
@@ -227,6 +264,10 @@ pub(crate) fn apply(options: &Options) {
     HLSL_ON_ERROR.set(options.debug.hlsl_on_error);
     NO_RESIDENCY_SETS.set(options.lacking.residency_sets);
     NO_PLATFORM_UPSCALER.set(options.lacking.platform_upscaler);
+    SHADER_CHECKS.set(options.debug.shader_checks);
+    // Before the pack: a strict instance stops on a pack it cannot read.
+    SHADERS_STRICT.set(options.shaders.strict);
+    crate::gpu::cooked::apply(&options.shaders);
 }
 
 #[cfg(test)]
@@ -243,12 +284,17 @@ mod tests {
         env.lacking.arrays = Some(true);
         env.debug.info = Some(true);
         env.agility = Some(Agility::new("sdk"));
+        env.shaders.pack = Some("env.pack".into());
+        said.shaders.strict = Some(true);
         let both = said.or(env);
         assert_eq!(both.adapter.as_deref(), Some("first"));
         assert_eq!(both.lacking.arrays, Some(false));
         assert_eq!(both.debug.info, Some(true));
         assert_eq!(both.agility.map(|a| a.version), Some(616));
         assert_eq!(both.lacking.rays, None);
+        assert_eq!(both.shaders.pack, Some(PathBuf::from("env.pack")));
+        assert_eq!(both.shaders.strict, Some(true));
+        assert_eq!(both.shaders.record, None);
     }
 
     #[test]
