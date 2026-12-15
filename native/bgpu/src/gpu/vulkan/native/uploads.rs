@@ -199,6 +199,9 @@ impl Queue {
             let message = format!("write_texture: the texture {}", to.texture.life().why());
             return self.0.errors.invalid(message);
         }
+        if let Some(why) = super::copies::refused(&to) {
+            return self.0.errors.invalid(format!("write_texture: {why}"));
+        }
         crate::gpu::totals::uploaded(false, data.len());
         let shared = &*self.0;
         let core = &shared.core;
