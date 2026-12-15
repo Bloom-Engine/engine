@@ -901,8 +901,14 @@ pub(super) struct ProbeTraceParams {
     /// xyz = camera-space cascade split distances, w unused.
     pub(super) shadow_splits: [f32; 4],
     /// x = comparison bias, y = shadows enabled, z = coherent card lighting,
-    /// w unused.
+    /// w = live instance records (SDF card lookup).
     pub(super) shadow_params: [f32; 4],
+    /// Traced room light (`set_traced_gi`), read by the hardware trace only: x = 1 when a ray that
+    /// misses returns the environment the forward pass lights with (the one sky source, ROOMLIGHT
+    /// 7.2), y = that environment's intensity (`set_env_intensity`), z = the weather's cloud cover
+    /// (as `weather_sky_light` reads it), w unused. Appended: the Hi-Z and SDF variants declare the
+    /// struct without it.
+    pub(super) traced: [f32; 4],
 }
 
 /// PT-2 — fixed size of the kernel's texture binding array. Real texture
@@ -1484,7 +1490,7 @@ mod physical_uv_tests {
     fn probe_header_matches_shader_storage_abi() {
         assert_eq!(std::mem::size_of::<ProbeHeaderCpu>(), 112);
         assert_eq!(std::mem::size_of::<ProbeWorldCacheEntryCpu>(), 64);
-        assert_eq!(std::mem::size_of::<ProbeTraceParams>(), 576);
+        assert_eq!(std::mem::size_of::<ProbeTraceParams>(), 592);
         assert_eq!(std::mem::size_of::<ProbeTemporalParams>(), 64);
         let (header_bytes, cache_offset, cache_bytes, cache_capacity) =
             probe_storage_buffer_layout(64, true);

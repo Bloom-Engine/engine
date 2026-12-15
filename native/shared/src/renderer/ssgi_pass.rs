@@ -27,6 +27,49 @@ impl Renderer {
             self.probe_frame_index = 0;
             self.probe_history_valid = false;
         }
+        self.lighting_uniforms.bounce_terms[3] = self.traced_gi_flag();
+    }
+
+    /// Traced room light, step 1 (docs/design: room light by rays), opt-in and off by default.
+    /// On, a hardware ray that misses returns the environment the forward pass lights with (its
+    /// intensity and the weather applied once), and the forward pass's diffuse sky gives way to
+    /// the traced term: diffuse IBL, the ambient seed, the irradiance volume, the bounce grid and
+    /// the room lights go to zero for diffuse. Specular is untouched. Without hardware ray queries,
+    /// or with SSGI off, it does nothing and the forward pass keeps its own diffuse.
+    pub fn set_traced_gi(&mut self, enabled: bool) {
+        if self.traced_gi != enabled {
+            self.traced_gi = enabled;
+            self.probe_history_idx = 0;
+            self.probe_frame_index = 0;
+            self.probe_history_valid = false;
+        }
+        self.lighting_uniforms.bounce_terms[3] = self.traced_gi_flag();
+    }
+
+    /// Whether the traced term carries the diffuse sky this frame: asked for, with SSGI on and a
+    /// hardware ray trace to carry it. 1.0 or 0.0, for the lighting uniform's `bounce_terms.w`.
+    pub(super) fn traced_gi_flag(&self) -> f32 {
+        let traced = self.traced_gi
+            && self.ssgi_enabled
+            && self.hw_rt_enabled
+            && self.probe_trace_hw_pipeline.is_some();
+        if traced {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// The environment the forward pass lights with: the procedural sky while it drives the
+    /// lighting, else the loaded panorama, else the 1x1 default. The traced sky reads it at mip 0.
+    fn traced_sky_view(&self) -> gpu::TextureView {
+        if self.lighting_bg_is_procedural {
+            return self.procedural_sky_equirect_full_view.clone();
+        }
+        self.sky_texture
+            .as_ref()
+            .unwrap_or(&self._scene_env_default_texture)
+            .create_view(&gpu::TextureViewDescriptor::default())
     }
 
     /// SSGI intensity multiplier (0 = off, 0.5 = default, 1+ = strong).
@@ -291,6 +334,12 @@ impl Renderer {
                     // Live instance records, for the SDF trace's card lookup.
                     self.tlas_instance_data_count as f32,
                 ],
+                traced: [
+                    self.traced_gi_flag(),
+                    self.lighting_uniforms.camera_pos[3],
+                    self.weather_params[0],
+                    0.0,
+                ],
             };
             self.probe_trace_uniform.write(&self.queue, &trace_params);
             // V3 — trace BG now binds the prev-frame history view at
@@ -391,6 +440,7 @@ impl Renderer {
                 // prev_idx slot since the prev-frame history view
                 // ping-pongs each frame.
                 if self.probe_trace_hw_bg_cache[prev_idx].is_none() {
+                    let traced_sky = self.traced_sky_view();
                     let tlas = self.tlas.as_ref().unwrap();
                     self.probe_trace_hw_bg_cache[prev_idx] = Some(
                         self.device.create_bind_group(&gpu::BindGroupDescriptor {
@@ -494,6 +544,14 @@ impl Renderer {
                                     resource: gpu::BindingResource::TextureView(
                                         &self.mesh_card_radiance_view,
                                     ),
+                                },
+                                gpu::BindGroupEntry {
+                                    binding: 16,
+                                    resource: gpu::BindingResource::TextureView(&traced_sky),
+                                },
+                                gpu::BindGroupEntry {
+                                    binding: 17,
+                                    resource: gpu::BindingResource::Sampler(&self.sky_sampler),
                                 },
                             ],
                         }),
