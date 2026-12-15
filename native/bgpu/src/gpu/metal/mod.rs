@@ -28,7 +28,7 @@ pub use pass::{RenderPass, Target};
 pub use pipeline::BuildError;
 pub use pipeline::{RenderPipeline, RenderPipelineSource, Stage};
 pub use resource::zero_shared;
-pub use resource::{new_buffer, new_texture, zero_buffer, zero_texture, ZEROS};
+pub use resource::{new_buffer, new_texture, try_new_texture, zero_buffer, zero_texture, ZEROS};
 pub use scene::Scene;
 pub use shader::ShaderSource;
 

@@ -9,8 +9,14 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
 pub fn format(format: TextureFormat) -> DXGI_FORMAT {
+    try_format(format).unwrap_or_else(|| panic!("gpu: no {format:?} on Direct3D 12"))
+}
+
+/// Direct3D 12's format for `format`, if it has one: all of WebGPU's but ETC2, EAC, ASTC, `NV12`
+/// and `P010`, which no adapter here reports.
+pub fn try_format(format: TextureFormat) -> Option<DXGI_FORMAT> {
     use TextureFormat as F;
-    match format {
+    Some(match format {
         F::R8Unorm => DXGI_FORMAT_R8_UNORM,
         F::R8Snorm => DXGI_FORMAT_R8_SNORM,
         F::R8Uint => DXGI_FORMAT_R8_UINT,
@@ -75,8 +81,20 @@ pub fn format(format: TextureFormat) -> DXGI_FORMAT {
         F::Bc6hRgbFloat => DXGI_FORMAT_BC6H_SF16,
         F::Bc7RgbaUnorm => DXGI_FORMAT_BC7_UNORM,
         F::Bc7RgbaUnormSrgb => DXGI_FORMAT_BC7_UNORM_SRGB,
-        other => panic!("gpu: no {other:?} on Direct3D 12"),
-    }
+        F::Etc2Rgb8Unorm
+        | F::Etc2Rgb8UnormSrgb
+        | F::Etc2Rgb8A1Unorm
+        | F::Etc2Rgb8A1UnormSrgb
+        | F::Etc2Rgba8Unorm
+        | F::Etc2Rgba8UnormSrgb
+        | F::EacR11Unorm
+        | F::EacR11Snorm
+        | F::EacRg11Unorm
+        | F::EacRg11Snorm
+        | F::Astc { .. }
+        | F::NV12
+        | F::P010 => return None,
+    })
 }
 
 /// The format of the resource: typeless where views of it differ in kind (a depth texture a

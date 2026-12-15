@@ -208,10 +208,12 @@ impl Device {
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
         // A format of a feature the device was not asked for (`Validation::Full`): an error, and an
         // invalid texture of a plain format.
-        let refused = match self.0.errors.full() {
-            true => crate::gpu::feature_check::texture(self.0.features, desc),
-            false => None,
-        };
+        // A format this backend has none of: an error, never a panic, with or without it.
+        let has = |format| crate::gpu::metal::convert::try_format(format).is_some();
+        let refused = crate::gpu::feature_check::unmapped(has, desc).or_else(|| {
+            let full = self.0.errors.full();
+            full.then(|| crate::gpu::feature_check::texture(self.0.features, desc))?
+        });
         let instead;
         let desc = match &refused {
             Some(why) => {
@@ -225,7 +227,25 @@ impl Device {
             }
             None => desc,
         };
-        let texture = Texture::new(&self.0, desc);
+        // One Metal does not make, even with the feature (`try_new`): an error, and an invalid
+        // texture of a plain format, as above.
+        let (texture, unmade) = match Texture::try_new(&self.0, desc) {
+            Some(texture) => (texture, false),
+            None => {
+                let label = desc.label.unwrap_or("(unlabeled)");
+                let format = desc.format;
+                let why = format!(
+                    "texture {label:?}: Metal made no {format:?} texture of this size and usage"
+                );
+                self.0.errors.invalid(why);
+                let instead = crate::gpu::TextureDescriptor {
+                    format: crate::gpu::feature_check::INSTEAD,
+                    view_formats: &[],
+                    ..*desc
+                };
+                (Texture::new(&self.0, &instead), true)
+            }
+        };
         texture.reads_as_zero();
         #[cfg(feature = "unwritten-check")]
         {
@@ -233,7 +253,7 @@ impl Device {
             self.0.spoil(&texture);
         }
         self.0.made(MTLAllocation::allocatedSize(&**texture.raw()));
-        if refused.is_some() {
+        if refused.is_some() || unmade {
             texture.life().invalidate();
         }
         texture

@@ -54,6 +54,12 @@ pub fn texture_type(desc: &TextureDescriptor<'_>) -> MTLTextureType {
 }
 
 pub fn new_texture(device: &Device, desc: &TextureDescriptor<'_>) -> Texture {
+    try_new_texture(device, desc).unwrap_or_else(|| panic!("gpu: no texture {:?}", desc.label))
+}
+
+/// None where Metal makes none: a format, size or usage this device does not have.
+pub fn try_new_texture(device: &Device, desc: &TextureDescriptor<'_>) -> Option<Texture> {
+    let format = convert::try_format(desc.format)?;
     let mut usage = MTLTextureUsage::empty();
     if desc.usage.contains(TextureUsages::TEXTURE_BINDING) {
         usage |= MTLTextureUsage::ShaderRead;
@@ -72,7 +78,7 @@ pub fn new_texture(device: &Device, desc: &TextureDescriptor<'_>) -> Texture {
     objc2::rc::autoreleasepool(|_| {
         let out = MTLTextureDescriptor::new();
         out.setTextureType(ty);
-        out.setPixelFormat(convert::format(desc.format));
+        out.setPixelFormat(format);
         out.setUsage(usage);
         out.setStorageMode(MTLStorageMode::Private);
         unsafe {
@@ -87,13 +93,11 @@ pub fn new_texture(device: &Device, desc: &TextureDescriptor<'_>) -> Texture {
                 out.setSampleCount(desc.sample_count as usize);
             }
         }
-        let texture = device
-            .newTextureWithDescriptor(&out)
-            .unwrap_or_else(|| panic!("gpu: no texture {:?}", desc.label));
+        let texture = device.newTextureWithDescriptor(&out)?;
         if let Some(label) = desc.label {
             texture.setLabel(Some(&NSString::from_str(label)));
         }
-        texture.into()
+        Some(texture.into())
     })
 }
 
