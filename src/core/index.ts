@@ -99,6 +99,20 @@ declare function bloom_set_vertex_occlusion(on: number): number;
 export function setVertexOcclusion(on: boolean): void {
   bloom_set_vertex_occlusion(on ? 1 : 0);
 }
+declare function bloom_set_traced_gi(on: number): number;
+declare function bloom_get_traced_gi_active(): number;
+/** Opt-in, kept until changed: traced room light. The diffuse sky and bounce are traced (the path tracer's traced
+ *  diffuse, or the SSGI probes' hardware trace) instead of the forward pass's diffuse IBL, ambient, irradiance volume,
+ *  bounce grid and room lights; specular is untouched. It needs hardware ray queries and SSGI on, and does nothing
+ *  without them (tracedGiActive says whether it runs). Turning it on or off restarts the traced history. Off by default. */
+export function setTracedGi(on: boolean): void {
+  bloom_set_traced_gi(on ? 1 : 0);
+}
+/** Whether traced room light (setTracedGi) carries the diffuse light now: false when it is off, or on but unable to run
+ *  (no hardware ray queries, or SSGI off). */
+export function tracedGiActive(): boolean {
+  return bloom_get_traced_gi_active() !== 0;
+}
 declare function bloom_set_room_box(index: number, cx: number, cy: number, cz: number, yaw: number, hx: number, hy: number, hz: number): number;
 /** Opt-in, for this frame: room light `index` (0 .. 11) is the inside of a room, a box: its centre, its yaw about y (radians;
  *  the box's own x axis is (cos yaw, 0, -sin yaw)) and its half extents along its own axes. Only what lies inside the box

@@ -2366,6 +2366,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_traced_gi",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_traced_gi_active",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_room_box",
           "params": ["f64","f64","f64","f64","f64","f64","f64","f64"],
           "returns": "f64"

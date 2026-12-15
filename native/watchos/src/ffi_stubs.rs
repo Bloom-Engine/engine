@@ -484,6 +484,8 @@
 #[no_mangle] pub extern "C" fn bloom_scene_warm_pending() -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_scene_set_warm(_handle: f64, _warm: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_bounce_terms(_g: f64, _w: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_traced_gi(_on: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_get_traced_gi_active() -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_bounce_grid(_data: *const u8) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_vertex_occlusion(_on: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_room_box(_i: f64, _cx: f64, _cy: f64, _cz: f64, _yaw: f64, _hx: f64, _hy: f64, _hz: f64) -> f64 { 0.0 }
