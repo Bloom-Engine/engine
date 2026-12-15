@@ -5,8 +5,8 @@ use super::buffer::{Buffer, BufferSlice};
 use super::device::Device;
 use super::objects::{BindGroup, ComputePipeline, RenderPipeline};
 use crate::gpu::{
-    CommandEncoderDescriptor, ComputePassDescriptor, Extent3d, IndexFormat, QuerySetDescriptor,
-    RenderTargets, TexelCopyBufferInfo, TexelCopyTextureInfo,
+    Color, CommandEncoderDescriptor, ComputePassDescriptor, Extent3d, IndexFormat,
+    QuerySetDescriptor, RenderTargets, TexelCopyBufferInfo, TexelCopyTextureInfo,
 };
 use std::marker::PhantomData;
 use std::ops::Range;
@@ -119,6 +119,12 @@ impl RenderPass<'_> {
         todo!()
     }
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        todo!()
+    }
+    pub fn set_stencil_reference(&mut self, reference: u32) {
+        todo!()
+    }
+    pub fn set_blend_constant(&mut self, color: Color) {
         todo!()
     }
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {

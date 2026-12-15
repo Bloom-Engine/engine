@@ -210,6 +210,9 @@ def main():
         return 1
     template = {(snake(t), m) for t, m in methods(TEMPLATE, types)}
     by_module = {snake(t) for t in types}
+    for module in sorted({module for (module, m), cfg in have.items() if not cfg} - by_module):
+        problems.append(f"the external template exports no type for {module}, which interface.rs lists plainly: "
+                        "add it to its mod.rs, with its methods")
     for module, m in sorted(have):
         if not have[(module, m)] and module in by_module and (module, m) not in template:
             problems.append(f"the external template ({TEMPLATE.relative_to(ROOT).as_posix()}) lacks {module}::{m}, "

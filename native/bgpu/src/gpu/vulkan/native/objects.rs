@@ -505,6 +505,7 @@ impl Device {
                     core.raw.clone(),
                     |shape| super::core::lock(&core.passes).render_pass(shape),
                     &source,
+                    core.depth,
                 ))
             }
         };

@@ -278,6 +278,44 @@ impl Adapter {
         }
     }
 
+    /// The formats of WebGPU's "24plus" depth formats here (`DepthFormats`): 32-bit where the
+    /// device draws into it, else the 24-bit format Vulkan then promises.
+    pub(super) fn depth_formats(&self) -> crate::gpu::vulkan::convert::DepthFormats {
+        #[cfg(test)]
+        if DEPTH_24.with(|on| on.get()) {
+            return crate::gpu::vulkan::convert::DepthFormats {
+                depth24plus: vk::Format::X8_D24_UNORM_PACK32,
+                depth24plus_stencil8: vk::Format::D24_UNORM_S8_UINT,
+            };
+        }
+        let pick = |preferred, other| {
+            if self.depth_stencil_target(preferred) {
+                preferred
+            } else {
+                other
+            }
+        };
+        crate::gpu::vulkan::convert::DepthFormats {
+            depth24plus: pick(vk::Format::D32_SFLOAT, vk::Format::X8_D24_UNORM_PACK32),
+            depth24plus_stencil8: pick(
+                vk::Format::D32_SFLOAT_S8_UINT,
+                vk::Format::D24_UNORM_S8_UINT,
+            ),
+        }
+    }
+
+    /// Whether `format` can be a depth-stencil target, in optimal tiling (as textures are made).
+    pub(super) fn depth_stencil_target(&self, format: vk::Format) -> bool {
+        let properties = unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_format_properties(self.physical, format)
+        };
+        properties
+            .optimal_tiling_features
+            .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT)
+    }
+
     fn supported(&self) -> vk::PhysicalDeviceFeatures {
         unsafe { self.loaded.raw.get_physical_device_features(self.physical) }
     }
@@ -516,6 +554,12 @@ impl Adapter {
                 && self.extensions().iter().any(|e| {
                     e.extension_name_as_c_str() == Ok(ash::khr::draw_indirect_count::NAME)
                 }),
+        );
+        // Depth32FloatStencil8 is D32_SFLOAT_S8_UINT, which Vulkan makes optional (it promises
+        // it or D24_UNORM_S8_UINT): where the device can draw into it.
+        out.set(
+            Features::DEPTH32FLOAT_STENCIL8,
+            self.depth_stencil_target(vk::Format::D32_SFLOAT_S8_UINT),
         );
         out.set(Features::EXPERIMENTAL_RAY_QUERY, self.rays());
         out
@@ -760,6 +804,7 @@ impl Adapter {
             zeroing,
             checks,
         );
+        core.depth = self.depth_formats();
         // Asked for only when `features` offered it, so the extension is there and enabled.
         if counted {
             core.draw_count = Some(ash::khr::draw_indirect_count::Device::new(
@@ -862,3 +907,14 @@ impl Device {
         self.0.info.clone()
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    /// A device made on this thread takes the 24-bit "24plus" formats (`depth_formats`), as one
+    /// without the 32-bit formats does: for `depth_format_tests`, on GPUs that have both.
+    pub(super) static DEPTH_24: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, not(bloom_external)))]
+#[path = "depth_format_tests.rs"]
+mod depth_format_tests;

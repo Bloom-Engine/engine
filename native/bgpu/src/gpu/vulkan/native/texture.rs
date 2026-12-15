@@ -183,7 +183,7 @@ impl Texture {
     /// `Validation::Full`.
     pub(super) fn unmakeable(core: &Core, desc: &TextureDescriptor<'_>) -> Option<String> {
         let (usage, flags, ty) = Self::shape(desc);
-        let format = convert::try_format(desc.format)?;
+        let format = core.depth.try_format(desc.format)?;
         let tiling = vk::ImageTiling::OPTIMAL;
         let instance = &core.loaded.raw;
         let has = unsafe {
@@ -233,7 +233,7 @@ impl Texture {
         let info = vk::ImageCreateInfo::default()
             .flags(flags)
             .image_type(ty)
-            .format(convert::format(desc.format))
+            .format(core.depth.format(desc.format))
             .extent(vk::Extent3D {
                 width: size.width,
                 height: size.height,
@@ -440,7 +440,7 @@ impl Texture {
                 TextureViewDimension::CubeArray => vk::ImageViewType::CUBE_ARRAY,
                 TextureViewDimension::D3 => vk::ImageViewType::TYPE_3D,
             })
-            .format(convert::format(format))
+            .format(core.depth.format(format))
             .subresource_range(
                 vk::ImageSubresourceRange::default()
                     .aspect_mask(aspects)

@@ -311,6 +311,14 @@ mod command_encoder {
     ) {
         encoder.copy_buffer_to_buffer(from, from_at, to, to_at, size)
     }
+    fn copy_buffer_to_texture(
+        encoder: &mut CommandEncoder,
+        from: TexelCopyBufferInfo<'_>,
+        to: TexelCopyTextureInfo<'_>,
+        size: Extent3d,
+    ) {
+        encoder.copy_buffer_to_texture(from, to, size)
+    }
     fn copy_texture_to_buffer(
         encoder: &mut CommandEncoder,
         from: TexelCopyTextureInfo<'_>,
@@ -381,6 +389,12 @@ mod render_pass {
     }
     fn set_scissor_rect(pass: &mut RenderPass<'_>, x: u32, y: u32, w: u32, h: u32) {
         pass.set_scissor_rect(x, y, w, h)
+    }
+    fn set_stencil_reference(pass: &mut RenderPass<'_>, reference: u32) {
+        pass.set_stencil_reference(reference)
+    }
+    fn set_blend_constant(pass: &mut RenderPass<'_>, color: Color) {
+        pass.set_blend_constant(color)
     }
     fn draw(pass: &mut RenderPass<'_>, vertices: Range<u32>, instances: Range<u32>) {
         pass.draw(vertices, instances)

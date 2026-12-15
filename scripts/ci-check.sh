@@ -559,10 +559,17 @@ run_component() {
         cd native/bgpu
         BGPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_VALIDATION=1 BGPU_INFO=1 BGPU_BACKEND=vulkan \
           cargo test --release --features vulkan-backend --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests gpu::read_only_depth_tests gpu::owned_pass_tests gpu::validation_tests gpu::destroy_tests gpu::format_tests \
+          gpu::vulkan::native::adapter::depth_format_tests \
           > ../../vulkan-results/integer-clears.log 2>&1 \
-          || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|read-only depth|owned passes|validation full|validation unbuilt|validation features|every format|formats:|texture limits|texture data|refused depth|uncaught|invalid copy|timestamps refused|destroy refused|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
+          || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|read-only depth|depth24|owned passes|validation full|validation unbuilt|validation features|every format|formats:|texture limits|texture data|refused depth|uncaught|invalid copy|timestamps refused|destroy refused|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
       ) || return 1
       grep -E "^integer clears: " vulkan-results/integer-clears.log
+      # Lavapipe's D32_SFLOAT_S8_UINT is a depth-stencil target, so the feature is advertised and used.
+      grep -q "^stencil d32s8: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the stencil test did not run on Depth32FloatStencil8" >&2; return 2; }
+      # The 24-bit "24plus" formats a device without D32_SFLOAT_S8_UINT gets, taken on lavapipe.
+      grep -q "^depth24: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the 24-bit depth formats were not tested" >&2; return 2; }
       grep -q "bloom vulkan: validation layer on" vulkan-results/integer-clears.log \
         || { echo "KIT PROVED NOTHING: the integer clears ran without the validation layer" >&2; return 2; }
       grep -q "^integer clears: ok$" vulkan-results/integer-clears.log \
@@ -787,6 +794,25 @@ run_component() {
       fi
       if grep "gpu validation:" vulkan-results/ray-query-native.log | grep -v "were not shown"; then
         echo "the ray query test made the validation layer speak (above)" >&2
+        return 1
+      fi
+      # bgpu's own golden pictures (RFC 0004 step 5, native/bgpu/tests/golden.rs) on Bloom's Vulkan,
+      # validation layer on: judged by bgpu's tolerance rule, with tests/golden_lavapipe_expected.txt.
+      hr "bgpu's golden pictures on Bloom's Vulkan, validation layer on"
+      (
+        cd native/bgpu
+        BGPU_TESTS_REQUIRED=1 BGPU_INFO=1 BGPU_VALIDATION=1 BGPU_DEBUG=1 BGPU_BACKEND=vulkan \
+          cargo test --release --features vulkan-backend --test golden -- --nocapture \
+          > ../../vulkan-results/bgpu-golden.log 2>&1 \
+          || { grep -E "^golden|panicked|adapter:" ../../vulkan-results/bgpu-golden.log | head -40; exit 1; }
+      ) || return 1
+      grep -E "^golden|^adapter:" vulkan-results/bgpu-golden.log
+      if ! grep -q "bloom vulkan: validation layer on" vulkan-results/bgpu-golden.log; then
+        echo "KIT PROVED NOTHING: the golden pictures ran without the validation layer" >&2
+        return 2
+      fi
+      if grep "gpu validation:" vulkan-results/bgpu-golden.log | grep -v "were not shown"; then
+        echo "the golden pictures made the validation layer speak (above)" >&2
         return 1
       fi
       # The cook check (RFC 0004 step 4c): the requests one golden test records on Bloom's Vulkan,
@@ -1109,7 +1135,7 @@ run_component() {
           > ../../metal-results/bgpu-tests.log 2>&1 \
           || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|panicked|expected" ../../metal-results/bgpu-tests.log | head -20; exit 1; }
       ) || return 1
-      for line in "^integer clears: ok$" "^resolve: ok$" "^automatic layout: ok$" "^stencil: ok$" "^occlusion: ok$" "^blend constant: ok$"; do
+      for line in "^integer clears: ok$" "^resolve: ok$" "^automatic layout: ok$" "^stencil: ok$" "^stencil d32s8: ok$" "^occlusion: ok$" "^blend constant: ok$"; do
         grep -q "$line" metal-results/bgpu-tests.log \
           || { echo "KIT PROVED NOTHING: '$line' is not in the Metal run's log" >&2; return 2; }
       done

@@ -56,6 +56,8 @@ pub struct Core {
     pub family: u32,
     /// A dispatch must not follow a render pass in one command buffer: see `dispatch_apart`.
     pub dispatch_apart: bool,
+    /// The formats of WebGPU's "24plus" depth formats on this device, as its adapter chose them.
+    pub depth: crate::gpu::vulkan::convert::DepthFormats,
     /// Who zeroes the shaders' workgroup memory: the driver where the device has it on.
     pub zeroing: crate::gpu::vulkan::cook::Zeroing,
     /// Who checks the shaders' buffer and image accesses: the device where it can.
@@ -143,6 +145,7 @@ impl Core {
         let queue = unsafe { raw.get_device_queue(family, 0) };
         Self {
             dispatch_apart: dispatch_apart(&loaded.raw, physical),
+            depth: crate::gpu::vulkan::convert::DepthFormats::PREFERRED,
             zeroing,
             checks,
             memory: Mutex::new(Allocator::new(&loaded.raw, physical)),
