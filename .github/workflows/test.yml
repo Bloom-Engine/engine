@@ -539,10 +539,12 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install system deps (X11, ALSA, cmake, C++ toolchain)
+      # libwayland-dev for wayland-sys (through ashpd in the default build, and wgpu-hal on
+      # wgpu-backend): the x86_64 image has it already, the ARM image does not, so it is named.
+      - name: Install system deps (X11, Wayland, ALSA, cmake, C++ toolchain)
         run: |
           tools/ci/apt_update.sh \
-            libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libwayland-dev \
             libasound2-dev libpulse-dev \
             pkg-config cmake build-essential
 
