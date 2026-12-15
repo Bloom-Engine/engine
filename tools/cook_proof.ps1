@@ -13,7 +13,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Requests,
     [Parameter(Mandatory = $true)][string]$Out,
-    [string]$Base = "64e47b40"
+    [string]$Base = "64e47b40aa0bcb462248c165010ae95ccc269578"
 )
 # Not "Stop": under Windows PowerShell 5.1 a native tool's stderr line ("Compiling ...") is an error
 # record when the output is redirected. Every native command's exit code is checked instead. Commands
@@ -29,7 +29,8 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $root = (Get-Location).Path
 $main = Join-Path $Out "base-worktree"
-# A shallow CI checkout has only its own commit: fetch the base by its hash.
+# A shallow CI checkout has only its own commit: fetch the base by its full hash (a shallow
+# fetch takes no abbreviation).
 git cat-file -e "$Base^{commit}" 2>$null
 if ($LASTEXITCODE -ne 0) {
     git fetch -q --depth 1 origin $Base
