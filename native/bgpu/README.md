@@ -47,8 +47,10 @@ differences:
   `map_async` calls back once all the work submitted before it is done, not only the work that used the
   buffer. bgpu does not refuse a buffer that is used while mapped: that check is the program's.
 - **Errors and loss.** Error scopes are per device and per thread; `on_uncaptured_error`'s handler is per
-  device. With no handler, an uncaught error ends the process. `set_device_lost_callback` hears a lost
-  device once, also when it is set after the loss.
+  device. With no handler, an uncaught error ends the process. Work done on another thread for a call (a
+  pipeline made on a worker) runs in `device.carry_error_scopes().run(..)`, taken where the call was made, so
+  that place's scopes catch its errors. `set_device_lost_callback` hears a lost device once, also when it is
+  set after the loss.
 - **What is missing**, RFC 0004 sections 6 and 8:
   - `map_async` that waits only for the buffer's own last use;
   - errors from recording commands (today most are panics);

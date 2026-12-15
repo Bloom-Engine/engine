@@ -2,8 +2,11 @@
 //!
 //! **Scopes** are per device and per thread, as WebGPU's and wgpu's are: a scope pushed on one device
 //! does not catch another device's errors, and a scope pushed on one thread does not catch an error
-//! of another thread. An error no scope catches goes to the device's handler
-//! (`Device::on_uncaptured_error`), and with no handler it ends the process, as before.
+//! of another thread. A thread that works for a call made on another thread (a pipeline made on a
+//! worker for an asynchronous call) runs that work in `Device::carry_error_scopes()`, taken where
+//! the call was made: then the scopes of that place catch its errors, as WebGPU has the scopes
+//! current at `createRenderPipelineAsync` catch the pipeline's. An error no scope catches goes to the
+//! device's handler (`Device::on_uncaptured_error`), and with no handler it ends the process.
 //!
 //! **Loss**: a backend calls `lost` when the GPU says the device is gone (Vulkan's
 //! `ERROR_DEVICE_LOST`, Direct3D 12's removed device, a Metal command buffer that failed with
@@ -23,10 +26,37 @@ pub type DeviceLostCallback = Box<dyn Fn(DeviceLostReason, String) + Send + 'sta
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+/// One scope: shared by the thread that pushed it and any thread that carries it.
+#[derive(Debug)]
+struct Slot {
+    filter: ErrorFilter,
+    first: Mutex<Option<Error>>,
+    /// False once popped or dropped: a carried copy catches nothing after that.
+    open: AtomicBool,
+}
+
+impl Slot {
+    /// Keeps `error` if the scope is open, of its kind and empty so far. Whether it caught it.
+    fn catch(&self, kind: ErrorFilter, error: &mut Option<Error>) -> bool {
+        if self.filter != kind || !self.open.load(Relaxed) {
+            return false;
+        }
+        let mut first = lock(&self.first);
+        if first.is_none() {
+            *first = error.take();
+        } else {
+            error.take();
+        }
+        true
+    }
+}
+
 thread_local! {
     /// This thread's scopes, by device: innermost last.
-    static SCOPES: RefCell<HashMap<u64, Vec<(ErrorFilter, Option<Error>)>>> =
-        RefCell::new(HashMap::new());
+    static SCOPES: RefCell<HashMap<u64, Vec<Arc<Slot>>>> = RefCell::new(HashMap::new());
+    /// Scopes carried into this thread (`CarriedErrorScopes::run`), by device: the latest last,
+    /// each outermost first.
+    static CARRIED: RefCell<HashMap<u64, Vec<Arc<[Arc<Slot>]>>>> = RefCell::new(HashMap::new());
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -81,12 +111,31 @@ impl DeviceErrors {
     pub(crate) fn push_scope(&self, filter: ErrorFilter) -> ErrorScope {
         SCOPES.with_borrow_mut(|scopes| {
             let stack = scopes.entry(self.id).or_default();
-            stack.push((filter, None));
+            stack.push(Arc::new(Slot {
+                filter,
+                first: Mutex::new(None),
+                open: AtomicBool::new(true),
+            }));
             ErrorScope {
                 device: self.id,
                 depth: stack.len() - 1,
             }
         })
+    }
+
+    /// The scopes that would catch an error here and now, to carry to another thread.
+    pub(crate) fn carry(&self) -> CarriedErrorScopes {
+        let mut slots: Vec<Arc<Slot>> = CARRIED.with_borrow(|carried| {
+            let entered = carried.get(&self.id).and_then(|entered| entered.last());
+            entered.map(|slots| slots.to_vec()).unwrap_or_default()
+        });
+        SCOPES.with_borrow(|scopes| {
+            slots.extend(scopes.get(&self.id).into_iter().flatten().cloned())
+        });
+        CarriedErrorScopes {
+            device: self.id,
+            slots: slots.into(),
+        }
     }
 
     /// The shader or the descriptor is wrong.
@@ -116,19 +165,17 @@ impl DeviceErrors {
         if self.is_lost() {
             return;
         }
-        let uncaught = SCOPES.with_borrow_mut(|scopes| {
-            let stack = scopes
-                .get_mut(&self.id)
-                .map(Vec::as_mut_slice)
-                .unwrap_or(&mut []);
-            match stack.iter_mut().rev().find(|(filter, _)| *filter == kind) {
-                Some((_, first)) => {
-                    first.get_or_insert(error);
-                    None
-                }
-                None => Some(error),
-            }
+        let mut error = Some(error);
+        // This thread's own scopes first (pushed here, so innermost), then what it carries.
+        let caught = SCOPES.with_borrow(|scopes| {
+            let own = scopes.get(&self.id).into_iter().flatten().rev();
+            own.into_iter().any(|slot| slot.catch(kind, &mut error))
+        }) || CARRIED.with_borrow(|carried| {
+            let entered = carried.get(&self.id).and_then(|entered| entered.last());
+            let slots = entered.into_iter().flat_map(|slots| slots.iter().rev());
+            slots.into_iter().any(|slot| slot.catch(kind, &mut error))
         });
+        let uncaught = if caught { None } else { error };
         if let Some(error) = uncaught {
             // Not under the lock: the handler may make objects.
             let handler = lock(&self.handler).clone();
@@ -197,10 +244,13 @@ pub struct ErrorScope {
 }
 
 impl ErrorScope {
+    /// The first error it caught. Ready at once: a thread that carried it (`CarriedErrorScopes`)
+    /// must have finished before, or its later errors go to an outer scope or the handler.
     pub fn pop(self) -> Ready<Option<Error>> {
-        ready(SCOPES.with_borrow_mut(|scopes| {
-            let stack = scopes.get_mut(&self.device)?;
-            stack.get_mut(self.depth).and_then(|scope| scope.1.take())
+        ready(SCOPES.with_borrow(|scopes| {
+            let slot = scopes.get(&self.device)?.get(self.depth)?;
+            slot.open.store(false, Relaxed);
+            lock(&slot.first).take()
         }))
     }
 }
@@ -210,12 +260,49 @@ impl Drop for ErrorScope {
     fn drop(&mut self) {
         SCOPES.with_borrow_mut(|scopes| {
             if let Some(stack) = scopes.get_mut(&self.device) {
-                stack.truncate(self.depth);
+                for slot in stack.drain(self.depth.min(stack.len())..) {
+                    slot.open.store(false, Relaxed);
+                }
                 if stack.is_empty() {
                     scopes.remove(&self.device);
                 }
             }
         });
+    }
+}
+
+/// The error scopes of one device at the place they were taken (`Device::carry_error_scopes`), to run
+/// work for that place on another thread. Errors of that work, on that device, go to those scopes
+/// as if they happened there; a scope the worker pushes itself catches first.
+#[derive(Clone, Debug)]
+pub struct CarriedErrorScopes {
+    device: u64,
+    slots: Arc<[Arc<Slot>]>,
+}
+
+impl CarriedErrorScopes {
+    /// Runs `work` with these scopes carried into this thread.
+    pub fn run<R>(&self, work: impl FnOnce() -> R) -> R {
+        CARRIED.with_borrow_mut(|carried| {
+            let entered = carried.entry(self.device).or_default();
+            entered.push(self.slots.clone());
+        });
+        /// Leaves also when `work` panics.
+        struct Leave(u64);
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                CARRIED.with_borrow_mut(|carried| {
+                    if let Some(entered) = carried.get_mut(&self.0) {
+                        entered.pop();
+                        if entered.is_empty() {
+                            carried.remove(&self.0);
+                        }
+                    }
+                });
+            }
+        }
+        let _leave = Leave(self.device);
+        work()
     }
 }
 
@@ -288,6 +375,43 @@ mod tests {
             .join()
             .unwrap();
         assert_eq!(*heard.lock().unwrap(), ["from another thread"]);
+    }
+
+    #[test]
+    fn carried_scopes_catch_a_workers_errors_and_a_workers_own_scope_its_own() {
+        let errors = Arc::new(DeviceErrors::default());
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = heard.clone();
+        errors.on_uncaptured_error(Arc::new(move |error: Error| {
+            into.lock().unwrap().push(error.to_string())
+        }));
+        let caller = errors.push_scope(ErrorFilter::Validation);
+        let carried = errors.carry();
+        let (worker, own) = (errors.clone(), errors.clone());
+        std::thread::spawn(move || {
+            carried.run(|| validation(&worker, "made for the caller"));
+            // Its own scope, outside `run`: the caller's do not see it.
+            let scope = own.push_scope(ErrorFilter::Validation);
+            validation(&own, "the worker's own");
+            let caught = pollster::block_on(scope.pop()).map(|e| e.to_string());
+            assert_eq!(caught.as_deref(), Some("the worker's own"));
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            pollster::block_on(caller.pop())
+                .map(|e| e.to_string())
+                .as_deref(),
+            Some("made for the caller")
+        );
+        assert!(heard.lock().unwrap().is_empty());
+        // Popped: what is carried later catches nothing, and the handler hears it.
+        let late = errors.carry();
+        let worker = errors.clone();
+        std::thread::spawn(move || late.run(|| validation(&worker, "after the pop")))
+            .join()
+            .unwrap();
+        assert_eq!(*heard.lock().unwrap(), ["after the pop"]);
     }
 
     #[test]

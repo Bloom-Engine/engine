@@ -61,6 +61,8 @@ compile_error!("external-backend has one base: d3d12-backend or vulkan-backend")
 mod clear_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod mapping_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod error_scope_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 mod cooked;
 #[cfg(any(
@@ -86,7 +88,7 @@ mod mapping;
 mod device_errors;
 // An external backend has its own.
 #[cfg(all(any(bloom_metal, bloom_vulkan, bloom_d3d12), not(bloom_external)))]
-pub use device_errors::ErrorScope;
+pub use device_errors::{CarriedErrorScopes, ErrorScope};
 /// Live GPU memory by kind (Bloom's Metal counts it).
 pub mod memory;
 #[cfg(bloom_metal)]
