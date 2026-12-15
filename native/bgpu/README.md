@@ -42,8 +42,12 @@ differences:
   `ColorTarget::new(view, load, store)` and `DepthTarget`. There is no default store operation.
 - **Fewer checks than WebGPU.** bgpu validates what keeps the GPU safe (limits, usage conflicts within a pass)
   and leaves the rest to the program. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's promises on top.
+- **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`
+  buffer after `map_async`, and `Buffer::map_state()` gives WebGPU's `Unmapped`, `Pending` or `Mapped`.
+  `map_async` calls back once all the work submitted before it is done, not only the work that used the
+  buffer. bgpu does not refuse a buffer that is used while mapped: that check is the program's.
 - **What is missing**, RFC 0004 sections 6 and 8:
-  - buffer mapping with WebGPU's semantics;
+  - `map_async` that waits only for the buffer's own last use;
   - error scopes for recording errors, and device loss;
   - automatic layouts for render pipelines;
   - render bundles, occlusion queries, the blend constant, `destroy()`, and stencil on Metal.

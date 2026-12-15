@@ -5,7 +5,8 @@
 use super::super::imports;
 use super::core::{self, Handle};
 use super::{BufferAsyncError, MapMode};
-use crate::gpu::{BindingResource, BufferBinding, BufferDescriptor, BufferUsages};
+use crate::gpu::mapping::Mapping;
+use crate::gpu::{BindingResource, BufferBinding, BufferDescriptor, BufferMapState, BufferUsages};
 use std::ops::{Bound, Deref, DerefMut, RangeBounds};
 use std::sync::{Arc, Mutex};
 
@@ -16,6 +17,8 @@ struct Inner {
     usage: BufferUsages,
     /// What a buffer mapped at creation is filled with, until `unmap` hands it over.
     filling: Mutex<Option<Vec<u8>>>,
+    /// Where its mapping is: the state only, the bytes are the browser's.
+    map: Arc<Mapping>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +73,7 @@ impl Buffer {
             size: desc.size,
             usage: desc.usage,
             filling: Mutex::new(filling),
+            map: Arc::new(Mapping::new(desc.mapped_at_creation, true, desc.size)),
         }))
     }
 
@@ -117,6 +121,12 @@ impl Buffer {
             unsafe { imports::buffer_fill(self.handle(), 0.0, bytes.as_ptr(), bytes.len()) };
         }
         unsafe { imports::buffer_unmap(self.handle()) };
+        self.0.map.unmap();
+    }
+
+    /// Where the buffer's mapping is (WebGPU's `mapState`).
+    pub fn map_state(&self) -> BufferMapState {
+        self.0.map.state()
     }
 
     pub fn destroy(&self) {
@@ -137,8 +147,17 @@ impl<'a> BufferSlice<'a> {
         mode: MapMode,
         callback: impl FnOnce(Result<(), BufferAsyncError>) + Send + 'static,
     ) {
-        let token =
-            core::later(move |ok| callback(if ok { Ok(()) } else { Err(BufferAsyncError) }));
+        let map = self.buffer.0.map.clone();
+        map.pending();
+        let token = core::later(move |ok| {
+            if ok {
+                map.mapped();
+                callback(Ok(()))
+            } else {
+                map.failed();
+                callback(Err(BufferAsyncError))
+            }
+        });
         let write = matches!(mode, MapMode::Write) as u32;
         unsafe {
             imports::buffer_map(
@@ -165,12 +184,25 @@ impl<'a> BufferSlice<'a> {
         Mapped(bytes)
     }
 
-    /// The bytes of a buffer mapped at creation, to fill. They reach the browser at `unmap`.
+    /// The bytes of a mapped buffer, to change. A buffer mapped at creation hands them to the
+    /// browser at `unmap`; one mapped by `map_async` for writing starts from the browser's bytes and
+    /// hands them back when they are dropped.
     pub fn get_mapped_range_mut(&self) -> MappedMut<'a> {
+        let mut bytes = vec![0; self.size as usize];
+        if self.buffer.0.filling.lock().unwrap().is_none() {
+            unsafe {
+                imports::buffer_read(
+                    self.buffer.handle(),
+                    self.offset as f64,
+                    bytes.as_mut_ptr(),
+                    bytes.len(),
+                )
+            };
+        }
         MappedMut {
             buffer: self.buffer,
             offset: self.offset as usize,
-            bytes: vec![0; self.size as usize],
+            bytes,
         }
     }
 }
@@ -207,8 +239,18 @@ impl DerefMut for MappedMut<'_> {
 
 impl Drop for MappedMut<'_> {
     fn drop(&mut self) {
-        if let Some(filling) = self.buffer.0.filling.lock().unwrap().as_mut() {
-            filling[self.offset..self.offset + self.bytes.len()].copy_from_slice(&self.bytes);
+        match self.buffer.0.filling.lock().unwrap().as_mut() {
+            Some(filling) => {
+                filling[self.offset..self.offset + self.bytes.len()].copy_from_slice(&self.bytes)
+            }
+            None => unsafe {
+                imports::buffer_fill(
+                    self.buffer.handle(),
+                    self.offset as f64,
+                    self.bytes.as_ptr(),
+                    self.bytes.len(),
+                )
+            },
         }
     }
 }

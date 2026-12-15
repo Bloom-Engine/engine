@@ -1,13 +1,15 @@
 //! What draws and dispatches are made with.
 
 use super::fresh::FreshGroup;
+use super::queue::Queue;
 use super::queue::Shared;
 use super::{errors, Device};
 use crate::gpu::descriptors::*;
+use crate::gpu::mapping::{MappedMut, Mapping};
 use crate::gpu::metal::{self, GroupLayout, Kept, Resource, ShaderSource};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
 use crate::gpu::HalCounters;
-use crate::gpu::{BindGroupLayoutDescriptor, MapMode};
+use crate::gpu::{BindGroupLayoutDescriptor, BufferMapState, MapMode};
 use crate::gpu::{BindGroupLayoutEntry, SamplerDescriptor};
 use objc2_metal::*;
 use std::ops::{Bound, Deref, RangeBounds};
@@ -21,6 +23,7 @@ struct Info {
     shared: Arc<Shared>,
     size: u64,
     usage: BufferUsages,
+    map: Arc<Mapping>,
 }
 
 /// The same buffer, not the same contents.
@@ -35,6 +38,8 @@ impl Buffer {
     /// Not zeroed: that is the caller's.
     pub(super) fn new(shared: &Arc<Shared>, desc: &BufferDescriptor<'_>) -> Self {
         let raw = metal::new_buffer(&shared.raw, desc);
+        // `MAP_READ` and `MAP_WRITE` buffers are shared with the CPU (`metal::new_buffer`).
+        let seen = raw.storageMode() != MTLStorageMode::Private;
         let memory = (|c: &HalCounters| &c.buffer_memory) as fn(&HalCounters) -> &_;
         let mut with = shared.count(|c| &c.buffers, Some((memory, raw.length())));
         let kind = crate::gpu::memory::buffer_kind(desc.usage);
@@ -45,6 +50,7 @@ impl Buffer {
                 shared: shared.clone(),
                 size: desc.size,
                 usage: desc.usage,
+                map: Arc::new(Mapping::new(desc.mapped_at_creation, seen, desc.size)),
             }),
         )
     }
@@ -95,8 +101,19 @@ impl Buffer {
         }
     }
 
-    /// The GPU sees the same memory, so there is nothing to do.
-    pub fn unmap(&self) {}
+    /// Unmapped. A buffer mapped when made in private storage gets the CPU's copy, through the
+    /// queue's `write_buffer` (`mapping.rs`); a shared one is the memory the GPU sees, so there is
+    /// nothing else to do.
+    pub fn unmap(&self) {
+        if let Some(bytes) = self.1.map.unmap() {
+            Queue(self.1.shared.clone()).write_buffer(self, 0, &bytes);
+        }
+    }
+
+    /// Where the buffer's mapping is (WebGPU's `mapState`).
+    pub fn map_state(&self) -> BufferMapState {
+        self.1.map.state()
+    }
 }
 
 /// Part of a buffer, to draw from or to map.
@@ -108,27 +125,47 @@ pub struct BufferSlice<'a> {
 }
 
 impl<'a> BufferSlice<'a> {
-    /// Calls back in the first poll after all that is submitted now is done.
+    /// Calls back in the first poll after all that is submitted now is done (`mapping.rs`). The
+    /// buffer's state is `Pending` until then, and `Mapped` after.
     pub fn map_async(
         &self,
         _mode: MapMode,
         callback: impl FnOnce(Result<(), crate::gpu::BufferAsyncError>) + Send + 'static,
     ) {
-        let shared = &self.buffer.1.shared;
-        shared.when_done(Box::new(move || callback(Ok(()))));
+        let map = self.buffer.1.map.clone();
+        map.pending();
+        self.buffer.1.shared.when_done(Box::new(move || {
+            map.mapped();
+            callback(Ok(()))
+        }));
     }
 
-    /// After `map_async` has called back.
+    /// After `map_async` has called back, or on a buffer mapped when made.
     pub fn get_mapped_range(&self) -> Mapped<'a> {
+        let start = self.start("read");
+        Mapped(unsafe { std::slice::from_raw_parts(start, self.size as usize) })
+    }
+
+    /// To write: a buffer with `MAP_WRITE` after `map_async` has called back, or one mapped when
+    /// made.
+    pub fn get_mapped_range_mut(&self) -> MappedMut<'a> {
+        let start = self.start("write");
+        unsafe { MappedMut::new(start, self.size) }
+    }
+
+    /// The first byte of the slice in shared storage, or in the CPU's copy of a buffer mapped when
+    /// made.
+    fn start(&self, to: &str) -> *mut u8 {
+        if let Some(start) = self.buffer.1.map.made_bytes(self.offset, self.size) {
+            return start;
+        }
         let usage = self.buffer.1.usage;
         assert!(
-            usage.contains(BufferUsages::MAP_READ),
-            "gpu: {usage:?} cannot be read"
+            usage.intersects(BufferUsages::MAP_READ | BufferUsages::MAP_WRITE),
+            "gpu: {usage:?} cannot be mapped to {to}"
         );
         let start = self.buffer.0.contents().as_ptr().cast::<u8>();
-        Mapped(unsafe {
-            std::slice::from_raw_parts(start.add(self.offset as usize), self.size as usize)
-        })
+        unsafe { start.add(self.offset as usize) }
     }
 }
 

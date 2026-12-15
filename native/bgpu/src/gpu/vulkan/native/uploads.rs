@@ -208,10 +208,6 @@ impl Queue {
 
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
-        assert!(
-            !desc.mapped_at_creation,
-            "gpu: no buffer is mapped when made"
-        );
         let buffer = Buffer::new(&self.0, desc);
         if buffer.unzeroed() {
             let zero = Zero::Buffer(buffer.info(), buffer.raw().raw);

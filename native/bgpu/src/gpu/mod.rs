@@ -59,6 +59,8 @@ compile_error!("external-backend has one base: d3d12-backend or vulkan-backend")
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod clear_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod mapping_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 mod cooked;
 #[cfg(any(
@@ -75,6 +77,9 @@ mod frame_buffer;
     allow(dead_code)
 )]
 mod limit_check;
+// A buffer's mapping state, and mapping when made, on the native backends.
+#[cfg_attr(not(any(bloom_metal, bloom_vulkan, bloom_d3d12)), allow(dead_code))]
+mod mapping;
 /// Live GPU memory by kind (Bloom's Metal counts it).
 pub mod memory;
 #[cfg(bloom_metal)]
@@ -93,6 +98,7 @@ mod vulkan;
 #[cfg(bloom_webgpu)]
 mod webgpu;
 pub use descriptors::*;
+pub use mapping::BufferMapState;
 // A backend whose source is outside this repository (feature `external-backend`): build.rs writes
 // `#[path = "<folder>/mod.rs"] mod external;` here, and its `native` is the build's backend. A base
 // it has (d3d12-backend or vulkan-backend) is compiled above, but not exported. docs/gpu-interface.md.

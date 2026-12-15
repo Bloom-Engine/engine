@@ -483,10 +483,6 @@ pub fn plain(
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         self.0.sweep();
-        assert!(
-            !desc.mapped_at_creation,
-            "gpu: no buffer is mapped when made"
-        );
         let buffer = Buffer::new(&self.0, desc);
         garbage_buffer(&self.0, &buffer);
         if buffer.unzeroed() {
