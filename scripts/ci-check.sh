@@ -563,6 +563,9 @@ run_component() {
           || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|read-only depth|owned passes|validation full|validation unbuilt|validation features|every format|formats:|texture limits|texture data|refused depth|uncaught|invalid copy|timestamps refused|destroy refused|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
       ) || return 1
       grep -E "^integer clears: " vulkan-results/integer-clears.log
+      # Lavapipe's D32_SFLOAT_S8_UINT is a depth-stencil target, so the feature is advertised and used.
+      grep -q "^stencil d32s8: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the stencil test did not run on Depth32FloatStencil8" >&2; return 2; }
       grep -q "bloom vulkan: validation layer on" vulkan-results/integer-clears.log \
         || { echo "KIT PROVED NOTHING: the integer clears ran without the validation layer" >&2; return 2; }
       grep -q "^integer clears: ok$" vulkan-results/integer-clears.log \
@@ -1095,7 +1098,7 @@ run_component() {
           > ../../metal-results/bgpu-tests.log 2>&1 \
           || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|panicked|expected" ../../metal-results/bgpu-tests.log | head -20; exit 1; }
       ) || return 1
-      for line in "^integer clears: ok$" "^resolve: ok$" "^automatic layout: ok$" "^stencil: ok$" "^occlusion: ok$" "^blend constant: ok$"; do
+      for line in "^integer clears: ok$" "^resolve: ok$" "^automatic layout: ok$" "^stencil: ok$" "^stencil d32s8: ok$" "^occlusion: ok$" "^blend constant: ok$"; do
         grep -q "$line" metal-results/bgpu-tests.log \
           || { echo "KIT PROVED NOTHING: '$line' is not in the Metal run's log" >&2; return 2; }
       done

@@ -404,7 +404,9 @@ impl Adapter {
             | Features::INDIRECT_FIRST_INSTANCE
             | Features::MULTI_DRAW_INDIRECT_COUNT
             // `SV_PrimitiveID` in a pixel shader: every device of feature level 11 has it.
-            | Features::PRIMITIVE_INDEX;
+            | Features::PRIMITIVE_INDEX
+            // DXGI_FORMAT_D32_FLOAT_S8X24_UINT as a depth-stencil target: every device has it.
+            | Features::DEPTH32FLOAT_STENCIL8;
         let arrays = Features::TEXTURE_BINDING_ARRAY
             | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         // `Lacking::arrays` is a device without them, to run that path.

@@ -278,6 +278,18 @@ impl Adapter {
         }
     }
 
+    /// Whether `format` can be a depth-stencil target, in optimal tiling (as textures are made).
+    fn depth_stencil_target(&self, format: vk::Format) -> bool {
+        let properties = unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_format_properties(self.physical, format)
+        };
+        properties
+            .optimal_tiling_features
+            .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT)
+    }
+
     fn supported(&self) -> vk::PhysicalDeviceFeatures {
         unsafe { self.loaded.raw.get_physical_device_features(self.physical) }
     }
@@ -516,6 +528,12 @@ impl Adapter {
                 && self.extensions().iter().any(|e| {
                     e.extension_name_as_c_str() == Ok(ash::khr::draw_indirect_count::NAME)
                 }),
+        );
+        // Depth32FloatStencil8 is D32_SFLOAT_S8_UINT, which Vulkan makes optional (it promises
+        // it or D24_UNORM_S8_UINT): where the device can draw into it.
+        out.set(
+            Features::DEPTH32FLOAT_STENCIL8,
+            self.depth_stencil_target(vk::Format::D32_SFLOAT_S8_UINT),
         );
         out.set(Features::EXPERIMENTAL_RAY_QUERY, self.rays());
         out
