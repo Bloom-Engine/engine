@@ -5,10 +5,12 @@
 //! (`uploads.rs`), as wgpu does it. Memory the CPU sees is zeroed by the CPU.
 
 use super::core::{must, Com, Core, Kept};
+use super::device::Queue;
 use super::device::Shared;
 use crate::gpu::descriptors::{BindingResource, BufferBinding};
+use crate::gpu::mapping::{self, MappedMut};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
-use crate::gpu::MapMode;
+use crate::gpu::{BufferMapState, MapMode};
 use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
@@ -143,6 +145,7 @@ pub(super) struct Info {
     shared: Weak<Shared>,
     size: u64,
     usage: BufferUsages,
+    map: Arc<mapping::Mapping>,
 }
 
 impl PartialEq for Buffer {
@@ -175,6 +178,12 @@ impl Buffer {
                 shared: Arc::downgrade(shared),
                 size: desc.size,
                 usage: desc.usage,
+                // Upload and readback heaps are mapped for their life; the default heap is not.
+                map: Arc::new(mapping::Mapping::new(
+                    desc.mapped_at_creation,
+                    heap != Heap::Device,
+                    desc.size,
+                )),
             }),
         )
     }
@@ -237,8 +246,21 @@ impl Buffer {
         }
     }
 
-    /// The memory stays mapped, so there is nothing to do.
-    pub fn unmap(&self) {}
+    /// Unmapped. A buffer mapped when made whose memory the CPU does not see gets the CPU's copy,
+    /// through the queue's `write_buffer` (`mapping.rs`); the others stay mapped in memory, so
+    /// there is nothing else to do.
+    pub fn unmap(&self) {
+        if let Some(bytes) = self.1.map.unmap() {
+            if let Some(shared) = self.1.shared.upgrade() {
+                Queue(shared).write_buffer(self, 0, &bytes);
+            }
+        }
+    }
+
+    /// Where the buffer's mapping is (WebGPU's `mapState`).
+    pub fn map_state(&self) -> BufferMapState {
+        self.1.map.state()
+    }
 }
 
 /// Part of a buffer, to draw from or to map.
@@ -250,29 +272,56 @@ pub struct BufferSlice<'a> {
 }
 
 impl<'a> BufferSlice<'a> {
-    /// Calls back in the first poll after all that is submitted now is done.
+    /// Calls back in the first poll after all that is submitted now is done (`mapping.rs`). The
+    /// buffer's state is `Pending` until then, and `Mapped` after.
     pub fn map_async(
         &self,
         _mode: MapMode,
         callback: impl FnOnce(Result<(), crate::gpu::BufferAsyncError>) + Send + 'static,
     ) {
+        let map = self.buffer.1.map.clone();
         match self.buffer.1.shared.upgrade() {
-            Some(shared) => shared.when_done(Box::new(move || callback(Ok(())))),
+            Some(shared) => {
+                map.pending();
+                shared.when_done(Box::new(move || {
+                    map.mapped();
+                    callback(Ok(()))
+                }))
+            }
             None => callback(Err(crate::gpu::BufferAsyncError)),
         }
     }
 
-    /// After `map_async` has called back.
+    /// After `map_async` has called back, or on a buffer mapped when made.
     pub fn get_mapped_range(&self) -> Mapped<'a> {
-        let usage = self.buffer.1.usage;
+        let start = self.start("read");
+        Mapped(unsafe { std::slice::from_raw_parts(start, self.size as usize) })
+    }
+
+    /// To write: a buffer with `MAP_WRITE` after `map_async` has called back, or one mapped when
+    /// made.
+    pub fn get_mapped_range_mut(&self) -> MappedMut<'a> {
+        let start = self.start("write");
+        unsafe { MappedMut::new(start, self.size) }
+    }
+
+    /// The first byte of the slice in memory the CPU sees, or in the CPU's copy of a buffer mapped
+    /// when made.
+    fn start(&self, to: &str) -> *mut u8 {
+        if let Some(start) = self.buffer.1.map.made_bytes(self.offset, self.size) {
+            return start;
+        }
+        let state = self.buffer.1.map.state();
         assert!(
-            usage.contains(BufferUsages::MAP_READ),
-            "gpu: {usage:?} cannot be read"
+            state == BufferMapState::Mapped,
+            "gpu: a buffer that is {state:?}, not mapped, cannot be mapped to {to}"
         );
         let start = self.buffer.0.mapped.0;
-        Mapped(unsafe {
-            std::slice::from_raw_parts(start.add(self.offset as usize), self.size as usize)
-        })
+        assert!(
+            !start.is_null(),
+            "gpu: a buffer to {to}, in memory the CPU sees"
+        );
+        unsafe { start.add(self.offset as usize) }
     }
 }
 

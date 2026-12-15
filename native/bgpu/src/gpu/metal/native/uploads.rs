@@ -183,7 +183,6 @@ impl Queue {
 
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
-        assert!(!desc.mapped_at_creation, "gpu: nothing maps a new buffer");
         let buffer = Buffer::new(&self.0, desc);
         if buffer.raw().storageMode() == MTLStorageMode::Private {
             self.0.zero_later(buffer.raw());
