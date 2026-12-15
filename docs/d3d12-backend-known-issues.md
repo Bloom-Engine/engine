@@ -173,7 +173,8 @@ while the game starts.
 
 - **Where a game puts it:** `shaders/d3d12.pack` beside its executable. `native/windows`
   uses it before the first pipeline is made, and says in one line if there is none
-  (`use_shipped_cooked_shaders`). `BLOOM_COOKED_SHADERS=<file>` names another, for tests.
+  (`use_shipped_cooked_shaders`). `BLOOM_COOKED_SHADERS=<file>` names another, for tests
+  (the engine's `gpu_env` makes it the option `shaders.pack`; bgpu reads no variable).
   That lookup is built but was not run in a game: the checks below name the pack with
   `BLOOM_COOKED_SHADERS`.
 - **How one is made** (`gpu/cooked.rs` has the steps every backend shares):

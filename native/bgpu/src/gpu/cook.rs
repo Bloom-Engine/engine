@@ -1,6 +1,10 @@
 //! Packs of cooked shaders, made offline (RFC 0004, section 4). A run records the shader
-//! requests its pipelines make (one `.request` file each, `cooked.rs`); `pack` cooks them for
-//! one backend, in every variant its devices may want, into a pack a program ships.
+//! requests its pipelines make (`Instance::record_shader_requests`, a `FolderSink` writes one
+//! `.request` file each); `pack` cooks them for one backend, in every variant its devices may
+//! want, into a pack a program ships and uses (`ShaderPack`, `Instance::use_shader_pack`).
+//!
+//! What is recorded and the pack in use hold for the whole process, as the option
+//! `Options::shaders` says them (`CookedShaders`): the last instance to say one holds.
 //!
 //! ```no_run
 //! let requests = bgpu::cook::requests_in(&["recorded"])?;
@@ -44,8 +48,103 @@ impl ShaderRequest {
         self.read().tag
     }
 
+    /// Its name, the same for the same request on every computer and in every variant: a
+    /// `FolderSink` names its file so, and keeps one of each.
+    pub fn name(&self) -> String {
+        let request = self.read();
+        let [a, b] = request.key(super::cooked::hash(request.wgsl.as_bytes()), &[]);
+        format!("{a:016x}{b:016x}")
+    }
+
+    /// A pipeline's request.
+    pub(crate) fn of(request: &super::cooked::Request<'_>) -> Self {
+        Self {
+            bytes: request.written(),
+        }
+    }
+
     pub(crate) fn read(&self) -> super::cooked::Request<'_> {
         super::cooked::read(&self.bytes).expect("read when it was made")
+    }
+}
+
+/// Where the shader requests of a run go (`Instance::record_shader_requests`): every request
+/// each time it is made, from any thread. Keeping one of each is the sink's to do.
+pub trait ShaderRequestSink: Send + Sync + 'static {
+    fn record(&self, request: &ShaderRequest);
+}
+
+/// Each request into a folder, one `<name>.request` file each (`ShaderRequest::name`), written
+/// whole or not at all; one already there is not written again. The folder is made if it is
+/// not there. A file that cannot be written is left out, and the run goes on.
+#[derive(Clone, Debug)]
+pub struct FolderSink {
+    folder: std::path::PathBuf,
+}
+
+impl FolderSink {
+    pub fn new(folder: impl Into<std::path::PathBuf>) -> Self {
+        let folder = folder.into();
+        let _ = std::fs::create_dir_all(&folder);
+        Self { folder }
+    }
+}
+
+impl ShaderRequestSink for FolderSink {
+    fn record(&self, request: &ShaderRequest) {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let path = self.folder.join(format!("{}.request", request.name()));
+        if path.exists() {
+            return;
+        }
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let number = NUMBER.fetch_add(1, Relaxed);
+        let part = self
+            .folder
+            .join(format!(".{}-{number}.part", std::process::id()));
+        if std::fs::write(&part, request.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&part, &path);
+        }
+    }
+}
+
+/// A pack of cooked shaders to use (`Instance::use_shader_pack`): read whole and checked
+/// against the hash it ends with. One that is cut short or changed is an `InvalidData` error;
+/// a program goes on without it, and its shaders are cooked in the process.
+pub struct ShaderPack {
+    pub(crate) pack: super::cooked::Pack,
+}
+
+impl ShaderPack {
+    /// A pack from its bytes, which it keeps.
+    pub fn from_bytes(bytes: Vec<u8>) -> std::io::Result<Self> {
+        let pack = super::cooked::from_bytes(bytes)?;
+        Ok(Self { pack })
+    }
+
+    /// A pack from its file, which it keeps open: a module is read when it is asked for.
+    pub fn from_path(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        let pack = super::cooked::open(path.as_ref())?;
+        Ok(Self { pack })
+    }
+
+    /// How many modules it holds.
+    pub fn modules(&self) -> usize {
+        self.pack.modules()
+    }
+
+    /// Which run asked for what is in it, in its maker's words.
+    pub fn about(&self) -> &str {
+        self.pack.about()
+    }
+}
+
+impl std::fmt::Debug for ShaderPack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShaderPack")
+            .field("modules", &self.modules())
+            .field("about", &self.about())
+            .finish()
     }
 }
 

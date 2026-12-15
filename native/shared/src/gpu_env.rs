@@ -18,6 +18,10 @@
 //! | `BLOOM_PASS_STATS` (set, not `0`) | `debug.pass_stats` |
 //! | `BLOOM_D3D12_HLSL_ON_ERROR` (set) | `debug.hlsl_on_error` |
 //! | `BLOOM_D3D12_AGILITY` (a folder), `BLOOM_D3D12_AGILITY_VERSION` | `agility` |
+//! | `BLOOM_COOK_CHECKS=checked` | `debug.shader_checks` |
+//! | `BLOOM_COOK_RECORD` (a folder) | `shaders.record` |
+//! | `BLOOM_COOKED_SHADERS` (a file) | `shaders.pack` |
+//! | `BLOOM_COOK_STRICT` (set) | `shaders.strict` |
 //!
 //! Where the Vulkan and Direct3D 12 names differ, the build's backend picks: Direct3D 12's in a
 //! `bloom_d3d12` build, Vulkan's in any other. A variable that is not set says nothing, and bgpu
@@ -101,6 +105,10 @@ pub fn options_from(d3d12: bool, var: impl Fn(&str) -> Option<String>) -> gpu::O
             }
             agility
         });
+    options.debug.shader_checks = is(var("BLOOM_COOK_CHECKS"), "checked");
+    options.shaders.record = var("BLOOM_COOK_RECORD").map(std::path::PathBuf::from);
+    options.shaders.pack = var("BLOOM_COOKED_SHADERS").map(std::path::PathBuf::from);
+    options.shaders.strict = set(var("BLOOM_COOK_STRICT"));
     options
 }
 
@@ -234,5 +242,28 @@ mod tests {
             (agility.folder.to_str(), agility.version),
             (Some("sdk"), 717)
         );
+    }
+
+    /// The cooked shaders' variables, for either backend's names.
+    #[test]
+    fn the_cooked_shaders_variables_are_their_options() {
+        use std::path::PathBuf;
+        for d3d12 in [false, true] {
+            let checks = |value| with(d3d12, &[("BLOOM_COOK_CHECKS", value)]).debug;
+            assert_eq!(checks("checked").shader_checks, Some(true));
+            assert_eq!(checks("1").shader_checks, None);
+            let shaders = |name, value| with(d3d12, &[(name, value)]).shaders;
+            assert_eq!(
+                shaders("BLOOM_COOK_RECORD", "requests").record,
+                Some(PathBuf::from("requests"))
+            );
+            assert_eq!(
+                shaders("BLOOM_COOKED_SHADERS", "vulkan.pack").pack,
+                Some(PathBuf::from("vulkan.pack"))
+            );
+            assert_eq!(shaders("BLOOM_COOK_STRICT", "1").strict, Some(true));
+            // Set is enough, as bgpu read it.
+            assert_eq!(shaders("BLOOM_COOK_STRICT", "").strict, Some(true));
+        }
     }
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# RFC 0004 step 4a's proof: one folder of recorded shader requests, cooked by main's ignored test
-# (`<backend>::cooked::tests::pack_requests`, in a worktree of origin/main) and by this checkout's
+# RFC 0004 step 4a's proof: one folder of recorded shader requests, cooked by the old cooker (the
+# ignored test `<backend>::cooked::tests::pack_requests` at 64e47b40, the last commit before
+# gpu::cook; COOK_PROOF_BASE=<commit> names another) in a worktree, and by this checkout's
 # `bloom-cook shaders`, gives the same pack (tools/pack_compare.py). Run from the repository's root:
 #
 #   tools/cook_proof.sh vulkan|metal <requests-folder> <out-folder>
@@ -26,14 +27,17 @@ case "$backend" in
   metal) test_features=""; test_path="metal::cooked::tests::pack_requests"; cook_features="" ;;
   *) echo "cook_proof: vulkan or metal (Direct3D 12: tools/cook_proof.ps1)" >&2; exit 2 ;;
 esac
-main="$out/main-worktree"
-git fetch -q origin main
-git worktree add -q --detach "$main" origin/main
+base="${COOK_PROOF_BASE:-64e47b40}"
+main="$out/base-worktree"
+# A shallow CI checkout has only its own commit: fetch the base by its hash.
+git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --depth 1 origin "$base"
+[ -d "$main" ] && git worktree remove --force "$main"
+git worktree add -q --detach "$main" "$base"
 trap 'git -C "$root" worktree remove --force "$main"' EXIT
-echo "== main's ignored test"
-( cd "$main/native/bgpu" && BLOOM_COOK_REQUESTS="$requests" BLOOM_COOK_PACK="$out/main.pack" BLOOM_COOK_ABOUT="cook proof" \
+echo "== the old cooker's ignored test, at $base"
+( cd "$main/native/bgpu" && BLOOM_COOK_REQUESTS="$requests" BLOOM_COOK_PACK="$out/base.pack" BLOOM_COOK_ABOUT="cook proof" \
     cargo test --release $test_features --lib "$test_path" -- --ignored --nocapture )
 echo "== this checkout's bloom-cook shaders"
 cargo run --release --manifest-path tools/bloom-cook/Cargo.toml $cook_features -- \
   shaders --target "$backend" --requests "$requests" --out "$out/bloom-cook.pack" --about "cook proof"
-python3 tools/pack_compare.py "$out/main.pack" "$out/bloom-cook.pack"
+python3 tools/pack_compare.py "$out/base.pack" "$out/bloom-cook.pack"

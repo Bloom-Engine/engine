@@ -142,8 +142,11 @@ A program says what it wants on the instance, in `InstanceDescriptor::options` (
 - `lacking`: what to do without, though the device has it, to run the smaller path: binding arrays, ray
   queries, shader model 6.x, residency sets, the platform upscaler.
 - `debug` (`Diagnostics`): limit checks, Direct3D 12's debug layer, GPU-based validation and barrier checks,
-  info and surface logs, per-pass counts, the HLSL of a refused shader.
+  info and surface logs, per-pass counts, the HLSL of a refused shader, shaders that keep their own bounds
+  checks (`shader_checks`, Vulkan).
 - `agility`: the Agility SDK Direct3D 12 makes devices with.
+- `shaders` (`CookedShaders`): a folder to record the shader requests in, a pack of cooked shaders to use, and
+  whether a shader missing from it is an error (`strict`). See "Cooked shaders" below.
 
 Two older switches, the `InstanceFlags` from wgpu, overlap with `debug`:
 
@@ -169,18 +172,35 @@ literal without it.
 `Options::from_env()` reads the same from `BGPU_*` variables (its documentation lists them), and
 `InstanceDescriptor::with_env()` adds what they say to what the program did not.
 
-**Process-wide.** The limit checks, the per-pass counts, the barrier checks, the HLSL on error, residency sets
-and the platform upscaler are read where no device is at hand, so they hold for the whole process.
+**Process-wide.** The limit checks, the per-pass counts, the barrier checks, the HLSL on error, the shader checks,
+residency sets, the platform upscaler and all of `shaders` are read where no device is at hand, so they hold for the whole process.
 `Instance::new` sets them, before any backend's; a second instance that says otherwise is a logged warning, and the
 later word holds. A change holds for what is made or checked afterwards.
 
 **Measurement.** A few switches change a backend only to compare it with itself. They are `BGPU_MEASURE_*`
 variables, read only with the `measure` feature, which is off by default (`src/gpu/measure.rs` lists them).
 
+## Cooked shaders
+
+A backend cooks a shader (WGSL to SPIR-V, DXIL or a Metal library) when a pipeline asks for it. A pack made
+offline saves that at run time:
+
+1. Record what a run asks for: `instance.record_shader_requests(gpu::cook::FolderSink::new("requests"))`, or the
+   option `shaders.record`. One `.request` file per shader.
+2. Cook the folder for a backend: `gpu::cook::pack` (`gpu::cook::requests_in`, a `CookTarget`), which a build
+   tool calls. It needs that backend's tools: `spirv-val` on `PATH` for Vulkan, Xcode's `xcrun` for Metal, DXC
+   for Direct3D 12. A missing tool is a `CookError` that names it.
+3. Ship the pack and use it: `instance.use_shader_pack(gpu::cook::ShaderPack::from_path("vulkan.pack")?, false)`,
+   or the option `shaders.pack`. A shader the pack lacks is cooked in the process and said on stderr, or, if
+   strict, is an error. A pack that is cut short or changed is an error from `ShaderPack`; a pack made by
+   another build of the cooker is said once and not used.
+
+Both hold for the whole process, as the options do.
+
 ## Environment variables
 
 bgpu reads no `BLOOM_*` variable for these options; what an option does not say is bgpu's default. Some behaviour
-is still switched by `BLOOM_*` variables, for example cooked shader packs (`BLOOM_COOKED_SHADERS`).
+is still switched by `BLOOM_*` variables (binding-array clamps in cooked SPIR-V, where DXC is found).
 RFC 0004 section 2 turns them into options and APIs, one step at a time.
 
 ## Licence

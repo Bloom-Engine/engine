@@ -32,9 +32,9 @@ pub use limits::*;
 #[allow(unused_imports)] // Some are read by some backends only.
 pub(crate) use options::{
     apply as apply_options, BARRIER_CHECKS, CHECKS, HLSL_ON_ERROR, NO_PLATFORM_UPSCALER,
-    NO_RESIDENCY_SETS, PASS_STATS,
+    NO_RESIDENCY_SETS, PASS_STATS, SHADERS_STRICT, SHADER_CHECKS,
 };
-pub use options::{Agility, Diagnostics, Lacking, Options};
+pub use options::{Agility, CookedShaders, Diagnostics, Lacking, Options};
 pub use passes::*;
 pub use pipeline::*;
 /// Window and display handles: the crate wgpu uses too.
