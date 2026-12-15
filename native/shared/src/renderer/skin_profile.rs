@@ -155,13 +155,18 @@ impl Renderer {
 /// the scene shader would otherwise drop the skin profile without a word.
 fn replace_once(source: &str, from: &str, to: &str) -> String {
     let count = source.matches(from).count();
-    assert_eq!(count, 1, "skin profile: shader anchor {from:?} found {count} times");
+    assert_eq!(
+        count, 1,
+        "skin profile: shader anchor {from:?} found {count} times"
+    );
     source.replacen(from, to, 1)
 }
 
 /// The skin variant of a specialised scene shader: the per-vertex skin buffer
 /// (location 7: x the boundary weight, y the bind-pose curvature, divided by
-/// the draw's scale, which the un-normalized transformed normal carries) and
+/// the draw's scale, which the un-normalized transformed normal carries; under
+/// non-uniform scale that length depends on the normal's direction, which is
+/// accepted for characters) and
 /// the profile's direct BRDF in place of the ordinary one.
 fn skin_shader_source(base: &str) -> String {
     const EDITS: [(&str, &str); 6] = [
@@ -173,10 +178,14 @@ fn skin_shader_source(base: &str) -> String {
         ("fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {",
          "fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {\n    skin_weight = in.skin_weight.x; skin_curvature = in.skin_weight.y;"),
     ];
-    let source = EDITS
-        .iter()
-        .fold(base.to_owned(), |source, (from, to)| replace_once(&source, from, to));
-    format!("{}\n{}", source, include_str!("../../shaders/common/skin_profile.wgsl"))
+    let source = EDITS.iter().fold(base.to_owned(), |source, (from, to)| {
+        replace_once(&source, from, to)
+    });
+    format!(
+        "{}\n{}",
+        source,
+        include_str!("../../shaders/common/skin_profile.wgsl")
+    )
 }
 
 #[cfg(test)]
@@ -195,9 +204,12 @@ mod tests {
                 let skin = skin_shader_source(&base);
                 assert!(skin.contains("skin_curvature = in.skin_weight.y;"));
                 let module = gpu::naga::front::wgsl::parse_str(&skin).expect("skin shader parses");
-                gpu::naga::valid::Validator::new(gpu::naga::valid::ValidationFlags::all(), gpu::naga::valid::Capabilities::all())
-                    .validate(&module)
-                    .expect("skin shader validates");
+                gpu::naga::valid::Validator::new(
+                    gpu::naga::valid::ValidationFlags::all(),
+                    gpu::naga::valid::Capabilities::all(),
+                )
+                .validate(&module)
+                .expect("skin shader validates");
             }
         }
     }

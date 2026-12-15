@@ -13,7 +13,12 @@ const CURVATURE_SMOOTHING: usize = 2;
 /// Light scatters a few millimetres under skin, so the curvature that matters is
 /// the surface's at that scale, not a fold of an eyelid or a lip crease: it is
 /// measured against the vertices up to about this far away (model units, taken
-/// as metres), in whole rings of the mesh.
+/// as metres, as glTF specifies), in whole rings of the mesh. A mesh authored
+/// in other units and scaled by its node still gets k right (the shader divides
+/// by the draw's scale) but measures it over a different physical distance.
+/// The search is about 100 neighbours a vertex at 6 rings, once per mesh when
+/// the profile binds (cached after), so a very dense head costs a few million
+/// steps on the main thread then.
 const CURVATURE_SCALE: f32 = 0.006;
 /// Cap on the rings searched, for very dense meshes.
 const CURVATURE_MAX_RINGS: usize = 6;
@@ -108,7 +113,12 @@ fn curvature(vertices: &[Vertex3D], weld: &[usize], neighbors: &[Vec<usize>]) ->
     };
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let mut lengths: Vec<f32> = (0..count)
-        .flat_map(|i| neighbors[i].iter().filter(move |&&j| j > i).map(move |&j| (i, j)))
+        .flat_map(|i| {
+            neighbors[i]
+                .iter()
+                .filter(move |&&j| j > i)
+                .map(move |&j| (i, j))
+        })
         .map(|(i, j)| dot(delta(i, j).0, delta(i, j).0).sqrt())
         .filter(|l| *l > 0.0)
         .collect();
@@ -142,7 +152,11 @@ fn curvature(vertices: &[Vertex3D], weld: &[usize], neighbors: &[Vec<usize>]) ->
                 }
                 std::mem::swap(&mut front, &mut next);
             }
-            if den > 1e-20 { num / den } else { 0.0 }
+            if den > 1e-20 {
+                num / den
+            } else {
+                0.0
+            }
         })
         .collect();
     for _ in 0..CURVATURE_SMOOTHING {
@@ -167,7 +181,11 @@ mod tests {
             let theta = std::f32::consts::PI * i as f32 / rings as f32;
             for j in 0..=segments {
                 let phi = std::f32::consts::TAU * j as f32 / segments as f32;
-                let n = [theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin()];
+                let n = [
+                    theta.sin() * phi.cos(),
+                    theta.cos(),
+                    theta.sin() * phi.sin(),
+                ];
                 vertices.push(Vertex3D {
                     position: n.map(|c| c * r),
                     normal: n,
