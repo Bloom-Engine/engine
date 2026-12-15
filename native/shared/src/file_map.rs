@@ -107,8 +107,8 @@ pub unsafe fn read(path: &Path) -> std::io::Result<FileBytes> {
 }
 
 /// Bring the file at `path` into the system's file cache on a background thread, so a later
-/// load maps pages that are already in memory instead of waiting on the disk (Bethlehem's
-/// walk-out: 1.8 s of a 5.5 s frame was page-ins). The file is read in 4 MB pieces and the bytes
+/// load maps pages that are already in memory instead of waiting on the disk (a scene switch in
+/// a game: 1.8 s of a 5.5 s frame was page-ins). The file is read in 4 MB pieces and the bytes
 /// dropped: nothing is kept by the engine, and the cache gives the pages back under memory
 /// pressure (so a prefetch made long before the load may be in vain). For a loose `.gltf`, the
 /// buffers and images it names beside it are read too. Requests go to one thread, in order;
@@ -148,9 +148,10 @@ fn files_of(path: &Path) -> Vec<std::path::PathBuf> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("gltf"))
     {
-        if let Ok(gltf) = std::fs::read(path).map_err(|_| ()).and_then(|bytes| {
-            gltf::json::Root::from_slice(&bytes).map_err(|_| ())
-        }) {
+        if let Ok(gltf) = std::fs::read(path)
+            .map_err(|_| ())
+            .and_then(|bytes| gltf::json::Root::from_slice(&bytes).map_err(|_| ()))
+        {
             let dir = path.parent().unwrap_or(Path::new(""));
             let uris = gltf.buffers.iter().filter_map(|b| b.uri.as_deref());
             let uris = uris.chain(gltf.images.iter().filter_map(|i| i.uri.as_deref()));
@@ -198,10 +199,16 @@ mod tests {
         .unwrap();
         let files = super::files_of(&path);
         #[cfg(feature = "models3d")]
-        assert_eq!(files, vec![path.clone(), dir.join("mesh.bin"), dir.join("tex/a.ktx2")]);
+        assert_eq!(
+            files,
+            vec![path.clone(), dir.join("mesh.bin"), dir.join("tex/a.ktx2")]
+        );
         #[cfg(not(feature = "models3d"))]
         assert_eq!(files, vec![path.clone()]);
-        assert_eq!(super::files_of(&dir.join("model.glb")), vec![dir.join("model.glb")]);
+        assert_eq!(
+            super::files_of(&dir.join("model.glb")),
+            vec![dir.join("model.glb")]
+        );
         // a missing file is skipped, and the thread goes on
         assert!(super::prefetch(&dir.join("missing.glb")));
         assert!(super::prefetch(&path));
