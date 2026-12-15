@@ -1158,6 +1158,8 @@ pub struct Renderer {
     pt_accum_count: u32,
     /// Last accumulated VP; motion resets progressive accumulation.
     pt_prev_vp: [[f32; 4]; 4],
+    /// The camera at the traced diffuse's last frame (position, view 3x3), for its cut test.
+    pt_gi_prev_cam: Option<([f32; 3], [[f32; 3]; 3])>,
     /// TLAS version last traced; a rebuild invalidates accumulation.
     pt_last_tlas_version: u64,
     pt_debug: f32,
@@ -8446,6 +8448,7 @@ impl Renderer {
             pt_accum_idx: 0,
             pt_accum_count: 0,
             pt_prev_vp: [[0.0; 4]; 4],
+            pt_gi_prev_cam: None,
             pt_last_tlas_version: 0,
             pt_debug,
             pt_frame_index: 0,

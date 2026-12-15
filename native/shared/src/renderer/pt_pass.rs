@@ -89,8 +89,12 @@ impl Renderer {
         let mode = if gi { 3 } else { self.pt_mode };
         if !self.pt_active() && !gi {
             // Leaving PT (or never entering it) invalidates history so
-            // re-enabling starts a fresh accumulation, not a stale one.
-            self.pt_accum_count = 0;
+            // re-enabling starts a fresh accumulation, not a stale one. Not while the traced
+            // diffuse (mode 3, the SSGI node) owns the history: this frame's call is the PT node's,
+            // and its reset pinned mode 3 at one sample a texel.
+            if !self.traced_gi_pt() {
+                self.pt_accum_count = 0;
+            }
             self.pt_wrote_frame = false;
             return;
         }
@@ -182,6 +186,9 @@ impl Renderer {
             self.current_proj_matrix_unjittered,
             self.current_view_matrix,
         );
+        if gi && self.traced_gi_camera_cut() {
+            self.pt_accum_count = 0;
+        }
         let mut moved = false;
         for r in 0..4 {
             for c in 0..4 {
