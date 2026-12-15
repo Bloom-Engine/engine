@@ -92,7 +92,7 @@ fn load(flags: InstanceFlags, options: crate::gpu::Options) -> Option<Loaded> {
         let extensions = entry.enumerate_instance_extension_properties(None).ok()?;
         let layers = entry.enumerate_instance_layer_properties().ok()?;
         let validation = c"VK_LAYER_KHRONOS_validation";
-        let validate = flags.contains(InstanceFlags::VALIDATION)
+        let mut validate = flags.contains(InstanceFlags::VALIDATION)
             && layers
                 .iter()
                 .any(|l| l.layer_name_as_c_str() == Ok(validation));
@@ -118,16 +118,35 @@ fn load(flags: InstanceFlags, options: crate::gpu::Options) -> Option<Loaded> {
                 names.push(name.as_ptr());
             }
         }
-        let layer_names: Vec<_> = validate.then(|| validation.as_ptr()).into_iter().collect();
         let app = vk::ApplicationInfo::default()
             .application_name(c"bloom")
             .api_version(vk::API_VERSION_1_1);
-        let info = vk::InstanceCreateInfo::default()
-            .application_info(&app)
-            .enabled_layer_names(&layer_names)
-            .enabled_extension_names(&names)
-            .flags(create);
-        let raw = entry.create_instance(&info, None).ok()?;
+        let instance = |validate: bool| {
+            let layers: Vec<_> = validate.then(|| validation.as_ptr()).into_iter().collect();
+            let info = vk::InstanceCreateInfo::default()
+                .application_info(&app)
+                .enabled_layer_names(&layers)
+                .enabled_extension_names(&names)
+                .flags(create);
+            entry.create_instance(&info, None)
+        };
+        // A layer listed that does not load: Homebrew's manifest names its library without a
+        // folder, which only DYLD_FALLBACK_LIBRARY_PATH finds. Without it, not without Vulkan.
+        let raw = match instance(validate) {
+            Err(vk::Result::ERROR_LAYER_NOT_PRESENT) if validate => {
+                log::warn!("bloom vulkan: the validation layer is listed and does not load");
+                validate = false;
+                instance(false)
+            }
+            raw => raw,
+        };
+        let raw = match raw {
+            Ok(raw) => raw,
+            Err(error) => {
+                log::warn!("bloom vulkan: no instance ({error:?}), so no Vulkan adapter");
+                return None;
+            }
+        };
         // Once per process, so a run that asked for validation shows whether it got it: zero
         // messages mean nothing when the layer is not there (tools/vulkan_run.py reads the line).
         if flags.contains(InstanceFlags::VALIDATION) {

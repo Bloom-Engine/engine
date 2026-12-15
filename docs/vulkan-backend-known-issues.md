@@ -349,7 +349,8 @@ would fit, and is a guess.
 
 `native/bgpu/tests/vulkan_surface.rs` opens a view without a window on a Mac and takes, draws and presents 40 frames at each
 of four sizes over MoltenVK with the validation layer: it passes and the layer is silent. Run it with the
-environment of "wgpu's Vulkan backend as the reference, on a Mac" above and `BGPU_VALIDATION=1`:
+environment of "wgpu's Vulkan backend as the reference, on a Mac" above, `BGPU_VALIDATION=1` and
+`BGPU_WINDOW_TESTS=1` (without it the test opens no window, says it skipped, and passes):
 `cargo test --release --features vulkan-backend --test vulkan_surface` in `native/bgpu`. **No window of a real window system and
 no real driver has seen this code**; it compiles for Linux, Windows and Android.
 

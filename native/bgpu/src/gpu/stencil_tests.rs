@@ -14,7 +14,7 @@ const SIZE: u32 = 64;
 const FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
 const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth24PlusStencil8;
 
-/// `rect` covers x from -1 to 0, `quad` the whole target; both green.
+/// `rect` covers x from -1 to 0, `full` the whole target; both green.
 const SHADER: &str = "
 fn corner(i: u32, right: f32) -> vec4<f32> {
     var x = array<f32, 6>(-1.0, right, -1.0, -1.0, right, right);
@@ -24,7 +24,8 @@ fn corner(i: u32, right: f32) -> vec4<f32> {
 @vertex fn rect(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return corner(i, 0.0);
 }
-@vertex fn quad(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+// Not `quad`: under MoltenVK the entry point becomes an MSL function, and `quad` is a Metal type.
+@vertex fn full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return corner(i, 1.0);
 }
 @fragment fn fs() -> @location(0) vec4<f32> {
@@ -158,7 +159,7 @@ fn a_stencil_masks_a_draw_and_clears_to_its_value() {
         replace,
         gpu::ColorWrites::empty(),
     );
-    let masked = pipeline(&device, &module, "quad", equal, keep, gpu::ColorWrites::ALL);
+    let masked = pipeline(&device, &module, "full", equal, keep, gpu::ColorWrites::ALL);
     let (green, black) = ([0, 255, 0, 255], [0, 0, 0, 255]);
 
     let (bytes, row) = draw(
