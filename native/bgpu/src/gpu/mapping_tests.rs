@@ -107,6 +107,8 @@ fn a_buffer_mapped_when_made_holds_what_was_written() {
     // GPU memory (written at `unmap` through the queue), then memory the CPU sees.
     let cases = [
         ("gpu memory", BufferUsages::STORAGE | BufferUsages::COPY_SRC),
+        // No MAP_* usage, as a uniform buffer filled once (review of pull request 457).
+        ("uniform", BufferUsages::UNIFORM | BufferUsages::COPY_SRC),
         (
             "cpu memory",
             BufferUsages::MAP_WRITE | BufferUsages::COPY_SRC,

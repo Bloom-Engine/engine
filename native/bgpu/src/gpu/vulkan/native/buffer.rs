@@ -263,10 +263,10 @@ impl<'a> BufferSlice<'a> {
         if let Some(start) = self.buffer.1.map.made_bytes(self.offset, self.size) {
             return start;
         }
-        let usage = self.buffer.1.usage;
+        let state = self.buffer.1.map.state();
         assert!(
-            usage.intersects(BufferUsages::MAP_READ | BufferUsages::MAP_WRITE),
-            "gpu: {usage:?} cannot be mapped to {to}"
+            state == BufferMapState::Mapped,
+            "gpu: a buffer that is {state:?}, not mapped, cannot be mapped to {to}"
         );
         let start = self.buffer.0.allocation.mapped;
         assert!(

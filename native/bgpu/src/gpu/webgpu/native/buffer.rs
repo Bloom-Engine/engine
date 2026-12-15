@@ -172,6 +172,7 @@ impl<'a> BufferSlice<'a> {
 
     /// The bytes of a mapped buffer, copied out of the browser.
     pub fn get_mapped_range(&self) -> Mapped {
+        self.check_mapped("read");
         let mut bytes = vec![0u8; self.size as usize];
         unsafe {
             imports::buffer_read(
@@ -188,6 +189,7 @@ impl<'a> BufferSlice<'a> {
     /// browser at `unmap`; one mapped by `map_async` for writing starts from the browser's bytes and
     /// hands them back when they are dropped.
     pub fn get_mapped_range_mut(&self) -> MappedMut<'a> {
+        self.check_mapped("write");
         let mut bytes = vec![0; self.size as usize];
         if self.buffer.0.filling.lock().unwrap().is_none() {
             unsafe {
@@ -204,6 +206,17 @@ impl<'a> BufferSlice<'a> {
             offset: self.offset as usize,
             bytes,
         }
+    }
+}
+
+impl BufferSlice<'_> {
+    /// The browser would throw; this says why, as the native backends do.
+    fn check_mapped(&self, to: &str) {
+        let state = self.buffer.0.map.state();
+        assert!(
+            state == BufferMapState::Mapped,
+            "gpu: a buffer that is {state:?}, not mapped, cannot be mapped to {to}"
+        );
     }
 }
 
