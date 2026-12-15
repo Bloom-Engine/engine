@@ -1,5 +1,5 @@
 //! Metal's part of the cooked shaders (`gpu/cooked.rs`): libraries compiled before the game
-//! runs, and the offline step that makes a pack (`pack_requests`, a test run by hand, below).
+//! runs, and the offline step that makes a pack (`pack`, through `gpu::cook::pack`).
 //!
 //! What is cooked is the MSL that `shader.rs` translates, not the WGSL. The translation needs
 //! the pipeline's layouts and stays in the process; what costs at a cold start is Metal's
@@ -19,6 +19,8 @@ use crate::gpu::cooked::{self, Request, Stage};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::*;
+use std::path::Path;
+use std::process::Command;
 
 /// This backend's section of a pack: metallibs.
 pub const TAG: [u8; 4] = *b"MTL1";
@@ -61,7 +63,6 @@ impl System {
         }
     }
 
-    #[cfg(test)]
     fn named(name: &str) -> Option<Self> {
         [System::MacOs, System::IOs, System::TvOs, System::VisionOs]
             .into_iter()
@@ -71,7 +72,6 @@ impl System {
 
 /// The lowest version of the system a library of this language version is made for: the
 /// first that has the language (`shader::language`).
-#[cfg(test)]
 fn lowest(system: System, language: (u8, u8)) -> &'static str {
     match (system, language) {
         (System::MacOs, (3, 2)) => "15.0",
@@ -189,60 +189,150 @@ fn compile(
         })
 }
 
+/// What `metal` and `metallib` make of an MSL text, for one system and language version:
+/// the options of `compile` (fast math is the default of both), the lowest version from
+/// `lowest`.
+fn metallib(
+    source: &str,
+    system: System,
+    language: (u8, u8),
+    scratch: &Path,
+) -> Result<Vec<u8>, String> {
+    let (sdk, flag) = match system {
+        System::MacOs => ("macosx", "-mmacosx-version-min"),
+        System::IOs => ("iphoneos", "-mios-version-min"),
+        System::TvOs => ("appletvos", "-mtvos-version-min"),
+        System::VisionOs => ("xros", "-mxros-version-min"),
+    };
+    let (metal, air, lib) = (
+        scratch.join("s.metal"),
+        scratch.join("s.air"),
+        scratch.join("s.metallib"),
+    );
+    std::fs::write(&metal, source).map_err(|e| e.to_string())?;
+    let run = |command: &mut Command| -> Result<(), String> {
+        let out = command.output().map_err(|e| format!("xcrun: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" / "))
+        }
+    };
+    run(Command::new("xcrun")
+        .args(["-sdk", sdk, "metal", "-c"])
+        .arg(format!("-std=metal{}.{}", language.0, language.1))
+        .arg(format!("{flag}={}", lowest(system, language)))
+        .arg("-fpreserve-invariance")
+        .arg(&metal)
+        .arg("-o")
+        .arg(&air))?;
+    run(Command::new("xcrun")
+        .args(["-sdk", sdk, "metallib"])
+        .arg(&air)
+        .arg("-o")
+        .arg(&lib))?;
+    std::fs::read(&lib).map_err(|e| e.to_string())
+}
+
+/// Compiles the Metal requests among `requests` for each system `systems` names
+/// (comma-separated; `macos` if `None`) with Apple's `metal` and `metallib` (Xcode's Metal
+/// toolchain), and makes the pack (`gpu::cook::pack`). The language version is the one the
+/// recording process asked for; a library is made for the lowest system version that has it.
+/// A text the compiler refuses is named and left out.
+pub fn pack(
+    requests: &[crate::gpu::cook::ShaderRequest],
+    systems: Option<&str>,
+    salt: Option<&str>,
+    run: &str,
+) -> Result<(Vec<u8>, crate::gpu::cook::PackSummary), crate::gpu::cook::CookError> {
+    use crate::gpu::cook::{CookError, PackSummary};
+    let wanted = systems.unwrap_or("macos");
+    let mut chosen = Vec::new();
+    for name in wanted.split(',') {
+        let system = System::named(name);
+        chosen.push(system.ok_or_else(|| CookError::Unknown(format!("no system {name}")))?);
+    }
+    let version = Command::new("xcrun")
+        .args(["-sdk", "macosx", "metal", "--version"])
+        .output();
+    let compiler = match version {
+        Ok(out) => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap_or("?")
+            .to_owned(),
+        Err(error) => {
+            let error = error.to_string();
+            return Err(CookError::Tool {
+                tool: "xcrun (Xcode's Metal toolchain)".into(),
+                error,
+            });
+        }
+    };
+    let scratch = std::env::temp_dir().join(format!("bloom-metal-pack-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch)
+        .map_err(|error| CookError::Io(format!("{}: {error}", scratch.display())))?;
+    let (mut modules, mut refused, mut bytes, mut asked) = (Vec::new(), Vec::new(), 0usize, 0);
+    let mut names = std::collections::BTreeSet::new();
+    for request in requests {
+        let read = request.read();
+        if read.tag != TAG {
+            continue;
+        }
+        asked += 1;
+        let (Some(function), &[major, minor, ..]) = (read.entry, &read.own[..]) else {
+            refused.push(format!("{:?}: not a Metal request", read.entry));
+            continue;
+        };
+        let language = (major, minor);
+        let text = cooked::hash(read.wgsl.as_bytes());
+        // Measurements only: a comment at the top of every compiled text (not of its key)
+        // makes the system's shader cache see new libraries, as a first start after an
+        // install does.
+        let compiled = match salt {
+            Some(salt) => format!("// {salt}\n{}", read.wgsl),
+            None => read.wgsl.to_owned(),
+        };
+        for system in &chosen {
+            match metallib(&compiled, *system, language, &scratch) {
+                Ok(lib) => {
+                    bytes += lib.len();
+                    let key = read.key(text, &variant(*system, language));
+                    modules.push((key, function.to_owned(), lib));
+                    names.insert(variant_name(*system, language));
+                }
+                Err(error) => refused.push(format!(
+                    "{function} {}: {error}",
+                    variant_name(*system, language)
+                )),
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    let about = format!("{run}; {asked} requests, systems {wanted}; {compiler}");
+    let names: Vec<String> = names.into_iter().collect();
+    let about = format!("{about}; variants {}", names.join(", "));
+    let pack = cooked::pack_bytes(&about, TAG, &cooker_bytes(), &names, &modules);
+    let said = format!(
+        "{asked} requests, systems {wanted}: {} libraries, {:.1} MB, {} refused",
+        modules.len(),
+        bytes as f64 / 1e6,
+        refused.len(),
+    );
+    let mut summary = PackSummary::default();
+    (summary.requests, summary.modules, summary.bytes) = (asked, modules.len(), bytes);
+    (summary.refused, summary.said) = (refused, said);
+    Ok((pack, summary))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
-
-    /// What `metal` and `metallib` make of an MSL text, for one system and language version:
-    /// the options of `compile` (fast math is the default of both), the lowest version from
-    /// `lowest`.
-    fn metallib(
-        source: &str,
-        system: System,
-        language: (u8, u8),
-        scratch: &Path,
-    ) -> Result<Vec<u8>, String> {
-        let (sdk, flag) = match system {
-            System::MacOs => ("macosx", "-mmacosx-version-min"),
-            System::IOs => ("iphoneos", "-mios-version-min"),
-            System::TvOs => ("appletvos", "-mtvos-version-min"),
-            System::VisionOs => ("xros", "-mxros-version-min"),
-        };
-        let (metal, air, lib) = (
-            scratch.join("s.metal"),
-            scratch.join("s.air"),
-            scratch.join("s.metallib"),
-        );
-        std::fs::write(&metal, source).map_err(|e| e.to_string())?;
-        let run = |command: &mut Command| -> Result<(), String> {
-            let out = command.output().map_err(|e| format!("xcrun: {e}"))?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(String::from_utf8_lossy(&out.stderr)
-                    .lines()
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .join(" / "))
-            }
-        };
-        run(Command::new("xcrun")
-            .args(["-sdk", sdk, "metal", "-c"])
-            .arg(format!("-std=metal{}.{}", language.0, language.1))
-            .arg(format!("{flag}={}", lowest(system, language)))
-            .arg("-fpreserve-invariance")
-            .arg(&metal)
-            .arg("-o")
-            .arg(&air))?;
-        run(Command::new("xcrun")
-            .args(["-sdk", sdk, "metallib"])
-            .arg(&air)
-            .arg("-o")
-            .arg(&lib))?;
-        std::fs::read(&lib).map_err(|e| e.to_string())
-    }
+    use std::path::PathBuf;
 
     /// The options of the in-process compiler and of the offline one are the same list: a
     /// change to either changes this file and so the cooker's version.
@@ -261,103 +351,30 @@ mod tests {
     }
 
     /// Compiles the Metal requests of one folder or several, comma-separated (`BLOOM_COOK_RECORD`
-    /// of metal-native runs wrote them, on any devices: a request's file is named by its key, so
-    /// the folders simply add up) for each system asked, with Apple's `metal` and `metallib` (Xcode's Metal toolchain),
-    /// and writes the pack:
+    /// of metal-native runs wrote them) with `gpu::cook::pack`, as `bloom-cook shaders --target
+    /// metal` does:
     ///
     /// `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked: no names of people, computers or folders, it ships>" [BLOOM_COOK_SYSTEMS=macos,ios,tvos,visionos]
     /// cargo test --release --features metal-native --lib metal::cooked::tests::pack_requests -- --ignored --nocapture`
-    ///
-    /// The language version is the one the recording process asked for; a library is made for
-    /// the lowest system version that has it. A text the compiler refuses is named and the test
-    /// fails.
     #[test]
     #[ignore = "needs BLOOM_COOK_REQUESTS, BLOOM_COOK_PACK and Xcode's Metal toolchain"]
     fn pack_requests() {
         let from = std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS");
         let to = PathBuf::from(std::env::var("BLOOM_COOK_PACK").expect("BLOOM_COOK_PACK"));
-        let wanted = std::env::var("BLOOM_COOK_SYSTEMS").unwrap_or_else(|_| "macos".into());
-        let systems: Vec<System> = wanted
-            .split(',')
-            .map(|name| System::named(name).unwrap_or_else(|| panic!("no system {name}")))
-            .collect();
-        // Measurements only: a comment at the top of every compiled text (not of its key) makes
-        // the system's shader cache see new libraries, as a first start after an install does.
-        let salt = std::env::var("BLOOM_MTL_COOK_SALT").ok();
-        // The same request recorded on two devices is one file name: compiled once.
-        let mut files: Vec<_> = from
-            .split(',')
-            .flat_map(|folder| std::fs::read_dir(folder).unwrap())
-            .map(|file| file.unwrap().path())
-            .filter(|file| file.extension().is_some_and(|e| e == "request"))
-            .collect();
-        files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-        files.dedup_by(|a, b| a.file_name() == b.file_name());
-        let scratch = std::env::temp_dir().join(format!("bloom-metal-pack-{}", std::process::id()));
-        std::fs::create_dir_all(&scratch).unwrap();
-        let (mut modules, mut refused, mut bytes, mut asked) = (Vec::new(), Vec::new(), 0usize, 0);
-        let mut names = std::collections::BTreeSet::new();
-        for file in &files {
-            let written = std::fs::read(file).unwrap();
-            let read = cooked::read(&written)
-                .unwrap_or_else(|| panic!("{}: not a request", file.display()));
-            if read.tag != TAG {
-                continue;
-            }
-            asked += 1;
-            let language = (read.own[0], read.own[1]);
-            let function = read.entry.expect("a Metal request names its function");
-            let text = cooked::hash(read.wgsl.as_bytes());
-            let compiled = match &salt {
-                Some(salt) => format!("// {salt}\n{}", read.wgsl),
-                None => read.wgsl.to_owned(),
-            };
-            for system in &systems {
-                match metallib(&compiled, *system, language, &scratch) {
-                    Ok(lib) => {
-                        bytes += lib.len();
-                        let key = read.key(text, &variant(*system, language));
-                        modules.push((key, function.to_owned(), lib));
-                        names.insert(variant_name(*system, language));
-                    }
-                    Err(error) => refused.push(format!(
-                        "{function} {}: {error}",
-                        variant_name(*system, language)
-                    )),
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(&scratch);
-        let compiler = Command::new("xcrun")
-            .args(["-sdk", "macosx", "metal", "--version"])
-            .output()
-            .map(|out| {
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or("?")
-                    .to_owned()
-            })
-            .unwrap_or_else(|_| "?".into());
         let run = std::env::var("BLOOM_COOK_ABOUT").expect("BLOOM_COOK_ABOUT: which run asked");
-        let about = format!("{run}; {asked} requests, systems {wanted}; {compiler}");
-        let names: Vec<String> = names.into_iter().collect();
-        let about = format!("{about}; variants {}", names.join(", "));
-        cooked::write_pack(&to, &about, TAG, &cooker_bytes(), &names, &modules).unwrap();
-        println!(
-            "{asked} requests, systems {wanted}: {} libraries, {:.1} MB, {} refused; pack {}",
-            modules.len(),
-            bytes as f64 / 1e6,
-            refused.len(),
-            to.display()
-        );
-        for line in &refused {
+        let target = crate::gpu::cook::CookTarget::Metal {
+            systems: std::env::var("BLOOM_COOK_SYSTEMS").ok(),
+            salt: std::env::var("BLOOM_MTL_COOK_SALT").ok(),
+        };
+        let folders: Vec<&str> = from.split(',').collect();
+        let requests = crate::gpu::cook::requests_in(&folders).unwrap();
+        let mut out = std::fs::File::create(&to).unwrap();
+        let summary = crate::gpu::cook::pack(&target, &requests, &run, &mut out).unwrap();
+        println!("{}; pack {}", summary.said, to.display());
+        for line in &summary.refused {
             println!("  {line}");
         }
-        assert!(
-            refused.is_empty(),
-            "{} libraries were refused",
-            refused.len()
-        );
+        let refused = summary.refused.len();
+        assert!(refused == 0, "{refused} libraries were refused");
     }
 }

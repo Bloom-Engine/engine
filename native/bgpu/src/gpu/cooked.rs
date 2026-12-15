@@ -9,7 +9,8 @@
 //!    one file each. A game's run does the same as a test's: a pack holds what its runs
 //!    asked for and nothing else.
 //! 2. The backend's offline step cooks each request in every variant its devices may want
-//!    and writes a pack (`write_pack`). Vulkan's is `vulkan/cooked.rs`, Direct3D 12's
+//!    and writes a pack (`write_pack`): `gpu::cook::pack`, which `bloom-cook shaders` runs.
+//!    Vulkan's is `vulkan/cooked.rs`, Metal's `metal/cooked.rs`, Direct3D 12's
 //!    `d3d12/cooked.rs`.
 //! 3. A run with a pack (`use_pack`, or `BLOOM_COOKED_SHADERS=<file>` for tests) takes its
 //!    modules from it. A request that is not in it is said on stderr and cooked in the
@@ -332,6 +333,17 @@ pub fn write_pack(
     variants: &[String],
     modules: &[(Key, String, Vec<u8>)],
 ) -> std::io::Result<()> {
+    File::create(path)?.write_all(&pack_bytes(about, tag, cooker, variants, modules))
+}
+
+/// The bytes of the pack `write_pack` writes.
+pub fn pack_bytes(
+    about: &str,
+    tag: [u8; 4],
+    cooker: &[u8],
+    variants: &[String],
+    modules: &[(Key, String, Vec<u8>)],
+) -> Vec<u8> {
     let mut out = PACK.to_vec();
     put(&mut out, about.as_bytes());
     out.extend(1u32.to_le_bytes());
@@ -353,7 +365,7 @@ pub fn write_pack(
     let [a, b] = hash(&out);
     out.extend(a.to_le_bytes());
     out.extend(b.to_le_bytes());
-    File::create(path)?.write_all(&out)
+    out
 }
 
 // ------------------------------------------------------------------ at run time

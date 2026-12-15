@@ -12,6 +12,9 @@
 #   wgpu, the former reference, has no mode since issue 402 (step 2): a run is judged by the golden
 #   suite against the stored pictures.
 #
+#   -CookProof  d3d12 only: the suites record their shader requests (BLOOM_COOK_RECORD) into
+#            <folder>\requests, and tools\cook_proof.ps1 then cooks them both with main's ignored test
+#            and with bloom-cook, and compares the packs (RFC 0004 step 4a). Needs DXC (BLOOM_DXC_DIR).
 #   -Validation  asks the backend for its validation layer (BGPU_VALIDATION=1, which Bloom's backends
 #            read too). For D3D12 with GPU-based validation, install "Graphics Tools" first
 #            (Settings, System, Optional features; needs an administrator once). For Vulkan, the
@@ -28,10 +31,11 @@
 param(
     [Parameter(Position = 0)][string]$Backend = "",
     [Parameter(Position = 1)][string]$Out = "",
-    [switch]$Validation
+    [switch]$Validation,
+    [switch]$CookProof
 )
 $ErrorActionPreference = "Continue"
-$usage = "usage: tools\gpu_kit_windows.ps1 <d3d12|vulkan> <folder> [-Validation]"
+$usage = "usage: tools\gpu_kit_windows.ps1 <d3d12|vulkan> <folder> [-Validation] [-CookProof]"
 switch ($Backend) {
     "d3d12" { $features = "d3d12-backend"; $cfg = "bloom_d3d12" }
     "vulkan" { $features = "vulkan-backend"; $cfg = "bloom_vulkan" }
@@ -104,6 +108,12 @@ Set-Location $crate
 $env:CARGO_TARGET_DIR = Join-Path $root "target\gpu-kit-$Backend"
 $env:BLOOM_FRAME_DUMP_DIR = Join-Path $Out "frames"
 if ($Validation) { $env:BGPU_VALIDATION = "1" }
+$requests = Join-Path $Out "requests"
+if ($CookProof) {
+    if ($Backend -ne "d3d12") { [Console]::Error.WriteLine("-CookProof is for d3d12"); exit 2 }
+    if (Test-Path $requests) { Remove-Item -Recurse -Force $requests }
+    $env:BLOOM_COOK_RECORD = $requests
+}
 foreach ($old in @("target\golden-artifacts", (Join-Path $Out "frames"), (Join-Path $Out "differs"))) {
     if (Test-Path $old) { Remove-Item -Recurse -Force $old }
 }
@@ -222,6 +232,16 @@ $result = "backend $Backend ($selectedText) on $adapter; golden: $golden; $frame
 if ($Validation) {
     $result += "; $said validation messages" + $(if ($known) { " ($known lines on the held-back naga message)" } else { "" })
     if ($alive) { $result += "; $alive device(s) alive at the end (the golden suite keeps its ray-query device)" }
+}
+if ($CookProof) {
+    Remove-Item Env:BLOOM_COOK_RECORD
+    Set-Location $root
+    $proof = & powershell -ExecutionPolicy Bypass -File (Join-Path $root "tools\cook_proof.ps1") $requests (Join-Path $Out "cook-proof") 2>&1
+    $proofStatus = $LASTEXITCODE
+    $proof | ForEach-Object { Log "$_" }
+    $line = @($proof | Where-Object { "$_" -match "^packs" }) | Select-Object -Last 1
+    $result += "; cook proof: " + $(if ($line) { "$line" } else { "no comparison (kit.log says why)" })
+    if ($proofStatus -ne 0) { $status = 1 }
 }
 Write-Host $result
 Log $result

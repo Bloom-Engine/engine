@@ -157,6 +157,99 @@ pub fn module(
     }
 }
 
+/// Cooks the Vulkan requests among `requests` in the variants `wanted` names (comma-separated;
+/// all of them if `None`), has spirv-val judge every module, and makes the pack
+/// (`gpu::cook::pack`). A module spirv-val refuses is left out and named; but see 10684.
+pub fn pack(
+    requests: &[crate::gpu::cook::ShaderRequest],
+    wanted: Option<&str>,
+    run: &str,
+) -> Result<(Vec<u8>, crate::gpu::cook::PackSummary), crate::gpu::cook::CookError> {
+    use crate::gpu::cook::{CookError, PackSummary};
+    let all = VARIANTS
+        .map(|(checks, zero)| variant_name(checks, zero))
+        .join(",");
+    let wanted = wanted.map_or(all, str::to_owned);
+    let mut variants: Vec<(Checks, Zeroing)> = Vec::new();
+    for name in wanted.split(',') {
+        let found = VARIANTS
+            .into_iter()
+            .find(|(c, z)| variant_name(*c, *z) == name);
+        variants.push(found.ok_or_else(|| CookError::Unknown(format!("no variant {name}")))?);
+    }
+    let scratch = std::env::temp_dir().join(format!("bloom-pack-{}.spv", std::process::id()));
+    let (mut modules, mut refused, mut bytes, mut asked) = (Vec::new(), Vec::new(), 0usize, 0);
+    let mut known = 0;
+    for request in requests {
+        let request = request.read();
+        if request.tag != TAG {
+            continue;
+        }
+        asked += 1;
+        let text = cooked::hash(request.wgsl.as_bytes());
+        let label = format!("{:?} {:?}", request.stage, request.entry);
+        for (checks, zero) in &variants {
+            let variant = variant_name(*checks, *zero);
+            let (name, words) = match spirv(&request, *checks, *zero) {
+                Ok(cooked) => cooked,
+                Err(error) => {
+                    let first = error.lines().next().unwrap_or_default();
+                    refused.push(format!("naga: {label} {variant}: {first}"));
+                    continue;
+                }
+            };
+            let raw: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            std::fs::write(&scratch, &raw)
+                .map_err(|error| CookError::Io(format!("{}: {error}", scratch.display())))?;
+            let judged = std::process::Command::new("spirv-val")
+                .args(["--target-env", "vulkan1.1"])
+                .arg(&scratch)
+                .output();
+            let judged = match judged {
+                Ok(judged) => judged,
+                Err(error) => {
+                    let _ = std::fs::remove_file(&scratch);
+                    let error = error.to_string();
+                    return Err(CookError::Tool {
+                        tool: "spirv-val".into(),
+                        error,
+                    });
+                }
+            };
+            if !judged.status.success() {
+                let said = String::from_utf8_lossy(&judged.stderr);
+                let first = said.lines().next().unwrap_or("?");
+                // naga's stride on arrays of workgroup memory (wgpu issue 7696): wgpu runs
+                // such modules and so does this backend, which hides the rule's messages
+                // and counts them (`native/adapter.rs`). Kept, and counted here too.
+                if first.contains("VUID-StandaloneSpirv-None-10684") {
+                    known += 1;
+                } else {
+                    refused.push(format!("spirv-val: {label} {name} {variant}: {first}"));
+                    continue;
+                }
+            }
+            bytes += raw.len();
+            modules.push((request.key(text, &variant(*checks, *zero)), name, raw));
+        }
+    }
+    let _ = std::fs::remove_file(&scratch);
+    let about = format!("{run}; {asked} requests, variants {wanted}");
+    let names: Vec<String> = variants.iter().map(|(c, z)| variant_name(*c, *z)).collect();
+    let pack = cooked::pack_bytes(&about, TAG, cooker(), &names, &modules);
+    let said = format!(
+        "{} requests, variants {wanted}: {} modules, {:.1} MB, {} refused, {known} kept against VUID 10684 (naga, wgpu issue 7696)",
+        asked,
+        modules.len(),
+        bytes as f64 / 1e6,
+        refused.len(),
+    );
+    let mut summary = PackSummary::default();
+    (summary.requests, summary.modules, summary.bytes) = (asked, modules.len(), bytes);
+    (summary.refused, summary.said) = (refused, said);
+    Ok((pack, summary))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,105 +281,29 @@ mod tests {
         println!("cooker {:02x?}", cooker());
     }
 
-    /// Cooks the requests of a folder (`BLOOM_COOK_RECORD` of a run wrote it) in every variant,
-    /// has spirv-val judge every module, and writes the pack:
+    /// Cooks the requests of a folder (`BLOOM_COOK_RECORD` of a run wrote it) with
+    /// `gpu::cook::pack`, as `bloom-cook shaders --target vulkan` does:
     ///
     /// `BLOOM_COOK_REQUESTS=<folder> BLOOM_COOK_PACK=<file> BLOOM_COOK_ABOUT="<which run asked: no names of people, computers or folders, it ships>" [BLOOM_COOK_VARIANTS=checked,robust,checked-zero,robust-zero,checked-zero-device,robust-zero-device]
     /// cargo test --release --features vulkan-backend --lib pack_requests -- --ignored --nocapture`
-    ///
-    /// A module spirv-val refuses is left out and named, and the test fails; but see 10684.
     #[test]
     #[ignore = "needs BLOOM_COOK_REQUESTS, BLOOM_COOK_PACK and spirv-val"]
     fn pack_requests() {
         let from =
             PathBuf::from(std::env::var("BLOOM_COOK_REQUESTS").expect("BLOOM_COOK_REQUESTS"));
         let to = PathBuf::from(std::env::var("BLOOM_COOK_PACK").expect("BLOOM_COOK_PACK"));
-        let all = VARIANTS
-            .map(|(checks, zero)| variant_name(checks, zero))
-            .join(",");
-        let wanted = std::env::var("BLOOM_COOK_VARIANTS").unwrap_or(all);
-        let variants: Vec<(Checks, Zeroing)> = wanted
-            .split(',')
-            .map(|name| {
-                let found = VARIANTS
-                    .into_iter()
-                    .find(|(c, z)| variant_name(*c, *z) == name);
-                found.unwrap_or_else(|| panic!("no variant {name}"))
-            })
-            .collect();
-        let mut files: Vec<_> = std::fs::read_dir(&from)
-            .unwrap()
-            .map(|file| file.unwrap().path())
-            .filter(|file| file.extension().is_some_and(|e| e == "request"))
-            .collect();
-        files.sort();
-        let scratch = std::env::temp_dir().join(format!("bloom-pack-{}.spv", std::process::id()));
-        let (mut modules, mut refused, mut bytes, mut asked) = (Vec::new(), Vec::new(), 0usize, 0);
-        let mut known = 0;
-        for file in &files {
-            let written = std::fs::read(file).unwrap();
-            let request = cooked::read(&written)
-                .unwrap_or_else(|| panic!("{}: not a request", file.display()));
-            if request.tag != TAG {
-                continue;
-            }
-            asked += 1;
-            let text = cooked::hash(request.wgsl.as_bytes());
-            let label = format!("{:?} {:?}", request.stage, request.entry);
-            for (checks, zero) in &variants {
-                let variant = variant_name(*checks, *zero);
-                let (name, words) = match spirv(&request, *checks, *zero) {
-                    Ok(cooked) => cooked,
-                    Err(error) => {
-                        let first = error.lines().next().unwrap_or_default();
-                        refused.push(format!("naga: {label} {variant}: {first}"));
-                        continue;
-                    }
-                };
-                let raw: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-                std::fs::write(&scratch, &raw).unwrap();
-                let judged = std::process::Command::new("spirv-val")
-                    .args(["--target-env", "vulkan1.1"])
-                    .arg(&scratch)
-                    .output()
-                    .expect("spirv-val");
-                if !judged.status.success() {
-                    let said = String::from_utf8_lossy(&judged.stderr);
-                    let first = said.lines().next().unwrap_or("?");
-                    // naga's stride on arrays of workgroup memory (wgpu issue 7696): wgpu runs
-                    // such modules and so does this backend, which hides the rule's messages
-                    // and counts them (`native/adapter.rs`). Kept, and counted here too.
-                    if first.contains("VUID-StandaloneSpirv-None-10684") {
-                        known += 1;
-                    } else {
-                        refused.push(format!("spirv-val: {label} {name} {variant}: {first}"));
-                        continue;
-                    }
-                }
-                bytes += raw.len();
-                modules.push((
-                    request.key(text, &super::variant(*checks, *zero)),
-                    name,
-                    raw,
-                ));
-            }
-        }
-        let _ = std::fs::remove_file(&scratch);
         let run = std::env::var("BLOOM_COOK_ABOUT").expect("BLOOM_COOK_ABOUT: which run asked");
-        let about = format!("{run}; {asked} requests, variants {wanted}");
-        let names: Vec<String> = variants.iter().map(|(c, z)| variant_name(*c, *z)).collect();
-        cooked::write_pack(&to, &about, TAG, cooker(), &names, &modules).unwrap();
-        println!(
-            "{} requests, variants {wanted}: {} modules, {:.1} MB, {} refused, {known} kept against VUID 10684 (naga, wgpu issue 7696); pack {}",
-            asked,
-            modules.len(),
-            bytes as f64 / 1e6,
-            refused.len(),
-            to.display()
-        );
-        for line in &refused {
+        let target = crate::gpu::cook::CookTarget::Vulkan {
+            variants: std::env::var("BLOOM_COOK_VARIANTS").ok(),
+        };
+        let requests = crate::gpu::cook::requests_in(&[from]).unwrap();
+        let mut out = std::fs::File::create(&to).unwrap();
+        let summary = crate::gpu::cook::pack(&target, &requests, &run, &mut out).unwrap();
+        println!("{}; pack {}", summary.said, to.display());
+        for line in &summary.refused {
             println!("  {line}");
         }
-        assert!(refused.is_empty(), "{} modules were refused", refused.len());
+        let refused = summary.refused.len();
+        assert!(refused == 0, "{refused} modules were refused");
     }
 }

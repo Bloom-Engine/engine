@@ -1,0 +1,207 @@
+//! Packs of cooked shaders, made offline (RFC 0004, section 4). A run records the shader
+//! requests its pipelines make (one `.request` file each, `cooked.rs`); `pack` cooks them for
+//! one backend, in every variant its devices may want, into a pack a program ships.
+//!
+//! ```no_run
+//! let requests = bgpu::cook::requests_in(&["recorded"])?;
+//! let target = bgpu::cook::CookTarget::Vulkan { variants: None };
+//! let mut out = std::fs::File::create("vulkan.pack").expect("a pack file");
+//! let summary = bgpu::cook::pack(&target, &requests, "the golden suite", &mut out)?;
+//! assert!(summary.refused.is_empty(), "{}", summary.said);
+//! # Ok::<(), bgpu::cook::CookError>(())
+//! ```
+//!
+//! Each backend cooks with a tool of the system, found on `PATH`: `spirv-val` judges Vulkan's
+//! modules, Xcode's `metal` and `metallib` (through `xcrun`) compile Metal's, and DXC compiles
+//! Direct3D 12's. A missing tool is a `CookError` that names it. A module the tool refuses is
+//! left out and named in `PackSummary::refused`; the pack is written all the same.
+
+use std::path::Path;
+
+/// One recorded shader request: an entry point of a text, its constants, the lengths its layout
+/// gives to arrays without one, and what the backend's cooker must know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShaderRequest {
+    bytes: Vec<u8>,
+}
+
+impl ShaderRequest {
+    /// A request from the bytes of its file. Not one: `CookError::NotARequest`.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, CookError> {
+        match super::cooked::read(&bytes) {
+            Some(_) => Ok(Self { bytes }),
+            None => Err(CookError::NotARequest("bytes".into())),
+        }
+    }
+
+    /// The bytes of its file.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The backend that asked: its section of a pack (`SPV1`, `MTL1`, `DXL1`).
+    pub fn backend(&self) -> [u8; 4] {
+        self.read().tag
+    }
+
+    pub(crate) fn read(&self) -> super::cooked::Request<'_> {
+        super::cooked::read(&self.bytes).expect("read when it was made")
+    }
+}
+
+/// The requests in these folders (the `.request` files a recording run wrote), in the order of
+/// their file names. A request is named by its key, so folders recorded on several devices add
+/// up: a name met twice is read once.
+pub fn requests_in(folders: &[impl AsRef<Path>]) -> Result<Vec<ShaderRequest>, CookError> {
+    let mut files = Vec::new();
+    for folder in folders {
+        let folder = folder.as_ref();
+        let io = |error: std::io::Error| CookError::Io(format!("{}: {error}", folder.display()));
+        for file in std::fs::read_dir(folder).map_err(io)? {
+            let file = file.map_err(io)?.path();
+            if file.extension().is_some_and(|e| e == "request") {
+                files.push(file);
+            }
+        }
+    }
+    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    files.dedup_by(|a, b| a.file_name() == b.file_name());
+    let mut requests = Vec::with_capacity(files.len());
+    for file in files {
+        let bytes = std::fs::read(&file)
+            .map_err(|error| CookError::Io(format!("{}: {error}", file.display())))?;
+        let request = ShaderRequest::from_bytes(bytes)
+            .map_err(|_| CookError::NotARequest(file.display().to_string()))?;
+        requests.push(request);
+    }
+    Ok(requests)
+}
+
+/// The backend a pack is cooked for, and in which of its variants. Each list is
+/// comma-separated, as the pack's text repeats it; `None` is the backend's default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CookTarget {
+    /// SPIR-V. `variants`: of `checked`, `robust`, `checked-zero`, `robust-zero`,
+    /// `checked-zero-device`, `robust-zero-device`; all by default.
+    Vulkan { variants: Option<String> },
+    /// metallibs. `systems`: of `macos`, `ios`, `tvos`, `visionos`; `macos` by default.
+    /// `salt`, for measurements only: a comment on top of every compiled text (not of its key),
+    /// so that the system's shader cache sees new libraries.
+    Metal {
+        systems: Option<String>,
+        salt: Option<String>,
+    },
+    /// DXIL. `models`: the minor numbers of the shader models 6.x; the lowest and the highest
+    /// by default.
+    D3d12 { models: Option<String> },
+}
+
+/// What `pack` did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PackSummary {
+    /// Requests of this backend.
+    pub requests: usize,
+    pub modules: usize,
+    /// Of the modules.
+    pub bytes: usize,
+    /// One line for each module the tool refused, left out of the pack.
+    pub refused: Vec<String>,
+    /// All of it in a line.
+    pub said: String,
+}
+
+/// Why no pack was made.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum CookError {
+    /// A file that could not be read or written.
+    Io(String),
+    /// A file, or bytes, that are not a request.
+    NotARequest(String),
+    /// A tool of the system that is not there, or did not run.
+    Tool { tool: String, error: String },
+    /// A variant, system or shader model the backend does not know.
+    Unknown(String),
+    /// A backend this build cannot cook for.
+    Unsupported(String),
+}
+
+impl std::fmt::Display for CookError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CookError::Io(what) => write!(f, "{what}"),
+            CookError::NotARequest(what) => write!(f, "{what}: not a shader request"),
+            CookError::Tool { tool, error } => write!(f, "{tool}: {error}"),
+            CookError::Unknown(what) => write!(f, "{what}"),
+            CookError::Unsupported(what) => write!(f, "this build cannot cook for {what}"),
+        }
+    }
+}
+
+impl std::error::Error for CookError {}
+
+/// Cooks the requests of `target`'s backend (the others are passed over) and writes the pack to
+/// `out`. `about` says which run asked; it ships in the pack, so no names of people, computers
+/// or folders.
+pub fn pack(
+    target: &CookTarget,
+    requests: &[ShaderRequest],
+    about: &str,
+    out: &mut impl std::io::Write,
+) -> Result<PackSummary, CookError> {
+    let (bytes, summary) = match target {
+        CookTarget::Vulkan { variants } => vulkan(requests, variants.as_deref(), about)?,
+        CookTarget::Metal { systems, salt } => {
+            metal(requests, systems.as_deref(), salt.as_deref(), about)?
+        }
+        CookTarget::D3d12 { models } => d3d12(requests, models.as_deref(), about)?,
+    };
+    out.write_all(&bytes)
+        .map_err(|error| CookError::Io(format!("the pack: {error}")))?;
+    Ok(summary)
+}
+
+type Cooked = Result<(Vec<u8>, PackSummary), CookError>;
+
+#[cfg(any(feature = "shader-cook", bloom_vulkan))]
+fn vulkan(requests: &[ShaderRequest], variants: Option<&str>, about: &str) -> Cooked {
+    super::vulkan::cooked::pack(requests, variants, about)
+}
+
+#[cfg(not(any(feature = "shader-cook", bloom_vulkan)))]
+fn vulkan(_: &[ShaderRequest], _: Option<&str>, _: &str) -> Cooked {
+    Err(CookError::Unsupported(
+        "Vulkan (a build with the shader-cook feature can)".into(),
+    ))
+}
+
+#[cfg(bloom_metal)]
+fn metal(
+    requests: &[ShaderRequest],
+    systems: Option<&str>,
+    salt: Option<&str>,
+    about: &str,
+) -> Cooked {
+    super::metal::cooked::pack(requests, systems, salt, about)
+}
+
+#[cfg(not(bloom_metal))]
+fn metal(_: &[ShaderRequest], _: Option<&str>, _: Option<&str>, _: &str) -> Cooked {
+    Err(CookError::Unsupported(
+        "Metal (a build whose backend is Metal can)".into(),
+    ))
+}
+
+#[cfg(any(feature = "d3d12-backend", bloom_d3d12))]
+fn d3d12(requests: &[ShaderRequest], models: Option<&str>, about: &str) -> Cooked {
+    super::d3d12::cooked::pack(requests, models, about)
+}
+
+#[cfg(not(any(feature = "d3d12-backend", bloom_d3d12)))]
+fn d3d12(_: &[ShaderRequest], _: Option<&str>, _: &str) -> Cooked {
+    Err(CookError::Unsupported(
+        "Direct3D 12 (a build with the d3d12-backend feature can)".into(),
+    ))
+}
