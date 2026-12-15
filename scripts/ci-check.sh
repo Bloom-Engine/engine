@@ -556,7 +556,7 @@ run_component() {
         BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan \
           cargo test --release --features vulkan-backend --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests gpu::read_only_depth_tests gpu::owned_pass_tests gpu::validation_tests gpu::destroy_tests \
           > ../../vulkan-results/integer-clears.log 2>&1 \
-          || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|read-only depth|owned passes|validation full|destroy refused|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
+          || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|read-only depth|owned passes|validation full|validation unbuilt|destroy refused|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
       ) || return 1
       grep -E "^integer clears: " vulkan-results/integer-clears.log
       grep -q "bloom vulkan: validation layer on" vulkan-results/integer-clears.log \
@@ -591,6 +591,8 @@ run_component() {
         || { echo "KIT PROVED NOTHING: the full-validation test did not reach its end" >&2; return 2; }
       grep -q "^destroy refused: ok$" vulkan-results/integer-clears.log \
         || { echo "KIT PROVED NOTHING: the destroy test did not reach its end" >&2; return 2; }
+      grep -q "^validation unbuilt: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the unbuilt-pipeline test did not reach its end" >&2; return 2; }
       if grep -q "gpu validation:" vulkan-results/integer-clears.log; then
         echo "the validation layer spoke during the integer clears" >&2
         return 1

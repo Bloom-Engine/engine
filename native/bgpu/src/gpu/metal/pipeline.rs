@@ -74,6 +74,11 @@ impl RenderPipeline {
         }
     }
 
+    /// Whether it could be built (`DeviceErrors::unbuilt`).
+    pub fn is_built(&self) -> bool {
+        self.0.is_some()
+    }
+
     #[inline(always)]
     pub fn built(&self) -> &Built {
         let built = self.0.as_ref();

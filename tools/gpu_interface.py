@@ -31,8 +31,9 @@ NOT_SEARCHED = ("native/bgpu/src/gpu/", "native/third_party/")
 # in: that only makes the list ask more of a backend, never less. A pair that must be left out goes here, with why.
 EXCLUDED = {
     ("Device", "framebuffers_made"): "Vulkan's own test hook, called only by tests/vulkan_surface.rs",
-    ("Buffer", "destroy"): "WebGPU's alone; the one call of that name outside gpu/ is watchOS's scene::destroy",
-    ("Texture", "destroy"): "WebGPU's alone; the one call of that name outside gpu/ is watchOS's scene::destroy",
+    ("Buffer", "destroy"): "not the renderer's; the one call of that name outside gpu/ is watchOS's scene::destroy",
+    ("Texture", "destroy"): "not the renderer's; the one call of that name outside gpu/ is watchOS's scene::destroy",
+    ("QuerySet", "destroy"): "not the renderer's; the one call of that name outside gpu/ is watchOS's scene::destroy",
     ("RenderPipeline", "get_bind_group_layout"): "WebGPU's alone; the calls are on compute pipelines, listed there",
     ("ErrorScope", "pop"): "the scope's type is not exported by every backend; device::push_error_scope's entry pops it",
 }
