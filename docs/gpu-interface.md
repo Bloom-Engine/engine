@@ -508,15 +508,15 @@ That is about 4,000 instructions per draw against 1,400. The engine's draws bind
 ## 5f. Test kits: every target ready to be proven elsewhere
 
 A target's support is done on our side when (1) it compiles on our backend in CI, (2) a kit runs the library suite and
-the golden suite on our backend there with one command, and on `wgpu-backend` for comparison while wgpu exists, and
-(3) its row in 5d says built, kit, and run on what (or "not yet run"). The run can then happen anywhere, by anyone; the
+the golden suite on our backend there with one command, judged against the stored pictures (`tests/golden/`, with
+golden_render's one tolerance table: since issue 402, step 2, no kit compares with wgpu), and (3) its row in 5d says built, kit, and run on what (or "not yet run"). The run can then happen anywhere, by anyone; the
 default row for a target follows its run.
 
 **Every kit says by itself when it proved nothing**, in one line that every kit prints the same way, and exits 2:
 `KIT PROVED NOTHING: <why>`: no GPU adapter, golden tests skipped for want of one, the wrong backend built, no golden
 test passed, no frames captured. Exit 0: everything ran and passed; 1: everything ran and tests failed (the run counts).
 
-**Macs** (`tools/gpu_kit_apple.sh <metal|wgpu> <folder> [--target <triple>]`). Needs macOS 13 or later, Xcode's command line tools
+**Macs** (`tools/gpu_kit_apple.sh metal <folder> [--target <triple>]`). Needs macOS 13 or later, Xcode's command line tools
 (`xcode-select --install`), CMake (the Jolt shim), Rust stable, the repository cloned with `--recurse-submodules`, and
 about 15 GB. It writes `kit.log` (the system; every Metal device with its argument-buffer tier, unified memory and
 power; the one Metal gives a process, which on a Mac with two GPUs may be either; the build; both suites), `frames/`
@@ -529,37 +529,36 @@ says where Jolt came from (a prebuilt folder, or the source). On one Mac:
 
 ```
 git clone --recurse-submodules https://github.com/Bloom-Engine/engine.git && cd engine
-tools/gpu_kit_apple.sh metal kit/metal && tools/gpu_kit_apple.sh wgpu kit/wgpu
-tools/compare_frames.py kit/wgpu/frames kit/metal/frames
+tools/gpu_kit_apple.sh metal kit/metal
 ```
 
-The golden baselines are an M1 Max's, so another GPU may differ from them on both backends; the comparison of the two
-kits on the same GPU is what tells our backend's differences from the GPU's.
+The golden baselines are an M1 Max's, so another GPU may differ from them; golden_render's tolerances (a mean of 2 per
+channel, 1% of pixels past 32/255) are what absorb that. Two runs' frames (two GPUs, or two commits) can still be
+compared with `tools/compare_frames.py <one>/frames <other>/frames`.
 
-**Windows** (`tools\gpu_kit_windows.ps1 <d3d12|vulkan|wgpu> <folder> [-Validation]`). The same folder, line and exit
+**Windows** (`tools\gpu_kit_windows.ps1 <d3d12|vulkan> <folder> [-Validation]`). The same folder, line and exit
 codes as the Mac kit. Needs Windows 10 or 11, Visual Studio 2022 Build Tools with "Desktop development with C++",
 CMake, Rust stable, Git and about 15 GB; run from a "Developer PowerShell for VS 2022". `kit.log` lists every display
 adapter with its driver (the golden suite's `golden adapter:` line says which one the backend took). `vulkan` needs a
-Vulkan 1.1 driver; `wgpu` picks DX12 or Vulkan unless `WGPU_BACKEND` says which. `d3d12` needs a checkout with the
+Vulkan 1.1 driver. `d3d12` needs a checkout with the
 `d3d12-backend` feature (PR 284 and later); without it the kit says it proved nothing. `-Validation` asks for the
 backend's validation layer; for D3D12's GPU-based validation, "Graphics Tools" must be installed once (Optional
 features, as an administrator); a run that asked for the layer and did not get it proved nothing. On one PC:
 
 ```
 git clone --recurse-submodules https://github.com/Bloom-Engine/engine.git; cd engine
+powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 d3d12 kit\d3d12
 powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 vulkan kit\vulkan
-powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 wgpu kit\wgpu
-python tools\compare_frames.py kit\wgpu\frames kit\vulkan\frames
 ```
 
-CI (`gpu-kit-windows`) runs the kit for all three backends on a runner, where it must stop with `KIT PROVED NOTHING`
+CI (`gpu-kit-windows`) runs the kit for both backends on a runner, where it must stop with `KIT PROVED NOTHING`
 (the runner has only Microsoft's software adapters): that checks the script on Windows, not a GPU. The library suite
-on Bloom's backends by name runs in `shared-tests-windows-backends`: the build and the library suite with Bloom's Vulkan
-(D3D12 joins once it is on main); the golden tests and the Vulkan test rig skip there for want of a GPU and say so.
+on Bloom's backends runs in `shared-tests` (Bloom's Direct3D 12, Windows' default) and `shared-tests-windows-backends`
+(Bloom's Vulkan by name); the golden tests and the Vulkan test rig skip there for want of a GPU and say so.
 
 **iPhones, iPads, Apple TVs, Vision Pros and their simulators** (`tools/device_goldens.py`): the golden suite as an
-app, built for each backend (`build native --features metal-native`, `build wgpu --features wgpu-backend`), run with
-`run <name> <UDID> <folder>`, then `tools/compare_frames.py`. `--target <triple>`, given alike to both, picks the
+app (`build native --features metal-native`), run with `run <name> <UDID> <folder>`, judged against the stored pictures;
+`tools/compare_frames.py` compares two runs. `--target <triple>`, given alike to build and run, picks the
 platform: `aarch64-apple-ios` (the default), `aarch64-apple-tvos`, `aarch64-apple-visionos`, or a simulator's
 (`aarch64-apple-ios-sim`, `-tvos-sim`, `-visionos-sim`). A device is reached with `xcrun devicectl` and needs an
 Apple Development identity and a development profile that lists it (`SIGN`, `PROFILE`, `TEAM`). A simulator is

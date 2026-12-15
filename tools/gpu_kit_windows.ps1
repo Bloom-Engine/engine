@@ -3,14 +3,14 @@
 # itself when it proved nothing. docs/gpu-interface.md, "Test kits". The same shape as
 # tools/gpu_kit_apple.sh: the same result line, the same exit codes.
 #
-#   powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 <d3d12|vulkan|wgpu> <folder> [-Validation]
+#   powershell -ExecutionPolicy Bypass -File tools\gpu_kit_windows.ps1 <d3d12|vulkan> <folder> [-Validation]
 #
 #   d3d12    Bloom's Direct3D 12 (feature d3d12-backend). Only in a checkout that has the feature
 #            (PR 284 and after); in one without it, the kit says it proved nothing.
 #   vulkan   Bloom's Vulkan (feature vulkan-backend). Needs a Vulkan 1.1 driver (every current
 #            AMD, Intel and NVIDIA driver has one).
-#   wgpu     the wgpu backend (wgpu-backend): the reference on the same GPU while wgpu exists. On
-#            Windows it picks DX12 or Vulkan; set WGPU_BACKEND=dx12 or vulkan to choose.
+#   wgpu, the former reference, has no mode since issue 402 (step 2): a run is judged by the golden
+#   suite against the stored pictures.
 #
 #   -Validation  asks the backend for its validation layer (WGPU_VALIDATION=1, which Bloom's backends
 #            read too). For D3D12 with GPU-based validation, install "Graphics Tools" first
@@ -21,7 +21,7 @@
 # Rust stable (rustup), Git, the repository cloned with --recurse-submodules, about 15 GB free. Run it
 # from a "Developer PowerShell for VS 2022" so the C++ compiler is found. Writes into <folder>:
 #   kit.log      the machine (Windows, GPUs and drivers), the build, both suites
-#   frames\      every frame the golden suite captured (tools/compare_frames.py compares two kits)
+#   frames\      every frame the golden suite captured (tools/compare_frames.py compares two runs)
 #   differs\     the golden tests whose frames differ from the repository's, with their pictures
 #   result.txt   one line: what the run proved, or "KIT PROVED NOTHING: <why>"
 # Exit code: 0 when everything ran, 1 when tests failed (the run still counts), 2 when it proved nothing.
@@ -31,11 +31,10 @@ param(
     [switch]$Validation
 )
 $ErrorActionPreference = "Continue"
-$usage = "usage: tools\gpu_kit_windows.ps1 <d3d12|vulkan|wgpu> <folder> [-Validation]"
+$usage = "usage: tools\gpu_kit_windows.ps1 <d3d12|vulkan> <folder> [-Validation]"
 switch ($Backend) {
     "d3d12" { $features = "d3d12-backend"; $cfg = "bloom_d3d12" }
     "vulkan" { $features = "vulkan-backend"; $cfg = "bloom_vulkan" }
-    "wgpu" { $features = "wgpu-backend"; $cfg = "" }
     default { [Console]::Error.WriteLine($usage); exit 2 }
 }
 if (-not $Out) { [Console]::Error.WriteLine($usage); exit 2 }
@@ -82,7 +81,7 @@ $real = @($gpus | Where-Object { $_.Name -notmatch "Basic Display|Basic Render|R
 if ($real.Count -eq 0) {
     Nothing "no GPU on this machine besides Microsoft's software adapters (a virtual machine or a CI runner?)"
 }
-if ($Backend -eq "vulkan" -or ($Backend -eq "wgpu" -and $env:WGPU_BACKEND -eq "vulkan")) {
+if ($Backend -eq "vulkan") {
     if (Get-Command vulkaninfo -ErrorAction SilentlyContinue) {
         Log ((vulkaninfo --summary 2>&1 | Select-Object -First 60) -join "`n")
     } elseif (-not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) {
@@ -122,19 +121,15 @@ if (Test-Path "target\golden-artifacts") {
     Move-Item "target\golden-artifacts" (Join-Path $Out "differs")
 }
 
-# What the build selected: bloom-shared's build script names Bloom's backend; wgpu has none.
+# What the build selected: bloom-shared's build script names Bloom's backend.
 $outputs = Get-ChildItem -Path (Join-Path $env:CARGO_TARGET_DIR "release\build") -Filter output -Recurse -ErrorAction SilentlyContinue |
     Where-Object { $_.DirectoryName -match "bloom-shared-" }
 $selected = @($outputs | Select-String -Pattern "rustc-cfg=(bloom_[a-z0-9]+)" -AllMatches |
     ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value } |
     Where-Object { $_ -ne "bloom_native" } | Sort-Object -Unique)
 $selectedText = if ($selected.Count -gt 0) { $selected -join " " } else { "" }
-Log "--- selected backend cfg: $(if ($selectedText) { $selectedText } else { 'none (wgpu)' })"
-if ($cfg) {
-    if ($selectedText -ne $cfg) { Nothing "built for '$(if ($selectedText) { $selectedText } else { 'wgpu' })', not $cfg" }
-} elseif ($selectedText) {
-    Nothing "built for '$selectedText', not wgpu"
-}
+Log "--- selected backend cfg: $(if ($selectedText) { $selectedText } else { 'none' })"
+if ($selectedText -ne $cfg) { Nothing "built for '$(if ($selectedText) { $selectedText } else { 'none' })', not $cfg" }
 
 $text = Get-Content -Path $log
 # A build that failed ran no test: say that, not what the missing tests did not print.
@@ -169,8 +164,8 @@ if ($Validation) {
     if ($text | Where-Object { $_ -match "validation layer.*asked for and not found|asked for and not found|no Direct3D 12 debug layer" }) {
         Nothing "validation was asked for and the layer is not installed (the Vulkan SDK, or Graphics Tools for D3D12)"
     }
-    # wgpu says nothing when the layer it was asked for is missing: look for the layer itself, for
-    # the API the golden suite's adapter is on.
+    # Look for the layer itself too, for the API the golden suite's adapter is on, in case a backend
+    # says nothing when the layer it was asked for is missing.
     if ($adapterLine -match "\(Vulkan,") {
         $layer = $false
         # A layer loaded from a folder (VK_ADD_LAYER_PATH, VK_LAYER_PATH), as the Khronos nightly
@@ -223,7 +218,7 @@ $suites = if ($failed.Count -gt 0) {
 } else {
     "none of $started suites failed"
 }
-$result = "backend $Backend ($(if ($selectedText) { $selectedText } else { 'wgpu' })) on $adapter; golden: $golden; $frames frames; $suites"
+$result = "backend $Backend ($selectedText) on $adapter; golden: $golden; $frames frames; $suites"
 if ($Validation) {
     $result += "; $said validation messages" + $(if ($known) { " ($known lines on the held-back naga message)" } else { "" })
     if ($alive) { $result += "; $alive device(s) alive at the end (the golden suite keeps its ray-query device)" }
