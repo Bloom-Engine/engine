@@ -147,6 +147,7 @@ mod tonemap_lut;
 pub use color_grade::write_neutral as write_color_grade_neutral;
 mod morph_pass;
 pub use morph_pass::MorphFrameStats;
+mod traced_gi;
 mod transmitted_shadows;
 mod transparent_gi;
 #[cfg(feature = "models3d")]
@@ -1028,6 +1029,8 @@ pub struct Renderer {
     pub ssgi_enabled: bool,
     /// Traced room light, step 1 (`set_traced_gi`): opt-in, off by default.
     pub(super) traced_gi: bool,
+    /// `set_env_specular(false)`: the forward IBL specular left out (traced_gi.rs).
+    pub(super) env_specular_off: bool,
     /// Lazy one-layer physical-transmission continuation for the HW ray-query
     /// and SW SDF GI paths. The ordinary shader/pipeline stays selected when
     /// false, so opaque scenes execute the historical first-hit kernel.
@@ -1144,6 +1147,8 @@ pub struct Renderer {
     pt_layered: layered_pbr_pt::PtLayeredRuntimeState,
     /// Accumulation ping-pong bind groups, invalidated with their resources.
     pt_bg: [Option<gpu::BindGroup>; 2],
+    /// What `pt_bg` writes to: the traced diffuse (`traced_gi`) and its SSGI target, or the frame.
+    pt_bg_gi: Option<(bool, usize)>,
     pt_uniform_buffer: gpu::FrameBuffer<PtParamsCpu>,
     /// Vec4 storage-buffer accumulation ping-pong, recreated at trace extent.
     pt_accum_buffers: [Option<gpu::Buffer>; 2],
@@ -5856,7 +5861,7 @@ impl Renderer {
                 label: Some("pt_kernel_shader"),
                 source: gpu::ShaderSource::Wgsl(pt_source.into()),
             });
-            let pt_layout_entries = vec![
+            let mut pt_layout_entries = vec![
                 gpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: gpu::ShaderStages::COMPUTE,
@@ -6078,6 +6083,7 @@ impl Renderer {
                     count: None,
                 },
             ];
+            pt_layout_entries.extend(traced_gi::pt_sky_layout_entries());
             let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                 label: Some("pt_layout"),
                 entries: &pt_layout_entries,
@@ -8381,6 +8387,7 @@ impl Renderer {
             ssgi_radius: 20.0,
             ssgi_enabled: true,
             traced_gi: false,
+            env_specular_off: false,
             // BLOOM_PT env seeds the initial mode for headless/batch
             // verification runs (keypresses don't reach batch runs);
             // the game overrides it live via set_path_tracing.
@@ -8432,6 +8439,7 @@ impl Renderer {
             pt_layout,
             pt_layered: Default::default(),
             pt_bg: [None, None],
+            pt_bg_gi: None,
             pt_uniform_buffer,
             pt_accum_buffers: [None, None],
             pt_moments_buffers: [None, None],
@@ -10124,7 +10132,7 @@ impl Renderer {
         // so keep them lazy. This matters for production scenes whose retained
         // Vertex3D data can exceed a device's single-buffer limit even though
         // their ordinary per-mesh raster and BLAS buffers are fully valid.
-        let build_static_pt_geometry = self.pt_active();
+        let build_static_pt_geometry = self.pt_kernel_wanted();
         let mut geo_vertices: Vec<f32> = Vec::new();
         let mut geo_indices: Vec<u32> = Vec::new();
         let mut geo_secondary_uvs = None;
@@ -11427,6 +11435,7 @@ impl Renderer {
         self.sky_bind_group = Some(bg);
         self.env_diffuse_texture = Some(diffuse_texture);
         self.lighting_bind_group = new_lighting_bg;
+        self.pt_bg = [None, None];
         self.probe_trace_hw_bg_cache = [None, None];
         // EN-021 — the SSR bind group holds an env view; rebuild it when
         // a new HDR panorama is uploaded.
@@ -12751,7 +12760,7 @@ impl Renderer {
         self.lighting_uniforms.frame_misc = preserved_frame_misc;
         self.lighting_uniforms.bounce_terms[2] = preserved_vertex_occlusion;
         // (set_traced_gi is a setting too: bounce_terms.w says the forward diffuse gives way)
-        self.lighting_uniforms.bounce_terms[3] = self.traced_gi_flag();
+        self.lighting_uniforms.bounce_terms[3] = self.bounce_terms_w();
         // The weather is a setting, not per-frame state: it must be in the
         // block for every path that draws with it, including the direct 2D
         // one, which never runs the material system's begin-frame.

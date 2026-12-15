@@ -32,6 +32,7 @@ impl Renderer {
         self.lighting_bg_is_procedural = false;
         // The hardware trace's bind group holds the env view (traced room light's sky).
         self.probe_trace_hw_bg_cache = [None, None];
+        self.pt_bg = [None, None];
         // EN-021 — the SSR bind group holds an env view; rebuild it when
         // the env source swaps.
         self.ssr_bg_cache = None;
@@ -53,6 +54,7 @@ impl Renderer {
         self.lighting_bind_group = new_bg;
         self.lighting_bg_is_procedural = true;
         self.probe_trace_hw_bg_cache = [None, None];
+        self.pt_bg = [None, None];
         // EN-021 — the SSR env-fallback binding should track the active
         // env source. (SSR keeps sampling sky_texture today; nulling the
         // cache here at least rebuilds against the current state on the

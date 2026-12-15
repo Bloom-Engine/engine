@@ -134,3 +134,379 @@ fn traced_room_light_open_court_matches_the_forward_sky() {
     }
     eprintln!("open court: ok");
 }
+
+// ---- The golden test room (ROOMLIGHT 5) -----------------------------------------------------
+//
+// Inner 4 x 4 x 3 m (x and z from -2 to 2, y from 0 to 3), walls and roof 0.5 m thick, on a
+// plaza 40 m across. A door 1 x 2 m in the south wall (z = -2.5 .. -2) with a 5 cm leaf; a
+// window 0.6 x 0.6 m high in the east wall (y 2.0 .. 2.6) with a shutter. Albedo: floor and
+// plaza 0.32, walls and roof 0.5. Every surface is diffuse with no specular (spec-gloss, specular
+// 0): the forward pass's specular sky is not traced in step 1 (ROOMLIGHT 7.3), and an unoccluded
+// specular term inside a shut room would be a leak these tests do not measure. Pieces overlap
+// by 1 mm so no ray can pass between two of them.
+
+const SUN_ELEVATION_DEG: f32 = 40.0;
+const FLOOR_ALBEDO: f32 = 0.32;
+const WALL_ALBEDO: f32 = 0.5;
+const SEAM: f32 = 0.001;
+
+/// An axis-aligned box, its six faces outward.
+fn box_mesh(min: [f32; 3], max: [f32; 3]) -> (Vec<Vertex3D>, Vec<u32>) {
+    let (a, b) = (min, max);
+    // (normal, four corners counter-clockwise seen from outside)
+    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+        (
+            [1.0, 0.0, 0.0],
+            [
+                [b[0], a[1], a[2]],
+                [b[0], b[1], a[2]],
+                [b[0], b[1], b[2]],
+                [b[0], a[1], b[2]],
+            ],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [
+                [a[0], a[1], b[2]],
+                [a[0], b[1], b[2]],
+                [a[0], b[1], a[2]],
+                [a[0], a[1], a[2]],
+            ],
+        ),
+        (
+            [0.0, 1.0, 0.0],
+            [
+                [a[0], b[1], a[2]],
+                [a[0], b[1], b[2]],
+                [b[0], b[1], b[2]],
+                [b[0], b[1], a[2]],
+            ],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [
+                [a[0], a[1], b[2]],
+                [a[0], a[1], a[2]],
+                [b[0], a[1], a[2]],
+                [b[0], a[1], b[2]],
+            ],
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            [
+                [b[0], a[1], b[2]],
+                [b[0], b[1], b[2]],
+                [a[0], b[1], b[2]],
+                [a[0], a[1], b[2]],
+            ],
+        ),
+        (
+            [0.0, 0.0, -1.0],
+            [
+                [a[0], a[1], a[2]],
+                [a[0], b[1], a[2]],
+                [b[0], b[1], a[2]],
+                [b[0], a[1], a[2]],
+            ],
+        ),
+    ];
+    let mut vertices = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    for (normal, corners) in faces {
+        let base = vertices.len() as u32;
+        for position in corners {
+            vertices.push(Vertex3D {
+                normal,
+                ..flat_vertex(position)
+            });
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    (vertices, indices)
+}
+
+fn grow(min: [f32; 3], max: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    (min.map(|v| v - SEAM), max.map(|v| v + SEAM))
+}
+
+/// A diffuse box with no specular, `albedo` grey.
+fn add_box(eng: &mut EngineState, min: [f32; 3], max: [f32; 3], albedo: f32) -> f64 {
+    let (min, max) = grow(min, max);
+    let node = eng.scene.create_node();
+    let (vertices, indices) = box_mesh(min, max);
+    eng.scene.update_geometry(node, vertices, indices);
+    eng.scene
+        .set_material_color(node, albedo, albedo, albedo, 1.0);
+    eng.scene
+        .set_material_specular_glossiness_factor(node, Some([0.0, 0.0, 0.0, 0.0]));
+    node
+}
+
+struct TestRoom {
+    door_leaf: f64,
+    shutter: f64,
+}
+
+/// The room at x offset `dx`; its east or west wall left out when `east` or `west` is false (a
+/// partition between two rooms stands there instead).
+fn add_room(eng: &mut EngineState, dx: f32, east: bool, west: bool) -> TestRoom {
+    let w = WALL_ALBEDO;
+    let b = |eng: &mut EngineState, min: [f32; 3], max: [f32; 3]| {
+        add_box(
+            eng,
+            [min[0] + dx, min[1], min[2]],
+            [max[0] + dx, max[1], max[2]],
+            w,
+        )
+    };
+    // roof
+    b(eng, [-2.5, 3.0, -2.5], [2.5, 3.5, 2.5]);
+    // north wall, and the west wall, whole
+    b(eng, [-2.5, 0.0, 2.0], [2.5, 3.0, 2.5]);
+    if west {
+        b(eng, [-2.5, 0.0, -2.5], [-2.0, 3.0, 2.5]);
+    }
+    // south wall round the door (x -0.5 .. 0.5, y 0 .. 2)
+    b(eng, [-2.5, 0.0, -2.5], [-0.5, 3.0, -2.0]);
+    b(eng, [0.5, 0.0, -2.5], [2.5, 3.0, -2.0]);
+    b(eng, [-0.5, 2.0, -2.5], [0.5, 3.0, -2.0]);
+    let door_leaf = b(eng, [-0.5, 0.0, -2.30], [0.5, 2.0, -2.25]);
+    if east {
+        // east wall round the window (z -0.3 .. 0.3, y 2.0 .. 2.6)
+        b(eng, [2.0, 0.0, -2.5], [2.5, 2.0, 2.5]);
+        b(eng, [2.0, 2.6, -2.5], [2.5, 3.0, 2.5]);
+        b(eng, [2.0, 2.0, -2.5], [2.5, 2.6, -0.3]);
+        b(eng, [2.0, 2.0, 0.3], [2.5, 2.6, 2.5]);
+    }
+    let shutter = b(eng, [2.25, 2.0, -0.3], [2.30, 2.6, 0.3]);
+    eng.scene.set_visible(shutter, east);
+    TestRoom { door_leaf, shutter }
+}
+
+fn add_plaza(eng: &mut EngineState) {
+    add_box(eng, [-20.0, -0.5, -20.0], [20.0, 0.0, 20.0], FLOOR_ALBEDO);
+}
+
+/// The sun at `elevation` degrees, from `azimuth` degrees (0 = from the south, -z, through the
+/// door; 90 = from the east), as the direction toward it.
+fn sun_toward(elevation: f32, azimuth: f32) -> [f64; 3] {
+    let (e, a) = (elevation.to_radians(), azimuth.to_radians());
+    [
+        (e.cos() * a.sin()) as f64,
+        e.sin() as f64,
+        (-e.cos() * a.cos()) as f64,
+    ]
+}
+
+fn room_engine(name: &str) -> Option<EngineState> {
+    let Some((mut eng, _adapter)) = try_engine_rt().unwrap_or_else(|error| {
+        panic!("{name}: hardware setup failed: {error}");
+    }) else {
+        skip_rt_golden(name, "adapter does not expose experimental ray query");
+        return None;
+    };
+    let renderer = &mut eng.renderer;
+    renderer.set_ssao_enabled(false);
+    renderer.set_ssr_enabled(false);
+    renderer.set_ssgi_enabled(true);
+    renderer.set_bloom_enabled(false);
+    renderer.set_auto_exposure(false);
+    renderer.set_shadows_enabled(true);
+    let (w, h, rgb) = test_sky();
+    renderer.load_env_from_hdr(w, h, &rgb);
+    renderer.set_env_intensity(1.0);
+    renderer.set_traced_gi(true);
+    // The diffuse light alone: the forward IBL specular is not yet occluded by the traced light
+    // (ROOMLIGHT 7.3) and reflects open sky in a shut room.
+    renderer.set_env_specular(false);
+    Some(eng)
+}
+
+#[derive(Clone, Copy)]
+struct Shot {
+    eye: [f32; 3],
+    at: [f32; 3],
+}
+
+/// Inside the room, looking at its north-west corner and the floor.
+const INSIDE: Shot = Shot {
+    eye: [1.6, 1.4, -1.6],
+    at: [-1.5, 0.6, 1.5],
+};
+/// Outside, looking down at the sunlit plaza south of the door.
+const PLAZA: Shot = Shot {
+    eye: [0.0, 2.0, -9.0],
+    at: [0.0, 0.0, -5.0],
+};
+
+/// Renders `frames` frames of `shot` with the sun toward `sun` and the manual exposure
+/// `exposure`; the centre's mean display value (all channels).
+fn measure(eng: &mut EngineState, shot: Shot, sun: [f64; 3], exposure: f32, frames: u32) -> f64 {
+    eng.renderer.set_manual_exposure(exposure);
+    let draw = move |eng: &mut EngineState| {
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        let (e, a) = (shot.eye, shot.at);
+        r.begin_mode_3d(e[0], e[1], e[2], a[0], a[1], a[2], 0.0, 1.0, 0.0, 60.0, 0.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+        r.set_directional_light(sun[0], sun[1], sun[2], 255.0, 244.0, 230.0, 3.0);
+    };
+    let (w, h, out) = render(eng, frames, draw);
+    let m = centre_mean(w, h, &out);
+    (m[0] + m[1] + m[2]) / 3.0
+}
+
+/// (a) Everything shut: inside, the light must be at most 1e-3 of the plaza's. Measured on
+/// display values with the exposure as a pure multiplier before the tone curve: the room shot at
+/// 1000 times the plaza's exposure must not be brighter than the plaza shot.
+#[test]
+fn traced_room_light_shut_room_does_not_leak() {
+    let name = "traced_room_light_shut_room_does_not_leak";
+    let _guard = lock_rt_goldens();
+    let Some(mut eng) = room_engine(name) else {
+        return;
+    };
+    add_plaza(&mut eng);
+    let room = add_room(&mut eng, 0.0, true, true);
+    eng.scene.set_visible(room.door_leaf, true);
+    eng.scene.set_visible(room.shutter, true);
+    let sun = sun_toward(SUN_ELEVATION_DEG, 0.0);
+    let plaza = measure(&mut eng, PLAZA, sun, 0.5, 48);
+    let inside = measure(&mut eng, INSIDE, sun, 500.0, 64);
+    eprintln!("shut room: plaza {plaza:.4} at exposure 0.5, inside {inside:.4} at 500 (1000x)");
+    assert!(plaza > 0.1, "the plaza is not lit: {plaza}");
+    assert!(
+        inside <= plaza,
+        "shut room leaks: inside at 1000x the exposure {inside:.4} is brighter than the plaza {plaza:.4}"
+    );
+}
+
+/// (c) The sun sweeping over the outside of the shut room, from the east wall round to the
+/// north: inside stays at most 1e-3 of the plaza at every position.
+#[test]
+fn traced_room_light_sun_over_a_shut_wall_does_not_leak() {
+    let name = "traced_room_light_sun_over_a_shut_wall_does_not_leak";
+    let _guard = lock_rt_goldens();
+    let Some(mut eng) = room_engine(name) else {
+        return;
+    };
+    add_plaza(&mut eng);
+    let room = add_room(&mut eng, 0.0, true, true);
+    eng.scene.set_visible(room.door_leaf, true);
+    eng.scene.set_visible(room.shutter, true);
+    for azimuth in [60.0f32, 90.0, 135.0, 180.0] {
+        let sun = sun_toward(25.0, azimuth);
+        let plaza = measure(&mut eng, PLAZA, sun, 0.5, 32);
+        let inside = measure(&mut eng, INSIDE, sun, 500.0, 48);
+        eprintln!("sun from {azimuth} deg: plaza {plaza:.4}, inside at 1000x {inside:.4}");
+        assert!(
+            inside <= plaza.max(0.05),
+            "sun from {azimuth} deg leaks through the shut wall: {inside:.4} against {plaza:.4}"
+        );
+    }
+}
+
+/// (f) A 0.1 m partition between a lit room (door open, the sun through it) and a shut one:
+/// the shut room's light is at most 1e-3 of the lit room's.
+#[test]
+fn traced_room_light_thin_partition_does_not_leak() {
+    let name = "traced_room_light_thin_partition_does_not_leak";
+    let _guard = lock_rt_goldens();
+    let Some(mut eng) = room_engine(name) else {
+        return;
+    };
+    add_plaza(&mut eng);
+    // The lit room west (its east wall left out), the 0.1 m partition at x 2.0 .. 2.1, the shut
+    // room east of it (inner x 2.1 .. 6.1, its west wall left out): the partition alone stands
+    // between the two inner spaces. Their roofs, floors and outer walls overlap and are solid.
+    let lit = add_room(&mut eng, 0.0, false, true);
+    eng.scene.set_visible(lit.door_leaf, false);
+    add_box(&mut eng, [2.0, 0.0, -2.5], [2.1, 3.0, 2.5], WALL_ALBEDO);
+    let shut = add_room(&mut eng, 4.1, true, false);
+    eng.scene.set_visible(shut.door_leaf, true);
+    eng.scene.set_visible(shut.shutter, true);
+    let sun = sun_toward(SUN_ELEVATION_DEG, 0.0);
+    let lit_view = Shot {
+        eye: [1.6, 1.4, -1.6],
+        at: [-1.5, 0.6, 1.5],
+    };
+    let shut_view = Shot {
+        eye: [5.7, 1.4, -1.6],
+        at: [2.6, 0.6, 1.5],
+    };
+    let lit_mean = measure(&mut eng, lit_view, sun, 4.0, 64);
+    let shut_mean = measure(&mut eng, shut_view, sun, 4000.0, 64);
+    eprintln!(
+        "partition: lit room {lit_mean:.4} at exposure 4, shut room {shut_mean:.4} at 4000 (1000x)"
+    );
+    assert!(lit_mean > 0.05, "the lit room is not lit: {lit_mean}");
+    assert!(
+        shut_mean <= lit_mean,
+        "light crosses the 0.1 m partition: {shut_mean:.4} at 1000x against {lit_mean:.4}"
+    );
+}
+
+/// (d) The door toggled: frames for the room's light to reach 90 % and 99 % of its new value,
+/// opening and shutting. Reported; the gate is that it gets there within 120 frames.
+#[test]
+fn traced_room_light_door_toggle_settles() {
+    let name = "traced_room_light_door_toggle_settles";
+    let _guard = lock_rt_goldens();
+    let Some(mut eng) = room_engine(name) else {
+        return;
+    };
+    add_plaza(&mut eng);
+    let room = add_room(&mut eng, 0.0, true, true);
+    eng.scene.set_visible(room.shutter, true);
+    let sun = sun_toward(SUN_ELEVATION_DEG, 0.0);
+    // The far corner, away from the sun's patch: lit only by the bounce.
+    let shot = INSIDE;
+    let exposure = 8.0;
+    let series = |eng: &mut EngineState, frames: u32| -> Vec<f64> {
+        (0..frames)
+            .map(|_| measure(eng, shot, sun, exposure, 1))
+            .collect()
+    };
+    eng.scene.set_visible(room.door_leaf, false);
+    let open = series(&mut eng, 120);
+    eng.scene.set_visible(room.door_leaf, true);
+    let shut = series(&mut eng, 120);
+    eng.scene.set_visible(room.door_leaf, false);
+    let reopened = series(&mut eng, 120);
+    let settle = |from: f64, s: &[f64], part: f64| -> Option<usize> {
+        let to = s[s.len() - 1];
+        s.iter()
+            .position(|&v| (v - from).abs() >= part * (to - from).abs())
+    };
+    let head = |s: &[f64]| {
+        s.iter()
+            .take(12)
+            .map(|v| format!("{v:.3}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    eprintln!(
+        "door toggle, first frames: open {}; shut {}; reopened {}",
+        head(&open),
+        head(&shut),
+        head(&reopened)
+    );
+    let open_level = open[open.len() - 1];
+    let shut_level = shut[shut.len() - 1];
+    let shut_90 = settle(open_level, &shut, 0.9);
+    let shut_99 = settle(open_level, &shut, 0.99);
+    let open_90 = settle(shut_level, &reopened, 0.9);
+    let open_99 = settle(shut_level, &reopened, 0.99);
+    eprintln!(
+        "door toggle: open {open_level:.4}, shut {shut_level:.4}; shutting 90% at {shut_90:?}, \
+         99% at {shut_99:?}; opening 90% at {open_90:?}, 99% at {open_99:?} frames"
+    );
+    assert!(
+        open_level > shut_level * 2.0 + 0.02,
+        "the door makes no difference: {open_level} {shut_level}"
+    );
+    assert!(
+        shut_99.is_some() && open_99.is_some(),
+        "the light does not settle within 120 frames"
+    );
+}

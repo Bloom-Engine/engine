@@ -27,12 +27,14 @@ impl Renderer {
             self.probe_frame_index = 0;
             self.probe_history_valid = false;
         }
-        self.lighting_uniforms.bounce_terms[3] = self.traced_gi_flag();
+        self.lighting_uniforms.bounce_terms[3] = self.bounce_terms_w();
     }
 
     /// Traced room light, step 1 (docs/design: room light by rays), opt-in and off by default.
-    /// On, a hardware ray that misses returns the environment the forward pass lights with (its
-    /// intensity and the weather applied once), and the forward pass's diffuse sky gives way to
+    /// On, the diffuse sky and bounce are traced: the path tracer's traced diffuse (traced_gi.rs),
+    /// or where it is not built the SSGI probes' hardware trace, whose miss then returns the
+    /// environment the forward pass lights with (its intensity and the weather applied once). The
+    /// forward pass's diffuse sky gives way to
     /// the traced term: diffuse IBL, the ambient seed, the irradiance volume, the bounce grid and
     /// the room lights go to zero for diffuse. Specular is untouched. Without hardware ray queries,
     /// or with SSGI off, it does nothing and the forward pass keeps its own diffuse.
@@ -42,8 +44,13 @@ impl Renderer {
             self.probe_history_idx = 0;
             self.probe_frame_index = 0;
             self.probe_history_valid = false;
+            // The traced diffuse runs on the path tracer's kernel: its ray-scene geometry is
+            // built only while something wants it, so rebuild it now (as set_path_tracing does).
+            self.tlas_built_version = self.tlas_built_version.wrapping_sub(1);
+            self.reset_path_tracing_history(0);
+            self.pt_bg = [None, None];
         }
-        self.lighting_uniforms.bounce_terms[3] = self.traced_gi_flag();
+        self.lighting_uniforms.bounce_terms[3] = self.bounce_terms_w();
     }
 
     /// Whether the traced term carries the diffuse sky this frame: asked for, with SSGI on and a
@@ -52,7 +59,7 @@ impl Renderer {
         let traced = self.traced_gi
             && self.ssgi_enabled
             && self.hw_rt_enabled
-            && self.probe_trace_hw_pipeline.is_some();
+            && (self.pt_pipeline.is_some() || self.probe_trace_hw_pipeline.is_some());
         if traced {
             1.0
         } else {
@@ -62,7 +69,7 @@ impl Renderer {
 
     /// The environment the forward pass lights with: the procedural sky while it drives the
     /// lighting, else the loaded panorama, else the 1x1 default. The traced sky reads it at mip 0.
-    fn traced_sky_view(&self) -> gpu::TextureView {
+    pub(super) fn traced_sky_view(&self) -> gpu::TextureView {
         if self.lighting_bg_is_procedural {
             return self.procedural_sky_equirect_full_view.clone();
         }
@@ -111,6 +118,12 @@ impl Renderer {
         // unchanged. When disabled we just clear `ssgi_rt_view` to
         // transparent (same fallback shape as the old per-pixel path).
         // ============================================================
+        // Traced room light, step 1b: the path tracer's traced diffuse takes this pass's place
+        // and writes the same target (traced_gi.rs).
+        if self.traced_gi_pt() {
+            self.record_pt_pass_mode(encoder, profiler, surf_w, surf_h, true);
+            return;
+        }
         let half_w = (surf_w / 2).max(1);
         let half_h = (surf_h / 2).max(1);
         let gw = self.probe_grid_w;
