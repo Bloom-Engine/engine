@@ -523,8 +523,14 @@ jobs:
         with:
           name: build-macos
 
+  # Both of Bloom's Linux targets, each on its own runner: x86_64, and 64-bit ARM (compiled on
+  # GitHub's ARM runner; nothing runs it on a GPU).
   build-linux:
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -533,10 +539,12 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install system deps (X11, ALSA, cmake, C++ toolchain)
+      # libwayland-dev for wayland-sys (through ashpd in the default build, and wgpu-hal on
+      # wgpu-backend): the x86_64 image has it already, the ARM image does not, so it is named.
+      - name: Install system deps (X11, Wayland, ALSA, cmake, C++ toolchain)
         run: |
           tools/ci/apt_update.sh \
-            libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libwayland-dev \
             libasound2-dev libpulse-dev \
             pkg-config cmake build-essential
 
@@ -547,8 +555,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/linux/target
-          key: ${{ runner.os }}-linux-crate-${{ hashFiles('native/linux/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-linux-crate-
+          key: ${{ runner.os }}-${{ runner.arch }}-linux-crate-${{ hashFiles('native/linux/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-linux-crate-
 
       - name: full / host-build
         run: |
@@ -559,7 +567,7 @@ jobs:
         if: failure()
         uses: ./.github/actions/upload-ci-failure
         with:
-          name: build-linux
+          name: build-linux-${{ matrix.runner }}
 
   build-windows:
     runs-on: windows-latest

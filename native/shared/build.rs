@@ -96,6 +96,13 @@ fn default_backend() -> Option<&'static str> {
         // for the same targets (Cargo.toml), and the Windows crate asks the same question in its
         // own words (`BLOOM_D3D12` in its lib.rs).
         ("windows", _, _) => Some("bloom_d3d12"),
+        // Linux PCs: Bloom's Vulkan. x86_64 has run it (issue 366: the Linux kit on a real GPU is
+        // its proof); 64-bit ARM is compiled only (CI's build-linux on an ARM runner), never run:
+        // no target stays behind on wgpu. No OpenGL path (issue 402): a machine below Vulkan 1.1
+        // and the engine's limits is told so at start. ash and naga's two halves come without a
+        // feature here too (Cargo.toml), and the Linux crate asks the same question in its own
+        // words (`BLOOM_VULKAN` in its lib.rs).
+        ("linux", "x86_64" | "aarch64", _) => Some("bloom_vulkan"),
         // The browser: Bloom's WebGPU (docs/webgpu-backend.md), with the `web` feature it is built
         // on. No WebGL fallback: a browser without WebGPU gets a page that says so
         // (native/web/bloom_glue.js, `notSupported`). Gate: the browser goldens and smoke in
