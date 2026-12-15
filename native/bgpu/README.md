@@ -48,7 +48,10 @@ differences:
 - **Passes borrow their encoder**, as wgpu's did before `forget_lifetime`. A program that keeps a pass
   as an object of its own takes an owned one: `encoder.into_render_pass(|e| e.begin_render(&targets))`
   (or `into_compute_pass`) holds the encoder, `pass.with(|p| p.draw(0..3, 0..1))` records, and
-  `pass.end()` gives the encoder back. The encoder is locked by its type, not at run time.
+  `pass.end()` gives the encoder back. The encoder is locked by its type, not at run time. Owned passes
+  are `Send` where the backend's are (Metal, at least), and a layer reports its own validation errors,
+  such as a call on a locked encoder, with `device.report_validation_error(..)` (not on the web, whose
+  scopes are the browser's).
 - **Fewer checks than WebGPU.** bgpu validates what keeps the GPU safe (limits, usage conflicts within a pass)
   and leaves the rest to the program. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's promises on top.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`

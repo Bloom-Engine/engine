@@ -122,3 +122,25 @@ fn owned_passes_give_their_encoder_back() {
     drop(encoder.into_render_pass(|e| e.begin_render(&targets)));
     eprintln!("owned passes: ok");
 }
+
+/// On Metal the backend's passes and encoder are `Send`, so the owned passes are: a layer keeps
+/// them in a `Mutex` in a registry that wants `Send + Sync`.
+#[cfg(bloom_metal)]
+const _: fn() = || {
+    fn send<T: Send>() {}
+    send::<gpu::OwnedRenderPass>();
+    send::<gpu::OwnedComputePass>();
+};
+
+/// A layer's own validation error (a call on a locked encoder) reaches the scopes as bgpu's do.
+#[test]
+fn a_layer_reports_a_validation_error() {
+    let Some((device, _queue)) = device() else {
+        return;
+    };
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    device.report_validation_error("encoder is locked");
+    let error = pollster::block_on(scope.pop()).expect("the layer's error");
+    assert!(error.to_string().contains("encoder is locked"), "{error}");
+    eprintln!("owned passes: layer error: ok");
+}
