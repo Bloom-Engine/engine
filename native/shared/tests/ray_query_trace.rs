@@ -49,7 +49,7 @@ fn a_ray_hits_a_known_triangle_and_another_misses() {
     // WGPU_VALIDATION=1 turns the validation layer on, as in the golden suite.
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
+        ..bloom_shared::gpu_env::descriptor_from_env()
     });
     let Ok(adapter) =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

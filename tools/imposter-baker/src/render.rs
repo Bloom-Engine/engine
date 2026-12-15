@@ -61,7 +61,7 @@ async fn bake_async(opts: BakeOptions<'_>) -> Result<BakedAtlas, String> {
     // WGPU_VALIDATION=1 turns the backend's validation on, as in the golden suite.
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
+        ..bloom_shared::gpu_env::descriptor_from_env()
     });
     let adapter = instance
         .request_adapter(&gpu::RequestAdapterOptions {

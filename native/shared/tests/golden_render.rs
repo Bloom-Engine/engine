@@ -429,7 +429,7 @@ impl log::Log for ValidationMessages {
 }
 
 fn try_engine() -> Option<EngineState> {
-    let mut descriptor = gpu::InstanceDescriptor::new_without_display_handle();
+    let mut descriptor = bloom_shared::gpu_env::descriptor();
     if std::env::var("WGPU_VALIDATION").is_ok_and(|value| value != "0") {
         // WGPU_VALIDATION and WGPU_DEBUG are wgpu's own names; it reads them only when asked.
         descriptor.flags = descriptor.flags.with_env();
@@ -1820,7 +1820,7 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends,
         backend_options,
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
     let rt_mask = gpu::Features::EXPERIMENTAL_RAY_QUERY;
     // BLOOM_GOLDEN_CPU=1 (the lavapipe job): a software rasterizer with ray queries traces too,

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 ///   are in one `MTLResidencySet` on the queue, so every command buffer has them, and a pass
 ///   names nothing. The set changes only when a mesh enters or leaves the scene. This is what
 ///   wgpu does too (once per command buffer there).
-/// - **Before those systems**, or with `BLOOM_METAL_RESIDENCY_SET=0`: every compute pass that
+/// - **Before those systems**, or with `Lacking::residency_sets`: every compute pass that
 ///   binds the scene names each mesh (`useResource`), once per mesh.
 #[derive(Debug)]
 pub struct Scene {
@@ -65,12 +65,8 @@ fn key(mesh: &Kept<AccelerationStructure>) -> usize {
 
 /// Whether the system has residency sets, and they are not turned off.
 fn residency_sets(device: &ProtocolObject<dyn MTLDevice>) -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // `Lacking::residency_sets`, process-wide; unsaid, the variable.
-    let legacy = || std::env::var("BLOOM_METAL_RESIDENCY_SET").is_ok_and(|v| v.trim() == "0");
-    let off = crate::gpu::vocab::NO_RESIDENCY_SETS
-        .get()
-        .unwrap_or_else(|| *OFF.get_or_init(legacy));
+    // `Lacking::residency_sets`, process-wide; unsaid, they are used.
+    let off = crate::gpu::vocab::NO_RESIDENCY_SETS.get().unwrap_or(false);
     let object: &objc2::runtime::AnyObject = device.as_ref();
     !off && object
         .class()

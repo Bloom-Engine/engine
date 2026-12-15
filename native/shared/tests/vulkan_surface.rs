@@ -187,7 +187,7 @@ mod surface {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::VULKAN,
             flags: gpu::InstanceFlags::default().with_env(),
-            ..gpu::InstanceDescriptor::new_without_display_handle()
+            ..bloom_shared::gpu_env::descriptor()
         });
         let window = window::Window::new(SIZE);
         let surface = unsafe { instance.create_surface_unsafe(window.target()) }.unwrap();

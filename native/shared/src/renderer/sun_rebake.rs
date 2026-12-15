@@ -148,7 +148,7 @@ mod tests {
         use crate::gpu;
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
-            ..gpu::InstanceDescriptor::new_without_display_handle()
+            ..crate::gpu_env::descriptor()
         });
         let adapter = crate::test_device::found(
             "sun_rebake.rs: no adapter",

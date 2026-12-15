@@ -394,7 +394,7 @@ mod tests {
     fn engine() -> Option<crate::engine::EngineState> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
-            ..gpu::InstanceDescriptor::new_without_display_handle()
+            ..crate::gpu_env::descriptor()
         });
         let adapter = crate::test_device::found(
             "scene_cover.rs: no adapter",

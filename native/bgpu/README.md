@@ -171,9 +171,9 @@ variables, read only with the `measure` feature, which is off by default (`src/g
 
 ## Environment variables
 
-What an option does not say is, for now, still read from the old `BLOOM_*` variable, and some behaviour is still
-switched by `BLOOM_*` and `WGPU_*` variables only, for example cooked shader packs (`BLOOM_COOKED_SHADERS`). RFC
-0004 section 2 turns them into options and APIs, one step at a time.
+bgpu reads no `BLOOM_*` variable for these options; what an option does not say is bgpu's default. Some behaviour
+is still switched by `BLOOM_*` and `WGPU_*` variables, for example cooked shader packs (`BLOOM_COOKED_SHADERS`).
+RFC 0004 section 2 turns them into options and APIs, one step at a time.
 
 ## Licence
 

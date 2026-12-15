@@ -60,9 +60,9 @@ administrator rights (Graphics Tools, for the debug layer, were installed by the
   made, unless all of it was written before. A partial `write_buffer` or `write_texture`
   zeroes first. Workgroup memory is zeroed in the shader, as wgpu does.
   - The proof: the feature `d3d12-garbage` fills new memory with a pattern when it is made.
-    With it, the golden suite is as without it. With it and `BGPU_MEASURE_SKIP_ZEROING=1`,
+    With it, the golden suite is as without it. With it and `BGPU_MEASURE_SKIP_ZEROING=1` (and the `measure` feature),
     22 tests fail and 1,345 of 1,507 frames differ.
-- **DXC two at a time** (`BGPU_MEASURE_DXC_AT_ONCE` sets another number), when shaders are
+- **DXC two at a time** (`BGPU_MEASURE_DXC_AT_ONCE`, with the `measure` feature, sets another number), when shaders are
   compiled in the process. Each compile holds tens of MiB while it runs. On static-ultra:
 
   | Compiles at once | Peak private memory | Time to 60 frames |

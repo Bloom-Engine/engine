@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 static TOTALS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
@@ -32,27 +32,24 @@ pub(crate) fn uploaded(to_buffer: bool, bytes: usize) {
     UPLOADED[usize::from(!to_buffer)].fetch_add(bytes as u64, Relaxed);
 }
 
-/// `BLOOM_PASS_STATS=1` (app_services/device_info.rs prints them): each render pass's counts by
+/// `Diagnostics::pass_stats` (the engine's app_services/device_info.rs prints them): each render
+/// pass's counts by
 /// its label, `[passes, draws, triangles]`, since the previous `pass_totals`. Off, a pass keeps no
 /// label and this stays empty.
 static BY_LABEL: Mutex<Vec<(Box<str>, [u64; 3])>> = Mutex::new(Vec::new());
 
 fn by_label() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    let legacy = || std::env::var("BLOOM_PASS_STATS").is_ok_and(|v| !v.is_empty() && v != "0");
-    // `Diagnostics::pass_stats`, process-wide; unsaid, the variable.
-    super::vocab::PASS_STATS
-        .get()
-        .unwrap_or_else(|| *ON.get_or_init(legacy))
+    // `Diagnostics::pass_stats`, process-wide; unsaid, off.
+    super::vocab::PASS_STATS.get().unwrap_or(false)
 }
 
 /// The render passes ended since the previous call, by label: `[passes, draws, triangles]`.
-/// Empty unless `BLOOM_PASS_STATS` is set.
+/// Empty unless `Diagnostics::pass_stats` is set.
 pub fn pass_totals() -> Vec<(Box<str>, [u64; 3])> {
     std::mem::take(&mut *BY_LABEL.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// `BLOOM_PASS_STATS=1`: what building ray-tracing structures did since the previous
+/// `Diagnostics::pass_stats`: what building ray-tracing structures did since the previous
 /// `build_totals` (issue 375): meshes built and refitted, scenes built, their instances, the
 /// buffers made for it (scratch and instances) and their bytes, and the residency calls made
 /// for the meshes. Off, nothing is counted.
@@ -77,7 +74,7 @@ static BUILDS: Mutex<BuildTotals> = Mutex::new(BuildTotals {
     residency_calls: 0,
 });
 
-/// Adds to the build counts, when `BLOOM_PASS_STATS` is on; off, one load of a flag.
+/// Adds to the build counts, when `Diagnostics::pass_stats` is on; off, one load of a flag.
 #[allow(dead_code)]
 pub(super) fn count_builds(add: impl FnOnce(&mut BuildTotals)) {
     if by_label() {
@@ -85,7 +82,8 @@ pub(super) fn count_builds(add: impl FnOnce(&mut BuildTotals)) {
     }
 }
 
-/// The ray-tracing build counts since the previous call. All zero unless `BLOOM_PASS_STATS` is
+/// The ray-tracing build counts since the previous call. All zero unless `Diagnostics::pass_stats`
+/// is
 /// set.
 pub fn build_totals() -> BuildTotals {
     std::mem::take(&mut *BUILDS.lock().unwrap_or_else(|e| e.into_inner()))
@@ -99,12 +97,12 @@ pub fn build_totals() -> BuildTotals {
 pub(super) struct Drawn {
     draws: u64,
     triangles: u64,
-    /// Only with `BLOOM_PASS_STATS`.
+    /// Only with `Diagnostics::pass_stats`.
     label: Option<Box<str>>,
 }
 
 impl Drawn {
-    /// A pass's counts, kept under its label too when `BLOOM_PASS_STATS` asks for that.
+    /// A pass's counts, kept under its label too when `Diagnostics::pass_stats` asks for that.
     pub fn labelled(label: Option<&str>) -> Self {
         Self::keeping(by_label().then(|| label.unwrap_or("(no label)").into()))
     }
@@ -174,7 +172,7 @@ mod tests {
                 "{label:?}"
             );
         }
-        // And as the backends make it, whatever BLOOM_PASS_STATS says in this run.
+        // And as the backends make it, whatever `Diagnostics::pass_stats` says in this run.
         assert_eq!(ended_by(|| drop(Drawn::labelled(Some("hdr")))), 1);
         assert_eq!(ended_by(|| drop(Drawn::labelled(None))), 1);
     }

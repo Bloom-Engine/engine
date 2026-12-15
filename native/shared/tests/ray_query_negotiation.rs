@@ -20,7 +20,7 @@ fn the_renderer_gets_its_preferred_device_with_ray_queries() {
     let required = std::env::var("BLOOM_REQUIRE_RAY_QUERY").as_deref() == Ok("1");
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
+        ..bloom_shared::gpu_env::descriptor_from_env()
     });
     let Ok(adapter) =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

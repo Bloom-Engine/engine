@@ -806,7 +806,7 @@ unsafe fn init_engine_for_hwnd(
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends,
         backend_options,
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
 
     let surface = unsafe {

@@ -24,7 +24,7 @@ use bloom_shared::scene::SceneGraph;
 fn try_renderer() -> Option<Renderer> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
@@ -287,7 +287,7 @@ fn output_scale_does_not_compound_through_render_scale_changes() {
 fn dropping_a_renderer_releases_its_textures() {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
     let Ok(adapter) =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

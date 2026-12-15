@@ -283,7 +283,7 @@ pub extern "C" fn bloom_init_window(
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends,
             flags: gpu::InstanceFlags::default(),
-            ..gpu::InstanceDescriptor::new_without_display_handle()
+            ..bloom_shared::gpu_env::descriptor()
         });
 
         // Create surface from ANativeWindow
@@ -1292,7 +1292,7 @@ pub extern "C" fn Java_com_bloomengine_game_BloomGameBridge_nativeIsLowTier(
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: backend_choice(),
         flags: gpu::InstanceFlags::default(),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
     let name = pollster_block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
         power_preference: gpu::PowerPreference::HighPerformance,

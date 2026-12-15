@@ -4,7 +4,7 @@
 //! wgpu refuses such a pass (conflicting usages, RESOURCE and COLOR_TARGET); Metal, Vulkan and
 //! D3D12 draw it, with the texture in whichever state was asked for last, and the driver may draw
 //! anything. On the same switch as the limit checks (`limit_check::on`: debug builds, and
-//! `BLOOM_GPU_CHECK=1`), a backend keeps what a pass draws to and compares each bind group set
+//! `Diagnostics::checks`), a backend keeps what a pass draws to and compares each bind group set
 //! in it; a part of a texture in both panics, naming the pass, the group and the parts. With
 //! `Validation::Full` on the device it is checked too, and is a validation error that makes the
 //! command buffer invalid instead (`Pass::full`), as WebGPU's is. Parts that do not meet (another
@@ -54,7 +54,7 @@ impl Pass {
         })
     }
 
-    /// A refusal is a validation error (`Validation::Full`), not a panic (`BLOOM_GPU_CHECK`).
+    /// A refusal is a validation error (`Validation::Full`), not a panic (`Diagnostics::checks`).
     pub fn full(&self) -> bool {
         self.full
     }

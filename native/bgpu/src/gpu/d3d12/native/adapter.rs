@@ -100,10 +100,10 @@ fn software(desc: &DXGI_ADAPTER_DESC1) -> bool {
 }
 
 /// The debug layer, when validation is asked for: `InstanceFlags::VALIDATION` (as wgpu reads
-/// `WGPU_VALIDATION`), or `Diagnostics::layer` (unsaid, `BLOOM_D3D12_DEBUG=1`).
-/// `Diagnostics::gpu_validation` (unsaid, `BLOOM_D3D12_GPU_VALIDATION=1`) adds the GPU-based
+/// `WGPU_VALIDATION`), or `Diagnostics::layer`.
+/// `Diagnostics::gpu_validation` adds the GPU-based
 /// validation. Needs `d3d12SDKLayers.dll`: the Windows feature "Graphics Tools", or an Agility
-/// SDK (`Options::agility`, unsaid `BLOOM_D3D12_AGILITY` and `BLOOM_D3D12_AGILITY_VERSION`);
+/// SDK (`Options::agility`);
 /// devices are then made by that SDK. Without either the run goes on and says so. Returns (on,
 /// the factory of devices).
 fn debug_layer(
@@ -111,17 +111,8 @@ fn debug_layer(
     options: &crate::gpu::Options,
 ) -> (bool, Option<Com<ID3D12DeviceFactory>>) {
     let said = options.debug.layer;
-    let asked = flags.contains(InstanceFlags::VALIDATION)
-        || said.unwrap_or_else(|| std::env::var("BLOOM_D3D12_DEBUG").as_deref() == Ok("1"));
-    let agility = options.agility.clone().or_else(|| {
-        let folder = std::env::var("BLOOM_D3D12_AGILITY").ok();
-        let mut agility = crate::gpu::Agility::new(folder.filter(|f| !f.is_empty())?);
-        let version = std::env::var("BLOOM_D3D12_AGILITY_VERSION").ok();
-        if let Some(version) = version.and_then(|v| v.parse().ok()) {
-            agility.version = version;
-        }
-        Some(agility)
-    });
+    let asked = flags.contains(InstanceFlags::VALIDATION) || said.unwrap_or(false);
+    let agility = options.agility.clone();
     let factory = agility.and_then(|agility| {
         let (folder, version) = (
             agility.folder.to_string_lossy().into_owned(),
@@ -173,7 +164,7 @@ fn debug_layer(
     };
     unsafe { debug.EnableDebugLayer() };
     let gpu = options.debug.gpu_validation;
-    if gpu.unwrap_or_else(|| std::env::var("BLOOM_D3D12_GPU_VALIDATION").as_deref() == Ok("1")) {
+    if gpu.unwrap_or(false) {
         unsafe { debug.SetEnableGPUBasedValidation(true) };
     }
     (true, factory)
@@ -215,8 +206,8 @@ impl Instance {
         self.0.as_ref()
     }
 
-    /// In the system's order for speed, software (WARP) last. `BLOOM_D3D12_ADAPTER=<part of a
-    /// name>` puts the GPUs of that name before all others: a comparison with another backend
+    /// In the system's order for speed, software (WARP) last. `Options::adapter` (part of a
+    /// name) puts the GPUs of that name before all others: a comparison with another backend
     /// on a computer with two GPUs must be on one of them.
     fn adapters(&self, software_first: bool) -> Vec<Adapter> {
         let Some(loaded) = &self.0 else {
@@ -244,10 +235,7 @@ impl Instance {
                 found,
             });
         }
-        let wanted = loaded.options.adapter.clone().or_else(|| {
-            let name = std::env::var("BLOOM_D3D12_ADAPTER").ok();
-            name.filter(|name| !name.is_empty())
-        });
+        let wanted = loaded.options.adapter.clone();
         all.sort_by_key(|adapter| {
             let named = wanted
                 .as_ref()
@@ -361,14 +349,9 @@ impl Adapter {
     }
 
     /// The model shaders are cooked for: 6.8 where the device has it, else 6.0.
-    /// `BLOOM_D3D12_SHADER_MODEL=6.0` asks for 6.0 anyway, to test that variant.
+    /// `Lacking::shader_model_6` asks for 6.0 anyway, to test that variant.
     fn shader_model(&self) -> ShaderModel {
-        let lowest = self
-            .loaded
-            .options
-            .lacking
-            .shader_model_6
-            .unwrap_or_else(|| std::env::var("BLOOM_D3D12_SHADER_MODEL").as_deref() == Ok("6.0"));
+        let lowest = self.loaded.options.lacking.shader_model_6.unwrap_or(false);
         match self.has().shader_model >= ShaderModel::HIGHEST.0 && !lowest {
             true => ShaderModel::HIGHEST,
             false => ShaderModel::LOWEST,
@@ -423,10 +406,9 @@ impl Adapter {
             | Features::PRIMITIVE_INDEX;
         let arrays = Features::TEXTURE_BINDING_ARRAY
             | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
-        // BLOOM_D3D12_NO_ARRAYS=1 is a device without them, to run that path.
+        // `Lacking::arrays` is a device without them, to run that path.
         let lacking = self.loaded.options.lacking.arrays;
-        let wanted =
-            !lacking.unwrap_or_else(|| std::env::var_os("BLOOM_D3D12_NO_ARRAYS").is_some());
+        let wanted = !lacking.unwrap_or(false);
         out.set(
             arrays,
             wanted && has.binding_tier.0 >= D3D12_RESOURCE_BINDING_TIER_3.0,
@@ -437,13 +419,11 @@ impl Adapter {
 
     /// Ray queries (`rays.rs`): raytracing tier 1.1, and shaders cooked for 6.5 or later, which
     /// `RayQuery` needs (so not in the 6.0 variant). On by default since the renderer's ray-query
-    /// paths ran in a game on this backend (issue 329, A3), as on Vulkan; `BLOOM_D3D12_RAYS=0`
+    /// paths ran in a game on this backend (issue 329, A3), as on Vulkan; `Lacking::rays`
     /// turns them off.
     fn rays(&self) -> bool {
         let lacking = self.loaded.options.lacking.rays;
-        !lacking.unwrap_or_else(|| std::env::var("BLOOM_D3D12_RAYS").as_deref() == Ok("0"))
-            && self.has().rays
-            && self.shader_model().0 >= 5
+        !lacking.unwrap_or(false) && self.has().rays && self.shader_model().0 >= 5
     }
 
     /// As wgpu's Direct3D 12 backend reports them for binding tier 3, which every adapter
@@ -562,7 +542,7 @@ impl Adapter {
         };
         let shader_model = self.shader_model();
         let info = self.loaded.options.debug.info;
-        if info.unwrap_or_else(|| std::env::var_os("BLOOM_D3D12_INFO").is_some()) {
+        if info.unwrap_or(false) {
             eprintln!(
                 "bloom d3d12: {}, shaders {}, DXC {:?}, debug layer {}",
                 name(&self.desc),

@@ -408,7 +408,7 @@ fn try_virtual_pbr_renderer() -> Option<Renderer> {
 fn try_virtual_pbr_renderer_or_none() -> Option<Renderer> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..crate::gpu_env::descriptor()
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

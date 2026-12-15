@@ -170,7 +170,7 @@ fn try_device(required_features: gpu::Features) -> Option<(gpu::Device, gpu::Que
 fn try_device_or_none(required_features: gpu::Features) -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..crate::gpu_env::descriptor()
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

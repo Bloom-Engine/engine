@@ -1560,7 +1560,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn try_tier_a_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
-        let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
+        let instance = gpu::Instance::new(crate::gpu_env::descriptor());
         let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
             power_preference: gpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,

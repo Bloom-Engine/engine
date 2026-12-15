@@ -562,7 +562,7 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::PRIMARY),
         // WGPU_DX12_COMPILER=dxc, so wgpu's DX12 compiles with DXC as Bloom's backend does.
         backend_options: gpu::BackendOptions::from_env_or_default(),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..bloom_shared::gpu_env::descriptor()
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))

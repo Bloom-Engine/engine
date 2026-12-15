@@ -11,7 +11,7 @@ use crate::shadows::NUM_CASCADES;
 fn engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
-        ..gpu::InstanceDescriptor::new_without_display_handle()
+        ..crate::gpu_env::descriptor()
     });
     let adapter = crate::test_device::found(
         "shadow_empty_cascade_tests.rs: no adapter",

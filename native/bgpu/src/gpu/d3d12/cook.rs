@@ -737,12 +737,8 @@ pub fn cook_entry(
     let dxil = slot.get_or_init(|| {
         made = true;
         compile(&source, &entry, &profile).map_err(|error| {
-            let legacy = || std::env::var_os("BLOOM_D3D12_HLSL_ON_ERROR").is_some();
-            // `Diagnostics::hlsl_on_error`, process-wide; unsaid, the variable.
-            if crate::gpu::vocab::HLSL_ON_ERROR
-                .get()
-                .unwrap_or_else(legacy)
-            {
+            // `Diagnostics::hlsl_on_error`, process-wide; unsaid, off.
+            if crate::gpu::vocab::HLSL_ON_ERROR.get().unwrap_or(false) {
                 eprintln!("{source}");
             }
             format!("{entry}: {error}")
