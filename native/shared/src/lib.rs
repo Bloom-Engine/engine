@@ -26,6 +26,7 @@ pub mod compressed_texture;
 pub mod cooked_scene_store;
 #[cfg(all(feature = "image-extras", not(target_arch = "wasm32")))]
 pub mod cooked_texture_store;
+pub mod device_verdict;
 pub mod display;
 pub mod emoji;
 pub mod ffi;
