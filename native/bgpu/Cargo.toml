@@ -1,0 +1,105 @@
+[package]
+name = "bgpu"
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "MIT"
+description = "Bloom GPU: one set of native GPU backends (Metal, Vulkan, Direct3D 12, WebGPU) behind a wgpu-shaped API, chosen at compile time"
+repository = "https://github.com/Bloom-Engine/engine"
+readme = "README.md"
+keywords = ["gpu", "graphics", "metal", "vulkan", "webgpu"]
+categories = ["graphics", "rendering::graphics-api"]
+# The backend of the build reaches the crates that depend on bgpu through this key: build.rs prints
+# `cargo:backend=<cfg>` (and `external`, `external_base`), which a dependent's build script reads as
+# DEP_BGPU_BACKEND (docs/rfc/0004-bgpu.md, section 2).
+links = "bgpu"
+
+[features]
+# The browser (wasm32): Bloom's WebGPU is the backend of a wasm32 build with this feature.
+web = []
+# Bloom's own WebGPU backend by name (src/gpu/webgpu); the default of wasm32 with `web`.
+webgpu-backend = ["web"]
+# Bloom's Metal by name (src/gpu/metal/native); the default on Apple's systems.
+metal-native = ["dep:dispatch2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
+# Tests only, with metal-native: names the textures bound before their first write.
+unwritten-check = ["metal-native"]
+# The Vulkan code of src/gpu/vulkan (ash), without making it the backend.
+vulkan-native = ["dep:ash"]
+# Bloom's Vulkan by name (src/gpu/vulkan/native); the default on Linux and Android, 64-bit.
+vulkan-backend = ["shader-cook"]
+# Tests only: the Vulkan backend reports what a driver is free to draw wrongly.
+vulkan-check = ["vulkan-backend"]
+# The offline WGSL to SPIR-V cooker, src/gpu/vulkan/cook.rs.
+shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
+# Bloom's Direct3D 12 by name (src/gpu/d3d12); the default on Windows.
+d3d12-backend = ["d3d12-cook"]
+# WGSL to HLSL to DXIL, for the Direct3D 12 backend and its offline cooker.
+d3d12-cook = ["naga/wgsl-in", "naga/hlsl-out"]
+# Tests only, with d3d12-backend: new memory is filled with garbage rather than zeroed.
+d3d12-garbage = ["d3d12-backend"]
+# A backend whose source is outside this repository: the folder BLOOM_EXTERNAL_BACKEND names is compiled
+# as `gpu::external` (docs/gpu-interface.md, "An external backend"). Alone, or with d3d12-backend or
+# vulkan-backend as its base.
+external-backend = []
+# Tests only: overwrites every `gpu::FrameBuffer` after each frame (src/gpu/frame_buffer.rs).
+frame-buffer-check = []
+# The golden tests in a browser: a wait on the device suspends until the page reports the GPU done.
+web-goldens = ["web"]
+# For the test builds of crates that use bgpu: the test-device helpers (src/test_device.rs), and one
+# test at a time on WARP, Windows' software Direct3D 12.
+test-support = []
+
+[dependencies]
+naga = { version = "29", features = ["wgsl-in"] }
+ash = { version = "0.38", optional = true }
+log = "0.4"
+raw-window-handle = "0.6"
+libc = "0.2"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+naga = { version = "29", features = ["msl-out"] }
+objc2-metal = { version = "0.3", optional = true }
+dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["block2"] }
+objc2-foundation = { version = "0.3", optional = true }
+objc2-quartz-core = { version = "0.3", optional = true }
+raw-window-metal = { version = "1.1", optional = true }
+
+# The targets whose default is Bloom's Metal (build.rs, `default_backend`): its crates without a feature.
+[target.'cfg(any(all(target_os = "macos", target_env = "", target_abi = ""), target_os = "ios", all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "visionos", target_arch = "aarch64")))'.dependencies]
+objc2-metal = "0.3"
+dispatch2 = { version = "0.3", default-features = false, features = ["block2"] }
+objc2-foundation = "0.3"
+objc2-quartz-core = "0.3"
+raw-window-metal = "1.1"
+
+# Windows' default, Bloom's Direct3D 12: its crates without a feature.
+[target.'cfg(windows)'.dependencies]
+naga = { version = "29", features = ["wgsl-in", "hlsl-out"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Direct3D_Dxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+# Android and Linux, 64-bit: Bloom's Vulkan, its crates without a feature.
+[target.'cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
+ash = "0.38"
+naga = { version = "29", features = ["wgsl-in", "spv-out"] }
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+ash = "0.38"
+naga = { version = "29", features = ["wgsl-in", "spv-out"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# HtmlCanvasElement: `gpu::SurfaceTarget::Canvas` (src/gpu/vocab.rs).
+web-sys = { version = "0.3", features = ["console", "HtmlCanvasElement"] }
+
+[dev-dependencies]
+pollster = "0.4"

@@ -169,7 +169,7 @@ impl Instance {
         };
         let mut devices = unsafe { loaded.raw.enumerate_physical_devices() }.unwrap_or_default();
         // Below Vulkan 1.1 a device is not offered: the backend calls 1.1 functions on it. Without
-        // a device the app says it is below Bloom's minimum (crate::minimum) instead of failing.
+        // a device the app says it is below Bloom's minimum (bloom-shared's `minimum`) instead of failing.
         devices.retain(|physical| {
             let properties = unsafe { loaded.raw.get_physical_device_properties(*physical) };
             let offered = offered(properties.api_version);

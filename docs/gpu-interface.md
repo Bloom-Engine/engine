@@ -1,6 +1,6 @@
 # The `gpu` interface
 
-What the renderer programs against once the wgpu aliases in `native/shared/src/gpu` are replaced. So far only the buffer
+What the renderer programs against once the wgpu aliases in `native/bgpu/src/gpu` are replaced. So far only the buffer
 types, the device and recording wrappers, and the render targets exist. The audit below describes `gpu-layer` at 6c358f68; what changed since is under "Done". The audit's per-site lists are in `gpu-interface-audit.md`.
 
 Rules: the backend is a compile-time choice; the wgpu backend must do per frame what the renderer does today and no
@@ -337,14 +337,14 @@ What it taught:
 
 ## 5d. The native Metal backend
 
-`src/gpu/metal/native/`. **The default on Macs with Apple's chips and on iPhones and iPads** (since 12 December 2026, `build.rs`, `default_backend`):
+`native/bgpu/src/gpu/metal/native/`. **The default on Macs with Apple's chips and on iPhones and iPads** (since 12 December 2026, `build.rs`, `default_backend`):
 a game gets it with no feature set. Feature `metal-native` still names it, on any Apple target. `frame-buffer-check` runs on any backend but Direct3D 12's.
 
 **wgpu is gone** (issue 402, step 3, 15 December 2026): its backend (`src/gpu/wgpu_*.rs`), the feature `wgpu-backend`, the graph check on
 wgpu-core's usage tracking (`graph-check`; a check on Bloom's own backends under `BLOOM_GPU_CHECK` is its own issue), the API trace (`trace`,
 `gpu::Trace`), the patched wgpu-core, wgpu-hal and metal crates, and the wgpu-only tests (`framebuffer_lifetimes`, `framebuffer_surface`). Main
 a160b76d still has them. naga stays, named by bloom-shared itself. A target without a row below has no backend, and its build
-stops with a `compile_error!` that says so (`src/gpu/mod.rs`). Where the rows below and the sections after them speak of wgpu, they record
+stops with a `compile_error!` that says so (`native/bgpu/src/gpu/mod.rs`). Where the rows below and the sections after them speak of wgpu, they record
 what was compared or measured while it was there.
 
 Where a build gets which backend with no feature set:
@@ -593,7 +593,7 @@ not changed before.
 
 An optional capability of the interface (RFC 0003, `docs/rfc/0003-platform-upscaler.md`): `Adapter::platform_upscaler_limits`,
 `Device::create_platform_upscaler`, `CommandEncoder::platform_upscale` (its own step between passes), with the vocabulary in
-`src/gpu/vocab/upscaler.rs`. A backend without one declares `pub enum PlatformUpscaler {}`: the limits are `None`, nothing is
+`native/bgpu/src/gpu/vocab/upscaler.rs`. A backend without one declares `pub enum PlatformUpscaler {}`: the limits are `None`, nothing is
 made, and the renderer's `Option<PlatformUpscaler>` compiles to nothing. **Opt-in, and nothing in the renderer uses it yet**
 (the wiring and the switch are the RFC's second PR). `BLOOM_PLATFORM_UPSCALER=off` hides it.
 
@@ -660,12 +660,12 @@ static dispatch, inlined as they are, nothing virtual and no crate boundary.
 - **Selecting it.** `--features external-backend` with `BLOOM_EXTERNAL_BACKEND=<absolute folder>`. The folder holds a
   `mod.rs` that declares `pub mod native` with the names a built-in backend's `native` has (`Instance`, `Adapter`,
   `Device`, `Queue`, `Buffer`, ..., `frame_ended`, `util`). `build.rs` writes `#[path = "<folder>/mod.rs"] mod external;`
-  into `$OUT_DIR/external_backend.rs`, which `src/gpu/mod.rs` includes; `gpu::` then exports `external::native::*`.
+  into `$OUT_DIR/external_backend.rs`, which `native/bgpu/src/gpu/mod.rs` includes; `gpu::` then exports `external::native::*`.
 - **Where to start.** `native/shared/tests/external_backend_template`: a backend with no base, one file per area, every
   body `todo!()`. Copy the folder. CI compiles the library and its tests through it, so it is always complete.
-- **What it must provide.** `src/gpu/interface.rs`: one entry per type and method the engine uses, compiled in every
+- **What it must provide.** `native/bgpu/src/gpu/interface.rs`: one entry per type and method the engine uses, compiled in every
   build and never called. A missing or mismatched method is a compile error under the entry's name: the work list.
-  `tools/gpu_interface.py --check` (the gpu-facade job) holds the list to the methods the code outside `src/gpu` calls
+  `tools/gpu_interface.py --check` (the gpu-facade job) holds the list to the methods the code outside `native/bgpu/src/gpu` calls
   (the library, its tests and the platform crates):
   - those every native backend has, listed plainly;
   - those only some have, under the `#[cfg]` where they apply: `Adapter::is_surface_supported` and
@@ -725,7 +725,7 @@ The objects (devices, buffers, pipelines, passes) are each backend's own. The pl
 answer with (formats, limits, descriptors, enums) was still wgpu's, lent to every backend by `pub use ::wgpu::{…}`:
 in `wgpu_backend.rs`, in each native backend's `mod.rs`, and in the browser backend's `borrowed.rs`, which may not
 pass its gate while it names wgpu. The vocabulary replaced those names with Bloom's own, slice by slice, in
-`src/gpu/vocab.rs` and `src/gpu/vocab/`, one set of files for every backend, with no `::wgpu` name in them.
+`native/bgpu/src/gpu/vocab.rs` and `native/bgpu/src/gpu/vocab/`, one set of files for every backend, with no `::wgpu` name in them.
 
 - **Same names, same shapes.** A call site does not change when a name becomes Bloom's: the renderer and the
   platform crates compile as they were. Where a definition's text follows wgpu's, it is used under wgpu's licence
@@ -834,7 +834,7 @@ From the review of the first version:
 7. Targets are borrowed per pass; what Vulkan has to keep, its backend keeps (section 4).
 8. Console SDK access: with the owner. **Section 7 stays unconfirmed until then.**
 9. Memory reads as zero until written, on every backend (section 1).
-10. A backend lives in its own folder (`src/gpu/metal/`, `src/gpu/vulkan/`, `src/gpu/d3d12/`, `src/gpu/webgpu/`), with its own list of names in its `native/mod.rs`. `mod.rs` re-exports one list by
+10. A backend lives in its own folder (`native/bgpu/src/gpu/metal/`, `native/bgpu/src/gpu/vulkan/`, `native/bgpu/src/gpu/d3d12/`, `native/bgpu/src/gpu/webgpu/`), with its own list of names in its `native/mod.rs`. `mod.rs` re-exports one list by
     `cfg`, so the choice stays at compile time.
 
 ## Done since the first version

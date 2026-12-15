@@ -12,42 +12,42 @@ jolt = []
 # --no-default-features (or --features mp3,jolt) to drop notify from
 # the dep tree entirely.
 hot-reload = ["dep:notify"]
-web = ["dep:web-time"]
+web = ["dep:web-time", "bgpu/web"]
 # The golden tests in a browser (tools/web_goldens.py): compiles the frame capture and its
 # diagnostics, which a web game does not have. Never in a shipped build.
-web-goldens = ["web"]
-# Bloom's own WebGPU backend for the browser (src/gpu/webgpu, docs/webgpu-backend.md): the backend of
+web-goldens = ["web", "bgpu/web-goldens"]
+# Bloom's own WebGPU backend for the browser (../bgpu/src/gpu/webgpu, docs/webgpu-backend.md): the backend of
 # every wasm32 build with `web`, so naming it changes nothing there.
-webgpu-backend = ["web"]
+webgpu-backend = ["web", "bgpu/webgpu-backend"]
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
-# On any backend (src/gpu/frame_buffer.rs, `check`).
-frame-buffer-check = []
-# Bloom's own Vulkan backend, src/gpu/vulkan. Not a backend yet.
-vulkan-native = ["dep:ash"]
-# Vulkan without wgpu (src/gpu/vulkan/native): the backend of the build. Being brought up.
-vulkan-backend = ["shader-cook"]
+# On any backend (../bgpu/src/gpu/frame_buffer.rs, `check`).
+frame-buffer-check = ["bgpu/frame-buffer-check"]
+# Bloom's own Vulkan backend, ../bgpu/src/gpu/vulkan. Not a backend yet.
+vulkan-native = ["dep:ash", "bgpu/vulkan-native"]
+# Vulkan without wgpu (../bgpu/src/gpu/vulkan/native): the backend of the build. Being brought up.
+vulkan-backend = ["shader-cook", "bgpu/vulkan-backend"]
 # Tests only: the native Vulkan backend reports what wgpu's validation would have refused and a driver is free
 # to draw wrongly. So far: a texture bound to a shader and attached in the same render pass.
-vulkan-check = ["vulkan-backend"]
-# The offline WGSL to SPIR-V cooker, src/gpu/vulkan/cook.rs.
-shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out"]
-# Bloom's own Direct3D 12 backend (src/gpu/d3d12), Windows only. The default backend of every
-# Windows target without the feature (build.rs, `default_backend`, and the target's dependencies
+vulkan-check = ["vulkan-backend", "bgpu/vulkan-check"]
+# The offline WGSL to SPIR-V cooker, ../bgpu/src/gpu/vulkan/cook.rs.
+shader-cook = ["vulkan-native", "naga/wgsl-in", "naga/spv-out", "bgpu/shader-cook"]
+# Bloom's own Direct3D 12 backend (../bgpu/src/gpu/d3d12), Windows only. The default backend of every
+# Windows target without the feature (native/bgpu/build.rs, `default_backend`, and the target's dependencies
 # below), so naming it changes nothing there; it is kept for builds that name their backend.
-d3d12-backend = ["d3d12-cook"]
-# WGSL to HLSL to DXIL, for the Direct3D 12 backend and its offline cooker (src/gpu/d3d12/cook.rs).
-d3d12-cook = ["naga/wgsl-in", "naga/hlsl-out"]
+d3d12-backend = ["d3d12-cook", "bgpu/d3d12-backend"]
+# WGSL to HLSL to DXIL, for the Direct3D 12 backend and its offline cooker (../bgpu/src/gpu/d3d12/cook.rs).
+d3d12-cook = ["naga/wgsl-in", "naga/hlsl-out", "bgpu/d3d12-cook"]
 # A backend whose source is outside this repository: the folder BLOOM_EXTERNAL_BACKEND names is
 # compiled into this crate as `gpu::external` (docs/gpu-interface.md, "An external backend"). Alone,
 # or with one base: d3d12-backend or vulkan-backend.
-external-backend = []
+external-backend = ["bgpu/external-backend"]
 # Tests only, with d3d12-backend: new memory is filled with garbage rather than zeroed by the
-# system, to prove that nothing reads what was never written (src/gpu/d3d12/native/uploads.rs).
-d3d12-garbage = ["d3d12-backend"]
-# Tests only, with metal-native: names the textures bound before their first write (src/gpu/metal/native/unwritten.rs).
-unwritten-check = ["metal-native"]
-# On Apple's systems: Metal without wgpu (src/gpu/metal/native).
-metal-native = ["dep:block2", "dep:dispatch2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
+# system, to prove that nothing reads what was never written (../bgpu/src/gpu/d3d12/native/uploads.rs).
+d3d12-garbage = ["d3d12-backend", "bgpu/d3d12-garbage"]
+# Tests only, with metal-native: names the textures bound before their first write (../bgpu/src/gpu/metal/native/unwritten.rs).
+unwritten-check = ["metal-native", "bgpu/unwritten-check"]
+# On Apple's systems: Metal without wgpu (../bgpu/src/gpu/metal/native).
+metal-native = ["bgpu/metal-native", "dep:block2", "dep:dispatch2", "dep:objc2-metal", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-metal"]
 # EN-014 — 3D model loading (glTF + DDS) and the ModelManager. Pure-2D
 # games disable this via Perry's `[native-library."<pkg>"]` feature
 # forwarding to drop gltf/gltf_json/image_dds from the binary entirely.
@@ -85,6 +85,8 @@ cmake = "0.1"
 half = "2"
 
 [dependencies]
+# Bloom's GPU layer (native/bgpu): `crate::gpu` is its `gpu` module, re-exported (src/lib.rs).
+bgpu = { path = "../bgpu" }
 bloom-geometry-format = { path = "../../crates/bloom-geometry-format", optional = true }
 bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true }
 ash = { version = "0.38", optional = true }
@@ -130,13 +132,13 @@ objc2 = "0.6"
 naga = { version = "29", features = ["msl-out"] }
 block2 = { version = "0.6", optional = true }
 objc2-metal = { version = "0.3", optional = true }
-# Cooked libraries handed to Metal as bytes (src/gpu/metal/cooked.rs); objc2-metal already takes it.
+# Cooked libraries handed to Metal as bytes (../bgpu/src/gpu/metal/cooked.rs); objc2-metal already takes it.
 dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["block2"] }
 objc2-foundation = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 raw-window-metal = { version = "1.1", optional = true }
 
-# Bloom's Direct3D 12 is the backend of Windows, every target: build.rs, `default_backend`, says
+# Bloom's Direct3D 12 is the backend of Windows, every target: native/bgpu/build.rs, `default_backend`, says
 # the same. Its crates without a feature: `windows`, and naga's two
 # halves the shader cooker needs (`d3d12-cook`).
 [target.'cfg(windows)'.dependencies]
@@ -155,7 +157,7 @@ windows = { version = "0.62", features = [
 
 # Bloom's Metal is the backend of Macs (Apple's chips and Intel), of iPhones and iPads with their
 # simulators and Mac Catalyst (both architectures), of Apple TVs and their simulator, and of Vision
-# Pro and its simulator: build.rs, `default_backend`, says the same targets. The crates of the
+# Pro and its simulator: native/bgpu/build.rs, `default_backend`, says the same targets. The crates of the
 # `metal-native` feature, without it.
 [target.'cfg(any(all(target_os = "macos", target_env = "", target_abi = ""), target_os = "ios", all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "visionos", target_arch = "aarch64")))'.dependencies]
 block2 = "0.6"
@@ -165,7 +167,7 @@ objc2-foundation = "0.3"
 objc2-quartz-core = "0.3"
 raw-window-metal = "1.1"
 
-# Bloom's Vulkan is the backend of Android on 64-bit ARM and x86_64 (emulators): build.rs, `default_backend`, says
+# Bloom's Vulkan is the backend of Android on 64-bit ARM and x86_64 (emulators): native/bgpu/build.rs, `default_backend`, says
 # the same targets. The
 # crates of the `vulkan-backend` feature, without it: ash, and naga with the two halves the shader
 # cooker needs (a second entry for one crate adds its features for this target).
@@ -173,7 +175,7 @@ raw-window-metal = "1.1"
 ash = "0.38"
 naga = { version = "29", features = ["wgsl-in", "spv-out"] }
 
-# And of Linux on x86_64 and 64-bit ARM (build.rs, `default_backend`): the same crates, without the feature.
+# And of Linux on x86_64 and 64-bit ARM (native/bgpu/build.rs, `default_backend`): the same crates, without the feature.
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 ash = "0.38"
 naga = { version = "29", features = ["wgsl-in", "spv-out"] }
@@ -211,5 +213,7 @@ required-features = ["vulkan-backend"]
 bloom-web-test-macro = { path = "web-test-macro" }
 
 [dev-dependencies]
+# The test-device helpers and one test at a time on WARP, in this crate's tests (bgpu's `test-support`).
+bgpu = { path = "../bgpu", features = ["test-support"] }
 log = "0.4"
 pollster = "0.4"

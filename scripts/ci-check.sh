@@ -79,7 +79,7 @@ done
 
 lane_components() {
   case "$1" in
-    quick) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory" ;;
+    quick) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory bgpu-alone" ;;
     full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-backend package-check" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
@@ -255,7 +255,7 @@ run_component() {
       node tools/validate-ffi.js
       hr "documentation and package contracts"
       node tools/validate-docs.js
-      hr "render backend layer: no direct wgpu use outside native/shared/src/gpu"
+      hr "render backend layer: no direct wgpu use outside native/bgpu/src/gpu"
       python3 tools/gpu_facade.py --check
       ;;
     file-ratchet)
@@ -264,13 +264,28 @@ run_component() {
       hr "file-size ratchet"
       known_red file-ratchet node tools/check-file-lines.js
       ;;
+    bgpu-alone)
+      # bgpu without the engine, as an outside program gets it (docs/rfc/0004-bgpu.md): its own
+      # lock, no engine crate in the build, its tests, examples and docs; and the browser's backend.
+      hr "bgpu alone: cargo build --locked --all-targets (library, tests, examples), no engine crate"
+      (
+        cd native/bgpu
+        cargo build --release --locked --all-targets
+        if cargo tree --locked -e normal,build --prefix none | grep -qE '^bloom-'; then
+          echo "bgpu's dependency tree has an engine crate in it" >&2
+          exit 1
+        fi
+      )
+      hr "bgpu alone for the browser: cargo check --locked --target wasm32-unknown-unknown --features web"
+      ( cd native/bgpu && cargo check --release --locked --target wasm32-unknown-unknown --features web )
+      ;;
     package-check)
       hr "the npm package as installed: every platform crate's manifest resolves from it"
       tools/ci/package_check.sh
       ;;
     gpu-facade)
       # Its own job too, so a red contracts job cannot hide it.
-      hr "render backend layer: no direct wgpu use outside native/shared/src/gpu; no backend names wgpu"
+      hr "render backend layer: no direct wgpu use outside native/bgpu/src/gpu; no backend names wgpu"
       python3 tools/gpu_facade.py --check
       hr "what a backend provides: src/gpu/interface.rs against the methods the renderer calls"
       python3 tools/gpu_interface.py --check
@@ -278,12 +293,27 @@ run_component() {
     fmt)
       hr "bloom-shared: cargo fmt --check"
       ( cd native/shared && known_red fmt cargo fmt --check )
+      hr "bgpu: cargo fmt --check"
+      ( cd native/bgpu && cargo fmt --check )
       ;;
     clippy)
       # Apart from fmt, so that formatting cannot keep it from running.
       hr "bloom-shared: strict clippy correctness/performance policy"
       (
         cd native/shared
+        cargo clippy --release --no-deps -- \
+          -A warnings \
+          -D clippy::correctness \
+          -D clippy::suspicious \
+          -D clippy::perf \
+          -A clippy::empty-line-after-doc-comments \
+          -A clippy::manual-memcpy \
+          -A clippy::not-unsafe-ptr-arg-deref \
+          -A clippy::cloned-ref-to-slice-refs
+      )
+      hr "bgpu: strict clippy correctness/performance policy"
+      (
+        cd native/bgpu
         cargo clippy --release --no-deps -- \
           -A warnings \
           -D clippy::correctness \
@@ -301,6 +331,8 @@ run_component() {
         # Bloom's Direct3D 12, Windows' default (issue 329, A5), on the runner's software adapter
         # (WARP): green, every suite.
         ( cd native/shared && cargo test --release )
+        hr "bgpu: cargo test --release (its own tests: the backends, the vocabulary, the checks)"
+        ( cd native/bgpu && cargo test --release )
         # The external-backend seam over the Direct3D 12 base: the stub re-exports the base's names,
         # so this proves the seam compiles here (the run is the Vulkan base's, on lavapipe). The
         # folder must be an absolute Windows path: cygpath gives one under Git Bash.
@@ -312,6 +344,8 @@ run_component() {
         )
       else
         ( cd native/shared && cargo test --release )
+        hr "bgpu: cargo test --release (its own tests: the backends, the vocabulary, the checks)"
+        ( cd native/bgpu && cargo test --release )
       fi
       ;;
     shared-tests-backend)
@@ -456,7 +490,7 @@ run_component() {
       # "skip:" line, and the two rig tests must be among those that passed.
       hr "Bloom's Vulkan unit tests on lavapipe, validation layer required"
       (
-        cd native/shared
+        cd native/bgpu
         BLOOM_VULKAN_RIG_REQUIRED=1 cargo test --release --features vulkan-backend --lib gpu::vulkan:: \
           > ../../vulkan-results/vulkan-unit.log 2>&1 \
           || { tail -60 ../../vulkan-results/vulkan-unit.log; exit 1; }
@@ -512,7 +546,7 @@ run_component() {
       # a test that dies on lavapipe compared them (issue 329, pull request 344).
       hr "integer clears on Bloom's Vulkan on lavapipe, validation layer on"
       (
-        cd native/shared
+        cd native/bgpu
         BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan \
           cargo test --release --features vulkan-backend --lib gpu::clear_tests -- --nocapture \
           > ../../vulkan-results/integer-clears.log 2>&1 \
@@ -712,7 +746,7 @@ run_component() {
       export BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan BLOOM_VULKAN_INFO=1
       hr "Bloom's Vulkan unit tests on lavapipe (Windows), validation layer required"
       (
-        cd native/shared
+        cd native/bgpu
         BLOOM_VULKAN_RIG_REQUIRED=1 cargo test --release --features vulkan-backend --lib gpu::vulkan:: \
           > ../../vulkan-results/vulkan-unit.log 2>&1 \
           || { tail -60 ../../vulkan-results/vulkan-unit.log; exit 1; }

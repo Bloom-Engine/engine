@@ -208,6 +208,30 @@ jobs:
   # every platform crate's manifest read by Cargo from the unpacked tree, so a path the package
   # does not ship fails here and not in a game's build.
   # ---------------------------------------------------------------------------
+  # ---------------------------------------------------------------------------
+  # bgpu, Bloom's GPU layer, built alone as an outside program depends on it
+  # (docs/rfc/0004-bgpu.md): its own lock, no engine crate, and the browser's
+  # backend for wasm32.
+  # ---------------------------------------------------------------------------
+  bgpu-alone:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: quick / bgpu-alone
+        run: |
+          ./scripts/ci-check.sh --quick --component bgpu-alone
+          node tools/ci-ran.js --quick bgpu-alone
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: bgpu-alone
+
   package-check:
     runs-on: ubuntu-22.04
     steps:
@@ -246,7 +270,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # The render backend layer's rule (tools/gpu_facade.py): no direct wgpu use
-  # outside native/shared/src/gpu, and no backend that names wgpu. Also in
+  # outside native/bgpu/src/gpu, and no backend that names wgpu. Also in
   # contracts; a job of its own so a red contracts job cannot hide it.
   # ---------------------------------------------------------------------------
   gpu-facade:
@@ -586,7 +610,7 @@ jobs:
       matrix:
         include:
           # Bloom's Android targets: 64-bit ARM, and x86_64 for the emulators. Both default to
-          # Bloom's Vulkan (native/shared/build.rs, `default_backend`). 32-bit ARM and x86 are not
+          # Bloom's Vulkan (native/bgpu/build.rs, `default_backend`). 32-bit ARM and x86 are not
           # Bloom's targets (issue 402) and have no rows.
           - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
           - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
@@ -633,7 +657,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # The Windows targets besides x86_64 with MSVC: ARM64 (MSVC) and the GNU toolchain. Bloom's
-  # Direct3D 12 is their default backend too (native/shared/build.rs, `default_backend`), and no
+  # Direct3D 12 is their default backend too (native/bgpu/build.rs, `default_backend`), and no
   # such machine is in the loop: this proves they compile, nothing more (docs/gpu-interface.md).
   # Jolt is left out as in mobile-targets; the C of minimp3 needs the target's compiler, which
   # the runner image has (the MSVC ARM64 tools; MinGW-w64).
@@ -841,7 +865,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           if git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
-              | grep -qE '^(native/android/|native/shared/src/gpu/vulkan/|tools/android_goldens\.py|tools/ci/android_emulator_kit\.sh)'; then
+              | grep -qE '^(native/android/|native/bgpu/src/gpu/vulkan/|tools/android_goldens\.py|tools/ci/android_emulator_kit\.sh)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -943,7 +967,7 @@ jobs:
           fi
           files="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
           echo "$files"
-          if echo "$files" | grep -qE '^(native/web/|native/shared/src/gpu/webgpu/|native/shared/src/web_goldens\.rs|tools/web_goldens|tools/ci/web_smoke\.py)'; then
+          if echo "$files" | grep -qE '^(native/web/|native/bgpu/src/gpu/webgpu/|native/shared/src/web_goldens\.rs|tools/web_goldens|tools/ci/web_smoke\.py)'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"

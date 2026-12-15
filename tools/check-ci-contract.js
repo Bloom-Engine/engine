@@ -10,7 +10,7 @@ const read = (relative) =>
   fs.readFileSync(path.join(root, relative), "utf8").replace(/\r\n/g, "\n");
 
 const expectedLanes = new Map([
-  ["quick", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory"]],
+  ["quick", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "bgpu-alone"]],
   ["full", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-backend", "package-check"]],
   ["web", ["wasm-check", "wasm-build", "browser-smoke"]],
   ["cross", ["target-check"]],
@@ -54,6 +54,7 @@ const workflowCommands = [
   "./scripts/ci-check.sh --quick --component file-ratchet",
   "./scripts/ci-check.sh --quick --component fmt",
   "./scripts/ci-check.sh --quick --component clippy",
+  "./scripts/ci-check.sh --quick --component bgpu-alone",
   "./scripts/ci-check.sh --full --component host-build",
   "./scripts/ci-check.sh --full --component shared-tests-backend",
   "./scripts/ci-check.sh --full --component package-check",
@@ -188,7 +189,7 @@ for (const evidencePath of [
     failures += 1;
   }
 }
-if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 18) {
+if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 19) {
   console.error("FAIL  every Tests job must upload failure evidence");
   failures += 1;
 }

@@ -178,7 +178,7 @@ def build(name, arguments):
     text, count = re.subn(r'"bloom_goldens": import\d+', '"bloom_goldens": globalThis.__bloomGoldens', text)
     # Bloom's own WebGPU backend (the build has `--features webgpu-backend`): its imports come from bloom_gpu.js.
     text, own = re.subn(r'"bloom_gpu": import\d+', '"bloom_gpu": globalThis.__bloomGpu.imports', text)
-    shutil.copy(SHARED / "src/gpu/webgpu/js/bloom_gpu.js", to)
+    shutil.copy(ROOT / "native/bgpu/src/gpu/webgpu/js/bloom_gpu.js", to)
     if count == 0 or "import * as" in text:
         sys.exit("the bindings' shape is not the expected one: bloom_goldens is not imported as a module")
     glue.write_text(text)

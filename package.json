@@ -28,6 +28,11 @@
   "files": [
     "src/",
     "perry.config.ts",
+    "native/bgpu/Cargo.toml",
+    "native/bgpu/Cargo.lock",
+    "native/bgpu/build.rs",
+    "native/bgpu/README.md",
+    "native/bgpu/src/**",
     "native/shared/Cargo.toml",
     "native/shared/Cargo.lock",
     "native/shared/build.rs",

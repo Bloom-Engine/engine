@@ -1,0 +1,106 @@
+# bgpu — Bloom GPU
+
+One set of native GPU backends behind a wgpu-shaped Rust API: **Metal**, **Vulkan**, **Direct3D 12** and
+**WebGPU**, plus any backend plugged in through the external-backend seam. It is the GPU layer of the
+[Bloom engine](https://github.com/Bloom-Engine/engine), usable on its own.
+
+**Status: alpha.** The API is the engine's, and it changes with it until 0.1.0. The plan, including what bgpu
+still lacks for a WebGPU-API program, is [RFC 0004](../../docs/rfc/0004-bgpu.md).
+
+## One backend per build, chosen at compile time
+
+| Target | Backend |
+|---|---|
+| macOS, iOS and iPadOS (devices, simulators, Mac Catalyst), tvOS and visionOS on 64-bit ARM | Metal |
+| Linux and Android, x86_64 and 64-bit ARM | Vulkan 1.1 or later |
+| Windows | Direct3D 12 |
+| wasm32 with the feature `web` | WebGPU (the browser's) |
+
+A feature names another backend where the target has it: `vulkan-backend` (Vulkan on Windows, or on a Mac
+over MoltenVK), `metal-native`, `d3d12-backend`, `webgpu-backend`. The types are the backend's own types:
+no trait objects and no dispatch at run time. A target with no backend stops at compile time with a sentence
+that says so. `build.rs` holds the table (`default_backend`).
+
+A crate that depends on bgpu can learn the backend in its own build script: bgpu has `links = "bgpu"`, so
+`DEP_BGPU_BACKEND` holds `bloom_metal`, `bloom_vulkan`, `bloom_d3d12` or `bloom_webgpu`.
+
+## Using it
+
+Until bgpu is published, depend on it from git:
+
+```toml
+[dependencies]
+bgpu = { git = "https://github.com/Bloom-Engine/engine", branch = "main" }
+```
+
+Cargo finds the package inside the repository by its name. Pin a `rev` for a build that must not move.
+
+The names follow wgpu 29's (`Instance`, `Adapter`, `Device`, `Queue`, the descriptors), with these
+differences:
+
+- **Render passes.** A pass begins with `encoder.begin_render(&RenderTargets { .. })`, built from
+  `ColorTarget::new(view, load, store)` and `DepthTarget`. There is no default store operation.
+- **Fewer checks than WebGPU.** bgpu validates what keeps the GPU safe (limits, usage conflicts within a pass)
+  and leaves the rest to the program. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's promises on top.
+- **What is missing**, RFC 0004 sections 6 and 8:
+  - buffer mapping with WebGPU's semantics;
+  - error scopes for recording errors, and device loss;
+  - automatic layouts for render pipelines;
+  - render bundles, occlusion queries, the blend constant, `destroy()`, and stencil on Metal.
+
+## A triangle
+
+[`examples/triangle.rs`](examples/triangle.rs) draws one triangle into an offscreen texture on the build's
+backend: `cargo run --example triangle`. The core of it:
+
+```rust
+let instance = bgpu::Instance::new(bgpu::InstanceDescriptor::new_without_display_handle());
+let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+
+let module = device.create_shader_module(bgpu::ShaderModuleDescriptor {
+    label: Some("triangle"),
+    source: bgpu::ShaderSource::Wgsl(SHADER.into()),
+});
+let pipeline = device.create_render_pipeline(&bgpu::RenderPipelineDescriptor {
+    label: Some("triangle"),
+    layout: None,
+    vertex: bgpu::VertexState { module: &module, entry_point: Some("vs"),
+                                compilation_options: Default::default(), buffers: &[] },
+    primitive: Default::default(),
+    depth_stencil: None,
+    multisample: Default::default(),
+    fragment: Some(bgpu::FragmentState { module: &module, entry_point: Some("fs"),
+                                         compilation_options: Default::default(),
+                                         targets: &[Some(format.into())] }),
+    multiview_mask: None,
+    cache: None,
+});
+
+let mut encoder = device.create_command_encoder(&Default::default());
+{
+    let color = [Some(bgpu::ColorTarget::new(&view, bgpu::LoadOp::Clear(bgpu::Color::BLACK),
+                                             bgpu::StoreOp::Store))];
+    let mut pass = encoder.begin_render(&bgpu::RenderTargets {
+        label: Some("triangle"), color: &color, depth: None, timestamps: None,
+    });
+    pass.set_pipeline(&pipeline);
+    pass.draw(0..3, 0..1);
+}
+queue.submit([encoder.finish()]);
+```
+
+To draw to a window, create a surface from a `raw-window-handle` window with
+`instance.create_surface_unsafe(..)`. Then call `surface.configure(&device, &config)`, draw into
+`surface.get_current_texture()`'s view, and call `present()`. The engine's platform crates
+(`native/macos`, `native/linux`, `native/windows`, `native/android`) are complete examples.
+
+## Environment variables
+
+Some behaviour is still switched by `BLOOM_*` and `WGPU_*` variables, for example the validation layer
+(`WGPU_VALIDATION=1`) and cooked shader packs (`BLOOM_COOKED_SHADERS`). RFC 0004 section 2 turns them into
+options.
+
+## Licence
+
+MIT, like the rest of the repository.

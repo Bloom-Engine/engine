@@ -48,6 +48,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d521509f38a9ab0fce76656a0416161ee5d42c1eab6672b958391e2ac7a0e31"
 
 [[package]]
+name = "bgpu"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "dispatch2",
+ "libc",
+ "log",
+ "naga",
+ "objc2",
+ "objc2-foundation",
+ "objc2-metal",
+ "objc2-quartz-core",
+ "raw-window-handle",
+ "raw-window-metal",
+ "web-sys",
+ "windows",
+]
+
+[[package]]
 name = "bincode"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -136,6 +156,7 @@ name = "bloom-shared"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "bgpu",
  "block2",
  "bloom-geometry-format",
  "bloom-scene-format",
