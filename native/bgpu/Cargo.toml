@@ -1,6 +1,6 @@
 [package]
 name = "bgpu"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2021"
 license = "MIT"
 description = "Bloom GPU: one set of native GPU backends (Metal, Vulkan, Direct3D 12, WebGPU) behind a wgpu-shaped API, chosen at compile time"
