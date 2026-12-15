@@ -87,6 +87,8 @@ pub struct RenderPass<'encoder> {
     check: Option<crate::gpu::usage_check::Pass>,
     /// Multisampled targets to resolve when the pass has ended.
     resolves: Vec<Resolve>,
+    /// Its occlusion queries: the set, the queries begun, and the one running.
+    occlusion: Option<(QuerySet, Vec<u32>, Option<u32>)>,
 }
 
 /// A multisampled target and where it is resolved to.
@@ -157,7 +159,13 @@ pub struct ComputePass<'encoder> {
 }
 
 #[derive(Debug)]
-pub struct RawQuerySet(Arc<super::core::Core>, vk::QueryPool);
+pub struct RawQuerySet(
+    Arc<super::core::Core>,
+    vk::QueryPool,
+    /// Of occlusion queries: which have been written by a pass recorded so far. A query that never
+    /// was is unavailable, and a copy that waits for it would wait for ever: its result is 0.
+    Option<crate::gpu::queries::Written>,
+);
 
 impl Drop for RawQuerySet {
     fn drop(&mut self) {
@@ -165,7 +173,7 @@ impl Drop for RawQuerySet {
     }
 }
 
-/// Timestamps, one query each.
+/// Timestamps or occlusion queries, one query each.
 #[derive(Clone, Debug)]
 pub struct QuerySet(super::core::Kept<RawQuerySet>);
 
@@ -204,8 +212,9 @@ impl Device {
     }
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        let occlusion = matches!(desc.ty, crate::gpu::QueryType::Occlusion);
         // Made as timestamps all the same, so what uses it records harmlessly.
-        if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) {
+        if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) && !occlusion {
             let ty = desc.ty;
             let message = format!(
                 "query set {:?}: {ty:?} queries are not supported",
@@ -214,11 +223,20 @@ impl Device {
             self.0.errors.invalid(message);
         }
         let core = &self.0.core;
+        let ty = match occlusion {
+            true => vk::QueryType::OCCLUSION,
+            false => vk::QueryType::TIMESTAMP,
+        };
         let info = vk::QueryPoolCreateInfo::default()
-            .query_type(vk::QueryType::TIMESTAMP)
+            .query_type(ty)
             .query_count(desc.count);
         let raw = unsafe { core.raw.create_query_pool(&info, None) }.expect("gpu: a query pool");
-        QuerySet(super::core::Kept::new(core, RawQuerySet(core.clone(), raw)))
+        let written =
+            occlusion.then(|| std::sync::Mutex::new(vec![false; desc.count as usize].into()));
+        QuerySet(super::core::Kept::new(
+            core,
+            RawQuerySet(core.clone(), raw, written),
+        ))
     }
 }
 
@@ -350,7 +368,19 @@ impl CommandEncoder {
             attached,
             check: crate::gpu::usage_check::Pass::new(targets.label, parts),
             resolves,
+            occlusion: None,
         }
+    }
+
+    /// A pass with occlusion queries in `queries` (WebGPU's `occlusionQuerySet`).
+    pub fn begin_render_occluded(
+        &mut self,
+        targets: &RenderTargets<'_>,
+        queries: &QuerySet,
+    ) -> RenderPass<'_> {
+        let mut pass = self.begin_render(targets);
+        pass.occlusion = Some((queries.clone(), Vec::new(), None));
+        pass
     }
 
     #[inline]
@@ -446,8 +476,9 @@ impl CommandEncoder {
 
     pub fn pop_debug_group(&mut self) {}
 
-    /// The queries of `range`, 8 bytes each, into `to` from `at`. All of them must have been
-    /// written in commands that run before these: the copy waits for them.
+    /// The queries of `range`, 8 bytes each, into `to` from `at`. Timestamps must have been
+    /// written in commands that run before these: the copy waits for them. Occlusion queries that
+    /// no pass recorded so far has written are 0.
     pub fn resolve_query_set(&mut self, set: &QuerySet, range: Range<u32>, to: &Buffer, at: u64) {
         if range.is_empty() {
             return;
@@ -455,26 +486,56 @@ impl CommandEncoder {
         let recorder = self.recorder();
         let commands = recorder.flush();
         let flags = vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT;
-        let (pool, count) = (set.0 .1, range.end - range.start);
-        unsafe {
-            recorder.core.raw.cmd_copy_query_pool_results(
-                commands,
-                pool,
-                range.start,
-                count,
-                to.raw().raw,
-                at,
-                8,
-                flags,
-            )
+        let pool = set.0 .1;
+        let device = &recorder.core.raw;
+        // Occlusion queries no pass has written are 0, without waiting for them.
+        let runs = match &set.0 .2 {
+            Some(written) => written.runs(range.clone()),
+            None => vec![(true, range.clone())],
         };
+        for (written, run) in runs {
+            let to_at = at + 8 * (run.start - range.start) as u64;
+            let count = run.end - run.start;
+            unsafe {
+                match written {
+                    true => device.cmd_copy_query_pool_results(
+                        commands,
+                        pool,
+                        run.start,
+                        count,
+                        to.raw().raw,
+                        to_at,
+                        8,
+                        flags,
+                    ),
+                    false => {
+                        device.cmd_fill_buffer(commands, to.raw().raw, to_at, 8 * count as u64, 0)
+                    }
+                }
+            };
+        }
     }
 }
 
 impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
+        if let Some((set, _, Some(index))) = &mut self.occlusion {
+            let index = *index;
+            self.pass.end_query(set.0 .1, index);
+        }
         // The pass ends first: the barriers go to the commands before it.
         unsafe { ManuallyDrop::drop(&mut self.pass) };
+        // Its queries are reset before it, where no pass is.
+        if let Some((set, begun, _)) = &self.occlusion {
+            let before = self.recorder.before_pass();
+            let device = &self.recorder.core.raw;
+            for &index in begun {
+                unsafe { device.cmd_reset_query_pool(before, set.0 .1, index, 1) };
+            }
+            if let Some(written) = &set.0 .2 {
+                written.mark(begun);
+            }
+        }
         if let Some((pool, index)) = self.stamp {
             let commands = self.recorder.commands();
             stamp(&self.recorder.core, commands, pool, index);
@@ -496,6 +557,34 @@ impl Drop for ComputePass<'_> {
 }
 
 impl RenderPass<'_> {
+    /// Counts what passes the depth and stencil tests until `end_occlusion_query`, into query
+    /// `index` of the set the pass began with. Without a set, nothing.
+    pub fn begin_occlusion_query(&mut self, index: u32) {
+        let Some((set, begun, running)) = &mut self.occlusion else {
+            return;
+        };
+        // A query running, one begun before in the pass, one past the set or a set of timestamps:
+        // WebGPU's validation errors, which are not recorded.
+        let count = set.0 .2.as_ref().map_or(0, |written| written.len());
+        if running.is_some() || index >= count || begun.contains(&index) {
+            return;
+        }
+        begun.push(index);
+        *running = Some(index);
+        let pool = set.0 .1;
+        self.pass.begin_query(pool, index);
+    }
+
+    pub fn end_occlusion_query(&mut self) {
+        let Some((set, _, running)) = &mut self.occlusion else {
+            return;
+        };
+        if let Some(index) = running.take() {
+            let pool = set.0 .1;
+            self.pass.end_query(pool, index);
+        }
+    }
+
     #[inline(always)]
     pub fn set_bind_group<'a>(
         &mut self,

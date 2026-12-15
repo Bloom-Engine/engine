@@ -245,6 +245,20 @@ impl<'a> RenderPass<'a> {
     }
 
     #[inline(always)]
+    pub fn begin_query(&mut self, pool: vk::QueryPool, index: u32) {
+        let flags = vk::QueryControlFlags::empty();
+        unsafe {
+            self.device
+                .cmd_begin_query(self.commands, pool, index, flags)
+        };
+    }
+
+    #[inline(always)]
+    pub fn end_query(&mut self, pool: vk::QueryPool, index: u32) {
+        unsafe { self.device.cmd_end_query(self.commands, pool, index) };
+    }
+
+    #[inline(always)]
     pub fn set_stencil_reference(&mut self, reference: u32) {
         let faces = vk::StencilFaceFlags::FRONT_AND_BACK;
         unsafe {
