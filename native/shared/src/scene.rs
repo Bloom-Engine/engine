@@ -2209,9 +2209,14 @@ impl SceneGraph {
             }
 
             let geometry_changed = node.geo_dirty;
+            // Hashed at most once per node per prepare: the resource and the GPU-driven
+            // geometry below share it.
+            let mut node_key: Option<SceneGeometryKey> = None;
             if geometry_changed || node.gpu_vb.is_none() {
-                let resource_key = (node.vertex_count() != 0 && !node.indices().is_empty())
-                    .then(|| node_geometry_key(node, shared_mesh_cache));
+                let resource_key =
+                    (node.vertex_count() != 0 && !node.indices().is_empty()).then(|| {
+                        *node_key.get_or_insert_with(|| node_geometry_key(node, shared_mesh_cache))
+                    });
                 if node.gpu_resource_key != resource_key {
                     if let Some(old_key) = node.gpu_resource_key.take() {
                         release_scene_gpu_resources(shared_gpu_resources, old_key);
@@ -2511,7 +2516,8 @@ impl SceneGraph {
                 && node.vertex_count() != 0
                 && !node.indices().is_empty()
             {
-                let key = node_geometry_key(node, shared_mesh_cache);
+                let key =
+                    *node_key.get_or_insert_with(|| node_geometry_key(node, shared_mesh_cache));
                 if node.gpu_geometry_key != Some(key) {
                     if let Some(old_key) = node.gpu_geometry_key.take() {
                         release_scene_geometry(shared_gpu_geometry, retired_gpu_geometry, old_key);
