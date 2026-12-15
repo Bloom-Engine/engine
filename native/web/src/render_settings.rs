@@ -430,6 +430,13 @@ pub fn bloom_set_ssgi_intensity(intensity: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_ray_skin_cut(far: f64, behind: f64) -> f64 {
+    engine()
+        .renderer
+        .set_ray_skin_cut(far as f32, behind as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_blas_build_triangle_budget(triangles: f64) -> f64 {
     let eng = engine();
     let stream = &eng.world_stream;
