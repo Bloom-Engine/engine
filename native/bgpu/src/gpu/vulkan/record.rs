@@ -156,6 +156,9 @@ pub struct RenderPass<'a> {
     device: &'a ash::Device,
     commands: vk::CommandBuffer,
     groups: Groups,
+    /// The blend constant has been set in the pass. It is dynamic in every pipeline, so it holds
+    /// across them.
+    blend_constant: bool,
 }
 
 impl<'a> RenderPass<'a> {
@@ -234,6 +237,7 @@ impl<'a> RenderPass<'a> {
             device,
             commands,
             groups: Groups::new(vk::PipelineBindPoint::GRAPHICS),
+            blend_constant: false,
         };
         pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, width, height);
@@ -262,6 +266,19 @@ impl<'a> RenderPass<'a> {
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.raw,
             )
+        };
+        // Unset until now: WebGPU's 0 at the start of a pass.
+        if pipeline.blend_constant && !self.blend_constant {
+            self.set_blend_constant([0.0; 4]);
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_blend_constant(&mut self, constant: [f32; 4]) {
+        self.blend_constant = true;
+        unsafe {
+            self.device
+                .cmd_set_blend_constants(self.commands, &constant)
         };
     }
 

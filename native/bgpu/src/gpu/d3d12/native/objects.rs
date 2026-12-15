@@ -488,6 +488,8 @@ pub struct RawRender {
     pub topology: windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY,
     /// Bytes from one vertex to the next, by slot.
     pub strides: Vec<u32>,
+    /// It blends with the blend constant (`targets::uses_blend_constant`).
+    pub blend_constant: bool,
 }
 
 pub struct RawCompute {
@@ -1240,6 +1242,11 @@ fn render_state(
         signature: signature.clone(),
         topology,
         strides,
+        blend_constant: crate::gpu::targets::uses_blend_constant(
+            desc.fragment
+                .as_ref()
+                .map_or(&[], |fragment| fragment.targets),
+        ),
     })
 }
 

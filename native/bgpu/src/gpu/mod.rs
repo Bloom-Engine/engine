@@ -58,6 +58,8 @@ compile_error!("external-backend has no base, or one: d3d12-backend or vulkan-ba
 compile_error!("external-backend has one base: d3d12-backend or vulkan-backend");
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod blend_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod clear_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod mapping_tests;
