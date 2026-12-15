@@ -106,3 +106,21 @@ pub struct RenderTargets<'a> {
 }
 
 pub(super) const MAX_COLOR_TARGETS: usize = 8;
+
+/// Whether a pipeline of these targets blends with the blend constant: where a pass sets it to
+/// WebGPU's 0 before that pipeline draws, if the pass has not set it. Other pipelines leave it
+/// unset, so a pass that blends with no constant records nothing for it.
+#[cfg_attr(not(any(bloom_vulkan, bloom_d3d12)), allow(dead_code))]
+pub(crate) fn uses_blend_constant(targets: &[Option<crate::gpu::ColorTargetState>]) -> bool {
+    use crate::gpu::BlendFactor as F;
+    let constant = |factor| matches!(factor, F::Constant | F::OneMinusConstant);
+    targets
+        .iter()
+        .flatten()
+        .filter_map(|target| target.blend)
+        .any(|blend| {
+            [blend.color, blend.alpha]
+                .iter()
+                .any(|c| constant(c.src_factor) || constant(c.dst_factor))
+        })
+}

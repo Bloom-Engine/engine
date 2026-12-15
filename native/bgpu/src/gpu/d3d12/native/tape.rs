@@ -42,6 +42,7 @@ enum Op {
     ClearColor(D3D12_CPU_DESCRIPTOR_HANDLE, [f32; 4]),
     ClearDepth(D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CLEAR_FLAGS, f32, u8),
     StencilReference(u32),
+    BlendFactor([f32; 4]),
     Viewport(D3D12_VIEWPORT),
     Scissor(RECT),
     Stamp(Raw, u32),
@@ -118,6 +119,11 @@ impl Tape {
     #[inline(always)]
     pub fn stencil_reference(&mut self, reference: u32) {
         self.ops.push(Op::StencilReference(reference));
+    }
+
+    #[inline(always)]
+    pub fn blend_factor(&mut self, factor: [f32; 4]) {
+        self.ops.push(Op::BlendFactor(factor));
     }
 
     #[inline(always)]
@@ -250,6 +256,7 @@ impl Tape {
                         list.ClearDepthStencilView(*handle, *flags, *value, *stencil, None)
                     }
                     Op::StencilReference(reference) => list.OMSetStencilRef(*reference),
+                    Op::BlendFactor(factor) => list.OMSetBlendFactor(Some(factor)),
                     Op::Viewport(viewport) => list.RSSetViewports(std::slice::from_ref(viewport)),
                     Op::Scissor(rect) => list.RSSetScissorRects(std::slice::from_ref(rect)),
                     Op::Stamp(heap, index) => list.EndQuery(

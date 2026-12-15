@@ -664,6 +664,13 @@ impl RenderPass<'_> {
         self.pass.set_stencil_reference(reference);
     }
 
+    /// For the `Constant` blend factors; 0 at first, as WebGPU's.
+    #[inline(always)]
+    pub fn set_blend_constant(&mut self, color: crate::gpu::Color) {
+        let constant = [color.r, color.g, color.b, color.a].map(|v| v as f32);
+        self.pass.set_blend_constant(constant);
+    }
+
     #[inline(always)]
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
         self.pass.set_scissor_rect(x, y, w, h);

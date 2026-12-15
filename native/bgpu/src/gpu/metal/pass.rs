@@ -181,6 +181,13 @@ impl RenderPass {
         self.encoder.setVisibilityResultMode_offset(mode, offset);
     }
 
+    /// For the `Constant` blend factors. A new encoder's is 0, as WebGPU's at the start of a pass.
+    #[inline]
+    pub fn set_blend_constant(&mut self, color: crate::gpu::Color) {
+        let [r, g, b, a] = [color.r, color.g, color.b, color.a].map(|v| v as f32);
+        self.encoder.setBlendColorRed_green_blue_alpha(r, g, b, a);
+    }
+
     /// Kept by the encoder across pipelines, 0 at first, as WebGPU's. Without a stencil target
     /// there is nothing it would be compared with.
     #[inline]

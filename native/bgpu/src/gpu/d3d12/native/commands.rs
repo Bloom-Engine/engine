@@ -213,6 +213,8 @@ pub struct RenderPass<'encoder> {
     stencil: bool,
     /// Its occlusion queries: the set, the queries begun, and the one running.
     occlusion: Option<(QuerySet, Vec<u32>, Option<u32>)>,
+    /// The blend constant has been set in the pass: the list may carry another pass's.
+    blend_constant: bool,
 }
 
 /// A multisampled target and where it is resolved to.
@@ -499,6 +501,7 @@ impl CommandEncoder {
             signatures: core,
             read: 0,
             occlusion: None,
+            blend_constant: false,
         }
     }
 
@@ -719,6 +722,11 @@ impl RenderPass<'_> {
         let pipeline = pipeline.0.as_ref().expect("gpu: a pipeline that was made");
         let tape = &mut self.recorder.tape;
         tape.pipeline(&pipeline.raw.0, pipeline.topology);
+        // Unset until now: WebGPU's 0 at the start of a pass.
+        if pipeline.blend_constant && !self.blend_constant {
+            self.blend_constant = true;
+            tape.blend_factor([0.0; 4]);
+        }
         if self.bindings.signature(&pipeline.signature) {
             let signature = &pipeline.signature;
             tape.signature(&signature.raw.0);
@@ -798,6 +806,14 @@ impl RenderPass<'_> {
         if let Some(index) = running.take() {
             self.recorder.tape.occlusion(&set.0 .0 .0, index, false);
         }
+    }
+
+    /// For the `Constant` blend factors; 0 at first, as WebGPU's.
+    #[inline(always)]
+    pub fn set_blend_constant(&mut self, color: crate::gpu::Color) {
+        self.blend_constant = true;
+        let factor = [color.r, color.g, color.b, color.a].map(|v| v as f32);
+        self.recorder.tape.blend_factor(factor);
     }
 
     /// 0 at first, as WebGPU's. Without a stencil target it is not used.

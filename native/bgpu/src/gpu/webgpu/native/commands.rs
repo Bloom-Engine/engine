@@ -434,6 +434,11 @@ impl RenderPass<'_> {
         unsafe { imports::end_occlusion_query() };
     }
 
+    pub fn set_blend_constant(&mut self, color: crate::gpu::Color) {
+        select(self.pass);
+        unsafe { imports::set_blend_constant(color.r, color.g, color.b, color.a) };
+    }
+
     #[inline(always)]
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
         select(self.pass);

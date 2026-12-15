@@ -547,15 +547,15 @@ run_component() {
       # Mapping when made, and write mapping by map_async, read back (src/gpu/mapping_tests.rs), and
       # error scopes carried to a worker (src/gpu/error_scope_tests.rs), and a multisampled target
       # resolved (src/gpu/resolve_tests.rs), and a render pipeline's automatic layout
-      # (src/gpu/layout_tests.rs), a stencil mask and clear (src/gpu/stencil_tests.rs), and occlusion queries
-      # (src/gpu/occlusion_tests.rs), in the same run.
+      # (src/gpu/layout_tests.rs), a stencil mask and clear (src/gpu/stencil_tests.rs), occlusion queries
+      # (src/gpu/occlusion_tests.rs) and the blend constant (src/gpu/blend_tests.rs), in the same run.
       hr "integer clears and mapping on Bloom's Vulkan on lavapipe, validation layer on"
       (
         cd native/bgpu
         BLOOM_GPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan \
-          cargo test --release --features vulkan-backend --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests gpu::stencil_tests gpu::occlusion_tests \
+          cargo test --release --features vulkan-backend --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests \
           > ../../vulkan-results/integer-clears.log 2>&1 \
-          || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
+          || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|panicked|expected" ../../vulkan-results/integer-clears.log | head -20; exit 1; }
       ) || return 1
       grep -E "^integer clears: " vulkan-results/integer-clears.log
       grep -q "bloom vulkan: validation layer on" vulkan-results/integer-clears.log \
@@ -576,6 +576,8 @@ run_component() {
         || { echo "KIT PROVED NOTHING: the stencil test did not reach its end" >&2; return 2; }
       grep -q "^occlusion: ok$" vulkan-results/integer-clears.log \
         || { echo "KIT PROVED NOTHING: the occlusion test did not reach its end" >&2; return 2; }
+      grep -q "^blend constant: ok$" vulkan-results/integer-clears.log \
+        || { echo "KIT PROVED NOTHING: the blend-constant test did not reach its end" >&2; return 2; }
       if grep -q "gpu validation:" vulkan-results/integer-clears.log; then
         echo "the validation layer spoke during the integer clears" >&2
         return 1

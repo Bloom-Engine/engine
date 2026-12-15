@@ -525,6 +525,11 @@ impl RenderPass<'_> {
     }
 
     #[inline(always)]
+    pub fn set_blend_constant(&mut self, color: crate::gpu::Color) {
+        self.0.set_blend_constant(color);
+    }
+
+    #[inline(always)]
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
         self.0.set_scissor_rect(x, y, w, h);
     }

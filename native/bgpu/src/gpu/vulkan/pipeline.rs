@@ -64,6 +64,8 @@ pub struct RenderPipeline {
     device: ash::Device,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
+    /// It blends with the blend constant (`targets::uses_blend_constant`).
+    pub blend_constant: bool,
 }
 
 fn module(device: &ash::Device, words: &[u32]) -> vk::ShaderModule {
@@ -276,6 +278,7 @@ impl RenderPipeline {
             device,
             raw,
             layout: source.layout.clone(),
+            blend_constant: crate::gpu::targets::uses_blend_constant(source.targets),
         }
     }
 }

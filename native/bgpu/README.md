@@ -58,7 +58,7 @@ differences:
 - **What is missing**, RFC 0004 sections 6 and 8:
   - `map_async` that waits only for the buffer's own last use;
   - errors from recording commands (today most are panics);
-  - render bundles, the blend constant, and `destroy()`.
+  - render bundles and `destroy()`.
 
 ## A triangle
 
