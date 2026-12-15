@@ -139,7 +139,8 @@ pub(crate) const INSTEAD_STENCIL: TextureFormat = TextureFormat::Depth24PlusSten
 /// `size`'s rules (which a driver may answer by ending the program, as Metal does on a side of
 /// 0): it keeps `desc`'s size, mips and layers where they fit, so that views and copies of it stay
 /// in range as they would be in `desc`; past them, the most there may be. `small` (the device
-/// refused even that, so memory): the longest side the least its mips need, the others 1.
+/// refused even that, so memory): the longest side the least its mips need, the others 1, but
+/// a square stays square (a cube's views need it). Mips and layers are kept for the views.
 pub(crate) fn instead<'a>(
     limits: &crate::gpu::Limits,
     desc: &TextureDescriptor<'a>,
@@ -202,9 +203,14 @@ pub(crate) fn instead<'a>(
             .depth_or_array_layers
             .clamp(1, limits.max_texture_array_layers.max(1)),
     };
+    // A square stays square: a cube's views need it.
+    let square = |n: usize| match desc.dimension == D::D2 && size.width == size.height {
+        true => fit(longest),
+        false => fit(n),
+    };
     let (width, height, depth) = match desc.dimension {
         D::D1 => (fit(0), 1, 1),
-        D::D2 => (fit(0), fit(1), layers),
+        D::D2 => (square(0), square(1), layers),
         D::D3 => (fit(0), fit(1), fit(2)),
     };
     TextureDescriptor {

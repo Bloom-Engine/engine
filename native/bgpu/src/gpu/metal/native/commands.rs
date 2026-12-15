@@ -559,6 +559,24 @@ impl CommandEncoder {
         if !self.named(to.life(), || to.name()) {
             return;
         }
+        #[allow(unused_unsafe)]
+        let count = match &*set.0 {
+            Samples::Counters(samples) => (unsafe { samples.sampleCount() }) as u64,
+            Samples::Visibility(_, count) => *count as u64,
+            Samples::Zeros(buffer) => buffer.length() as u64 / 8,
+        };
+        // WebGPU's rules, past which Metal reads or writes outside the buffers.
+        let (start, end) = (queries.start as u64, queries.end as u64);
+        if start > end
+            || end > count
+            || !crate::gpu::device_errors::fits(to_at, 8 * (end - start), to.size())
+        {
+            let why = format!(
+                "resolve_query_set: queries {start}..{end} of {count}, to {} at {to_at}",
+                to.name()
+            );
+            return self.open.0.errors.recording(&mut self.invalid, why);
+        }
         match &*set.0 {
             Samples::Counters(samples) => unsafe {
                 self.blit()
