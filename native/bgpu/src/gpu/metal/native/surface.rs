@@ -111,30 +111,7 @@ impl Instance {
 
 impl Surface<'_> {
     pub fn get_capabilities(&self, adapter: &Adapter) -> SurfaceCapabilities {
-        let mut formats = vec![
-            TextureFormat::Bgra8Unorm,
-            TextureFormat::Bgra8UnormSrgb,
-            TextureFormat::Rgba16Float,
-        ];
-        if cfg!(target_os = "macos") || adapter.raw().supportsFamily(MTLGPUFamily::Apple3) {
-            formats.push(TextureFormat::Rgb10a2Unorm);
-        }
-        let mut present_modes = vec![PresentMode::Fifo];
-        if cfg!(target_os = "macos") {
-            present_modes.push(PresentMode::Immediate);
-        }
-        SurfaceCapabilities {
-            formats,
-            present_modes,
-            alpha_modes: vec![
-                CompositeAlphaMode::Opaque,
-                CompositeAlphaMode::PostMultiplied,
-            ],
-            usages: TextureUsages::RENDER_ATTACHMENT
-                | TextureUsages::COPY_SRC
-                | TextureUsages::COPY_DST
-                | TextureUsages::STORAGE_BINDING,
-        }
+        capabilities(adapter.raw())
     }
 
     pub fn get_default_config(
@@ -158,6 +135,17 @@ impl Surface<'_> {
     pub fn configure(&self, device: &Device, config: &SurfaceConfiguration) {
         let layer = &self.layer;
         let mut configured = self.configured.lock().unwrap_or_else(|e| e.into_inner());
+        // What WebGPU refuses (`Validation::Full`): an error, and unconfigured until the next
+        // configuration (`get_current_texture` says `Validation`). The layer would throw at a
+        // format it cannot show.
+        let errors = &device.0.errors;
+        if errors.full() {
+            let has = capabilities(&device.0.raw);
+            if let Some(why) = crate::gpu::feature_check::surface(&has, config) {
+                *configured = None;
+                return errors.invalid(why);
+            }
+        }
         layer.setOpaque(config.alpha_mode != CompositeAlphaMode::PostMultiplied);
         layer.setDevice(Some(&device.0.raw));
         layer.setPixelFormat(convert::format(config.format));
@@ -314,5 +302,33 @@ impl SurfaceTexture {
         commands.presentDrawable(ProtocolObject::from_ref(&*self.drawable.0));
         let kept: metal::Dropped = vec![Box::new(self.drawable)];
         self.shared.submit([commands], [], kept, Vec::new());
+    }
+}
+
+/// What a surface of `device` can be configured with (`get_capabilities`, `configure`).
+fn capabilities(device: &metal::Device) -> SurfaceCapabilities {
+    let mut formats = vec![
+        TextureFormat::Bgra8Unorm,
+        TextureFormat::Bgra8UnormSrgb,
+        TextureFormat::Rgba16Float,
+    ];
+    if cfg!(target_os = "macos") || device.supportsFamily(MTLGPUFamily::Apple3) {
+        formats.push(TextureFormat::Rgb10a2Unorm);
+    }
+    let mut present_modes = vec![PresentMode::Fifo];
+    if cfg!(target_os = "macos") {
+        present_modes.push(PresentMode::Immediate);
+    }
+    SurfaceCapabilities {
+        formats,
+        present_modes,
+        alpha_modes: vec![
+            CompositeAlphaMode::Opaque,
+            CompositeAlphaMode::PostMultiplied,
+        ],
+        usages: TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::COPY_SRC
+            | TextureUsages::COPY_DST
+            | TextureUsages::STORAGE_BINDING,
     }
 }

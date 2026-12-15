@@ -363,10 +363,16 @@ impl Surface<'_> {
     /// Formats in the driver's order, of those the engine knows, in sRGB's colour space. None
     /// if the adapter's queue cannot show pictures on this surface.
     pub fn get_capabilities(&self, adapter: &Adapter) -> SurfaceCapabilities {
-        let physical = adapter.physical;
-        let shown = adapter
-            .family()
-            .is_some_and(|family| self.shown_by(physical, family));
+        self.capabilities(adapter.physical, adapter.family())
+    }
+
+    /// As `get_capabilities`, for the device's queue `family` (`configure`).
+    fn capabilities(
+        &self,
+        physical: vk::PhysicalDevice,
+        family: Option<u32>,
+    ) -> SurfaceCapabilities {
+        let shown = family.is_some_and(|family| self.shown_by(physical, family));
         let formats = match shown {
             true => unsafe {
                 self.window
@@ -383,6 +389,17 @@ impl Surface<'_> {
             .iter()
             .filter(|(theirs, _)| has.supported_composite_alpha.contains(*theirs));
         let present = MODES.iter().filter(|(theirs, _)| modes.contains(theirs));
+        // Copies where the surface allows them, as `configure` asks for them.
+        let mut usages = TextureUsages::empty();
+        let flags = has.supported_usage_flags;
+        usages.set(
+            TextureUsages::COPY_SRC,
+            flags.contains(vk::ImageUsageFlags::TRANSFER_SRC),
+        );
+        usages.set(
+            TextureUsages::COPY_DST,
+            flags.contains(vk::ImageUsageFlags::TRANSFER_DST),
+        );
         SurfaceCapabilities {
             formats: formats
                 .iter()
@@ -391,7 +408,7 @@ impl Surface<'_> {
                 .collect(),
             present_modes: present.map(|(_, ours)| *ours).collect(),
             alpha_modes: alpha.map(|(_, ours)| *ours).collect(),
-            usages: TextureUsages::RENDER_ATTACHMENT,
+            usages: TextureUsages::RENDER_ATTACHMENT | usages,
         }
     }
 
@@ -424,6 +441,24 @@ impl Surface<'_> {
         let old = chain.take();
         let mut last = lock(&self.last);
         let before = last.upgrade();
+        // What WebGPU refuses (`Validation::Full`): an error, and no swapchain until the next
+        // configuration. A surface this device cannot show offers no formats.
+        if shared.errors.full() {
+            let has = self.capabilities(core.physical, Some(core.family));
+            let views = config
+                .view_formats
+                .iter()
+                .any(|view| *view != config.format);
+            let refused = crate::gpu::feature_check::surface(&has, config).or_else(|| {
+                let mutable = !views || mutable(&self.window.loaded, core.physical);
+                let why =
+                    "configure: this device has no views of a swapchain's images in another format";
+                (!mutable).then(|| why.to_string())
+            });
+            if let Some(why) = refused {
+                return shared.errors.invalid(why);
+            }
+        }
         assert!(
             self.shown_by(core.physical, core.family),
             "gpu: the device cannot show pictures on this surface"
@@ -531,8 +566,15 @@ impl Surface<'_> {
                     .map_or(vk::SwapchainKHR::null(), |old| old.raw),
             );
         let swapchains = ash::khr::swapchain::Device::new(&self.window.loaded.raw, &core.raw);
-        let raw = unsafe { swapchains.create_swapchain(&info, None) }
-            .unwrap_or_else(|error| panic!("gpu: no swapchain {config:?}: {error}"));
+        let raw = match unsafe { swapchains.create_swapchain(&info, None) } {
+            Ok(raw) => raw,
+            // With `Validation::Full` an error, and no swapchain until the next configuration.
+            Err(error) if shared.errors.full() => {
+                let why = format!("configure: no swapchain {config:?}: {error}");
+                return shared.errors.invalid(why);
+            }
+            Err(error) => panic!("gpu: no swapchain {config:?}: {error}"),
+        };
         drop((old, before));
         let images =
             unsafe { swapchains.get_swapchain_images(raw) }.expect("gpu: a swapchain's images");

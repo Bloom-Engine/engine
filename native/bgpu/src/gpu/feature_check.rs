@@ -5,6 +5,8 @@
 //! (`life.rs`), a pipeline that did not build (`DeviceErrors::unbuilt`), or a query set made all
 //! the same. Without `Full`, nothing here runs, and the renderer pays nothing.
 //!
+//! A surface configuration is held to the surface's capabilities the same way (`surface`).
+//!
 //! Shader features (`SHADER_F16`, `DUAL_SOURCE_BLENDING`) are later work: they need naga's
 //! capabilities per device. Ray queries are not WebGPU's and stay panics without their feature.
 
@@ -83,4 +85,85 @@ pub(crate) fn render_pipeline(
         return None;
     }
     Some("unclipped_depth needs DEPTH_CLIP_CONTROL, which the device was not asked for".to_string())
+}
+
+/// Why `config` may not configure a surface with `has`, WebGPU's rules (`Validation::Full`):
+/// a format the surface does not offer, a usage it does not allow, or a view format other than
+/// the format and its sRGB twin. The surface is then left unconfigured.
+pub(crate) fn surface(
+    has: &crate::gpu::SurfaceCapabilities,
+    config: &crate::gpu::SurfaceConfiguration,
+) -> Option<String> {
+    let format = config.format;
+    if !has.formats.contains(&format) {
+        let offered = &has.formats;
+        return Some(format!(
+            "configure: {format:?} is not a format of this surface, which offers {offered:?}"
+        ));
+    }
+    if !has.usages.contains(config.usage) {
+        let (usage, allowed) = (config.usage, has.usages);
+        return Some(format!(
+            "configure: {usage:?} is not a usage of this surface, which allows {allowed:?}"
+        ));
+    }
+    let plain = format.remove_srgb_suffix();
+    let other = config
+        .view_formats
+        .iter()
+        .find(|view| view.remove_srgb_suffix() != plain);
+    if let Some(view) = other {
+        return Some(format!(
+            "configure: a view format {view:?} that is not {format:?} or its sRGB twin"
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::gpu::{
+        CompositeAlphaMode, PresentMode, SurfaceCapabilities, SurfaceConfiguration,
+        TextureFormat as F, TextureUsages as U,
+    };
+
+    fn config(format: F, usage: U, view_formats: Vec<F>) -> SurfaceConfiguration {
+        SurfaceConfiguration {
+            usage,
+            format,
+            width: 64,
+            height: 64,
+            present_mode: PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: CompositeAlphaMode::Auto,
+            view_formats,
+        }
+    }
+
+    /// A surface configuration held to the surface's capabilities: the format, the usage, and
+    /// view formats, which may be the format's sRGB twin only.
+    #[test]
+    fn a_surface_configuration_is_held_to_the_capabilities() {
+        let has = SurfaceCapabilities {
+            formats: vec![F::Bgra8Unorm, F::Bgra8UnormSrgb],
+            present_modes: vec![PresentMode::Fifo],
+            alpha_modes: vec![CompositeAlphaMode::Opaque],
+            usages: U::RENDER_ATTACHMENT | U::COPY_SRC,
+        };
+        let check = |config: &SurfaceConfiguration| super::surface(&has, config);
+        let attach = U::RENDER_ATTACHMENT;
+        assert_eq!(check(&config(F::Bgra8Unorm, attach, vec![])), None);
+        let twin = vec![F::Bgra8UnormSrgb];
+        assert_eq!(
+            check(&config(F::Bgra8Unorm, attach | U::COPY_SRC, twin)),
+            None
+        );
+
+        let format = check(&config(F::Rgba16Float, attach, vec![])).unwrap();
+        assert!(format.contains("not a format of this surface"), "{format}");
+        let usage = check(&config(F::Bgra8Unorm, attach | U::STORAGE_BINDING, vec![])).unwrap();
+        assert!(usage.contains("not a usage of this surface"), "{usage}");
+        let view = check(&config(F::Bgra8Unorm, attach, vec![F::Rgba8Unorm])).unwrap();
+        assert!(view.contains("sRGB twin"), "{view}");
+    }
 }
