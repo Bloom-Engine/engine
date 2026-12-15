@@ -45,6 +45,8 @@ pub fn clear_color(format: TextureFormat, c: crate::gpu::Color) -> vk::ClearColo
     }
 }
 
+/// Vulkan's format for `format`, with the "24plus" depth formats as `DepthFormats::PREFERRED`
+/// gives them: a texture, view, target or pipeline takes its device's (`Core::depth`).
 pub fn format(format: TextureFormat) -> vk::Format {
     try_format(format).unwrap_or_else(|| panic!("gpu: no Vulkan format for {format:?}"))
 }
@@ -101,7 +103,7 @@ pub fn try_format(format: TextureFormat) -> Option<vk::Format> {
         T::Rgba32Float => F::R32G32B32A32_SFLOAT,
         T::Depth16Unorm => F::D16_UNORM,
         T::Depth32Float => F::D32_SFLOAT,
-        // "24plus" is a least, and D24_UNORM_S8_UINT is missing on AMD: as on Metal, 32-bit.
+        // "24plus" is a least: the preferred formats here, the device's in `DepthFormats`.
         T::Depth24Plus => F::D32_SFLOAT,
         T::Depth24PlusStencil8 | T::Depth32FloatStencil8 => F::D32_SFLOAT_S8_UINT,
         T::Stencil8 => F::S8_UINT,
@@ -213,6 +215,39 @@ fn astc(block: AstcBlock, channel: AstcChannel) -> vk::Format {
         AstcChannel::Unorm => unorm,
         AstcChannel::UnormSrgb => srgb,
         AstcChannel::Hdr => hdr,
+    }
+}
+
+/// The formats a device gives WebGPU's "24plus" depth formats, chosen once by its adapter. Vulkan
+/// promises a depth-stencil target in only one of D32_SFLOAT_S8_UINT and D24_UNORM_S8_UINT, and
+/// in only one of D32_SFLOAT and X8_D24_UNORM_PACK32 (D24 is missing on AMD, D32 with stencil on
+/// some phones and emulators): 32-bit where the device draws into it, as on Metal, else 24-bit.
+/// WebGPU never copies the depth of either, so which it is shows only in precision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepthFormats {
+    pub depth24plus: vk::Format,
+    pub depth24plus_stencil8: vk::Format,
+}
+
+impl DepthFormats {
+    pub const PREFERRED: Self = Self {
+        depth24plus: vk::Format::D32_SFLOAT,
+        depth24plus_stencil8: vk::Format::D32_SFLOAT_S8_UINT,
+    };
+
+    /// The device's format for `format`.
+    pub fn format(self, format: TextureFormat) -> vk::Format {
+        self.try_format(format)
+            .unwrap_or_else(|| panic!("gpu: no Vulkan format for {format:?}"))
+    }
+
+    /// The device's format for `format`, if Vulkan has one (`try_format`).
+    pub fn try_format(self, format: TextureFormat) -> Option<vk::Format> {
+        match format {
+            TextureFormat::Depth24Plus => Some(self.depth24plus),
+            TextureFormat::Depth24PlusStencil8 => Some(self.depth24plus_stencil8),
+            _ => try_format(format),
+        }
     }
 }
 

@@ -188,8 +188,9 @@ fn a_stencil_masks_and_clears_on_depth32float_stencil8() {
     masks_and_clears(&device, &queue, depth, "stencil d32s8");
 }
 
-/// The mask and the clear (the file's comment) on a `depth` target, reported as `name`.
-fn masks_and_clears(
+/// The mask and the clear (the file's comment) on a `depth` target, reported as `name`. Also run
+/// by Vulkan's `depth_format_tests` on the 24-bit formats.
+pub(in crate::gpu) fn masks_and_clears(
     device: &gpu::Device,
     queue: &gpu::Queue,
     depth: gpu::TextureFormat,
