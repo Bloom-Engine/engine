@@ -40,23 +40,114 @@ pub(super) fn retained_order_is_gpu_safe(
     })
 }
 
+/// The content key of a geometry: two 64-bit hashes of its vertex bytes, then its index bytes,
+/// with both counts.
+///
+/// Eight bytes at a time, read little-endian, in one pass. Each word goes through two independent
+/// multiply-rotate lanes (four pairs, `KeyHasher`), and the lanes end with a full avalanche. It used to be byte-wise FNV in
+/// two passes, which was 2.6 s of a 3 s frame when a town's models came in (walk-out, M1 Max).
+/// No seed and no platform-dependent width, so a key is the same in every run and on every
+/// machine. Keys live only at runtime: nothing cooked or saved holds one (the world streamer
+/// hashes on its loader thread and hands the key over, `note_geometry_key`).
 pub(super) fn scene_geometry_key(vertices: &[Vertex3D], indices: &[u32]) -> SceneGeometryKey {
-    const FNV_PRIME: u64 = 0x100000001b3;
-    fn hash(mut value: u64, bytes: &[u8]) -> u64 {
-        for &byte in bytes {
-            value ^= byte as u64;
-            value = value.wrapping_mul(FNV_PRIME);
-        }
-        value
-    }
-    let vertex_bytes = bytemuck::cast_slice(vertices);
-    let index_bytes = bytemuck::cast_slice(indices);
+    let mut hasher = KeyHasher::default();
+    hasher.write(bytemuck::cast_slice(vertices));
+    hasher.part();
+    hasher.write(bytemuck::cast_slice(indices));
+    let (hash_a, hash_b) = hasher.finish();
     SceneGeometryKey {
-        hash_a: hash(hash(0xcbf29ce484222325, vertex_bytes), index_bytes),
-        hash_b: hash(hash(0x84222325cbf29ce4, index_bytes), vertex_bytes),
+        hash_a,
+        hash_b,
         vertex_count: vertices.len() as u32,
         index_count: indices.len() as u32,
     }
+}
+
+const KEY_A: u64 = 0x9e37_79b9_7f4a_7c15;
+const KEY_B: u64 = 0xc2b2_ae3d_27d4_eb4f;
+
+/// Four pairs of lanes (`scene_geometry_key`): word `i` of each 32 bytes goes into lane `i` of
+/// both hashes, so the lanes' multiplies overlap (23 times the byte-wise speed on an M1 Max), and
+/// every word still goes into two lanes with different constants.
+struct KeyHasher {
+    a: [u64; 4],
+    b: [u64; 4],
+    bytes: u64,
+}
+
+impl Default for KeyHasher {
+    fn default() -> Self {
+        Self {
+            a: [
+                0xcbf2_9ce4_8422_2325,
+                0x2325_cbf2_9ce4_8422,
+                0x8422_2325_9ce4_cbf2,
+                0x9ce4_8422_cbf2_2325,
+            ],
+            b: [
+                0x8422_2325_cbf2_9ce4,
+                0x9ce4_cbf2_2325_8422,
+                0xcbf2_2325_8422_9ce4,
+                0x2325_9ce4_8422_cbf2,
+            ],
+            bytes: 0,
+        }
+    }
+}
+
+impl KeyHasher {
+    #[inline(always)]
+    fn word(&mut self, lane: usize, word: u64) {
+        self.a[lane] = (self.a[lane] ^ word).wrapping_mul(KEY_A).rotate_left(29);
+        self.b[lane] = (self.b[lane].rotate_left(23) ^ word).wrapping_mul(KEY_B);
+    }
+
+    /// One part (the vertices, the indices), from lane 0.
+    fn write(&mut self, bytes: &[u8]) {
+        let read = |word: &[u8]| {
+            let mut padded = [0u8; 8];
+            padded[..word.len()].copy_from_slice(word);
+            u64::from_le_bytes(padded)
+        };
+        let mut blocks = bytes.chunks_exact(32);
+        for block in &mut blocks {
+            for lane in 0..4 {
+                self.word(lane, read(&block[lane * 8..lane * 8 + 8]));
+            }
+        }
+        for (lane, word) in blocks.remainder().chunks(8).enumerate() {
+            self.word(lane, read(word));
+        }
+        self.bytes = self.bytes.wrapping_add(bytes.len() as u64);
+    }
+
+    /// The end of a part: its length goes into every lane, so bytes cannot move across.
+    fn part(&mut self) {
+        for lane in 0..4 {
+            self.word(lane, self.bytes ^ (0x5a5a_5a5a_5a5a_5a00 | lane as u64));
+        }
+    }
+
+    fn finish(mut self) -> (u64, u64) {
+        self.part();
+        let fold = |lanes: [u64; 4], key: u64| {
+            let mut value = avalanche(lanes[0]);
+            for &lane in &lanes[1..] {
+                value = (value ^ avalanche(lane)).wrapping_mul(key).rotate_left(31);
+            }
+            avalanche(value)
+        };
+        (fold(self.a, KEY_A), fold(self.b, KEY_B))
+    }
+}
+
+/// The 64-bit finaliser of MurmurHash3.
+fn avalanche(mut value: u64) -> u64 {
+    value ^= value >> 33;
+    value = value.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    value ^= value >> 33;
+    value = value.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    value ^ (value >> 33)
 }
 
 pub(super) fn scene_material_key(material: &PbrMaterial) -> SceneMaterialKey {
@@ -302,6 +393,43 @@ mod gpu_driven_cache_tests {
             first,
             scene_geometry_key(&[Vertex3D::default()], &[0, 2, 1])
         );
+    }
+
+    /// The same key in every run and on every machine: a fixed geometry, a fixed key.
+    #[test]
+    fn geometry_keys_are_stable() {
+        let mut vertex = Vertex3D::default();
+        vertex.position = [1.0, 2.0, 3.0];
+        let key = scene_geometry_key(&[vertex, Vertex3D::default()], &[0, 1, 0]);
+        assert_eq!((key.vertex_count, key.index_count), (2, 3));
+        assert_eq!(
+            (key.hash_a, key.hash_b),
+            STABLE_KEY,
+            "got {:#x}, {:#x}",
+            key.hash_a,
+            key.hash_b
+        );
+    }
+
+    const STABLE_KEY: (u64, u64) = (0xd153_3825_5a4f_82c6, 0x5064_78d1_f91c_b80e);
+
+    /// A byte moved from the end of the vertices to the start of the indices changes the key,
+    /// and a tail shorter than a word counts.
+    #[test]
+    fn geometry_key_parts_and_tails_count() {
+        let mut hasher = KeyHasher::default();
+        hasher.write(&[1, 2, 3, 4]);
+        hasher.part();
+        hasher.write(&[5, 6, 7, 8]);
+        let mut moved = KeyHasher::default();
+        moved.write(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        moved.part();
+        assert_ne!(hasher.finish(), moved.finish());
+        let mut short = KeyHasher::default();
+        short.write(&[1, 2, 3]);
+        let mut zero = KeyHasher::default();
+        zero.write(&[1, 2, 3, 0]);
+        assert_ne!(short.finish(), zero.finish());
     }
 
     #[test]
