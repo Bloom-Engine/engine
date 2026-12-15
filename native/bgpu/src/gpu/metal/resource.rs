@@ -119,11 +119,21 @@ pub fn zero_texture(
     *blit = None;
     let pass = MTLRenderPassDescriptor::new();
     if desc.format.is_depth_stencil_format() {
-        let to = pass.depthAttachment();
-        to.setTexture(Some(texture));
-        to.setClearDepth(0.0);
-        to.setLoadAction(MTLLoadAction::Clear);
-        to.setStoreAction(MTLStoreAction::Store);
+        // Each aspect the format has: a stencil one too (its own attachment), cleared to 0.
+        if desc.format.has_depth_aspect() {
+            let to = pass.depthAttachment();
+            to.setTexture(Some(texture));
+            to.setClearDepth(0.0);
+            to.setLoadAction(MTLLoadAction::Clear);
+            to.setStoreAction(MTLStoreAction::Store);
+        }
+        if desc.format.has_stencil_aspect() {
+            let to = pass.stencilAttachment();
+            to.setTexture(Some(texture));
+            to.setClearStencil(0);
+            to.setLoadAction(MTLLoadAction::Clear);
+            to.setStoreAction(MTLStoreAction::Store);
+        }
     } else {
         let to = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
         to.setTexture(Some(texture));
@@ -134,9 +144,41 @@ pub fn zero_texture(
     encoder.expect("gpu: a render encoder").endEncoding();
 }
 
+/// The planes a blit fills, as Metal lays out the texture's format (`convert.rs`): bytes per
+/// texel, and which aspect of a depth-stencil texture. WebGPU has no bytes for the depth of the
+/// "24plus" formats, but Metal makes them `Depth32Float` (and `Depth32Float_Stencil8`).
+fn planes(format: crate::gpu::TextureFormat) -> Vec<(usize, MTLBlitOption)> {
+    use crate::gpu::TextureFormat as F;
+    match format {
+        F::Depth16Unorm => vec![(2, MTLBlitOption::empty())],
+        F::Depth24Plus | F::Depth32Float => vec![(4, MTLBlitOption::empty())],
+        F::Stencil8 => vec![(1, MTLBlitOption::empty())],
+        F::Depth24PlusStencil8 | F::Depth32FloatStencil8 => vec![
+            (4, MTLBlitOption::DepthFromDepthStencil),
+            (1, MTLBlitOption::StencilFromDepthStencil),
+        ],
+        _ => {
+            let bytes = format.block_copy_size(None).expect("gpu: a plain format");
+            vec![(bytes as usize, MTLBlitOption::empty())]
+        }
+    }
+}
+
 fn blit_zeros(blit: &Blit, zeros: &Buffer, texture: &Texture, desc: &TextureDescriptor<'_>) {
+    for (bytes, options) in planes(desc.format) {
+        blit_plane_zeros(blit, zeros, texture, desc, bytes, options);
+    }
+}
+
+fn blit_plane_zeros(
+    blit: &Blit,
+    zeros: &Buffer,
+    texture: &Texture,
+    desc: &TextureDescriptor<'_>,
+    bytes: usize,
+    options: MTLBlitOption,
+) {
     let (block_width, block_height) = desc.format.block_dimensions();
-    let bytes = desc.format.block_copy_size(None).expect("a plain format") as usize;
     let row_of = |width: u32| (width.div_ceil(block_width) as usize * bytes).next_multiple_of(256);
     let size = desc.size;
     let volume = desc.dimension == TextureDimension::D3;
@@ -153,7 +195,7 @@ fn blit_zeros(blit: &Blit, zeros: &Buffer, texture: &Texture, desc: &TextureDesc
             for y in (0..height).step_by(band as usize) {
                 let tall = band.min(height - y);
                 unsafe {
-                    blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(
                         zeros,
                         0,
                         row,
@@ -163,6 +205,7 @@ fn blit_zeros(blit: &Blit, zeros: &Buffer, texture: &Texture, desc: &TextureDesc
                         slice as usize,
                         level as usize,
                         MTLOrigin { x: 0, y: y as usize, z: z as usize },
+                        options,
                     )
                 };
             }

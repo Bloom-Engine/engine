@@ -183,6 +183,9 @@ impl Queue {
         if empty || self.0.errors.is_lost() {
             return;
         }
+        if let Some(why) = crate::gpu::copy_check::refused(to.texture.format(), to.aspect) {
+            return self.0.errors.invalid(format!("write_texture: {why}"));
+        }
         // Its memory may be emptied (`life.rs`).
         if to.texture.life().destroyed() {
             let message = format!("write_texture: the texture {}", to.texture.life().why());
@@ -201,7 +204,7 @@ impl Queue {
         state.settle_one(&self.0, to.texture, first_of_copy(&to, size));
         let data = &data[layout.offset as usize..];
         let (block, at) = state.staging.filled(&self.0.raw, data);
-        let image = Image::new(to.texture, layout, size);
+        let image = Image::new(to.texture, to.aspect, layout, size);
         copy_extent(&to, size, &image, |part| {
             state.blit(&self.0).buffer_to_texture(&block, at, &part)
         });
