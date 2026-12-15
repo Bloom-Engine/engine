@@ -528,7 +528,6 @@ fn find_prebuilt_dir(
     let arch_token = match target_arch {
         "aarch64" => "arm64",
         "x86_64" => "x64",
-        "arm" => "armv7",
         other => other,
     };
     // Apple simulator targets share `target_os`/`target_arch` with their
