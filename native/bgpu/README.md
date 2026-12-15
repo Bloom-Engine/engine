@@ -154,6 +154,10 @@ let instance = gpu::Instance::new(gpu::InstanceDescriptor {
 });
 ```
 
+`InstanceDescriptor` is not `#[non_exhaustive]`, so that it can be written as a literal; write it with
+`..InstanceDescriptor::new_without_display_handle()` (or another constructor), as a field added later breaks a
+literal without it.
+
 `Options::from_env()` reads the same from `BGPU_*` variables (its documentation lists them), and
 `InstanceDescriptor::with_env()` adds what they say to what the program did not.
 
