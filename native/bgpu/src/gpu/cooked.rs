@@ -416,7 +416,7 @@ static MISSED: AtomicU64 = AtomicU64::new(0);
 
 /// The pack in use, and where requests are recorded: process-wide, set by an instance
 /// (`apply`, `use_shader_pack`, `record_into`) or by `use_pack`.
-static PACK: RwLock<Option<Pack>> = RwLock::new(None);
+static IN_USE: RwLock<Option<Pack>> = RwLock::new(None);
 static RECORD: RwLock<Option<Arc<dyn crate::gpu::cook::ShaderRequestSink>>> = RwLock::new(None);
 
 /// Whether a request not in the pack is an error (`shaders.strict`).
@@ -434,14 +434,14 @@ pub(crate) fn apply(options: &crate::gpu::CookedShaders) {
     let Some(path) = &options.pack else {
         return;
     };
-    let pack = PACK.read().unwrap_or_else(|e| e.into_inner());
+    let pack = IN_USE.read().unwrap_or_else(|e| e.into_inner());
     if pack.as_ref().and_then(|pack| pack.path.as_deref()) == Some(path.as_path()) {
         return;
     }
     drop(pack);
     // A pack that cannot be read is said and not used; a strict run stops on it.
     match opened(path) {
-        Ok(pack) => *PACK.write().unwrap_or_else(|e| e.into_inner()) = Some(pack),
+        Ok(pack) => *IN_USE.write().unwrap_or_else(|e| e.into_inner()) = Some(pack),
         Err(error) => {
             stop_if_strict(strict(), path, &error);
             not_used(path, &error);
@@ -458,7 +458,7 @@ pub(crate) fn record_into(sink: Option<Arc<dyn crate::gpu::cook::ShaderRequestSi
 pub(crate) fn use_shader_pack(pack: Pack) -> usize {
     let (modules, about) = (pack.places.len(), &pack.about);
     eprintln!("gpu shaders: a pack of {modules} cooked modules ({about})");
-    *PACK.write().unwrap_or_else(|e| e.into_inner()) = Some(pack);
+    *IN_USE.write().unwrap_or_else(|e| e.into_inner()) = Some(pack);
     modules
 }
 
@@ -489,7 +489,7 @@ fn not_used(path: &Path, error: &std::io::Error) {
 /// read is said on stderr and not used, and the error is returned: the app goes on.
 pub fn use_pack(path: &Path) -> std::io::Result<()> {
     let pack = opened(path).inspect_err(|error| not_used(path, error))?;
-    *PACK.write().unwrap_or_else(|e| e.into_inner()) = Some(pack);
+    *IN_USE.write().unwrap_or_else(|e| e.into_inner()) = Some(pack);
     Ok(())
 }
 
@@ -504,7 +504,7 @@ pub fn use_pack_if_there(path: &Path) -> Option<usize> {
         stop_if_strict(strict(), path, &error);
         return None;
     }
-    let pack = PACK.read().unwrap_or_else(|e| e.into_inner());
+    let pack = IN_USE.read().unwrap_or_else(|e| e.into_inner());
     pack.as_ref().map(|pack| pack.places.len())
 }
 
@@ -535,7 +535,7 @@ pub fn say_counts() {
 
 /// (from the pack, cooked in the process), if a pack is in use.
 pub fn counts() -> Option<(u64, u64)> {
-    let pack = PACK.read().unwrap_or_else(|e| e.into_inner());
+    let pack = IN_USE.read().unwrap_or_else(|e| e.into_inner());
     pack.as_ref()?;
     Some((FOUND.load(Relaxed), MISSED.load(Relaxed)))
 }
@@ -558,7 +558,7 @@ pub fn find(
         sink.record(&crate::gpu::cook::ShaderRequest::of(request));
     }
     let strict = strict();
-    let pack = PACK.read().unwrap_or_else(|e| e.into_inner());
+    let pack = IN_USE.read().unwrap_or_else(|e| e.into_inner());
     let Some(pack) = pack.as_ref() else {
         return Ok(None);
     };
