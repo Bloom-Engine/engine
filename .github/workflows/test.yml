@@ -13,7 +13,9 @@ on:
 
 concurrency:
   group: test-${{ github.ref }}
-  cancel-in-progress: true
+  # A PR's newer push cancels its older run; every push to main runs to its end, so main has
+  # complete runs (and its proof rows run) when merges come close together.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
