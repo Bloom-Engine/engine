@@ -4,7 +4,8 @@
 //! does not name, may be errors); one it does not report is skipped. A panic here would end a
 //! program that cannot catch one (`panic = "abort"`).
 //!
-//! Not on Direct3D 12 yet, where a texture the driver refuses still panics (RFC 0004, section 6).
+//! The tests after it: textures that may not be made or written, and uncaught errors, under `Full`
+//! are errors, and never panics.
 
 use crate::gpu;
 use gpu::{AstcBlock as B, AstcChannel as C, Features, TextureFormat as F};
@@ -214,4 +215,171 @@ fn every_format_is_made_or_an_error_and_never_a_panic() {
     );
     eprintln!("formats: {made} made, {} refused", refused.len());
     eprintln!("every format: ok");
+}
+
+fn texture_desc(format: F, width: u32, height: u32) -> gpu::TextureDescriptor<'static> {
+    gpu::TextureDescriptor {
+        label: Some("refused"),
+        size: gpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        format,
+        usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    }
+}
+
+/// Whether `make` reports a validation error on `device`.
+fn refuses<T>(device: &gpu::Device, make: impl FnOnce() -> T) -> bool {
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let _made = make();
+    pollster::block_on(scope.pop()).is_some()
+}
+
+#[test]
+fn a_texture_past_the_limits_is_an_error_and_never_a_panic() {
+    let Some((device, _queue)) = super::resolve_tests::device() else {
+        return;
+    };
+    device.set_validation(gpu::Validation::Full);
+    let side = device.limits().max_texture_dimension_2d;
+    let past = texture_desc(F::Rgba8Unorm, side + 1, 1);
+    assert!(
+        refuses(&device, || device.create_texture(&past)),
+        "a side past the limit"
+    );
+    let empty = texture_desc(F::Rgba8Unorm, 0, 1);
+    assert!(
+        refuses(&device, || device.create_texture(&empty)),
+        "a side of 0"
+    );
+    let samples = gpu::TextureDescriptor {
+        sample_count: 2,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+        ..texture_desc(F::Rgba8Unorm, 4, 4)
+    };
+    assert!(
+        refuses(&device, || device.create_texture(&samples)),
+        "2 samples"
+    );
+    let mips = gpu::TextureDescriptor {
+        mip_level_count: 4,
+        ..texture_desc(F::Rgba8Unorm, 4, 4)
+    };
+    assert!(
+        refuses(&device, || device.create_texture(&mips)),
+        "more mips than 4x4 has"
+    );
+    let fine = texture_desc(F::Rgba8Unorm, side, 1);
+    assert!(
+        !refuses(&device, || device.create_texture(&fine)),
+        "a side at the limit"
+    );
+    eprintln!("texture limits: ok");
+}
+
+#[test]
+fn texture_data_that_cannot_be_written_is_an_error_and_never_a_panic() {
+    use gpu::util::{DeviceExt, TextureDataOrder};
+    let Some((device, queue)) = super::resolve_tests::device() else {
+        return;
+    };
+    device.set_validation(gpu::Validation::Full);
+    let order = TextureDataOrder::LayerMajor;
+    let with = |desc: &gpu::TextureDescriptor<'_>, data: &[u8]| {
+        refuses(&device, || {
+            device.create_texture_with_data(&queue, desc, order, data)
+        })
+    };
+    let plain = texture_desc(F::Rgba8Unorm, 2, 2);
+    assert!(!with(&plain, &[0; 16]), "16 bytes of a 2x2 rgba8");
+    assert!(with(&plain, &[0; 15]), "15 bytes of a 2x2 rgba8");
+    let both = gpu::TextureDescriptor {
+        usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::RENDER_ATTACHMENT,
+        ..texture_desc(F::Depth24PlusStencil8, 2, 2)
+    };
+    assert!(with(&both, &[0; 64]), "depth and stencil at once");
+    let unmapped = texture_desc(F::NV12, 2, 2);
+    assert!(with(&unmapped, &[0; 64]), "NV12");
+    let mips = gpu::TextureDescriptor {
+        mip_level_count: 3,
+        ..plain.clone()
+    };
+    assert!(with(&mips, &[0; 64]), "3 mips of 2x2");
+    let past = texture_desc(
+        F::Rgba8Unorm,
+        device.limits().max_texture_dimension_2d + 1,
+        1,
+    );
+    assert!(with(&past, &[]), "a side past the limit");
+    eprintln!("texture data: ok");
+}
+
+#[test]
+fn a_refused_depth_texture_still_begins_a_pass_as_depth() {
+    let Some((device, queue)) = super::resolve_tests::device() else {
+        return;
+    };
+    device.set_validation(gpu::Validation::Full);
+    // Asked for without the feature: refused, and made of a depth format all the same.
+    let depth = gpu::TextureDescriptor {
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+        ..texture_desc(F::Depth32FloatStencil8, 4, 4)
+    };
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let depth = device.create_texture(&depth);
+    let colour = device.create_texture(&gpu::TextureDescriptor {
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+        ..texture_desc(F::Rgba8Unorm, 4, 4)
+    });
+    let (colour_view, depth_view) = (
+        colour.create_view(&Default::default()),
+        depth.create_view(&Default::default()),
+    );
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("refused depth"),
+    });
+    {
+        let color = [Some(gpu::ColorTarget::new(
+            &colour_view,
+            gpu::LoadOp::Clear(gpu::Color::BLACK),
+            gpu::StoreOp::Store,
+        ))];
+        let depth =
+            gpu::DepthTarget::new(&depth_view, gpu::LoadOp::Clear(1.0), gpu::StoreOp::Discard);
+        let _pass = encoder.begin_render(&gpu::RenderTargets {
+            label: Some("refused depth"),
+            color: &color,
+            depth: Some(depth),
+            timestamps: None,
+        });
+    }
+    queue.submit([encoder.finish()]);
+    let error = pollster::block_on(scope.pop());
+    assert!(
+        error.is_some(),
+        "a depth texture of a feature not asked for"
+    );
+    eprintln!("refused depth: ok");
+}
+
+#[test]
+fn an_uncaught_error_under_full_is_printed_and_never_a_panic() {
+    let Some((device, _queue)) = super::resolve_tests::device() else {
+        return;
+    };
+    device.set_validation(gpu::Validation::Full);
+    // No scope and no handler: printed once, and the program goes on.
+    for _ in 0..3 {
+        let _texture = device.create_texture(&texture_desc(F::NV12, 2, 2));
+    }
+    // The device still reports to a scope.
+    let nv12 = texture_desc(F::NV12, 2, 2);
+    assert!(refuses(&device, || device.create_texture(&nv12)));
+    eprintln!("uncaught: ok");
 }

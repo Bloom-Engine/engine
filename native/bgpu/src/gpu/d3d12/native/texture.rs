@@ -209,6 +209,15 @@ pub fn resource_desc(desc: &TextureDescriptor<'_>) -> D3D12_RESOURCE_DESC1 {
 impl Texture {
     /// Not zeroed: that is the caller's.
     pub(super) fn new(core: &Arc<Core>, desc: &TextureDescriptor<'_>) -> Self {
+        Self::try_new(core, desc).unwrap_or_else(|e| panic!("gpu: no texture {desc:?}: {e}"))
+    }
+
+    /// Not zeroed: that is the caller's. The error is the runtime's, for one it does not make: a
+    /// size, usage or sample count the device has not, or no memory.
+    pub(super) fn try_new(
+        core: &Arc<Core>,
+        desc: &TextureDescriptor<'_>,
+    ) -> windows::core::Result<Self> {
         let resource = resource_desc(desc);
         let mut raw: Option<ID3D12Resource> = None;
         unsafe {
@@ -222,11 +231,10 @@ impl Texture {
                 None,
                 &mut raw,
             )
-        }
-        .unwrap_or_else(|e| panic!("gpu: no texture {desc:?}: {e}"));
+        }?;
         let info = unsafe { core.raw.GetResourceAllocationInfo2(0, 1, &resource, None) };
         let raw = raw.expect("made");
-        Self::of(core, raw, info.SizeInBytes, None, desc)
+        Ok(Self::of(core, raw, info.SizeInBytes, None, desc))
     }
 
     /// `bytes`: 0 for a texture that is not this backend's memory.

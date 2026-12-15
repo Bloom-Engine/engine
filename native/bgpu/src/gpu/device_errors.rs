@@ -6,7 +6,10 @@
 //! worker for an asynchronous call) runs that work in `Device::carry_error_scopes()`, taken where
 //! the call was made: then the scopes of that place catch its errors, as WebGPU has the scopes
 //! current at `createRenderPipelineAsync` catch the pipeline's. An error no scope catches goes to the
-//! device's handler (`Device::on_uncaptured_error`), and with no handler it ends the process.
+//! device's handler (`Device::on_uncaptured_error`). With no handler, a device with
+//! `Validation::Full` prints it and goes on, as WebGPU's console warning does (each message once,
+//! up to `SAID`); a device at `Default` ends the process, which is how the renderer stops at its
+//! own bugs.
 //!
 //! **Loss**: a backend calls `lost` when the GPU says the device is gone (Vulkan's
 //! `ERROR_DEVICE_LOST`, Direct3D 12's removed device, a Metal command buffer that failed with
@@ -73,7 +76,12 @@ pub(crate) struct DeviceErrors {
     lost: Mutex<Lost>,
     /// `Validation::Full`: WebGPU's checks the renderer does not want (`Device::set_validation`).
     full: AtomicBool,
+    /// The uncaught errors printed so far, under `Full` with no handler.
+    said: Mutex<std::collections::HashSet<String>>,
 }
+
+/// The most distinct uncaught errors a device prints; past them, one line says so.
+const SAID: usize = 64;
 
 #[derive(Default)]
 struct Lost {
@@ -136,6 +144,7 @@ impl Default for DeviceErrors {
             is_lost: AtomicBool::new(false),
             lost: Mutex::new(Lost::default()),
             full: AtomicBool::new(false),
+            said: Mutex::default(),
         }
     }
 }
@@ -312,9 +321,24 @@ impl DeviceErrors {
             let handler = lock(&self.handler).clone();
             match handler {
                 Some(handler) => handler(error),
+                None if self.full() => self.say(error),
                 None => panic!("gpu: {error}"),
             }
         }
+    }
+
+    /// An uncaught error under `Full` with no handler: printed once, and the program goes on.
+    fn say(&self, error: Error) {
+        let line = error.to_string();
+        let mut said = lock(&self.said);
+        if said.len() > SAID || said.contains(&line) {
+            return;
+        }
+        match said.len() == SAID {
+            true => eprintln!("gpu: more uncaptured errors; no more are printed"),
+            false => eprintln!("gpu: uncaptured error: {line}"),
+        }
+        said.insert(line);
     }
 
     pub(crate) fn set_lost_callback(&self, callback: DeviceLostCallback) {

@@ -79,7 +79,7 @@ mod resolve_tests;
 mod stencil_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod validation_tests;
-#[cfg(all(test, not(target_arch = "wasm32"), not(bloom_d3d12)))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod format_tests;
 #[cfg(all(test, not(target_arch = "wasm32"), not(bloom_d3d12)))]
 mod destroy_tests;

@@ -62,6 +62,37 @@ pub(crate) fn texture(features: Features, desc: &TextureDescriptor<'_>) -> Optio
     ))
 }
 
+/// Why a texture of `desc` is past the device's `limits` or WebGPU's rules on sizes (checked with
+/// `Validation::Full`): a side of 0 or past the dimension's limit, more layers than the limit, more
+/// mips than the size has, or a sample count other than 1 or 4. Asked before the driver, which may
+/// refuse such a texture by ending the program.
+pub(crate) fn size(limits: &crate::gpu::Limits, desc: &TextureDescriptor<'_>) -> Option<String> {
+    use crate::gpu::TextureDimension as D;
+    let label = desc.label.unwrap_or("(unlabeled)");
+    let size = desc.size;
+    let (width, height, depth) = (size.width, size.height, size.depth_or_array_layers);
+    let (side, sides, layers) = match desc.dimension {
+        D::D1 => (limits.max_texture_dimension_1d, [width, 1, 1], depth),
+        D::D2 => (limits.max_texture_dimension_2d, [width, height, 1], depth),
+        D::D3 => (limits.max_texture_dimension_3d, [width, height, depth], 1),
+    };
+    let wrong = if width == 0 || height == 0 || depth == 0 {
+        format!("a size of 0 ({width}x{height}x{depth})")
+    } else if sides.iter().any(|&n| n > side) {
+        format!("{width}x{height}x{depth}, past the side of {side}")
+    } else if layers > limits.max_texture_array_layers {
+        let most = limits.max_texture_array_layers;
+        format!("{layers} layers, past {most}")
+    } else if desc.mip_level_count == 0 || desc.mip_level_count > size.max_mips(desc.dimension) {
+        format!("{} mips, which its size has not", desc.mip_level_count)
+    } else if !matches!(desc.sample_count, 1 | 4) {
+        format!("{} samples, not 1 or 4", desc.sample_count)
+    } else {
+        return None;
+    };
+    Some(format!("texture {label:?}: {wrong}"))
+}
+
 /// Why `desc` may not be made by a backend that has no format for one of its formats (`has`
 /// says which it has): checked always, not only with `Validation::Full`, as the texture could not
 /// be made at all. Then the texture is made of `INSTEAD`, invalid.
@@ -77,6 +108,73 @@ pub(crate) fn unmapped(
 
 /// What a texture that may not be made is made of: every usage allows it.
 pub(crate) const INSTEAD: TextureFormat = TextureFormat::Rgba8Unorm;
+
+/// What stands for a depth or stencil texture that may not be made: every backend has it, with a
+/// depth view, so a pass that attaches it as depth still begins.
+pub(crate) const INSTEAD_DEPTH: TextureFormat = TextureFormat::Depth32Float;
+
+/// What stands for a texture that may not be made: `INSTEAD` (`INSTEAD_DEPTH` for depth and
+/// stencil), at `desc`'s size so that views of it stay in range; or, `small`, one texel of one mip
+/// and one sample, for when the device refuses even that (the size was what it refused). Either is
+/// made invalid.
+pub(crate) fn instead<'a>(desc: &TextureDescriptor<'a>, small: bool) -> TextureDescriptor<'a> {
+    let format = match desc.format.is_depth_stencil_format() {
+        true => INSTEAD_DEPTH,
+        false => INSTEAD,
+    };
+    let fits = TextureDescriptor {
+        format,
+        view_formats: &[],
+        ..*desc
+    };
+    if !small {
+        return fits;
+    }
+    let layers = match desc.dimension {
+        crate::gpu::TextureDimension::D2 => desc.size.depth_or_array_layers.clamp(1, 6),
+        _ => 1,
+    };
+    TextureDescriptor {
+        size: crate::gpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        ..fits
+    }
+}
+
+/// Why `create_texture_with_data` may not write `data` to a texture of `desc`: a format with no
+/// one copy size (both aspects of depth and stencil, or two planes), mips the size has not, or
+/// fewer bytes than the texture has. Then the texture is made of `INSTEAD`, invalid, unwritten.
+pub(crate) fn with_data(desc: &TextureDescriptor<'_>, data: usize) -> Option<String> {
+    let label = desc.label.unwrap_or("(unlabeled)");
+    let format = desc.format;
+    let Some(block_bytes) = format.block_copy_size(None) else {
+        return Some(format!(
+            "texture {label:?}: {format:?} cannot be written whole; write each aspect"
+        ));
+    };
+    let mips = desc.mip_level_count;
+    if mips == 0 || mips > desc.size.max_mips(desc.dimension) {
+        return Some(format!(
+            "texture {label:?}: {mips} mips, more than its size has"
+        ));
+    }
+    let (block_width, block_height) = format.block_dimensions();
+    let mut needs = 0u64;
+    for mip in 0..mips {
+        let size = desc.size.mip_level_size(mip, desc.dimension);
+        let row = u64::from(size.width.div_ceil(block_width)) * u64::from(block_bytes);
+        let rows = u64::from(size.height.div_ceil(block_height));
+        // A 2D mip's size counts its layers as depth, so this is every layer's.
+        needs += row * rows * u64::from(size.depth_or_array_layers);
+    }
+    (needs > data as u64)
+        .then(|| format!("texture {label:?}: {data} bytes of data, and the texture has {needs}"))
+}
 
 /// Why `desc` may not be made on a device with `features`; the set is made all the same.
 pub(crate) fn query_set(features: Features, desc: &QuerySetDescriptor<'_>) -> Option<String> {

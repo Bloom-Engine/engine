@@ -503,38 +503,61 @@ impl Device {
         buffer
     }
 
-    pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
-        self.0.sweep();
-        // A format of a feature the device was not asked for (`Validation::Full`): an error, and an
-        // invalid texture of a plain format.
-        // A format this backend has none of: an error, never a panic, with or without it.
+    /// Why `desc` may not be made. A format this backend has none of: always (never a panic). With
+    /// `Validation::Full`, a format of a feature the device was not asked for.
+    fn refused(&self, desc: &TextureDescriptor<'_>) -> Option<String> {
         let has = |format| super::convert::try_format(format).is_some();
-        let refused = crate::gpu::feature_check::unmapped(has, desc).or_else(|| {
+        crate::gpu::feature_check::unmapped(has, desc).or_else(|| {
             let full = self.0.errors.full();
-            full.then(|| crate::gpu::feature_check::texture(self.0.features, desc))?
-        });
-        let instead;
-        let desc = match &refused {
-            Some(why) => {
-                self.0.errors.invalid(why.clone());
-                instead = crate::gpu::TextureDescriptor {
-                    format: crate::gpu::feature_check::INSTEAD,
-                    view_formats: &[],
-                    ..*desc
-                };
-                &instead
-            }
-            None => desc,
-        };
+            let size = || crate::gpu::feature_check::size(&self.0.limits, desc);
+            full.then(|| {
+                size().or_else(|| crate::gpu::feature_check::texture(self.0.features, desc))
+            })?
+        })
+    }
 
-        let texture = Texture::new(&self.0.core, desc);
+    pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
+        use crate::gpu::feature_check::instead;
+        self.0.sweep();
+        // One that may not be made: an error, and an invalid texture of a plain format.
+        let refused = self.refused(desc);
+        if let Some(why) = &refused {
+            self.0.errors.invalid(why.clone());
+        }
+        let wanted = match refused {
+            Some(_) => instead(desc, false),
+            None => desc.clone(),
+        };
+        // One the runtime does not make: an error unless one was said above, and an invalid
+        // texture of a plain format, small if it makes none even at this size.
+        let core = &self.0.core;
+        let (texture, unmade, desc) = match Texture::try_new(core, &wanted) {
+            Ok(texture) => (texture, false, wanted),
+            Err(error) => {
+                if refused.is_none() {
+                    let label = desc.label.unwrap_or("(unlabeled)");
+                    let format = desc.format;
+                    let why = format!("texture {label:?}: Direct3D 12 made no {format:?}: {error}");
+                    self.0.errors.invalid(why);
+                }
+                let fits = instead(desc, false);
+                match Texture::try_new(core, &fits) {
+                    Ok(texture) => (texture, true, fits),
+                    Err(_) => {
+                        let small = instead(desc, true);
+                        (Texture::new(core, &small), true, small)
+                    }
+                }
+            }
+        };
+        let desc = &desc;
         garbage_texture(&self.0, &texture);
         // A compressed format is zeroed by copies too (`fill_texture`), unless the first write
         // covers it all.
         let plain = plain(desc.format, desc.size, desc.dimension, desc.usage);
         let zero = Zero::Texture(texture.info(), texture.raw().state.clone(), plain);
         self.0.state().zeros.push(zero);
-        if refused.is_some() {
+        if refused.is_some() || unmade {
             texture.life().invalidate();
         }
         texture
@@ -592,8 +615,21 @@ impl DeviceExt for Device {
         order: TextureDataOrder,
         data: &[u8],
     ) -> Texture {
+        // Data that cannot be written: an error, and an invalid texture, unwritten.
+        if let Some(why) = crate::gpu::feature_check::with_data(desc, data.len()) {
+            self.0.errors.invalid(why);
+            let texture = self.create_texture(&crate::gpu::feature_check::instead(desc, false));
+            texture.life().invalidate();
+            return texture;
+        }
+        // A texture that may not be made: what `create_texture` makes of it, unwritten.
+        if self.refused(desc).is_some() {
+            return self.create_texture(desc);
+        }
         // Every texel is written, so none is zeroed.
-        let texture = Texture::new(&self.0.core, desc);
+        let Ok(texture) = Texture::try_new(&self.0.core, desc) else {
+            return self.create_texture(desc);
+        };
         garbage_texture(&self.0, &texture);
         texture.take_unzeroed();
         let layers = desc.array_layer_count();
