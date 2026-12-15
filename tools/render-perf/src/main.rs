@@ -6,7 +6,7 @@ use bloom_shared::renderer::device_negotiation::{
 };
 use bloom_shared::renderer::material_pipeline::{Bucket, FragmentProfile};
 use bloom_shared::renderer::{Renderer, Vertex3D};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
