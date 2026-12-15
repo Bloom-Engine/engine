@@ -425,10 +425,9 @@ pub extern "C" fn bloom_init_window(
         }
     };
     // Before the first pipeline: the app's cooked shaders, if it ships them.
-    // A pack named by BLOOM_COOKED_SHADERS (`gpu_env`) comes in place of the app's.
-    if bloom_shared::gpu_env::options().shaders.pack.is_none() {
-        gpu::use_bundled_cooked_shaders();
-    }
+    // A pack the options name (`gpu_env`, `BGPU_*`) comes in place of the app's; strict holds.
+    let options = bloom_shared::gpu_env::options().or(gpu::Options::from_env());
+    gpu::use_bundled_shader_pack(&options.shaders);
     // Headless draws offscreen, with no surface: Bloom's Metal surface hands no drawable to a
     // window that is ordered out (surface.rs `hidden`), so a surface on the hidden window skipped
     // every frame and no capture was ever written. The pixels are the window's backing size, as a

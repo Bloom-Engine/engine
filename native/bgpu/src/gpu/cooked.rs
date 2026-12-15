@@ -439,12 +439,19 @@ pub(crate) fn apply(options: &crate::gpu::CookedShaders) {
         return;
     }
     drop(pack);
-    // A pack that cannot be read is said and not used; a strict run stops on it.
+    // A pack that cannot be read is said and not used, once: a later instance with the same
+    // options does not try again. A strict run stops on it.
+    static UNREAD: Mutex<Option<PathBuf>> = Mutex::new(None);
+    let mut unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
+    if unread.as_deref() == Some(path.as_path()) {
+        return;
+    }
     match opened(path) {
         Ok(pack) => *IN_USE.write().unwrap_or_else(|e| e.into_inner()) = Some(pack),
         Err(error) => {
             stop_if_strict(strict(), path, &error);
             not_used(path, &error);
+            *unread = Some(path.clone());
         }
     }
 }

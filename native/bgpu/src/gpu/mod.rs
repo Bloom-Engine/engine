@@ -180,6 +180,20 @@ pub fn say_cooked_counts() {
 /// run with a pack in use already (`shaders.pack`, `Instance::use_shader_pack`): nothing. The
 /// other backends: nothing.
 pub fn use_bundled_cooked_shaders() -> Option<usize> {
+    use_bundled_shader_pack(&CookedShaders::default())
+}
+
+/// `use_bundled_cooked_shaders` for a program that calls it before it makes its instance, with
+/// the options it will make it with: nothing if they name a pack (`pack`), and a bundled pack
+/// that cannot be read stops the run if they are strict (`strict`, which is set here as
+/// `Instance::new` would).
+pub fn use_bundled_shader_pack(options: &CookedShaders) -> Option<usize> {
+    if options.pack.is_some() {
+        return None;
+    }
+    if let Some(strict) = options.strict {
+        vocab::SHADERS_STRICT.put(strict);
+    }
     if !cfg!(bloom_metal) || cooked::counts().is_some() {
         return None;
     }
@@ -231,24 +245,24 @@ pub use vocab::{
     BlasTriangleGeometrySizeDescriptor, BlendComponent, BlendFactor, BlendOperation, BlendState,
     BufferAddress, BufferAsyncError, BufferBindingType, BufferSize, Color, ColorTargetState,
     ColorWrites, CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode,
-    ComputePassDescriptor, ComputePassTimestampWrites, CoreCounters, CreateBlasDescriptor,
-    CookedShaders, CreateTlasDescriptor, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceLostReason,
-    DeviceType, Diagnostics, DisplayHandle, Dx12BackendOptions, Dx12Compiler, Error, ErrorFilter,
-    ErrorSource, ExperimentalFeatures, Extent2d, Extent3d, Face, Features, FilterMode, FrontFace,
-    HalCounters, IndexFormat, InstanceDescriptor, InstanceFlags, InternalCounter, InternalCounters,
-    Lacking, Limits, MapMode, MemoryHints, MipmapFilterMode, MultisampleState, Options, Origin3d,
-    PipelineCompilationOptions, PipelineStatisticsTypes, PlatformUpscaleInputs,
-    PlatformUpscalerDescriptor, PlatformUpscalerLimits, PollError, PollStatus, PollType,
-    PolygonMode, PowerPreference, PresentMode, PrimitiveState, PrimitiveTopology,
-    QuerySetDescriptor, QueryType, RenderPassTimestampWrites, RequestAdapterError,
-    RequestAdapterOptions, SamplerBindingType, SamplerBorderColor, SamplerDescriptor,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, StencilFaceState, StencilOperation,
-    StencilState, StorageTextureAccess, SurfaceCapabilities, SurfaceConfiguration, SurfaceTarget,
-    SurfaceTargetUnsafe, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo,
-    TextureAspect, TextureChannel, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
-    UncapturedErrorHandler, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
-    COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT,
+    ComputePassDescriptor, ComputePassTimestampWrites, CookedShaders, CoreCounters,
+    CreateBlasDescriptor, CreateTlasDescriptor, DepthBiasState, DepthStencilState,
+    DeviceDescriptor, DeviceLostReason, DeviceType, Diagnostics, DisplayHandle, Dx12BackendOptions,
+    Dx12Compiler, Error, ErrorFilter, ErrorSource, ExperimentalFeatures, Extent2d, Extent3d, Face,
+    Features, FilterMode, FrontFace, HalCounters, IndexFormat, InstanceDescriptor, InstanceFlags,
+    InternalCounter, InternalCounters, Lacking, Limits, MapMode, MemoryHints, MipmapFilterMode,
+    MultisampleState, Options, Origin3d, PipelineCompilationOptions, PipelineStatisticsTypes,
+    PlatformUpscaleInputs, PlatformUpscalerDescriptor, PlatformUpscalerLimits, PollError,
+    PollStatus, PollType, PolygonMode, PowerPreference, PresentMode, PrimitiveState,
+    PrimitiveTopology, QuerySetDescriptor, QueryType, RenderPassTimestampWrites,
+    RequestAdapterError, RequestAdapterOptions, SamplerBindingType, SamplerBorderColor,
+    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, StencilFaceState,
+    StencilOperation, StencilState, StorageTextureAccess, SurfaceCapabilities,
+    SurfaceConfiguration, SurfaceTarget, SurfaceTargetUnsafe, TexelCopyBufferInfo,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureChannel, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewDescriptor,
+    TextureViewDimension, UncapturedErrorHandler, VertexAttribute, VertexBufferLayout,
+    VertexFormat, VertexStepMode, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT,
 };
 #[cfg(all(bloom_vulkan, not(bloom_external)))]
 pub use vulkan::native::*;

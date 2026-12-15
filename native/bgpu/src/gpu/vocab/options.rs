@@ -36,7 +36,9 @@ pub struct Options {
 #[non_exhaustive]
 pub struct CookedShaders {
     /// Each shader request is written to this folder, one `.request` file each, for
-    /// `gpu::cook::pack` (`Instance::record_shader_requests` with a `gpu::cook::FolderSink`).
+    /// `gpu::cook::pack` (`Instance::record_shader_requests` with a `gpu::cook::FolderSink`). An
+    /// instance that says it comes in place of any sink before, one of `record_shader_requests`
+    /// too.
     pub record: Option<PathBuf>,
     /// The pack the shaders are taken from (`Instance::use_shader_pack`). One that cannot be read
     /// is said on stderr and not used, unless `strict`.
@@ -222,8 +224,15 @@ impl Switch {
         }
     }
 
+    /// A call that says `on` for itself (`Instance::use_shader_pack`): no warning.
+    pub(crate) fn put(&self, on: bool) {
+        let state = 1 + u8::from(on);
+        self.state
+            .store(state, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// An instance says `value`. A second that says otherwise is warned of; its word holds.
-    pub(crate) fn set(&self, value: Option<bool>) {
+    fn set(&self, value: Option<bool>) {
         let Some(on) = value else {
             return;
         };

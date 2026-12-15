@@ -35,7 +35,7 @@ impl Instance {
     /// Process-wide, as the options `shaders.pack` and `shaders.strict`: in place of any pack
     /// before, for every instance. The number of modules in the pack.
     pub fn use_shader_pack(&self, pack: super::cook::ShaderPack, strict: bool) -> usize {
-        super::vocab::SHADERS_STRICT.set(Some(strict));
+        super::vocab::SHADERS_STRICT.put(strict);
         super::cooked::use_shader_pack(pack.pack)
     }
 }

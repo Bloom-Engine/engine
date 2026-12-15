@@ -276,7 +276,7 @@ one pipeline-overridable constant (`BLOOM_DETAILED_SURFACE`, 3 modules); no imme
 
 `gpu/metal/cooked.rs`, metal-native only. A pipeline's stages are still translated in the process (`shader.rs`: the translation needs the
 pipeline's layouts); what is cooked is Metal's compile of the result. A request's text is the translated MSL; the variant is the system, the language
-version and the hash of `metal/cooked.rs`. With a pack (`BLOOM_COOKED_SHADERS`, or `use_pack`) a library is loaded with `newLibraryWithData`. A miss, or
+version and the hash of `metal/cooked.rs`. With a pack (`BLOOM_COOKED_SHADERS` through the engine's `gpu_env`, the option `shaders.pack`, or `use_pack`) a library is loaded with `newLibraryWithData`. A miss, or
 a metallib that does not load, is compiled in the process as before, with a line on stderr naming the request; `BLOOM_COOK_STRICT=1` makes a miss an
 error. The pack is made by `metal::cooked::tests::pack_requests`, run by hand on a `BLOOM_COOK_RECORD` folder (`xcrun metal` / `metallib`,
 `-std=metal3.x`, the lowest system version with that language, `-fpreserve-invariance`; fast math is the default of both compilers).
@@ -300,7 +300,7 @@ Rulings and planned work:
   (the variant does not tell them from devices, so their library fails to load and is compiled).
 - **In the apps.** The macOS and iOS crates call `gpu::use_bundled_cooked_shaders()` before the renderer makes its first pipeline: it uses
   `shaders/metal.pack` in a Mac app's `Contents/Resources`, or beside an iOS app's executable, and says in one line on stderr whether it found one
-  and how many modules it has. A program outside an app, or a run with `BLOOM_COOKED_SHADERS`, does not look. The game's release step copies the
+  and how many modules it has. A program outside an app, or a run whose options name a pack (`BLOOM_COOKED_SHADERS` through `gpu_env`), does not look. The game's release step copies the
   pack into the base app (it is needed at the first start, before any download pack); that is the game's change.
 - **A pack never stops a start.** Format `BLPACK02` ends with a hash of all before it, and each backend's section names its cooker's version and its
   variants. A file that is cut short or changed is not used; a section made by another cooker, or without this device's variant (another system or
