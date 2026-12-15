@@ -45,6 +45,10 @@ differences:
   unsaid it follows the depth's load and is stored. A pass with occlusion queries begins with
   `encoder.begin_render_occluded(&targets, &query_set)`. A depth target a pass tests against without
   writing is `.read_only_depth()` (and `.read_only_stencil()`); the pass may sample it too.
+- **Passes borrow their encoder**, as wgpu's did before `forget_lifetime`. A program that keeps a pass
+  as an object of its own takes an owned one: `encoder.into_render_pass(|e| e.begin_render(&targets))`
+  (or `into_compute_pass`) holds the encoder, `pass.with(|p| p.draw(0..3, 0..1))` records, and
+  `pass.end()` gives the encoder back. The encoder is locked by its type, not at run time.
 - **Fewer checks than WebGPU.** bgpu validates what keeps the GPU safe (limits, usage conflicts within a pass)
   and leaves the rest to the program. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's promises on top.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`
