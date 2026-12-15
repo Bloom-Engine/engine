@@ -673,6 +673,10 @@ pub struct SceneGraph {
     /// cached `tlas_built_version` and rebuilds TLAS + instance-data
     /// buffer when they differ. Mirror of `shadow_version`'s pattern.
     pub tlas_version: u64,
+    /// Bumped when a node's own geometry (vertices, indices, second UVs or shared mesh) is
+    /// replaced, and by nothing else: what the path tracer's megabuffers copy from each node
+    /// (`Renderer::rebuild_instance_data`), unlike `tlas_version`, which every transform bumps.
+    pub geometry_version: u64,
     /// Node handles whose BLAS was (re)created this frame and has not
     /// been built yet. `prepare()` pushes entries; the renderer drains
     /// this list and submits the builds in its main frame encoder via
@@ -748,6 +752,7 @@ impl SceneGraph {
             shadow_version: 1,
             hw_rt_enabled: false,
             tlas_version: 1,
+            geometry_version: 1,
             pending_blas_builds: Vec::new(),
             pending_card_captures: Vec::new(),
             next_card_slot: 0,
@@ -1404,6 +1409,7 @@ impl SceneGraph {
             node.shared_model_mesh = None;
             node.source_transform = crate::renderer::IDENTITY_MAT4;
             node.geo_dirty = true;
+            self.geometry_version = self.geometry_version.wrapping_add(1);
             if node.cast_shadow && node.visible {
                 self.shadow_version = self.shadow_version.wrapping_add(1);
             }
@@ -1459,6 +1465,7 @@ impl SceneGraph {
         node.bounds_min = bmin;
         node.bounds_max = bmax;
         node.geo_dirty = true;
+        self.geometry_version = self.geometry_version.wrapping_add(1);
         if node.cast_shadow && node.visible {
             self.shadow_version = self.shadow_version.wrapping_add(1);
         }
@@ -3244,6 +3251,7 @@ impl SceneGraph {
     }
 }
 
+pub(crate) mod cull_stats;
 mod draw_lists;
 mod helpers;
 mod node_vertices;

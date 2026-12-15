@@ -197,7 +197,10 @@ impl WorldStream {
         config: Config,
     ) {
         self.close_world(renderer, scene, models);
-        renderer.blas_build_triangle_budget = config.blas_triangles;
+        // The stream's budget while it is open, through the game's setter (one path, which a
+        // cover of the scene takes: `renderer/ray_scene_budget.rs`).
+        renderer
+            .set_blas_build_triangle_budget(renderer.blas_budget_game, Some(config.blas_triangles));
         self.config = config;
         self.open = true;
     }
@@ -229,7 +232,9 @@ impl WorldStream {
         self.has_focus = false;
         self.velocity = [0.0; 3];
         if self.open {
-            renderer.blas_build_triangle_budget = 0;
+            // The game's budget again (`renderer/ray_scene_budget.rs`), 0 unless it set one,
+            // through its setter so that every way it goes in force is one path.
+            renderer.set_blas_build_triangle_budget(renderer.blas_budget_game, None);
         }
         self.open = false;
     }

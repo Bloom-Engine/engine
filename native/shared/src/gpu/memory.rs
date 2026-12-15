@@ -55,6 +55,86 @@ pub fn device_allocated() -> Option<u64> {
     }
 }
 
+/// The device's and the process's memory, as the system reports it (Bloom's Metal; issue 375):
+/// what the GPU has allocated against the working set the device recommends, and the process's
+/// footprint against the system's memory pressure, to tell work that costs more because memory is
+/// short from work that grew.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    /// `currentAllocatedSize`, bytes.
+    pub allocated: u64,
+    /// `recommendedMaxWorkingSetSize`, bytes: past it, Metal says, performance may suffer.
+    pub recommended: u64,
+    /// `hasUnifiedMemory`.
+    pub unified: bool,
+    /// The process's physical footprint (`proc_pid_rusage`, `ri_phys_footprint`), bytes.
+    pub footprint: Option<u64>,
+    /// The highest memory pressure seen since the last `state()`: 1 normal, 2 warning, 4 critical
+    /// (`kern.memorystatus_vm_pressure_level`), 0 when the system does not say.
+    pub pressure: u32,
+    /// The worst thermal state seen since the last `state()`, `NSProcessInfo.thermalState` + 1:
+    /// 1 nominal, 2 fair, 3 serious, 4 critical; 0 when not looked at. A step in frame time that
+    /// stays is as often the clock coming down as memory.
+    pub thermal: u32,
+}
+
+static PRESSURE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static THERMAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Looks at the system's memory pressure: called once a frame, so a printed window holds the
+/// highest level of any of its frames. A sysctl read; nothing on other backends.
+pub fn sample_pressure() {
+    #[cfg(bloom_metal)]
+    {
+        let mut level: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        let name = c"kern.memorystatus_vm_pressure_level";
+        // SAFETY: a valid name and an int-sized buffer with its size.
+        let ok = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                (&mut level as *mut libc::c_int).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0;
+        if ok {
+            PRESSURE.fetch_max(level.max(0) as u32, Relaxed);
+        }
+        let thermal = objc2_foundation::NSProcessInfo::processInfo().thermalState();
+        THERMAL.fetch_max(thermal.0.max(0) as u32 + 1, Relaxed);
+    }
+}
+
+/// The memory state now, and the pressure since the last call. `None` on other backends.
+pub fn state() -> Option<State> {
+    #[cfg(bloom_metal)]
+    {
+        use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
+        let device = MTLCreateSystemDefaultDevice()?;
+        // SAFETY: a zeroed v2 record of the size the flavour asks for, for this process.
+        let footprint = unsafe {
+            let mut info: libc::rusage_info_v2 = std::mem::zeroed();
+            let out = (&mut info as *mut libc::rusage_info_v2).cast();
+            (libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, out) == 0)
+                .then_some(info.ri_phys_footprint)
+        };
+        Some(State {
+            allocated: device.currentAllocatedSize() as u64,
+            recommended: device.recommendedMaxWorkingSetSize(),
+            unified: device.hasUnifiedMemory(),
+            footprint,
+            pressure: PRESSURE.swap(0, Relaxed),
+            thermal: THERMAL.swap(0, Relaxed),
+        })
+    }
+    #[cfg(not(bloom_metal))]
+    {
+        None
+    }
+}
+
 pub(crate) fn add(kind: Kind, bytes: i64) {
     LIVE[kind as usize].fetch_add(bytes, Relaxed);
 }

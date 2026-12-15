@@ -180,6 +180,23 @@ fn scene_descriptor(
 }
 
 fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
+    usage_for(flags, hints())
+}
+
+/// Whether Metal takes the newer usage hints: `PreferFastIntersection` and `MinimizeMemory`
+/// (`MTLAccelerationStructure.h`: macOS 26, iOS 26; not listed for tvOS or visionOS, so not
+/// asked there). `BLOOM_METAL_AS_HINTS=0` leaves them off, for comparing with and without.
+fn hints() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        objc2::available!(macos = 26.0, ios = 26.0)
+            && std::env::var("BLOOM_METAL_AS_HINTS").map_or(true, |v| v.trim() != "0")
+    })
+}
+
+/// The flags as Metal's usage. Before the newer hints, the trace and memory preferences had no
+/// usage to go to and were dropped, as wgpu-hal's Metal still drops them.
+fn usage_for(flags: AccelerationStructureFlags, hints: bool) -> MTLAccelerationStructureUsage {
     let mut usage = MTLAccelerationStructureUsage::None;
     if flags.contains(AccelerationStructureFlags::ALLOW_UPDATE) {
         usage |= MTLAccelerationStructureUsage::Refit;
@@ -187,7 +204,56 @@ fn usage(flags: AccelerationStructureFlags) -> MTLAccelerationStructureUsage {
     if flags.contains(AccelerationStructureFlags::PREFER_FAST_BUILD) {
         usage |= MTLAccelerationStructureUsage::PreferFastBuild;
     }
+    if hints && flags.contains(AccelerationStructureFlags::PREFER_FAST_TRACE) {
+        usage |= MTLAccelerationStructureUsage::PreferFastIntersection;
+    }
+    if hints && flags.contains(AccelerationStructureFlags::LOW_MEMORY) {
+        usage |= MTLAccelerationStructureUsage::MinimizeMemory;
+    }
     usage
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn the_trace_and_memory_preferences_become_usage_hints_where_metal_has_them() {
+        let trace = AccelerationStructureFlags::PREFER_FAST_TRACE;
+        let low = AccelerationStructureFlags::LOW_MEMORY;
+        let fast = MTLAccelerationStructureUsage::PreferFastIntersection;
+        let small = MTLAccelerationStructureUsage::MinimizeMemory;
+        assert!(usage_for(trace, true).contains(fast));
+        assert!(usage_for(low, true).contains(small));
+        assert_eq!(
+            usage_for(trace | low, false),
+            MTLAccelerationStructureUsage::None
+        );
+        // The others as before, with or without.
+        let update = AccelerationStructureFlags::ALLOW_UPDATE;
+        let build = AccelerationStructureFlags::PREFER_FAST_BUILD;
+        for hints in [false, true] {
+            assert!(usage_for(update, hints).contains(MTLAccelerationStructureUsage::Refit));
+            assert!(
+                usage_for(build, hints).contains(MTLAccelerationStructureUsage::PreferFastBuild)
+            );
+        }
+    }
+
+    /// The descriptor a mesh is built from carries the hint on a system that has it (no device
+    /// needed to make a descriptor).
+    #[test]
+    fn a_fast_trace_mesh_descriptor_asks_metal_for_fast_intersection() {
+        let out = MTLPrimitiveAccelerationStructureDescriptor::new().into_super();
+        out.setUsage(usage(AccelerationStructureFlags::PREFER_FAST_TRACE));
+        let asked = out
+            .usage()
+            .contains(MTLAccelerationStructureUsage::PreferFastIntersection);
+        assert_eq!(asked, hints(), "hints {}", hints());
+        if !hints() {
+            println!("this system has no newer usage hints: only the off case was checked");
+        }
+    }
 }
 
 /// Memory to build acceleration structures in, kept between builds (issue 375): a scratch or
@@ -292,9 +358,7 @@ impl Device {
         desc: &crate::gpu::CreateBlasDescriptor<'_>,
         sizes: BlasGeometrySizeDescriptors,
     ) -> Blas {
-        let BlasGeometrySizeDescriptors::Triangles { descriptors } = &sizes else {
-            panic!("gpu: meshes are triangles");
-        };
+        let BlasGeometrySizeDescriptors::Triangles { descriptors } = &sizes;
         let geometries = descriptors.iter().map(|size| Triangles {
             size,
             vertices: &self.0.zeros,
@@ -462,18 +526,20 @@ impl CommandEncoder {
         let scratch = self.lend(sizes.buildScratchBufferSize, false);
         let encoder = self.raw().accelerationStructureCommandEncoder();
         let encoder = encoder.expect("gpu: an encoder to build with");
-        // The meshes the scene is built over: in its residency set, or named here once each,
-        // however many instances a mesh has and wherever they are (scene.rs).
+        // The meshes the scene is built over, named here once each, however many instances a
+        // mesh has and wherever they are: also with a residency set (scene.rs), which keeps them
+        // resident for the traces but does not stand in for this. Without the names, the build
+        // over meshes built or refitted just before it gave one of two scenes, render by render
+        // (issue 428); neither committing and requesting the set's residency nor a fence after
+        // the mesh builds was enough.
         let scene = &all.scene;
         scene.commit();
-        if scene.names_meshes() {
-            let mut told = std::collections::HashSet::new();
-            for instance in instances.iter().flatten() {
-                if told.insert(Arc::as_ptr(&instance.blas.0)) {
-                    let mesh = ProtocolObject::from_ref(&**instance.blas.0.raw);
-                    encoder.useResource_usage(mesh, MTLResourceUsage::Read);
-                    crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
-                }
+        let mut told = std::collections::HashSet::new();
+        for instance in instances.iter().flatten() {
+            if told.insert(Arc::as_ptr(&instance.blas.0)) {
+                let mesh = ProtocolObject::from_ref(&**instance.blas.0.raw);
+                encoder.useResource_usage(mesh, MTLResourceUsage::Read);
+                crate::gpu::totals::count_builds(|b| b.residency_calls += 1);
             }
         }
         encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(

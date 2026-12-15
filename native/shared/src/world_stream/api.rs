@@ -78,7 +78,9 @@ pub fn configure(eng: &mut EngineState, key: f64, value: f64) -> f64 {
         8 => {
             stream.config.blas_triangles = value.max(0.0) as u32;
             if stream.open {
-                eng.renderer.blas_build_triangle_budget = stream.config.blas_triangles;
+                let game = eng.renderer.blas_budget_game;
+                let budget = Some(stream.config.blas_triangles);
+                eng.renderer.set_blas_build_triangle_budget(game, budget);
             }
         }
         9 => stream.config.batch = value != 0.0,

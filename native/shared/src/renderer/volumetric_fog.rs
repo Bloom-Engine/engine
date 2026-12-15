@@ -352,6 +352,11 @@ pub(super) struct VolumetricFog {
 }
 
 impl VolumetricFog {
+    /// The next lit frame starts without history (`Renderer::set_scene_covered`).
+    pub(super) fn invalidate_history(&mut self) {
+        self.history_valid = false;
+    }
+
     pub(super) fn new() -> Self {
         Self {
             settings: Settings::default(),

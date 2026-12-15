@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 ///
 /// For a diagnostics readout: 4 the process's memory footprint in MiB (what
 /// the system's memory limit counts), 5 the memory still available to the
-/// process in MiB before that limit (iOS, tvOS; -1 elsewhere), 10 draw calls
+/// process in MiB before that limit (iOS, tvOS; -1 elsewhere), 6 the system's memory pressure
+/// now (`kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical; 0 where the
+/// platform does not say, any backend), 10 draw calls
 /// of the last frame, 11 its triangles, 12 its render passes, 13 its compute
 /// passes (Apple platforms, counted by the patched wgpu-core; -1 elsewhere),
 /// 14 the CPU time of the last frame's `animUpdate` calls in ms (pose blend,
@@ -31,12 +33,43 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub fn device_metric(what: u32) -> f64 {
     match what {
         4 | 5 => imp::memory(what),
+        6 => memory_pressure() as f64,
         20..=28 => gpu_memory(what),
         10..=13 => frame_counter(what - 10),
         14 => ANIM_FRAME[0].load(Ordering::Relaxed) as f64 / 1.0e6,
         15 => ANIM_FRAME[1].load(Ordering::Relaxed) as f64,
         _ => imp::metric(what),
     }
+}
+
+// ---- the system's memory pressure ----------------------------------------------
+/// `kern.memorystatus_vm_pressure_level` now: 1 normal, 2 warning, 4 critical; 0 when the system
+/// does not say (another platform, or a sandbox that refuses the read).
+pub fn memory_pressure() -> u32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
+    {
+        let mut level: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        // SAFETY: a valid name and an int-sized buffer with its size.
+        let ok = unsafe {
+            libc::sysctlbyname(
+                c"kern.memorystatus_vm_pressure_level".as_ptr(),
+                (&mut level as *mut libc::c_int).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0;
+        if ok {
+            return level.max(0) as u32;
+        }
+    }
+    0
 }
 
 // ---- GPU memory by kind ----------------------------------------------------------
@@ -193,8 +226,15 @@ fn passes_now() -> Option<Vec<(String, [u64; 3])>> {
 /// ```text
 /// bloom pass stats: frame 240
 ///   pass shadow_cascade passes 4 draws 2512 triangles 15600000
+///   window frames 120
+///   window procedural_ibl_prefilter_pass passes 3 draws 24 triangles 48
 ///   gpu shadow_pass 6.12 ms
 /// ```
+///
+/// The `pass` rows are the printed frame's own. The `window` rows add up every frame since the
+/// previous print, so a pass that runs on some frames only (the sky's IBL bake when the sun has
+/// moved far enough, a probe or imposter bake) shows there even when the printed frame did not
+/// run it; `passes` over `frames` is how often it ran.
 ///
 /// Bloom's own backends count a pass when it ends, the patched wgpu-core when its encoder is
 /// finished, which is after this frame's mark: a wgpu frame's rows are the frame before.
@@ -209,13 +249,23 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
     {
         return;
     }
+    static WINDOW: std::sync::Mutex<(u64, Vec<(String, [u64; 3])>)> =
+        std::sync::Mutex::new((0, Vec::new()));
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
-    // Taken every frame, so a printed frame holds that frame's passes only.
+    // Taken every frame, so a printed frame holds that frame's passes only; the window keeps them all.
     let passes = passes_now();
+    crate::gpu::memory::sample_pressure();
+    let mut window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(passes) = &passes {
+        window.0 += 1;
+        add_to_window(&mut window.1, passes);
+    }
     if frame % 120 != 0 {
         return;
     }
+    let (frames, window) = std::mem::take(&mut *window);
     let mut out = format!("bloom pass stats: frame {frame}\n");
+    let counted = passes.is_some();
     match passes {
         None => out.push_str("  passes not counted on this backend\n"),
         Some(mut passes) => {
@@ -227,7 +277,13 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
             }
         }
     }
+    if counted {
+        out.push_str(&window_lines(frames, window));
+    }
     if let Some(line) = builds_now(frame) {
+        out.push_str(&line);
+    }
+    if let Some(line) = memory_now() {
         out.push_str(&line);
     }
     let mut gpu: Vec<_> = gpu()
@@ -241,33 +297,148 @@ pub fn pass_stats_mark(gpu: impl FnOnce() -> Vec<(&'static str, Option<f64>)>) {
     print!("{out}");
 }
 
+/// Adds one frame's passes by label to the window's.
+fn add_to_window(window: &mut Vec<(String, [u64; 3])>, frame: &[(String, [u64; 3])]) {
+    for (label, counts) in frame {
+        match window.iter_mut().find(|(at, _)| at == label) {
+            Some((_, sum)) => sum.iter_mut().zip(counts).for_each(|(sum, n)| *sum += n),
+            None => window.push((label.clone(), *counts)),
+        }
+    }
+}
+
+/// The window's rows, by label.
+fn window_lines(frames: u64, mut window: Vec<(String, [u64; 3])>) -> String {
+    window.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = format!("  window frames {frames}\n");
+    for (label, [count, draws, triangles]) in window {
+        out.push_str(&format!(
+            "  window {label} passes {count} draws {draws} triangles {triangles}\n"
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    fn frame(rows: &[(&str, [u64; 3])]) -> Vec<(String, [u64; 3])> {
+        rows.iter().map(|(l, c)| (l.to_string(), *c)).collect()
+    }
+
+    #[test]
+    fn a_pass_on_one_frame_of_the_window_shows_in_the_window() {
+        let mut window = Vec::new();
+        add_to_window(&mut window, &frame(&[("hdr", [1, 10, 100])]));
+        // the frame the sky re-bakes: its passes come from another encoder, in the same frame
+        add_to_window(
+            &mut window,
+            &frame(&[
+                ("hdr", [1, 10, 100]),
+                ("procedural_ibl_prefilter_pass", [3, 3, 6]),
+            ]),
+        );
+        add_to_window(&mut window, &frame(&[("hdr", [1, 10, 100])]));
+        assert_eq!(
+            window_lines(3, window),
+            "  window frames 3\n\
+             \x20 window hdr passes 3 draws 30 triangles 300\n\
+             \x20 window procedural_ibl_prefilter_pass passes 3 draws 3 triangles 6\n"
+        );
+    }
+}
+
 /// The ray-tracing builds since the previous printed frame (Bloom's own backends; issue 375):
 /// `  rays frames 120 meshes-built .. refitted .. scenes .. instances .. buffers-made .. bytes-made
-/// .. residency-calls ..`. Counted by Bloom's Metal only so far; the other backends say so, and
-/// wgpu prints no line.
+/// .. residency-calls .. skins-kept .. skins-cut .. blas-pending ..`. Counted by Bloom's Metal only so
+/// far; the other backends say so, and wgpu prints no line. Three counts are the renderer's own and
+/// on every backend's line: skins-kept, the skinned meshes kept unchanged from the frame before
+/// (`renderer::take_skins_kept`); skins-cut, those kept at their last pose past the ray-scene cut
+/// (`take_skins_cut`); and blas-pending, the BLAS builds still waiting after the last frame that
+/// built some (`renderer::blas_pending`).
 #[cfg(bloom_native)]
 fn builds_now(frame: u64) -> Option<String> {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let frames = frame - LAST.swap(frame, Ordering::Relaxed);
     let b = crate::gpu::build_totals();
+    // The renderer's own: skinned meshes kept and cut since the last line, and BLAS builds still
+    // waiting to join the ray scene.
+    let skins_kept = crate::renderer::take_skins_kept();
+    let skins_cut = crate::renderer::take_skins_cut();
+    let pending = crate::renderer::blas_pending();
     if !cfg!(bloom_metal) {
-        return Some("  rays not counted on this backend\n".into());
+        return Some(format!(
+            "  rays frames {frames} not counted on this backend; skins-kept {skins_kept} \
+             skins-cut {skins_cut} blas-pending {pending}\n"
+        ));
     }
     Some(format!(
         "  rays frames {frames} meshes-built {} refitted {} scenes {} instances {} buffers-made {} \
-         bytes-made {} residency-calls {}\n",
+         bytes-made {} residency-calls {} skins-kept {} skins-cut {} blas-pending {pending}\n",
         b.meshes_built,
         b.meshes_refitted,
         b.scenes_built,
         b.instances,
         b.buffers_made,
         b.bytes_made,
-        b.residency_calls
+        b.residency_calls,
+        skins_kept,
+        skins_cut
     ))
 }
 #[cfg(not(bloom_native))]
 fn builds_now(_frame: u64) -> Option<String> {
     None
+}
+
+/// The memory line of the pass stats (Bloom's Metal; issue 375), as the device and the system
+/// report it, in MiB: `  memory device-allocated .. recommended .. unified yes footprint ..
+/// pressure normal thermal nominal textures .. buffers .. staging .. blas .. tlas ..`. `pressure` is the highest
+/// level of any frame since the last printed one, `thermal` the worst thermal state. The kinds are Bloom's Metal's own counts
+/// (`gpu::memory`). No line where the backend does not report.
+fn memory_now() -> Option<String> {
+    use crate::gpu::memory::{self, Kind};
+    let s = memory::state()?;
+    let mib = |bytes: u64| bytes / (1 << 20);
+    let live = |kinds: &[Kind]| {
+        kinds
+            .iter()
+            .map(|k| memory::live(*k).max(0) as u64)
+            .sum::<u64>()
+    };
+    let footprint = s.footprint.map_or("unknown".into(), |b| mib(b).to_string());
+    let pressure = match s.pressure {
+        1 => "normal",
+        2 => "warning",
+        4 => "critical",
+        _ => "unknown",
+    };
+    let thermal = match s.thermal {
+        1 => "nominal",
+        2 => "fair",
+        3 => "serious",
+        4 => "critical",
+        _ => "unknown",
+    };
+    let buffers = [
+        Kind::VertexBuffer,
+        Kind::IndexBuffer,
+        Kind::UniformBuffer,
+        Kind::OtherBuffer,
+    ];
+    Some(format!(
+        "  memory device-allocated {} recommended {} unified {} footprint {footprint} pressure \
+         {pressure} thermal {thermal} textures {} buffers {} staging {} blas {} tlas {}\n",
+        mib(s.allocated),
+        mib(s.recommended),
+        if s.unified { "yes" } else { "no" },
+        mib(live(&[Kind::Texture])),
+        mib(live(&buffers)),
+        mib(live(&[Kind::Staging])),
+        mib(live(&[Kind::Blas])),
+        mib(live(&[Kind::Tlas])),
+    ))
 }
 
 fn frame_counter(i: u32) -> f64 {

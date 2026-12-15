@@ -167,6 +167,48 @@ race); other OpenGL ES drivers were not tried.
 The first line is Vulkan 1.1. Neither line says anything about the renderer's limits: a phone can pass the store's
 filter and still get the sentence above.
 
+**The device check before the game starts** (`native/shared/src/device_verdict`, `native/android/src/device_check.rs`).
+A game's own shell asks the engine before it starts the game:
+
+    BloomGameBridge.nativeDeviceUnsupported(filesDir: String, build: String): String?
+
+`filesDir` is the Activity's files directory, and `build` the app's version code. The answer is null when the game
+may start. Otherwise it is what the device has, which completes "This device has: …" on the screen (for example
+"Vulkan 1.0 only (Adreno 405)"). The same sentence as above goes to logcat with tag `BloomEngine`. On a refusal
+the shell shows a screen and does not start the game, so the process does not crash. A shell that does not ask
+stops with the panic above, as before. `docs/android/BloomDeviceCheck.kt` is a reference screen to copy into a
+shell, with the two lines the shell needs. The screen says: "<App> can't run on this device", "It needs a phone or
+tablet with Vulkan 1.1 graphics. This device has: <found>.", then a Close button.
+
+An app that runs through Perry's own Activity (`perry run android`, Perry's template) gets the same check without a
+shell of its own, once Perry has PerryTS/perry#16843. The engine exports `perry_device_unsupported_reason(files_dir,
+build)`, and Perry's Activity shows "<App> can't run on this device" with the text "It needs a phone or tablet with
+Vulkan 1.1 graphics. This device has: <found>." and a Close button. Without that Perry, the symbol is unused.
+
+The check refuses, in this order:
+1. no Vulkan loader;
+2. a loader below 1.1 (`vkEnumerateInstanceVersion`; a loader without it is 1.0);
+3. a driver that refuses a 1.1 instance;
+4. no device with 1.1;
+5. no 1.1 device with a swapchain;
+6. every such device on the deny list (`device_verdict/deny.rs`). The list is empty, and an entry comes only from a
+   real crash report, named in the entry. It matches on vendor, device, a part of the name and a range of driver
+   versions. The device then has "a graphics driver known not to work with Bloom (<name>, driver <version>)".
+
+It creates an instance with no extensions, lists the devices and drops the instance. It needs no surface, takes
+a few tens of milliseconds, and runs once per process. It does not check the renderer's limits; those are still
+checked when the device is opened.
+
+**The cost of a driver that crashes in the check.** The probe runs inside the driver and can take the process down.
+A marker file in `filesDir` (`bloom_device_probe`: a count and the build) is written before the probe and removed
+after it, whatever the verdict. A start that finds the marker from two starts of the same build in a row refuses
+without probing ("a graphics driver that stopped the app during its device check at the last 2 starts"). So such a
+phone crashes twice, and from the third start on it shows the screen. The marker stays until the build changes:
+an update probes again.
+
+**ABIs.** Build store releases for arm64-v8a only. x86_64 is for emulators: the CI golden kit runs there, and
+nothing else is claimed for it. There is no 32-bit build.
+
 **Seen on the phone with this backend** (same Pixel 4a, the low-poly game, engine main of 13 December, three runs):
 start, into a level, home and back, a change of the surface's size, screen off and unlock: one process throughout,
 the picture right after each, 60 frames a second before and after (median 16.73 ms, none over 34 ms in windows of

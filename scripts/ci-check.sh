@@ -418,11 +418,16 @@ run_component() {
       fi
       hr "bloom-$host_crate: cargo build --release"
       ( cd "native/$host_crate" && cargo build --release )
-      # Bloom's own Vulkan by name where it is not the default yet, so it keeps compiling there.
+      # Bloom's own Vulkan by name where it is not the default yet, so it keeps compiling there;
+      # where it is (Linux), wgpu by name, the reference, so that keeps compiling.
       case "$host_crate" in
-        linux|windows)
+        windows)
           hr "bloom-$host_crate: cargo check --release --features vulkan-backend"
           ( cd "native/$host_crate" && cargo check --release --features vulkan-backend )
+          ;;
+        linux)
+          hr "bloom-$host_crate: cargo check --release --features wgpu-backend"
+          ( cd "native/$host_crate" && cargo check --release --features wgpu-backend )
           ;;
       esac
       ;;
@@ -862,7 +867,7 @@ run_component() {
         return 2
       fi
       case "$cross_crate" in
-        android|ios|tvos|visionos|watchos|shared) ;;
+        android|ios|tvos|visionos|watchos|windows|shared) ;;
         *)
           echo "unsupported cross-target crate: $cross_crate" >&2
           return 2

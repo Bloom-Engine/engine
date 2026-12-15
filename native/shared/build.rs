@@ -57,17 +57,19 @@ fn default_backend() -> Option<&'static str> {
     // releases: both must be empty.
     let device = target("ENV").is_empty() && target("ABI").is_empty();
     match (target("OS").as_str(), target("ARCH").as_str(), device) {
-        // Macs with Apple's chips: Bloom's Metal (docs/gpu-interface.md, 5d). Not Intel Macs,
-        // whose GPUs nothing has run it on. visionOS waits for its window test.
+        // Macs: Bloom's Metal (docs/gpu-interface.md, 5d). On Apple's chips proven by the golden
+        // suite; on Intel Macs only compiled in CI and never run (no Intel hardware in the loop;
+        // Intel is supported but optional for now). visionOS waits for its window test.
         // The dependencies come without a feature for the same targets (Cargo.toml,
-        // `[target.'cfg(...)'.dependencies]`); the two lists must agree.
-        ("macos", "aarch64", true) => Some("bloom_metal"),
+        // `[target.'cfg(...)'.dependencies]`), and wgpu comes without a feature for the others
+        // (the `cfg(not(any(...)))` table there); the lists must agree.
+        ("macos", _, true) => Some("bloom_metal"),
         // iPhones and iPads, their simulators on Apple's chips (`env` "sim": `shader::FEW_SLOTS`,
         // 31 textures a stage) and Mac Catalyst on Apple's chips ("macabi", the device paths on
         // the Mac's GPU): Bloom's Metal. The golden suite on an iPad Pro, on the iOS 26.5
-        // simulator and as Catalyst on an M1 Max (docs/gpu-interface.md, 5d). Not the x86_64
-        // simulator nor x86_64 Catalyst, which nothing has run.
-        ("ios", "aarch64", _) => Some("bloom_metal"),
+        // simulator and as Catalyst on an M1 Max (docs/gpu-interface.md, 5d). The x86_64
+        // simulator and x86_64 Catalyst too, compiled in CI and never run (as Intel Macs).
+        ("ios", _, _) => Some("bloom_metal"),
         // Apple TV, the device and its simulator (aarch64-apple-tvos, aarch64-apple-tvos-sim):
         // Bloom's Metal. The golden suite on the tvOS 26.5 simulator, the game on an Apple TV 4K
         // (docs/gpu-interface.md, 5d); the simulator takes `shader::FEW_SLOTS` there.
@@ -86,13 +88,21 @@ fn default_backend() -> Option<&'static str> {
         // come without a feature for the same targets (Cargo.toml), and the Android crate asks the
         // same question in its own words (`BLOOM_VULKAN` in its lib.rs).
         ("android", "aarch64" | "x86_64", _) => Some("bloom_vulkan"),
-        // Windows on x86_64 with MSVC: Bloom's Direct3D 12 (docs/d3d12-backend-known-issues.md,
-        // issue 329 A5). The gate: the kit on a real GPU, with and without the debug layer, and
-        // with ray queries; the library suite and the golden suite on WARP in CI. Not ARM64
-        // Windows and not the GNU toolchain, where nothing has run it: they stay on wgpu. The
-        // dependencies come without a feature for the same target (Cargo.toml), and the Windows
-        // crate asks the same question in its own words (`BLOOM_D3D12` in its lib.rs).
-        ("windows", "x86_64", _) if target("ENV") == "msvc" => Some("bloom_d3d12"),
+        // Windows, every target: Bloom's Direct3D 12 (docs/d3d12-backend-known-issues.md, issue
+        // 329 A5). The gate, on x86_64 with MSVC: the kit on a real GPU, with and without the
+        // debug layer, and with ray queries; the library suite on WARP in CI; a windowed game.
+        // ARM64 Windows and the GNU toolchain are compiled in CI and have never run: no such
+        // machine is in the loop (docs/gpu-interface.md). The dependencies come without a feature
+        // for the same targets (Cargo.toml), and the Windows crate asks the same question in its
+        // own words (`BLOOM_D3D12` in its lib.rs).
+        ("windows", _, _) => Some("bloom_d3d12"),
+        // Linux PCs: Bloom's Vulkan. x86_64 has run it (issue 366: the Linux kit on a real GPU is
+        // its proof); 64-bit ARM is compiled only (CI's build-linux on an ARM runner), never run:
+        // no target stays behind on wgpu. No OpenGL path (issue 402): a machine below Vulkan 1.1
+        // and the engine's limits is told so at start. ash and naga's two halves come without a
+        // feature here too (Cargo.toml), and the Linux crate asks the same question in its own
+        // words (`BLOOM_VULKAN` in its lib.rs).
+        ("linux", "x86_64" | "aarch64", _) => Some("bloom_vulkan"),
         // The browser: Bloom's WebGPU (docs/webgpu-backend.md), with the `web` feature it is built
         // on. No WebGL fallback: a browser without WebGPU gets a page that says so
         // (native/web/bloom_glue.js, `notSupported`). Gate: the browser goldens and smoke in
@@ -525,7 +535,6 @@ fn find_prebuilt_dir(
     let arch_token = match target_arch {
         "aarch64" => "arm64",
         "x86_64" => "x64",
-        "arm" => "armv7",
         other => other,
     };
     // Apple simulator targets share `target_os`/`target_arch` with their
