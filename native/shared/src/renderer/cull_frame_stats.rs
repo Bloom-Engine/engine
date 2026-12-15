@@ -173,6 +173,24 @@ pub(super) fn input_fault(c: &SplitCamera, near: f32, far: f32) -> Option<&'stat
     None
 }
 
+/// A camera's fault, or else a view-projection that still came out not finite (a zero-sized
+/// surface, an overflow): that one no other camera of the view would avoid. For the tests:
+/// `hold_valid_camera` and `note_view_projection` make the same two checks in turn.
+#[cfg(test)]
+pub(super) fn camera_fault(
+    c: &SplitCamera,
+    near: f32,
+    far: f32,
+    vp: &[[f32; 4]; 4],
+) -> Option<&'static str> {
+    input_fault(c, near, far).or_else(|| {
+        vp.iter()
+            .flatten()
+            .any(|v| !v.is_finite())
+            .then_some("view_projection_not_finite")
+    })
+}
+
 impl Renderer {
     /// From beginMode3D, for the game's own calls only (not split views').
     pub(super) fn note_user_camera(&mut self, camera: &super::split_views::SplitCamera) {
