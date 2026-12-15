@@ -176,7 +176,7 @@ impl Queue {
         }
         // Its memory may be emptied (`life.rs`).
         if to.texture.life().destroyed() {
-            let message = "write_texture: the texture is destroyed".to_string();
+            let message = format!("write_texture: the texture {}", to.texture.life().why());
             return self.0.errors.invalid(message);
         }
         crate::gpu::totals::uploaded(false, data.len());
@@ -206,6 +206,25 @@ impl Device {
     }
 
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
+        // A format of a feature the device was not asked for (`Validation::Full`): an error, and an
+        // invalid texture of a plain format.
+        let refused = match self.0.errors.full() {
+            true => crate::gpu::feature_check::texture(self.0.features, desc),
+            false => None,
+        };
+        let instead;
+        let desc = match &refused {
+            Some(why) => {
+                self.0.errors.invalid(why.clone());
+                instead = crate::gpu::TextureDescriptor {
+                    format: crate::gpu::feature_check::INSTEAD,
+                    view_formats: &[],
+                    ..*desc
+                };
+                &instead
+            }
+            None => desc,
+        };
         let texture = Texture::new(&self.0, desc);
         texture.reads_as_zero();
         #[cfg(feature = "unwritten-check")]
@@ -214,6 +233,9 @@ impl Device {
             self.0.spoil(&texture);
         }
         self.0.made(MTLAllocation::allocatedSize(&**texture.raw()));
+        if refused.is_some() {
+            texture.life().invalidate();
+        }
         texture
     }
 }

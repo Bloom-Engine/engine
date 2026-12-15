@@ -225,7 +225,7 @@ impl DeviceErrors {
             return true;
         }
         if life.destroyed() {
-            self.recording(invalid, format!("{} is destroyed", what()));
+            self.recording(invalid, format!("{} {}", what(), life.why()));
             return false;
         }
         uses.add(life);
@@ -243,6 +243,17 @@ impl DeviceErrors {
         }
         let why =
             "set_pipeline: the pipeline failed to build (its error was reported when it was made)";
+        self.recording(invalid, why.into());
+    }
+
+    /// A command that needs a feature the device was not asked for (`why` says which). With
+    /// `Validation::Full`, a recording error: the command buffer is invalid and the command is
+    /// skipped. Without it, a panic, as the command cannot be recorded.
+    #[cfg_attr(any(bloom_webgpu, bloom_external), allow(dead_code))]
+    pub(crate) fn lacks(&self, invalid: &mut Invalid, why: &str) {
+        if !self.full() {
+            panic!("gpu: {why}");
+        }
         self.recording(invalid, why.into());
     }
 

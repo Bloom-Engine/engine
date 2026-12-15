@@ -60,7 +60,9 @@ differences:
   leaves it off and pays nothing. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's other promises on top.
   The switch is one way: a device with `Full` keeps it. With it, `set_pipeline` with a pipeline that failed to build is a
   recording error too (without it, a panic), and the draws and dispatches after it in that command buffer
-  are skipped.
+  are skipped. And so is what needs a feature the device was not asked for: a compressed or
+  `Depth32FloatStencil8` texture (made invalid, every use an error), a timestamp query set, a pipeline with
+  `unclipped_depth` (not built), a counted indirect draw (a recording error).
 - **`destroy()` frees memory early only with `Validation::Full`.** On Vulkan and Metal, `Buffer::destroy` and
   `Texture::destroy` with `Full` free the memory once the work submitted so far is done; a command that
   names the object afterwards is a recording error, and a command buffer recorded before and submitted

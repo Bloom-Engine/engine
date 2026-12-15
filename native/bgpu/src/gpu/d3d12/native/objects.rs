@@ -930,7 +930,15 @@ impl Device {
             name.and_then(|name| cook::fragment_inputs(module, &name))
                 .unwrap_or_default()
         });
+        // A state of a feature the device was not asked for (`Validation::Full`): not built.
+        let refused = match self.0.errors.full() {
+            true => crate::gpu::feature_check::render_pipeline(self.0.features, desc),
+            false => None,
+        };
         let cook = || -> Result<_, String> {
+            if let Some(why) = &refused {
+                return Err(why.clone());
+            }
             let stage = naga::ShaderStage::Vertex;
             let options = &vertex.compilation_options;
             let vs = cooked(

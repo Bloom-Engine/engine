@@ -124,6 +124,10 @@ mod owned;
 #[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12, bloom_webgpu))]
 #[cfg_attr(any(bloom_webgpu, bloom_d3d12, bloom_external), allow(dead_code))]
 mod life;
+// WebGPU's feature checks at creation, with `Validation::Full`.
+#[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12))]
+#[cfg_attr(bloom_external, allow(dead_code))]
+mod feature_check;
 pub use owned::{OwnedComputePass, OwnedRenderPass};
 mod targets;
 mod totals;

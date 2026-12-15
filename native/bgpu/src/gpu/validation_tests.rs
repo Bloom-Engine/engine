@@ -262,3 +262,143 @@ fn full_validation_refuses_a_pipeline_that_failed_to_build() {
     }
     eprintln!("validation unbuilt: ok");
 }
+
+const PLAIN: &str = "
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    var x = array<f32, 3>(-1.0, 3.0, -1.0);
+    var y = array<f32, 3>(-1.0, -1.0, 3.0);
+    return vec4<f32>(x[i], y[i], 0.5, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+}
+";
+
+/// What needs a feature the device was not asked for, with `Validation::Full`: validation
+/// errors and not work the driver may refuse. A compressed texture is made invalid (writing it is
+/// an error), a timestamp query set is an error, a pipeline with `unclipped_depth` is not built,
+/// and a counted draw is a recording error, so its submit submits nothing.
+#[test]
+fn full_validation_refuses_what_needs_a_feature() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    device.set_validation(gpu::Validation::Full);
+    // The first error the scope caught, or "".
+    macro_rules! error {
+        ($scope:expr) => {
+            pollster::block_on($scope.pop())
+                .map(|error| error.to_string())
+                .unwrap_or_default()
+        };
+    }
+
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let size = gpu::Extent3d {
+        width: SIZE,
+        height: SIZE,
+        depth_or_array_layers: 1,
+    };
+    let compressed = device.create_texture(&gpu::TextureDescriptor {
+        label: Some("compressed"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Bc1RgbaUnorm,
+        usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let made = error!(scope);
+    assert!(made.contains("TEXTURE_COMPRESSION_BC"), "{made}");
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let blocks = vec![0u8; (SIZE * SIZE / 2) as usize];
+    let layout = gpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(SIZE * 2),
+        rows_per_image: Some(SIZE / 4),
+    };
+    queue.write_texture(compressed.as_image_copy(), &blocks, layout, size);
+    let written = error!(scope);
+    assert!(written.contains("is invalid"), "{written}");
+
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let _stamps = device.create_query_set(&gpu::QuerySetDescriptor {
+        label: Some("stamps"),
+        ty: gpu::QueryType::Timestamp,
+        count: 2,
+    });
+    let stamps = error!(scope);
+    assert!(stamps.contains("TIMESTAMP_QUERY"), "{stamps}");
+
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
+        label: Some("plain"),
+        source: gpu::ShaderSource::Wgsl(PLAIN.into()),
+    });
+    let unclipped = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("unclipped"),
+        layout: None,
+        vertex: gpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: gpu::PrimitiveState {
+            unclipped_depth: true,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: gpu::MultisampleState::default(),
+        fragment: Some(gpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(gpu::TextureFormat::Rgba8Unorm.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let pipeline = error!(scope);
+    assert!(pipeline.contains("DEPTH_CLIP_CONTROL"), "{pipeline}");
+
+    let usage = gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC;
+    let colour = target(&device, 1, usage);
+    let colour_view = colour.create_view(&Default::default());
+    let arguments = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("arguments"),
+        size: 64,
+        usage: gpu::BufferUsages::INDIRECT,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("features"),
+    });
+    let colours = [Some(gpu::ColorTarget::new(
+        &colour_view,
+        gpu::LoadOp::Clear(gpu::Color::RED),
+        gpu::StoreOp::Store,
+    ))];
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    {
+        let mut pass = encoder.begin_render(&gpu::RenderTargets {
+            label: Some("counted"),
+            color: &colours,
+            depth: None,
+            timestamps: None,
+        });
+        pass.multi_draw_indirect_count(&arguments, 0, &arguments, 32, 1);
+        pass.set_pipeline(&unclipped);
+    }
+    let counted = error!(scope);
+    assert!(counted.contains("count"), "{counted}");
+    let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+    queue.submit([encoder.finish()]);
+    let submitted = error!(scope);
+    assert!(
+        submitted.contains("a command buffer is invalid"),
+        "{submitted}"
+    );
+    eprintln!("validation features: ok");
+}

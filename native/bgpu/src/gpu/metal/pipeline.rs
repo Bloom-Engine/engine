@@ -74,6 +74,11 @@ impl RenderPipeline {
         }
     }
 
+    /// One not built, refused before (`feature_check.rs`).
+    pub fn unbuilt() -> Self {
+        Self(None)
+    }
+
     /// Whether it could be built (`DeviceErrors::unbuilt`).
     pub fn is_built(&self) -> bool {
         self.0.is_some()
