@@ -215,6 +215,9 @@ pub struct RenderPass<'encoder> {
     occlusion: Option<(QuerySet, Vec<u32>, Option<u32>)>,
     /// The blend constant has been set in the pass: the list may carry another pass's.
     blend_constant: bool,
+    /// A depth target it only reads, which no bind group of it may show (`set_bind_group`), and
+    /// where to report one that does.
+    read_only: Option<(crate::gpu::usage_check::Part, Arc<Shared>)>,
 }
 
 /// A multisampled target and where it is resolved to.
@@ -413,30 +416,50 @@ impl CommandEncoder {
                 ));
             }
         }
+        let mut read_only = None;
         let depth = targets.depth.as_ref().map(|depth| {
             let raw = depth.view.raw();
+            // Tested against, not written: DEPTH_STENCIL_READ. A shader may not read it in that
+            // layout, so the pass may not sample it (`set_bind_group`), unlike on the others.
+            let all_read = depth.read_only();
+            let layout = match all_read {
+                true => recorder::DEPTH_READ,
+                false => recorder::DEPTH,
+            };
             recorder.require(
                 depth.view.state(),
                 raw.mips.start..raw.mips.start + 1,
                 raw.layers.clone(),
-                recorder::DEPTH,
+                layout,
             );
-            if checking {
-                parts.push(crate::gpu::usage_check::Part {
-                    texture: std::sync::Arc::as_ptr(depth.view.state()) as usize,
-                    mips: raw.mips.start..raw.mips.start + 1,
-                    layers: raw.layers.clone(),
-                });
+            let part = crate::gpu::usage_check::Part {
+                texture: std::sync::Arc::as_ptr(depth.view.state()) as usize,
+                mips: raw.mips.start..raw.mips.start + 1,
+                layers: raw.layers.clone(),
+            };
+            if all_read {
+                read_only = Some(part);
+            } else if checking {
+                parts.push(part);
             }
             extent = (raw.width, raw.height);
-            let handle = raw
-                .dsv
-                .expect("gpu: a depth view of a texture without the usage");
+            let depth_read = depth.depth_read_only && raw.format.has_depth_aspect();
+            let stencil_read = depth.stencil_read_only && raw.format.has_stencil_aspect();
+            let handle = match depth.view.read_only_dsv(depth_read, stencil_read) {
+                Some(handle) => handle,
+                None => {
+                    raw.dsv
+                        .expect("gpu: a depth view of a texture without the usage")
+                        .handle
+                }
+            };
             // A clear of the depth, of the stencil, or both, in one call; the stencil's follows
             // the depth's unless said (`DepthTarget::stencil_ops`).
             let mut flags = D3D12_CLEAR_FLAGS(0);
             let (mut value, mut stencil_value) = (0.0, 0);
-            if let (true, LoadOp::Clear(depth)) = (raw.format.has_depth_aspect(), depth.load) {
+            if let (true, (LoadOp::Clear(depth), _)) =
+                (raw.format.has_depth_aspect(), depth.depth_ops())
+            {
                 flags |= D3D12_CLEAR_FLAG_DEPTH;
                 value = depth;
             }
@@ -445,7 +468,7 @@ impl CommandEncoder {
                 flags |= D3D12_CLEAR_FLAG_STENCIL;
                 stencil_value = clear as u8;
             }
-            (handle.handle, flags, value, stencil_value, stencil)
+            (handle, flags, value, stencil_value, stencil)
         });
         recorder.begin_pass();
         let tape = &mut recorder.tape;
@@ -502,6 +525,7 @@ impl CommandEncoder {
             read: 0,
             occlusion: None,
             blend_constant: false,
+            read_only: read_only.map(|part| (part, self.shared.clone())),
         }
     }
 
@@ -696,6 +720,17 @@ impl RenderPass<'_> {
             return;
         };
         let group: &Group = &group.0;
+        if let Some((part, shared)) = &self.read_only {
+            if group.shown.iter().any(|shown| shown.part().meets(part)) {
+                let label = group.label.as_deref().unwrap_or("(unlabeled)");
+                shared.errors.invalid(format!(
+                    "set_bind_group({index}): bind group `{label}` shows the depth target the \
+                     pass reads; Direct3D 12 cannot sample a depth target in the pass that tests \
+                     against it (not yet: RFC 0004)"
+                ));
+                return;
+            }
+        }
         if group.pass.load(Relaxed) != self.number {
             group.pass.store(self.number, Relaxed);
             if let Some(check) = &self.check {

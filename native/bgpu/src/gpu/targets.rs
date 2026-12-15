@@ -60,6 +60,11 @@ pub struct DepthTarget<'a> {
     /// Of the stencil, of a format that has one. `None` follows the depth's load: a clear of the
     /// depth clears the stencil to 0, a load loads it; it is stored (`stencil_ops`).
     pub stencil: Option<(LoadOp<u32>, StoreOp)>,
+    /// WebGPU's `depthReadOnly`: the pass tests against the depth and does not write it, and may
+    /// sample it. It is loaded and kept, whatever `load` and `store` say.
+    pub depth_read_only: bool,
+    /// WebGPU's `stencilReadOnly`, as `depth_read_only` for the stencil.
+    pub stencil_read_only: bool,
 }
 
 impl<'a> DepthTarget<'a> {
@@ -70,7 +75,43 @@ impl<'a> DepthTarget<'a> {
             load,
             store,
             stencil: None,
+            depth_read_only: false,
+            stencil_read_only: false,
         }
+    }
+
+    /// The depth is read, not written (`depth_read_only`).
+    #[inline(always)]
+    pub fn read_only_depth(self) -> Self {
+        Self {
+            depth_read_only: true,
+            ..self
+        }
+    }
+
+    /// The stencil is read, not written (`stencil_read_only`).
+    #[inline(always)]
+    pub fn read_only_stencil(self) -> Self {
+        Self {
+            stencil_read_only: true,
+            ..self
+        }
+    }
+
+    /// The depth's load and store as the backends apply them: loaded and kept when read-only.
+    #[inline(always)]
+    pub fn depth_ops(&self) -> (LoadOp<f32>, StoreOp) {
+        match self.depth_read_only {
+            true => (LoadOp::Load, StoreOp::Store),
+            false => (self.load, self.store),
+        }
+    }
+
+    /// No aspect of its format is written in the pass: the pass may sample it.
+    pub fn read_only(&self) -> bool {
+        let format = self.view.texture().format();
+        (self.depth_read_only || !format.has_depth_aspect())
+            && (self.stencil_read_only || !format.has_stencil_aspect())
     }
 
     /// The stencil's load and store.
@@ -86,6 +127,9 @@ impl<'a> DepthTarget<'a> {
     /// the depth's load.
     #[inline(always)]
     pub fn stencil_ops(&self) -> (LoadOp<u32>, StoreOp) {
+        if self.stencil_read_only {
+            return (LoadOp::Load, StoreOp::Store);
+        }
         self.stencil.unwrap_or(match self.load {
             LoadOp::Clear(_) => (LoadOp::Clear(0), StoreOp::Store),
             LoadOp::Load => (LoadOp::Load, StoreOp::Store),

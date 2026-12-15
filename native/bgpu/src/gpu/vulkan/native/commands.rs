@@ -325,9 +325,11 @@ impl CommandEncoder {
                 target(color.view, clear, store, layout)
             });
         }
+        let mut read_only = false;
         let depth = targets.depth.as_ref().map(|depth| {
             let format = depth.view.raw().format;
-            let (clear, value) = match depth.load {
+            let (load, store) = depth.depth_ops();
+            let (clear, value) = match load {
                 LoadOp::Clear(value) => (Some(vk::ClearColorValue::default()), value),
                 LoadOp::Load => (None, 0.0),
             };
@@ -341,13 +343,28 @@ impl CommandEncoder {
                     store: store == StoreOp::Store,
                 }
             });
-            let layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            // Read and not written: the layout a bind group samples it in, so the pass may.
+            use vk::ImageLayout as L;
+            let depth_read = depth.depth_read_only && format.has_depth_aspect();
+            let stencil_read = depth.stencil_read_only && format.has_stencil_aspect();
+            read_only = depth.read_only();
+            let (layout, read_layout) = match (read_only, depth_read, stencil_read) {
+                (true, ..) => (L::DEPTH_STENCIL_READ_ONLY_OPTIMAL, true),
+                (false, true, _) => (L::DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL, true),
+                (false, _, true) => (L::DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL, true),
+                _ => (L::DEPTH_STENCIL_ATTACHMENT_OPTIMAL, false),
+            };
             (
-                target(depth.view, clear, depth.store, layout),
+                target(depth.view, clear, store, layout),
                 value,
                 stencil,
+                read_layout.then_some(layout),
             )
         });
+        // Only read: not what the pass draws to, for the checks (the depth target is last).
+        if read_only && checking {
+            parts.pop();
+        }
         let colors = &colors[..targets.color.len()];
         let mut passes = super::core::lock(&core.passes);
         let pass = record::RenderPass::begin(

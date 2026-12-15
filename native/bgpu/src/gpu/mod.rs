@@ -70,6 +70,8 @@ mod error_scope_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod layout_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod read_only_depth_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod resolve_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stencil_tests;

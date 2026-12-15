@@ -267,8 +267,8 @@ impl CommandEncoder {
             .filter(|_| format.is_some_and(|f| f.has_depth_aspect()));
         let depth = depth.map(|target| Target {
             texture: target.view.raw(),
-            load: target.load,
-            store: target.store,
+            load: target.depth_ops().0,
+            store: target.depth_ops().1,
             resolve: None,
         });
         let stencil = targets
@@ -306,7 +306,9 @@ impl CommandEncoder {
             times,
         );
         let drawn = targets.color.iter().flatten().map(|target| target.view);
-        let drawn = drawn.chain(targets.depth.as_ref().map(|target| target.view));
+        // A depth target only read is not drawn to: the pass may sample it.
+        let depth = targets.depth.as_ref().filter(|target| !target.read_only());
+        let drawn = drawn.chain(depth.map(|target| target.view));
         let check =
             crate::gpu::usage_check::Pass::new(targets.label, drawn.map(|view| view.part(true)));
         let occlusion = visibility.map(|(_, count)| (count, Vec::new(), None));
@@ -627,20 +629,21 @@ impl ComputePass<'_> {
 /// clears it if all of what it has clears, and keeps it if either is stored.
 fn depth_and_stencil(target: &DepthTarget<'_>) -> (LoadOp<f32>, StoreOp) {
     let format = target.view.texture().format();
+    let (depth_load, depth_store) = target.depth_ops();
     let (stencil_load, stencil_store) = target.stencil_ops();
     let stencil_load = match stencil_load {
         LoadOp::Clear(_) => LoadOp::Clear(0.0),
         LoadOp::Load => LoadOp::Load,
     };
     match (format.has_depth_aspect(), format.has_stencil_aspect()) {
-        (_, false) => (target.load, target.store),
+        (_, false) => (depth_load, depth_store),
         (false, true) => (stencil_load, stencil_store),
         (true, true) => (
-            match (target.load, stencil_load) {
+            match (depth_load, stencil_load) {
                 (LoadOp::Clear(value), LoadOp::Clear(_)) => LoadOp::Clear(value),
                 _ => LoadOp::Load,
             },
-            match (target.store, stencil_store) {
+            match (depth_store, stencil_store) {
                 (StoreOp::Discard, StoreOp::Discard) => StoreOp::Discard,
                 _ => StoreOp::Store,
             },
