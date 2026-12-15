@@ -391,6 +391,8 @@ pub struct Recorder {
     unknown: bool,
     /// What the render pass being recorded uses.
     pass: Vec<Use>,
+    /// Why these commands may not be submitted (`Validation::Full`).
+    pub invalid: crate::gpu::device_errors::Invalid,
 }
 
 /// What a recorder leaves to be submitted.
@@ -398,6 +400,8 @@ pub struct Recorded {
     pub pool: Pool,
     done: Vec<List>,
     tracked: Vec<Tracked>,
+    /// Why they may not be submitted (`Validation::Full`).
+    pub invalid: crate::gpu::device_errors::Invalid,
 }
 
 impl Recorder {
@@ -418,6 +422,7 @@ impl Recorder {
             since: Uses::default(),
             unknown: false,
             pass: Vec::new(),
+            invalid: Default::default(),
         }
     }
 
@@ -669,6 +674,7 @@ impl Recorder {
             pool: self.pool,
             done: self.done,
             tracked: self.tracked,
+            invalid: self.invalid,
         }
     }
 }

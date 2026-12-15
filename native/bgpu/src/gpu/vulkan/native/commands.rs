@@ -91,7 +91,9 @@ pub struct RenderPass<'encoder> {
     occlusion: Option<(QuerySet, Vec<u32>, Option<u32>)>,
     /// The aspects of its depth target it holds read-only, and where to report a pipeline that
     /// writes one (`set_pipeline`).
-    read_only: Option<([bool; 2], Arc<Shared>)>,
+    read_only: Option<[bool; 2]>,
+    /// Where its validation errors go (`DeviceErrors::recording`).
+    shared: Arc<Shared>,
 }
 
 /// A multisampled target and where it is resolved to.
@@ -276,7 +278,8 @@ impl CommandEncoder {
         let mut samples = 1;
         #[cfg(feature = "vulkan-check")]
         let mut attached = Vec::new();
-        let checking = crate::gpu::limit_check::on();
+        let full = self.shared.errors.full();
+        let checking = full || crate::gpu::limit_check::on();
         let mut parts = Vec::new();
         let mut target = |view: &super::TextureView, clear, store, layout| {
             let raw = view.raw();
@@ -385,15 +388,15 @@ impl CommandEncoder {
             stamp,
             #[cfg(feature = "vulkan-check")]
             attached,
-            check: crate::gpu::usage_check::Pass::new(targets.label, parts),
+            check: crate::gpu::usage_check::Pass::new(targets.label, parts, full),
             resolves,
             occlusion: None,
             read_only: targets
                 .depth
                 .as_ref()
                 .map(|depth| depth.read_only_aspects())
-                .filter(|aspects| aspects.contains(&true))
-                .map(|aspects| (aspects, self.shared.clone())),
+                .filter(|aspects| aspects.contains(&true)),
+            shared: self.shared.clone(),
         }
     }
 
@@ -620,12 +623,20 @@ impl RenderPass<'_> {
         if let Some(group) = group.into() {
             let group: &Group = &group.0;
             if !group.shown.is_empty() && group.pass.load(Relaxed) != self.number {
-                group.pass.store(self.number, Relaxed);
                 if let Some(check) = &self.check {
                     let parts: Vec<_> = group.shown.iter().map(|shown| shown.part()).collect();
                     let label = group.label.as_deref();
-                    crate::gpu::limit_check::enforce(|| check.bind(index, label, &parts));
+                    if let Err(why) = check.bind(index, label, &parts) {
+                        if !check.full() {
+                            crate::gpu::limit_check::enforce(|| Err(why));
+                        } else {
+                            // Not bound, and not marked as asked: set again, it is refused again.
+                            let invalid = &mut self.recorder.invalid;
+                            return self.shared.errors.recording(invalid, why);
+                        }
+                    }
                 }
+                group.pass.store(self.number, Relaxed);
                 for shown in &group.shown {
                     // wgpu refuses this (conflicting usages); here the layout asked for last
                     // wins and the driver may draw anything.
@@ -662,10 +673,12 @@ impl RenderPass<'_> {
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
         let pipeline = pipeline.0.as_ref().expect("gpu: a pipeline that was made");
-        if let Some((aspects, shared)) = &self.read_only {
-            if let Some(message) = crate::gpu::targets::writes_read_only(*aspects, pipeline.writes)
-            {
-                return shared.errors.invalid(message);
+        if let Some(aspects) = self.read_only {
+            if let Some(message) = crate::gpu::targets::writes_read_only(aspects, pipeline.writes) {
+                return self
+                    .shared
+                    .errors
+                    .recording(&mut self.recorder.invalid, message);
             }
         }
         self.pass.set_pipeline(pipeline);

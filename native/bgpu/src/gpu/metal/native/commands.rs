@@ -4,6 +4,7 @@ use super::copies::{copy_extent, Image};
 use super::fresh::{First, FirstUses};
 use super::queue::{Open, Shared};
 use super::{BindGroup, Buffer, BufferSlice, ComputePipeline, Device, RenderPipeline, Texture};
+use crate::gpu::device_errors::Invalid;
 use crate::gpu::metal::{self, Blit, Dropped, Kept, Target};
 use crate::gpu::targets::{DepthTarget, LoadOp, StoreOp, MAX_COLOR_TARGETS};
 use crate::gpu::totals::Drawn;
@@ -26,6 +27,8 @@ pub struct CommandBuffer {
     pub(super) kept: Dropped,
     pub(super) fresh: FirstUses,
     pub(super) open: Open,
+    /// Why it may not be submitted (`Validation::Full`).
+    pub(super) invalid: Invalid,
 }
 
 pub struct CommandEncoder {
@@ -36,6 +39,8 @@ pub struct CommandEncoder {
     kept: Dropped,
     fresh: FirstUses,
     open: Open,
+    /// Why its commands may not be submitted (`Validation::Full`).
+    invalid: Invalid,
 }
 
 impl std::fmt::Debug for CommandEncoder {
@@ -54,9 +59,12 @@ pub struct RenderPass<'encoder>(
     Option<crate::gpu::usage_check::Pass>,
     /// Its occlusion queries: how many the set has, the queries begun, and the one running.
     Option<(u32, Vec<u32>, Option<u32>)>,
-    /// The aspects of its depth target it holds read-only, and where to report a pipeline that
-    /// writes one (`set_pipeline`).
-    Option<([bool; 2], Arc<Shared>)>,
+    /// The aspects of its depth target it holds read-only (`set_pipeline`).
+    Option<[bool; 2]>,
+    /// Where its validation errors go, and its encoder's record of them
+    /// (`DeviceErrors::recording`).
+    Arc<Shared>,
+    &'encoder mut Invalid,
 );
 
 /// Dispatches until it is dropped.
@@ -102,6 +110,7 @@ impl Device {
             kept: Vec::new(),
             fresh: FirstUses::default(),
             open: Open::new(&self.0),
+            invalid: Invalid::default(),
         }
     }
 
@@ -189,6 +198,7 @@ impl CommandEncoder {
             kept: self.kept,
             fresh: self.fresh,
             open: self.open,
+            invalid: self.invalid,
         }
     }
 
@@ -312,15 +322,16 @@ impl CommandEncoder {
         // A depth target only read is not drawn to: the pass may sample it.
         let depth = targets.depth.as_ref().filter(|target| !target.read_only());
         let drawn = drawn.chain(depth.map(|target| target.view));
-        let check =
-            crate::gpu::usage_check::Pass::new(targets.label, drawn.map(|view| view.part(true)));
+        let full = self.shared().errors.full();
+        let parts = drawn.map(|view| view.part(true));
+        let check = crate::gpu::usage_check::Pass::new(targets.label, parts, full);
         let occlusion = visibility.map(|(_, count)| (count, Vec::new(), None));
         let read_only = targets
             .depth
             .as_ref()
             .map(|depth| depth.read_only_aspects())
-            .filter(|aspects| aspects.contains(&true))
-            .map(|aspects| (aspects, self.shared().clone()));
+            .filter(|aspects| aspects.contains(&true));
+        let shared = self.shared().clone();
         RenderPass(
             pass,
             &mut self.fresh,
@@ -328,6 +339,8 @@ impl CommandEncoder {
             check,
             occlusion,
             read_only,
+            shared,
+            &mut self.invalid,
         )
     }
 
@@ -478,7 +491,13 @@ impl RenderPass<'_> {
             super::unwritten::group(group);
             if let (Some(check), Some(shown)) = (&self.3, &group.2) {
                 let (label, parts) = &**shown;
-                crate::gpu::limit_check::enforce(|| check.bind(index, label.as_deref(), parts));
+                if let Err(why) = check.bind(index, label.as_deref(), parts) {
+                    if !check.full() {
+                        crate::gpu::limit_check::enforce(|| Err(why));
+                    } else {
+                        return self.6.errors.recording(&mut *self.7, why);
+                    }
+                }
             }
             self.1.add_group(&group.1);
             self.0.set_bind_group(index, &group.0, offsets);
@@ -487,10 +506,10 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
-        if let Some((aspects, shared)) = &self.5 {
+        if let Some(aspects) = self.5 {
             let writes = pipeline.0.built().writes;
-            if let Some(message) = crate::gpu::targets::writes_read_only(*aspects, writes) {
-                return shared.errors.invalid(message);
+            if let Some(message) = crate::gpu::targets::writes_read_only(aspects, writes) {
+                return self.6.errors.recording(&mut *self.7, message);
             }
         }
         self.0.set_pipeline(&pipeline.0);

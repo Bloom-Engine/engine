@@ -365,7 +365,7 @@ impl Device {
             raw: group::BindGroup::new(layout.clone(), &entries),
             shown: shown.into(),
             pass: AtomicU64::new(0),
-            label: crate::gpu::usage_check::label(desc.label),
+            label: crate::gpu::usage_check::label(desc.label, self.0.errors.full()),
             _named: named,
         };
         let core = &self.0.core;

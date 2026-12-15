@@ -429,6 +429,17 @@ impl Queue {
             recorded.push(commands);
             open.push(opened);
         }
+        // One is invalid (`Validation::Full`): none goes, as in WebGPU; the writes so far do.
+        if self
+            .0
+            .errors
+            .refuse(recorded.iter().map(|r: &Recorded| &r.invalid))
+        {
+            for recorded in recorded {
+                self.0.unused(recorded);
+            }
+            return self.0.submit(Vec::new(), open);
+        }
         self.0.submit(recorded, open)
     }
 

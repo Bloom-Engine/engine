@@ -156,6 +156,12 @@ impl Device {
     ) {
         self.0.errors.set_lost_callback(Box::new(callback));
     }
+
+    /// Kept, for the same calls as the native backends'. The browser checks all of WebGPU
+    /// whatever it says.
+    pub fn set_validation(&self, validation: crate::gpu::Validation) {
+        self.0.errors.set_validation(validation);
+    }
 }
 
 impl Queue {

@@ -862,7 +862,7 @@ impl Device {
             shown: shown.into(),
             uses: uses.into(),
             pass: AtomicU64::new(0),
-            label: crate::gpu::usage_check::label(desc.label),
+            label: crate::gpu::usage_check::label(desc.label, self.0.errors.full()),
             core: core.clone(),
             _named: named,
         };
