@@ -132,8 +132,8 @@ fn build_brdf_lut_row(y: usize, size: usize) -> Vec<u16> {
 /// row is constant `roughness` (v axis), each column constant `NdotV`
 /// (u axis). Output is row-major suitable for write_texture. Splits
 /// across `available_parallelism()` threads since cells are
-/// independent. Runs in `build.rs`; the renderer only calls it in tests.
-#[cfg_attr(not(test), allow(dead_code))]
+/// independent. Runs in `build.rs`, which includes this file; the crate itself never calls it.
+#[allow(dead_code)]
 pub fn build_brdf_lut(size: usize) -> Vec<u16> {
     #[cfg(not(target_arch = "wasm32"))]
     {

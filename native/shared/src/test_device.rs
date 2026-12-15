@@ -28,7 +28,9 @@ pub(crate) fn found<T>(what: &str, value: Option<T>) -> Option<T> {
 /// run in parallel, the suite died in WARP's own threads (0xc0000005) on every Windows runner and
 /// on a PC, on both backends, while one test at a time passed all 700 (issue 329, B1). The first
 /// WARP device a test makes takes the turn; its thread gives it back when the test ends. Tests
-/// without a device, and every other adapter, stay parallel.
+/// without a device, and every other adapter, stay parallel. Called only where the wgpu device
+/// or Bloom's D3D12 is built, so unused in a Metal or Vulkan build.
+#[allow(dead_code)]
 pub(crate) fn warp_turn() {
     use std::sync::{Condvar, Mutex};
     static BUSY: Mutex<bool> = Mutex::new(false);
