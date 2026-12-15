@@ -1483,6 +1483,7 @@ declare function bloom_set_model_upload_budget(megabytes: number): number;
  * what loadModel makes of the file (and a file already loaded is shared at once, as loadModel shares it).
  *
  * Until isModelReady(model):
+ * - model.meshCount and model.materialCount are 0; the isModelReady call that returns true fills them in;
  * - draws of it draw nothing;
  * - getModelBounds reads a box at the origin, mesh and material counts 0, findJoint -1, morph counts 0 (logged
  *   once per model in debug builds or with BLOOM_DEBUG_ASYNC=1): place and cull with it once it is ready;
@@ -1501,13 +1502,21 @@ export function loadModelAsync(path: string): Model {
   if (pathLower.endsWith('.obj')) {
     return loadModel(path);
   }
-  return makeModel(bloom_load_model_async(path as any));
+  const handle = bloom_load_model_async(path as any);
+  // the counts are not known yet (a file loaded before is in at once: then they are)
+  if (handle !== 0 && bloom_is_model_ready(handle) !== 0) { return makeModel(handle); }
+  return { handle, meshCount: 0, materialCount: 0, transform: [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] };
 }
 
 /** Whether the model is in: true for any loaded model, false while loadModelAsync loads it, and for a failed or
- *  unknown one. */
+ *  unknown one. When it says true it also fills in model.meshCount and model.materialCount. */
 export function isModelReady(model: Model): boolean {
-  return bloom_is_model_ready(model.handle) !== 0;
+  if (bloom_is_model_ready(model.handle) === 0) { return false; }
+  if (model.meshCount === 0) {
+    model.meshCount = bloom_get_model_mesh_count(model.handle);
+    model.materialCount = bloom_get_model_material_count(model.handle);
+  }
+  return true;
 }
 
 /** How far loadModelAsync is with the model: 0 to 1 while it loads, 1 when ready, -1 when the load failed (or the
