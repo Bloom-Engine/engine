@@ -145,6 +145,14 @@ A program says what it wants on the instance, in `InstanceDescriptor::options` (
   info and surface logs, per-pass counts, the HLSL of a refused shader.
 - `agility`: the Agility SDK Direct3D 12 makes devices with.
 
+Two older switches, the `InstanceFlags` from wgpu, overlap with `debug`:
+
+| Variable (`with_env`) | Variable (`Options::from_env`) | What it does |
+|---|---|---|
+| `BGPU_VALIDATION` (`InstanceFlags::VALIDATION`) | `BGPU_DEBUG_LAYER` (`Diagnostics::layer`) | Either turns on Direct3D 12's debug layer. `VALIDATION` also turns on Vulkan's validation layer. |
+| `BGPU_DEBUG` (`InstanceFlags::DEBUG`) | none | Vulkan's debug messages and labels. |
+| `BGPU_GPU_BASED_VALIDATION` (`InstanceFlags::GPU_BASED_VALIDATION`) | `BGPU_GPU_VALIDATION` (`Diagnostics::gpu_validation`) | Only the second is read: Direct3D 12's GPU-based validation, with its debug layer. |
+
 ```rust
 let mut options = gpu::Options::default();
 options.lacking.arrays = Some(true);
