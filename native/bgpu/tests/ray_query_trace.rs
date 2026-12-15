@@ -202,7 +202,10 @@ fn a_ray_hits_a_known_triangle_and_another_misses() {
     });
     rx.recv().expect("map callback").expect("map ok");
     let data = slice.get_mapped_range();
-    let hits: Vec<f32> = bytemuck::pod_collect_to_vec::<u8, f32>(&data[..]);
+    let hits: Vec<f32> = data
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
     drop(data);
     eprintln!("ray query trace: {hits:?}");
 
