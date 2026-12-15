@@ -14,9 +14,11 @@
 #      written; every failure is listed, there is no list of expected ones on a real GPU
 #   b. tests/ray_query_trace.rs: one ray against a known triangle, one past it
 #   c. the three visibility buffer binaries, without the lavapipe lists: each must reach its result and pass
-#   d. the golden suite on wgpu, frames written, and the two backends' frames compared (does not gate)
 #
-# One log a step, frames-vulkan/ and frames-wgpu/, and result.txt with one line. Exit 0: all of a-c passed.
+# The golden tests compare with the stored pictures (native/shared/tests/golden/, the gate in
+# tests/golden_render.rs, the same for every backend); there is no second backend to compare with (issue 402).
+#
+# One log a step, frames-vulkan/, and result.txt with one line. Exit 0: all of a-c passed.
 # 1: it ran, with failures (listed). 2: KIT PROVED NOTHING (not Linux, no GPU, no validation layer, a build
 # failed, a step printed no result).
 set -uo pipefail
@@ -118,22 +120,9 @@ for name in visibility_buffer_runtime visibility_buffer_parity visibility_buffer
   fi
 done
 
-echo "== d. the golden suite on wgpu, and the frames of both (evidence, does not gate)"
-( cd "$shared" && WGPU_BACKEND=vulkan BLOOM_FRAME_DUMP_DIR="$out/frames-wgpu" cargo test --release \
-    --features wgpu-backend --test golden_render --no-fail-fast -- --test-threads=2 ) > "$out/d-golden-wgpu.log" 2>&1
-grep "^test result: " "$out/d-golden-wgpu.log" || echo "(wgpu's golden run printed no result)"
-frames="no comparison"
-if python3 -c "import numpy, PIL" 2>/dev/null; then
-  python3 "$root/tools/compare_frames.py" "$out/frames-wgpu" "$out/frames-vulkan" > "$out/d-frames.txt" 2>&1 || true
-  frames="$(head -1 "$out/d-frames.txt")"
-  echo "$frames"
-else
-  echo "(numpy and Pillow are not installed: no frame comparison)"
-fi
-
 # The suite's own result line is its last: tests that run the same binary as a child process print the
 # child's line first ("1 passed; ... 105 filtered out").
-summary="golden $(grep '^test result: ' "$out/a-golden-vulkan.log" | tail -1 | sed 's/^test result: //;s/; finished.*//'); frames against wgpu: $frames"
+summary="golden $(grep '^test result: ' "$out/a-golden-vulkan.log" | tail -1 | sed 's/^test result: //;s/; finished.*//')"
 if [ "${#failures[@]}" -gt 0 ]; then
   printf '  %s\n' "${failures[@]}"
   echo "FAILED (${#failures[@]}): ${failures[0]}; $summary" | tee "$out/result.txt"

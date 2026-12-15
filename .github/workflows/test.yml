@@ -303,9 +303,9 @@ jobs:
   # ---------------------------------------------------------------------------
   # Bloom's Vulkan backend on Mesa's software Vulkan (lavapipe) with the
   # validation layer: the only job in which that backend draws. The quick kit
-  # run (wgpu beside ours, frames compared), then the whole golden suite on
-  # ours, which must fail exactly the tests listed in
-  # native/shared/tests/golden_lavapipe_expected.txt.
+  # run (two golden tests, with and without the validation layer), then the
+  # whole golden suite against the stored pictures, which must fail exactly the
+  # tests listed in native/shared/tests/golden_lavapipe_expected.txt.
   # ---------------------------------------------------------------------------
   vulkan-lavapipe:
     runs-on: ubuntu-24.04

@@ -418,16 +418,12 @@ run_component() {
       fi
       hr "bloom-$host_crate: cargo build --release"
       ( cd "native/$host_crate" && cargo build --release )
-      # Bloom's own Vulkan by name where it is not the default yet, so it keeps compiling there;
-      # where it is (Linux), wgpu by name, the reference, so that keeps compiling.
+      # Bloom's own Vulkan by name where it is not the default (Windows), so it keeps compiling there.
+      # Linux's default is Bloom's Vulkan, and wgpu, the reference, is no longer checked there (issue 402).
       case "$host_crate" in
         windows)
           hr "bloom-$host_crate: cargo check --release --features vulkan-backend"
           ( cd "native/$host_crate" && cargo check --release --features vulkan-backend )
-          ;;
-        linux)
-          hr "bloom-$host_crate: cargo check --release --features wgpu-backend"
-          ( cd "native/$host_crate" && cargo check --release --features wgpu-backend )
           ;;
       esac
       ;;
@@ -485,7 +481,9 @@ run_component() {
       # Bloom's Vulkan on a software Vulkan (Mesa's lavapipe) with the validation layer: the only
       # place in CI where that backend draws. BLOOM_GOLDEN_CPU makes the golden suite draw on a
       # software rasterizer and fail without an adapter, where it otherwise skips and passes.
-      hr "Bloom's Vulkan and wgpu's on lavapipe: tools/vulkan_run.py --quick"
+      # Two golden tests against the stored pictures, then again with the validation layer and its
+      # synchronization checks (vulkan-results/validation-native-validation.txt counts the messages).
+      hr "Bloom's Vulkan on lavapipe: tools/vulkan_run.py --quick"
       BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan python3 tools/vulkan_run.py --quick
       # The backend's own unit tests (gpu::vulkan::*, the test rig in testing.rs): with
       # BLOOM_VULKAN_RIG_REQUIRED=1 a missing validation layer or device fails them instead of a
@@ -572,20 +570,18 @@ run_component() {
       python3 tools/ci/golden_expected.py vulkan-results/golden-native-all.log \
         native/shared/tests/golden_lavapipe_expected.txt
       # The imposter baker, a tool on the GPU interface: a small model baked on Bloom's Vulkan with
-      # the validation layer (gates), and on wgpu, with the two atlases compared (evidence).
-      hr "imposter-baker on Bloom's Vulkan, and its atlases against wgpu's"
-      mkdir -p vulkan-results/imposter/vulkan vulkan-results/imposter/wgpu
-      for backend in vulkan wgpu; do
-        WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan cargo run --release \
-          --manifest-path tools/imposter-baker/Cargo.toml --features "$backend-backend" -- \
-          examples/test-gltf-watch/assets/Fox.glb --grid 4 --cell 64 \
-          --output "vulkan-results/imposter/$backend/color.png" \
-          --normal "vulkan-results/imposter/$backend/normal.png" \
-          --depth "vulkan-results/imposter/$backend/depth.png" \
-          > "vulkan-results/imposter-$backend.log" 2>&1 \
-          || { tail -40 "vulkan-results/imposter-$backend.log"; echo "imposter-baker failed on $backend" >&2; return 1; }
-        grep -m1 "^imposter-baker: " "vulkan-results/imposter-$backend.log"
-      done
+      # the validation layer, which must stay silent, and all three atlases written.
+      hr "imposter-baker on Bloom's Vulkan"
+      mkdir -p vulkan-results/imposter/vulkan
+      WGPU_VALIDATION=1 BLOOM_VULKAN_INFO=1 WGPU_BACKEND=vulkan cargo run --release \
+        --manifest-path tools/imposter-baker/Cargo.toml --features vulkan-backend -- \
+        examples/test-gltf-watch/assets/Fox.glb --grid 4 --cell 64 \
+        --output vulkan-results/imposter/vulkan/color.png \
+        --normal vulkan-results/imposter/vulkan/normal.png \
+        --depth vulkan-results/imposter/vulkan/depth.png \
+        > vulkan-results/imposter-vulkan.log 2>&1 \
+        || { tail -40 vulkan-results/imposter-vulkan.log; echo "imposter-baker failed on Bloom's Vulkan" >&2; return 1; }
+      grep -m1 "^imposter-baker: " vulkan-results/imposter-vulkan.log
       grep -q "bloom vulkan: validation layer on" vulkan-results/imposter-vulkan.log \
         || { echo "KIT PROVED NOTHING: imposter-baker ran without the validation layer" >&2; return 2; }
       if grep -q "gpu validation:" vulkan-results/imposter-vulkan.log; then
@@ -597,7 +593,6 @@ run_component() {
         [ -s "vulkan-results/imposter/vulkan/$atlas.png" ] \
           || { echo "imposter-baker wrote no $atlas atlas on Bloom's Vulkan" >&2; return 1; }
       done
-      python3 tools/compare_frames.py vulkan-results/imposter/wgpu vulkan-results/imposter/vulkan || true
       # The visibility buffer's own tests (the primitive index in a fragment shader, draws counted
       # by the GPU): they say "skip:" and pass where the device lacks what they need, so a skip
       # here is a failure of the job, not a pass.
@@ -657,8 +652,7 @@ run_component() {
       # Each of the three binaries ran and said how it went: a build failure or a crash of a whole
       # binary leaves fewer, and the list's check alone would not see a binary that never ran.
       # A binary on tests/visibility_lavapipe_crashes.txt must instead die with the words recorded
-      # there and print no result: passing, or dying another way, fails the job. Each listed crash
-      # is run on wgpu as well, and must crash there the same way: if not, it is Bloom's.
+      # there and print no result: passing, or dying another way, fails the job.
       # (cargo colours "Running", so the name is matched alone.)
       section() {
         awk -v t="tests/$1.rs" 'index($0, "Running") && index($0, " tests/") { on = index($0, t) > 0 }
@@ -674,14 +668,6 @@ run_component() {
           if ! section "$name" "$vis" | grep -qF "$words"; then
             echo "tests/$name.rs did not die with the recorded words ($words) on Bloom's Vulkan" >&2
             section "$name" "$vis" | tail -20 || true
-            return 1
-          fi
-          hr "tests/$name.rs on wgpu's Vulkan: it must crash the same way (evidence, every run while listed)"
-          ( cd native/shared && BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
-              --test "$name" -- --nocapture > "../../vulkan-results/visibility-wgpu-$name.log" 2>&1 || true )
-          grep -E "^test .* (ok|FAILED)$|^test result|FATAL|panicked" "vulkan-results/visibility-wgpu-$name.log" || true
-          if ! grep -qF "$words" "vulkan-results/visibility-wgpu-$name.log"; then
-            echo "tests/$name.rs does not crash the same way on wgpu: the crash is Bloom's Vulkan's" >&2
             return 1
           fi
           continue
@@ -709,8 +695,7 @@ run_component() {
       if ! python3 tools/ci/golden_expected.py "$vis" native/shared/tests/visibility_lavapipe_expected.txt; then
         tail -60 "$vis" || true
         # Evidence for whoever reads the failure: where the shading child stops (a crash in it
-        # prints no stack of its own), and what wgpu does with the same tests on this driver.
-        # Neither changes the verdict.
+        # prints no stack of its own). It does not change the verdict.
         if [ -n "$child" ] && command -v gdb >/dev/null 2>&1; then
           shade_child gdb gdb -batch -ex run -ex "bt 48" -ex "info registers rip" \
             --args "$child" --exact visibility_shading_child_capture --nocapture \
@@ -718,12 +703,6 @@ run_component() {
           hr "where the shading child stopped (gdb)"
           grep -E "^#|SIGSEGV|signal|panicked" vulkan-results/visibility-native-backtrace.log | head -60 || true
         fi
-        hr "the same three tests on wgpu's Vulkan (evidence only)"
-        ( cd native/shared && BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
-            --no-fail-fast --test visibility_buffer_runtime --test visibility_buffer_parity \
-            --test visibility_buffer_shading_runtime -- --nocapture \
-            > ../../vulkan-results/visibility-wgpu.log 2>&1 || true )
-        grep -E "^test .* (ok|FAILED)$|^test result|^skip:|FATAL|panicked" vulkan-results/visibility-wgpu.log | head -30 || true
         return 1
       fi
       # Ray queries on Bloom's Vulkan (on by default off Android; the golden suite above runs its
@@ -746,14 +725,6 @@ run_component() {
         echo "the ray query test made the validation layer speak (above)" >&2
         return 1
       fi
-      hr "the same on wgpu, for comparison while it exists (does not gate)"
-      (
-        cd native/shared
-        BLOOM_GOLDEN_CPU=1 WGPU_BACKEND=vulkan cargo test --release \
-          --test golden_render -- --test-threads=2 > ../../vulkan-results/golden-wgpu-all.log 2>&1 || true
-      )
-      python3 tools/ci/golden_expected.py vulkan-results/golden-wgpu-all.log \
-        native/shared/tests/golden_lavapipe_expected.txt || echo "wgpu differs from the list (not gating)"
       ;;
     vulkan-lavapipe-windows)
       # Bloom's Vulkan on Windows on Mesa's lavapipe (mesa-dist-win, VK_DRIVER_FILES) with the
@@ -761,7 +732,7 @@ run_component() {
       # on Linux: the backend's unit tests with the test rig required, one ray against a known
       # triangle, and the visibility raster with its draws counted by the GPU. The shading binary
       # dies on lavapipe here as on Linux: it must die with the words in the fourth column of
-      # tests/visibility_lavapipe_crashes.txt, on Bloom's Vulkan and on wgpu's alike.
+      # tests/visibility_lavapipe_crashes.txt.
       if [ "$host_crate" != "windows" ]; then
         echo "KIT PROVED NOTHING: vulkan-lavapipe-windows runs on Windows (this is $host_os)" >&2
         return 2
@@ -837,26 +808,21 @@ run_component() {
         echo "tests/visibility_lavapipe_crashes.txt has no Windows words (fourth column) for $name" >&2
         return 1
       fi
-      for backend in native wgpu; do
-        hr "tests/$name.rs on $backend Vulkan (Windows lavapipe): listed, it must die with: $words"
-        # wgpu by name: Bloom's Direct3D 12 is the Windows default, and would not take Vulkan.
-        features="--features wgpu-backend"
-        if [ "$backend" = native ]; then features="--features vulkan-backend"; fi
-        # shellcheck disable=SC2086
-        ( cd native/shared && cargo test --release $features --test "$name" -- --nocapture \
-            > "../../vulkan-results/visibility-shading-$backend.log" 2>&1 || true )
-        log="vulkan-results/visibility-shading-$backend.log"
-        grep -E "^test .* (ok|FAILED)$|^test result|panicked|process didn't exit" "$log" || true
-        if grep -q "^test result" "$log"; then
-          echo "tests/$name.rs is on tests/visibility_lavapipe_crashes.txt and ran to its result on $backend: take its Windows words out" >&2
-          return 1
-        fi
-        if ! grep -qF "$words" "$log"; then
-          echo "tests/$name.rs did not die with the recorded Windows words ($words) on $backend" >&2
-          tail -20 "$log" || true
-          return 1
-        fi
-      done
+      hr "tests/$name.rs on Bloom's Vulkan (Windows lavapipe): listed, it must die with: $words"
+      # Bloom's Vulkan by name: Bloom's Direct3D 12 is the Windows default.
+      ( cd native/shared && cargo test --release --features vulkan-backend --test "$name" -- --nocapture \
+          > ../../vulkan-results/visibility-shading-native.log 2>&1 || true )
+      log=vulkan-results/visibility-shading-native.log
+      grep -E "^test .* (ok|FAILED)$|^test result|panicked|process didn't exit" "$log" || true
+      if grep -q "^test result" "$log"; then
+        echo "tests/$name.rs is on tests/visibility_lavapipe_crashes.txt and ran to its result: take its Windows words out" >&2
+        return 1
+      fi
+      if ! grep -qF "$words" "$log"; then
+        echo "tests/$name.rs did not die with the recorded Windows words ($words) on Bloom's Vulkan" >&2
+        tail -20 "$log" || true
+        return 1
+      fi
       ;;
     target-check)
       cross_crate="${BLOOM_CROSS_CRATE:-}"
