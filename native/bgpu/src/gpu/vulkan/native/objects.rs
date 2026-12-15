@@ -22,7 +22,7 @@ use ash::vk;
 use std::any::Any;
 use std::ops::Range;
 use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Debug)]
 pub struct ShaderModule(Arc<Source>);
@@ -104,7 +104,13 @@ impl std::fmt::Debug for PipelineLayout {
 
 /// None inside: it could not be made, and the error scope was told.
 #[derive(Clone)]
-pub struct RenderPipeline(pub(super) Kept<Counted<Option<pipeline::RenderPipeline>>>);
+pub struct RenderPipeline(
+    pub(super) Kept<Counted<Option<pipeline::RenderPipeline>>>,
+    Layouts,
+    /// For `get_bind_group_layout`'s empty layouts. Not counted: an object must not keep its
+    /// device's owner alive from the list of dropped objects.
+    std::sync::Weak<Shared>,
+);
 
 #[derive(Clone)]
 pub struct ComputePipeline(
@@ -142,24 +148,35 @@ pub struct Sampler(Kept<RawSampler>);
 /// What a sampler is made from, without its label.
 pub type SamplerKey = SamplerDescriptor<'static>;
 
-impl ComputePipeline {
-    /// The layout of group `index`, as WebGPU's `getBindGroupLayout`: an empty one for a group its
-    /// layout leaves out. At the device's `max_bind_groups` or past it, a validation error, and an
-    /// empty layout.
+/// `get_bind_group_layout` of either kind of pipeline, as WebGPU's: the layout of group `index`,
+/// and an empty one for a group its layout leaves out. At the device's `max_bind_groups` or past
+/// it, a validation error, and an empty layout.
+fn group_layout(layouts: &Layouts, device: &Weak<Shared>, index: u32) -> BindGroupLayout {
+    if let Some(Some(layout)) = layouts.get(index as usize) {
+        return BindGroupLayout(layout.clone());
+    }
+    let device = Device(device.upgrade().expect("gpu: the pipeline's device"));
+    let groups = device.0.limits.max_bind_groups;
+    if index >= groups {
+        let message = format!("get_bind_group_layout({index}): the device has {groups} groups");
+        device.0.errors.invalid(message);
+    }
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[],
+    })
+}
+
+impl RenderPipeline {
+    /// As `ComputePipeline`'s: the groups of its layout, given or made from its shaders.
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
-        if let Some(Some(layout)) = self.1.get(index as usize) {
-            return BindGroupLayout(layout.clone());
-        }
-        let device = Device(self.2.upgrade().expect("gpu: the pipeline's device"));
-        let groups = device.0.limits.max_bind_groups;
-        if index >= groups {
-            let message = format!("get_bind_group_layout({index}): the device has {groups} groups");
-            device.0.errors.invalid(message);
-        }
-        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[],
-        })
+        group_layout(&self.1, &self.2, index)
+    }
+}
+
+impl ComputePipeline {
+    pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
+        group_layout(&self.1, &self.2, index)
     }
 }
 
@@ -388,8 +405,8 @@ impl Device {
     pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
         let label = desc.label.unwrap_or("(unlabeled)");
         let vertex = &desc.vertex;
-        let layout = match desc.layout {
-            Some(layout) => layout.0.clone(),
+        let (layout, layouts) = match desc.layout {
+            Some(layout) => (layout.0.clone(), layout.1.clone()),
             None => {
                 let mut used =
                     used_by(vertex.module, naga::ShaderStage::Vertex, vertex.entry_point);
@@ -400,7 +417,8 @@ impl Device {
                         used_by(fragment.module, stage, fragment.entry_point),
                     );
                 }
-                self.layout_of(&self.layouts_of(used))
+                let layouts = self.layouts_of(used);
+                (self.layout_of(&layouts), layouts)
             }
         };
         let core = &*self.0.core;
@@ -467,10 +485,8 @@ impl Device {
                 ))
             }
         };
-        RenderPipeline(Kept::new(
-            core,
-            Counted::new(core, |c| &c.render_pipelines, made),
-        ))
+        let made = Kept::new(core, Counted::new(core, |c| &c.render_pipelines, made));
+        RenderPipeline(made, layouts, Arc::downgrade(&self.0))
     }
 
     pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {

@@ -23,7 +23,7 @@ const SHADER: &str = "
 }
 ";
 
-fn device() -> Option<(gpu::Device, gpu::Queue)> {
+pub(super) fn device() -> Option<(gpu::Device, gpu::Queue)> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
@@ -47,7 +47,11 @@ fn device() -> Option<(gpu::Device, gpu::Queue)> {
     found
 }
 
-fn target(device: &gpu::Device, samples: u32, usage: gpu::TextureUsages) -> gpu::Texture {
+pub(super) fn target(
+    device: &gpu::Device,
+    samples: u32,
+    usage: gpu::TextureUsages,
+) -> gpu::Texture {
     device.create_texture(&gpu::TextureDescriptor {
         label: Some("resolve"),
         size: gpu::Extent3d {
@@ -103,13 +107,6 @@ fn a_multisampled_target_is_resolved_into_its_resolve_target() {
         multiview_mask: None,
         cache: None,
     });
-    let row = (SIZE * 4).next_multiple_of(gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let readback = device.create_buffer(&gpu::BufferDescriptor {
-        label: Some("resolve readback"),
-        size: (row * SIZE) as u64,
-        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
     let (view, resolve) = (
         samples.create_view(&Default::default()),
         resolved.create_view(&Default::default()),
@@ -137,8 +134,43 @@ fn a_multisampled_target_is_resolved_into_its_resolve_target() {
         pass.set_pipeline(&pipeline);
         pass.draw(0..3, 0..1);
     }
+    let (bytes, row) = read(&device, &queue, encoder, &resolved);
+    let texel = |x: u32, y: u32| {
+        let at = (y * row + x * 4) as usize;
+        [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+    };
+    // Rows go down: the triangle's half is below the diagonal from the bottom left.
+    assert_eq!(texel(2, SIZE - 3), [0, 255, 0, 255], "inside the triangle");
+    assert_eq!(texel(SIZE - 3, 2), [255, 0, 0, 255], "outside it");
+    let between = (0..SIZE)
+        .map(|x| texel(x, x))
+        .filter(|[r, g, ..]| (1..255).contains(g) && (1..255).contains(r))
+        .count();
+    eprintln!("resolve: {between} texels of the edge are averaged");
+    assert!(
+        between > 0,
+        "no texel on the edge lies between: nothing averaged the samples"
+    );
+    eprintln!("resolve: ok");
+}
+
+/// Submits `encoder` with a copy of `texture` after it, and reads it back: its bytes and the bytes
+/// of a row.
+pub(super) fn read(
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    mut encoder: gpu::CommandEncoder,
+    texture: &gpu::Texture,
+) -> (Vec<u8>, u32) {
+    let row = (SIZE * 4).next_multiple_of(gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let readback = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("readback"),
+        size: (row * SIZE) as u64,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
     encoder.copy_texture_to_buffer(
-        resolved.as_image_copy(),
+        texture.as_image_copy(),
         gpu::TexelCopyBufferInfo {
             buffer: &readback,
             layout: gpu::TexelCopyBufferLayout {
@@ -166,21 +198,5 @@ fn a_multisampled_target_is_resolved_into_its_resolve_target() {
     });
     receive.recv().expect("the callback").expect("mapped");
     let bytes = readback.slice(..).get_mapped_range().to_vec();
-    let texel = |x: u32, y: u32| {
-        let at = (y * row + x * 4) as usize;
-        [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
-    };
-    // Rows go down: the triangle's half is below the diagonal from the bottom left.
-    assert_eq!(texel(2, SIZE - 3), [0, 255, 0, 255], "inside the triangle");
-    assert_eq!(texel(SIZE - 3, 2), [255, 0, 0, 255], "outside it");
-    let between = (0..SIZE)
-        .map(|x| texel(x, x))
-        .filter(|[r, g, ..]| (1..255).contains(g) && (1..255).contains(r))
-        .count();
-    eprintln!("resolve: {between} texels of the edge are averaged");
-    assert!(
-        between > 0,
-        "no texel on the edge lies between: nothing averaged the samples"
-    );
-    eprintln!("resolve: ok");
+    (bytes, row)
 }

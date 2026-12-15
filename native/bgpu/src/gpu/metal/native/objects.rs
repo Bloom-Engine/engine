@@ -14,7 +14,7 @@ use crate::gpu::{BindGroupLayoutEntry, SamplerDescriptor};
 use objc2_metal::*;
 use std::borrow::Cow;
 use std::ops::{Bound, Deref, RangeBounds};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Debug)]
 pub struct Buffer(Kept<metal::Buffer>, Arc<Info>);
@@ -24,6 +24,8 @@ struct Info {
     shared: Arc<Shared>,
     size: u64,
     usage: BufferUsages,
+    /// For messages (`Buffer::name`).
+    label: Option<Box<str>>,
     map: Arc<Mapping>,
 }
 
@@ -51,6 +53,7 @@ impl Buffer {
                 shared: shared.clone(),
                 size: desc.size,
                 usage: desc.usage,
+                label: desc.label.map(Into::into),
                 map: Arc::new(Mapping::new(desc.mapped_at_creation, seen, desc.size)),
             }),
         )
@@ -95,7 +98,7 @@ impl Buffer {
         let (from, to) = if from <= to && to <= self.1.size {
             (from, to)
         } else {
-            self.invalid(format!("slice: {from}..{to} of {self:?}"));
+            self.invalid(format!("slice: {from}..{to} of {}", self.name()));
             let from = from.min(self.1.size);
             (from, to.clamp(from, self.1.size))
         };
@@ -112,6 +115,14 @@ impl Buffer {
     pub fn unmap(&self) {
         if let Some(bytes) = self.1.map.unmap() {
             Queue(self.1.shared.clone()).write_buffer(self, 0, &bytes);
+        }
+    }
+
+    /// Its label, or its size, for messages: not its handles.
+    pub(super) fn name(&self) -> String {
+        match &self.1.label {
+            Some(label) => format!("buffer {label:?}"),
+            None => format!("an unlabeled buffer of {} bytes", self.1.size),
         }
     }
 
@@ -180,7 +191,8 @@ impl<'a> BufferSlice<'a> {
         if state != BufferMapState::Mapped {
             let buffer = self.buffer;
             buffer.invalid(format!(
-                "{buffer:?} is {state:?}, not mapped: it cannot be mapped to {to}"
+                "{} is {state:?}, not mapped: it cannot be mapped to {to}",
+                buffer.name()
             ));
             return None;
         }
@@ -219,7 +231,13 @@ pub struct BindGroup(
 pub struct PipelineLayout(Arc<[Option<Arc<GroupLayout>>]>);
 
 #[derive(Clone, Debug)]
-pub struct RenderPipeline(pub(super) Kept<metal::RenderPipeline>);
+pub struct RenderPipeline(
+    pub(super) Kept<metal::RenderPipeline>,
+    Arc<[Option<Arc<GroupLayout>>]>,
+    /// For `get_bind_group_layout`'s empty layouts. Not counted: an object must not keep its
+    /// device's owner alive from the list of dropped objects.
+    std::sync::Weak<Shared>,
+);
 
 #[derive(Clone, Debug)]
 pub struct ComputePipeline(
@@ -236,24 +254,39 @@ pub struct Sampler(metal::Sampler);
 /// What a sampler is made from, without its label.
 pub type SamplerKey = SamplerDescriptor<'static>;
 
-impl ComputePipeline {
-    /// The layout of group `index`, as WebGPU's `getBindGroupLayout`: an empty one for a group its
-    /// layout leaves out. At the device's `max_bind_groups` or past it, a validation error, and an
-    /// empty layout.
+/// `get_bind_group_layout` of either kind of pipeline, as WebGPU's: the layout of group `index`,
+/// and an empty one for a group its layout leaves out. At the device's `max_bind_groups` or past
+/// it, a validation error, and an empty layout.
+fn group_layout(
+    layouts: &[Option<Arc<GroupLayout>>],
+    device: &Weak<Shared>,
+    index: u32,
+) -> BindGroupLayout {
+    if let Some(Some(layout)) = layouts.get(index as usize) {
+        return BindGroupLayout(layout.clone());
+    }
+    let device = Device(device.upgrade().expect("gpu: the pipeline's device"));
+    let groups = device.0.limits.max_bind_groups;
+    if index >= groups {
+        let message = format!("get_bind_group_layout({index}): the device has {groups} groups");
+        device.0.errors.invalid(message);
+    }
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[],
+    })
+}
+
+impl RenderPipeline {
+    /// As `ComputePipeline`'s: the groups of its layout, given or made from its shaders.
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
-        if let Some(Some(layout)) = self.1.get(index as usize) {
-            return BindGroupLayout(layout.clone());
-        }
-        let device = Device(self.2.upgrade().expect("gpu: the pipeline's device"));
-        let groups = device.0.limits.max_bind_groups;
-        if index >= groups {
-            let message = format!("get_bind_group_layout({index}): the device has {groups} groups");
-            device.0.errors.invalid(message);
-        }
-        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[],
-        })
+        group_layout(&self.1, &self.2, index)
+    }
+}
+
+impl ComputePipeline {
+    pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
+        group_layout(&self.1, &self.2, index)
     }
 }
 
@@ -440,7 +473,11 @@ impl Device {
         let (pipeline, built) = metal::RenderPipeline::new(&self.0.raw, &source);
         check(&self.0, desc.label, built);
         let with = self.0.count(|c| &c.render_pipelines, None);
-        RenderPipeline(Kept::with(&self.0.list, pipeline, with))
+        RenderPipeline(
+            Kept::with(&self.0.list, pipeline, with),
+            source.layouts.into(),
+            Arc::downgrade(&self.0),
+        )
     }
 
     pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {
