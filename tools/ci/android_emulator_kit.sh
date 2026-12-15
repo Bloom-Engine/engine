@@ -4,7 +4,7 @@
 # issue 402 took out the second run on wgpu). Writes android-results/ and one line to android-results/result.txt
 # and, in CI, to the job summary.
 #
-# Exit 0: it ran (tests that fail by their pictures do not gate: the line says how many), or the emulator has no
+# Exit 0: it ran (failed tests do not gate: the line says how many), or the emulator has no
 # Vulkan 1.1 and the kit's log holds Bloom's "below the minimum" sentence.
 # Exit 2: KIT PROVED NOTHING (no emulator; no adapter and no such sentence; nothing drawn).
 set -uo pipefail

@@ -13,8 +13,9 @@ one log and the frames, and removes the folder. Writes android-results/<abi>-<ba
 
 Each test compares its frame with the picture stored in native/shared/tests/golden/, through the gate in
 tests/golden_render.rs that every backend is held to (issue 402: there is no second backend to compare with).
-The pictures were made on desktop GPUs, so some tests fail on a phone or an emulator by their pictures; the
-frames are brought back to tell a picture that differs within reason from a fault of the backend.
+The pictures were made on desktop GPUs, and some tests measure against references drawn in the same run; on a
+phone or an emulator some of either may fail without a fault of the backend, and the frames are brought back
+to tell which.
 
 Exit code 0: ran and passed. 1: ran, and tests failed. 2: "KIT PROVED NOTHING: <why>", which is also the one
 line of result.txt then (no device, no adapter line, nothing drawn).
