@@ -155,16 +155,19 @@ impl Shared {
         opened: Vec<Open>,
         signal: Option<vk::Semaphore>,
     ) -> SubmissionIndex {
-        // Lost or destroyed: nothing more runs (WebGPU's submit to a destroyed device does nothing).
+        let core = &self.core;
+        let mut state = self.state();
+        // Lost or destroyed: nothing more runs (WebGPU's submit to a destroyed device does
+        // nothing). Looked at under the state's lock, where `destroy` marks it.
         if self.errors.is_lost() {
+            let last = state.last;
+            drop(state);
             drop(opened);
             for recorded in recorded {
                 self.unused(recorded);
             }
-            return SubmissionIndex(self.state().last);
+            return SubmissionIndex(last);
         }
-        let core = &self.core;
-        let mut state = self.state();
         state.zero_all(self);
         let mut all = Vec::with_capacity(recorded.len() + 1);
         all.extend(state.writes.take().map(Recorder::finish));
@@ -232,18 +235,32 @@ impl Shared {
     /// `Destroyed`, what it held for that work is freed, and the callback hears it. Once; a
     /// device lost before stays lost as it was.
     pub fn destroy(&self) {
-        if self.errors.is_lost() {
-            return;
+        // Marked under the state's lock, where `submit` looks: a submission is in `running` by
+        // now, or it sees the mark and does nothing. None comes after the wait below.
+        {
+            let state = self.state();
+            if self.errors.is_lost() {
+                return;
+            }
+            let why = "the device was destroyed (Device::destroy)".to_string();
+            self.errors
+                .lost(crate::gpu::DeviceLostReason::Destroyed, why);
+            drop(state);
         }
-        // Not given a time: the GPU finishes what it has, or the device is lost on the way.
-        self.wait(None, None);
-        let writes = self.state().writes.take();
+        // The fences themselves: `wait` and `done` count all as done once the device is lost.
+        let fences: Vec<_> = self.state().running.iter().map(|s| s.fence).collect();
+        if !fences.is_empty() {
+            // Lost on the way: nothing more runs either.
+            let _ = unsafe { self.core.raw.wait_for_fences(&fences, true, u64::MAX) };
+        }
+        let (writes, zeros) = {
+            let mut state = self.state();
+            (state.writes.take(), std::mem::take(&mut state.zeros))
+        };
+        drop(zeros);
         if let Some(writes) = writes {
             self.unused(writes.finish());
         }
-        let why = "the device was destroyed (Device::destroy)".to_string();
-        self.errors
-            .lost(crate::gpu::DeviceLostReason::Destroyed, why);
         // Frees the finished submissions' pools and staging and the dropped list, calls who
         // waited, and tells the callback.
         self.collect();
