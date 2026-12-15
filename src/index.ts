@@ -50,8 +50,12 @@ export type {
   TransparencyCompositionMode, ActiveTransparencyCompositionMode,
 } from './core/index';
 
+// An opaque full-screen card over the 3D scene (core/cover.ts).
+export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } from './core/cover';
 // When a moving sun re-bakes the sky and redraws the shadows (core/light_thresholds.ts).
 export { setSkyRebakeThreshold, setShadowLightHold } from './core/light_thresholds';
+// How fast new meshes join the ray scene (core/ray_scene.ts).
+export { setBlasBuildTriangleBudget, getBlasPending } from './core/ray_scene';
 
 // Vec2, Vec3, Vec4 as types come from core, as values (constructors) from math
 export type { Vec2, Vec3, Vec4, Color } from './core/index';

@@ -864,6 +864,59 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_scene_covered — an opaque full-screen card is up (1) or
+        // down (0): covered frames skip the 3D frame and draw the 2D layer
+        // (renderer/scene_cover.rs). Off unless called.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_scene_covered(covered: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_scene_covered", move || {
+                engine().renderer.set_scene_covered(covered > 0.5);
+            })
+        }
+
+        // bloom_scene_ready — 1.0 when the 3D frame is fit to show: uncovered
+        // and warmed up. Always 1.0 for a game that never covers.
+        #[no_mangle]
+        pub extern "C" fn bloom_scene_ready() -> f64 {
+            $crate::ffi::guard("bloom_scene_ready", move || {
+                if engine().renderer.scene_ready() {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+        }
+
+        // bloom_set_cover_warmup_frames — full frames behind the card before
+        // ready: camera and lighting unchanged, changed (defaults 8, 24).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_cover_warmup_frames(unchanged: f64, changed: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_cover_warmup_frames", move || {
+                engine().renderer.set_cover_warmup_frames(
+                    unchanged.clamp(0.0, 600.0) as u32,
+                    changed.clamp(0.0, 600.0) as u32,
+                );
+            })
+        }
+
+        // bloom_set_cover_budgets — while covered: BLAS triangles a frame,
+        // streamed texture chains a frame, streamed texture bytes a frame
+        // (0 keeps that budget as it is).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_cover_budgets(
+            blas_triangles: f64,
+            texture_chains: f64,
+            texture_bytes: f64,
+        ) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_cover_budgets", move || {
+                engine().renderer.set_cover_budgets(
+                    blas_triangles.clamp(0.0, u32::MAX as f64) as u32,
+                    texture_chains.clamp(0.0, 1024.0) as usize,
+                    texture_bytes.clamp(0.0, (1u64 << 32) as f64) as usize,
+                );
+            })
+        }
+
         // bloom_path_tracing_supported — 1.0 when the device can trace
         // (same ray-query requirement as Lumen's HW backend), else 0.0.
         #[no_mangle]
@@ -882,6 +935,29 @@ macro_rules! __bloom_ffi_visual {
         pub extern "C" fn bloom_set_ssgi_intensity(intensity: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_ssgi_intensity", move || {
                 engine().renderer.set_ssgi_intensity(intensity as f32);
+            })
+        }
+
+        // bloom_set_blas_build_triangle_budget  [renderer/ray_scene_budget.rs]: triangles of new
+        // BLAS admitted to the ray scene a frame (0, the default: one BLAS a frame). An open
+        // streamed world's own budget holds until it closes.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_blas_build_triangle_budget(triangles: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_blas_build_triangle_budget", move || {
+                let eng = engine();
+                let stream = &eng.world_stream;
+                let open = stream.open.then_some(stream.config.blas_triangles);
+                let triangles = triangles.clamp(0.0, u32::MAX as f64) as u32;
+                eng.renderer.set_blas_build_triangle_budget(triangles, open);
+            })
+        }
+
+        // bloom_blas_pending  [renderer/ray_scene_budget.rs]: BLAS builds still waiting to join the
+        // ray scene, as of the last frame that built some (0: the ray scene is whole).
+        #[no_mangle]
+        pub extern "C" fn bloom_blas_pending() -> f64 {
+            $crate::ffi::guard("bloom_blas_pending", move || {
+                $crate::renderer::blas_pending() as f64
             })
         }
 

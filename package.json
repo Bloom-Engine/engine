@@ -2446,6 +2446,35 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_scene_covered",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_scene_ready",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_cover_warmup_frames",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_cover_budgets",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_draw_shadow_casting",
           "params": [
             "f64"
@@ -3028,6 +3057,18 @@
           "params": [
             "f64"
           ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_blas_build_triangle_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_blas_pending",
+          "params": [],
           "returns": "f64"
         },
         {

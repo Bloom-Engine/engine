@@ -505,6 +505,18 @@
 #[no_mangle] pub extern "C" fn bloom_light_config(_p0: f64, _p1: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_scene_covered(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_scene_ready() -> f64 {
+    1.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_cover_warmup_frames(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_cover_budgets(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_max_texture_size(_p0: f64) -> f64 {
     0.0
 }
@@ -602,6 +614,12 @@
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_ssgi_intensity(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_blas_build_triangle_budget(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_blas_pending() -> f64 {
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_ssgi_radius(_p0: f64) -> f64 {

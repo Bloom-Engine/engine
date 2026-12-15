@@ -14,7 +14,13 @@ const OPTIONAL_LAYERED_PBR_SAMPLED_TEXTURES_MIN: u32 =
     super::layered_pbr_scene::SCENE_LAYERED_PBR_SAMPLED_TEXTURES;
 const OPTIONAL_LAYERED_PBR_SAMPLED_TEXTURES_MAX: u32 =
     super::layered_pbr_refraction::SCENE_LAYERED_REFRACTIVE_MAX_SAMPLED_TEXTURES;
-const PATH_TRACING_STORAGE_BUFFERS: u32 = 9;
+/// The base path tracer's storage buffers a stage; with ray queries a device is asked for this
+/// much at least, and up to what every layered variant binds where the adapter has it
+/// (layered_pbr_pt_fit.rs fits the variants to what was granted).
+const PATH_TRACING_STORAGE_BUFFERS: u32 =
+    super::layered_pbr_pt::pt_layered_fit::PT_BASE_STORAGE_BUFFERS;
+const PATH_TRACING_STORAGE_BUFFERS_MAX: u32 =
+    super::layered_pbr_pt::pt_layered_fit::PT_STORAGE_BUFFERS_MAX;
 const FOLDED_MOBILE_BIND_GROUPS: u32 = 4;
 const FOLDED_MOBILE_STORAGE_BUFFERS: u32 = 4;
 
@@ -263,9 +269,14 @@ fn build_device_request_plans_with_override(
     let ray_query = gpu::Features::EXPERIMENTAL_RAY_QUERY;
     if options.allow_ray_query && high_paths_allowed && supported.contains(ray_query) {
         preferred_features |= ray_query;
-        preferred_limits.max_storage_buffers_per_shader_stage = preferred_limits
-            .max_storage_buffers_per_shader_stage
-            .max(PATH_TRACING_STORAGE_BUFFERS);
+        preferred_limits.max_storage_buffers_per_shader_stage =
+            preferred_limits.max_storage_buffers_per_shader_stage.max(
+                PATH_TRACING_STORAGE_BUFFERS.max(
+                    adapter_limits
+                        .max_storage_buffers_per_shader_stage
+                        .min(PATH_TRACING_STORAGE_BUFFERS_MAX),
+                ),
+            );
         preferred_limits = preferred_limits.using_minimum_supported_acceleration_structure_values();
     }
     let preferred_experimental = if preferred_features.contains(ray_query) {
@@ -502,7 +513,8 @@ mod tests {
             plans[0]
                 .required_limits
                 .max_storage_buffers_per_shader_stage,
-            9
+            16,
+            "the adapter's 16, short of the 17 every layered variant binds"
         );
         assert_eq!(plans[1].tier, RendererCapabilityTier::Modern);
         assert!(plans[1].required_features.is_empty());
@@ -693,5 +705,28 @@ mod tests {
             plans[0].required_limits.max_uniform_buffer_binding_size,
             64 * 1024
         );
+    }
+
+    #[test]
+    fn ray_queries_ask_for_what_every_path_tracing_variant_binds_bounded_by_the_adapter() {
+        let supported = gpu::Features::EXPERIMENTAL_RAY_QUERY;
+        for (adapter, asked) in [(31, PATH_TRACING_STORAGE_BUFFERS_MAX), (12, 12)] {
+            let mut limits = linux_asahi_limits();
+            limits.max_storage_buffers_per_shader_stage = adapter;
+            limits = limits.using_minimum_supported_acceleration_structure_values();
+            let plans = build_device_request_plans_with_override(
+                supported,
+                &limits,
+                DeviceRequestOptions::default(),
+                None,
+            )
+            .unwrap();
+            let storage = plans[0]
+                .required_limits
+                .max_storage_buffers_per_shader_stage;
+            assert_eq!(storage, asked, "adapter {adapter}");
+            assert!(plans[0].required_features.contains(supported));
+        }
+        assert_eq!(PATH_TRACING_STORAGE_BUFFERS_MAX, 17);
     }
 }
