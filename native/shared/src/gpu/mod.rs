@@ -13,21 +13,13 @@
 
 #[cfg(all(feature = "metal-native", not(target_vendor = "apple")))]
 compile_error!("metal-native is for Apple's systems");
-#[cfg(all(
-    feature = "metal-native",
-    any(feature = "vulkan-hybrid", feature = "graph-check")
-))]
-compile_error!("metal-native has no wgpu for the checks and the hybrid to work on");
-#[cfg(all(feature = "vulkan-hybrid", feature = "graph-check"))]
-compile_error!("graph-check reads wgpu's tracking, which does not see vulkan-hybrid's passes");
+#[cfg(all(feature = "metal-native", feature = "graph-check"))]
+compile_error!("metal-native has no wgpu for the checks to work on");
 
 #[cfg(all(feature = "vulkan-backend", feature = "metal-native"))]
 compile_error!("one backend: vulkan-backend or metal-native");
-#[cfg(all(
-    feature = "vulkan-backend",
-    any(feature = "vulkan-hybrid", feature = "graph-check")
-))]
-compile_error!("vulkan-backend has no wgpu for the checks and the hybrid to work on");
+#[cfg(all(feature = "vulkan-backend", feature = "graph-check"))]
+compile_error!("vulkan-backend has no wgpu for the checks to work on");
 
 #[cfg(all(feature = "d3d12-backend", not(windows)))]
 compile_error!("d3d12-backend is for Windows");
@@ -40,13 +32,9 @@ compile_error!("one backend: d3d12-backend, vulkan-backend or metal-native");
 compile_error!("one backend: d3d12-backend or webgpu-backend");
 #[cfg(all(
     feature = "d3d12-backend",
-    any(
-        feature = "vulkan-hybrid",
-        feature = "graph-check",
-        feature = "frame-buffer-check"
-    )
+    any(feature = "graph-check", feature = "frame-buffer-check")
 ))]
-compile_error!("d3d12-backend has no wgpu for the checks and the hybrid to work on");
+compile_error!("d3d12-backend has no wgpu for the checks to work on");
 #[cfg(all(feature = "webgpu-backend", not(target_arch = "wasm32")))]
 compile_error!("webgpu-backend is for the browser");
 #[cfg(all(
@@ -64,8 +52,7 @@ compile_error!("one backend: webgpu-backend, vulkan-backend or metal-native");
     )
 ))]
 compile_error!(
-    "one backend: wgpu-backend (named, or implied by graph-check, vulkan-hybrid or \
-     vulkan-reference), or one of Bloom's own"
+    "one backend: wgpu-backend (named, or implied by graph-check), or one of Bloom's own"
 );
 
 #[cfg(all(
@@ -119,8 +106,6 @@ mod usage_check;
 mod vocab;
 #[cfg(any(feature = "vulkan-native", bloom_vulkan))]
 mod vulkan;
-#[cfg(feature = "vulkan-hybrid")]
-use vulkan::{halves as metal, hybrid};
 #[cfg(bloom_webgpu)]
 mod webgpu;
 #[cfg(not(bloom_native))]

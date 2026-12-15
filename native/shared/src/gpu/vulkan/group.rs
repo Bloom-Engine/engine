@@ -2,8 +2,7 @@
 //!
 //! A bind group layout is one `VkDescriptorSetLayout`; its bindings keep the
 //! numbers the WGSL gives them, because the cooked shaders do (`cook.rs`).
-//! wgpu renumbers them, so the same bind group has other binding numbers on
-//! wgpu's side of a hybrid frame; nothing here depends on that.
+//! wgpu renumbered them; nothing here depends on wgpu's numbers.
 //!
 //! Sets come from pools that belong to their layout and hold `SETS_PER_POOL`
 //! sets each, so a pool's sizes are exact and a set is freed by itself.

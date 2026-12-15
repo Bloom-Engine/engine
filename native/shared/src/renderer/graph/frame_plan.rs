@@ -689,7 +689,7 @@ pub fn build_renderer_frame_plan(
     }
 
     // Declared only where the steps are planned (`compiler.rs`).
-    #[cfg(any(test, feature = "graph-check", feature = "vulkan-hybrid", bloom_vulkan))]
+    #[cfg(any(test, feature = "graph-check", bloom_vulkan))]
     super::frame_steps::declare(&mut graph, key);
     graph
 }

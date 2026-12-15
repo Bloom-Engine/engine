@@ -55,8 +55,6 @@ impl<T: Pod> FrameBuffer<T> {
 pub fn frame_ended(_device: &Device, _queue: &Queue) {
     #[cfg(feature = "frame-buffer-check")]
     check::frame_ended(_device, _queue);
-    #[cfg(bloom_hybrid)]
-    super::hybrid::frame_ended();
 }
 
 /// Overwrites every frame buffer after each frame, on every backend: each backend's `frame_ended`

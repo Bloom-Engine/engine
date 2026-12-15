@@ -751,7 +751,7 @@ impl Renderer {
     }
 
     /// What compose reads as the reflections this frame.
-    #[cfg(any(feature = "graph-check", feature = "vulkan-hybrid"))]
+    #[cfg(feature = "graph-check")]
     pub(super) fn graph_check_ssr_resolved(&self) -> &gpu::TextureView {
         self.ssr_composite_view_for(self.ssr_composite_source())
     }
