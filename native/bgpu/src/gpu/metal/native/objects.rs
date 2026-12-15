@@ -371,14 +371,15 @@ impl Device {
             let textures = views.iter().map(|view| view.texture());
             fresh.extend(textures.filter(|texture| texture.is_fresh()).cloned());
         }
-        let shown = crate::gpu::limit_check::on().then(|| {
+        let full = self.0.errors.full();
+        let shown = (full || crate::gpu::limit_check::on()).then(|| {
             let views = desc.entries.iter().flat_map(|entry| match &entry.resource {
                 R::TextureView(view) => std::slice::from_ref(view),
                 R::TextureViewArray(views) => *views,
                 _ => &[],
             });
             let parts = views.map(|view| view.part(false)).collect();
-            Arc::new((crate::gpu::usage_check::label(desc.label), parts))
+            Arc::new((crate::gpu::usage_check::label(desc.label, full), parts))
         });
         let entries = desc.entries.iter().map(|entry| {
             let resource = match &entry.resource {

@@ -77,6 +77,8 @@ mod read_only_depth_tests;
 mod resolve_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stencil_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod validation_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 mod cooked;
 #[cfg(any(
@@ -106,6 +108,11 @@ mod device_errors;
 // An external backend has its own.
 #[cfg(all(any(bloom_metal, bloom_vulkan, bloom_d3d12), not(bloom_external)))]
 pub use device_errors::{CarriedErrorScopes, ErrorScope};
+#[cfg(all(
+    any(bloom_metal, bloom_vulkan, bloom_d3d12, bloom_webgpu),
+    not(bloom_external)
+))]
+pub use device_errors::Validation;
 /// Live GPU memory by kind (Bloom's Metal counts it).
 pub mod memory;
 #[cfg(bloom_metal)]

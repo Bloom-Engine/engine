@@ -71,6 +71,8 @@ pub(crate) struct DeviceErrors {
     handler: Mutex<Option<Arc<dyn UncapturedErrorHandler>>>,
     is_lost: AtomicBool,
     lost: Mutex<Lost>,
+    /// `Validation::Full`: WebGPU's checks the renderer does not want (`Device::set_validation`).
+    full: AtomicBool,
 }
 
 #[derive(Default)]
@@ -81,6 +83,35 @@ struct Lost {
     callback: Option<DeviceLostCallback>,
     /// Whether a callback has heard it.
     told: bool,
+}
+
+/// How much of WebGPU a device checks (`Device::set_validation`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Validation {
+    /// What keeps the GPU safe: limits, and the rest under `BLOOM_GPU_CHECK=1` as panics. What
+    /// the renderer runs with, at no cost.
+    #[default]
+    Default,
+    /// Also WebGPU's rules that cost something to check, as validation errors: a texture drawn to
+    /// and bound in one pass. A recording error makes its command buffer invalid, and a submit with
+    /// one submits nothing. What a WebGPU-API program turns on. On the web the browser checks all
+    /// of WebGPU whatever this says.
+    Full,
+}
+
+/// Why commands may not be submitted, with `Validation::Full`: the first validation error they
+/// were recorded with (`DeviceErrors::recording`). WebGPU's invalid command buffer.
+#[derive(Debug, Default)]
+#[cfg_attr(bloom_webgpu, allow(dead_code))]
+pub(crate) struct Invalid(Option<Box<str>>);
+
+#[cfg_attr(bloom_webgpu, allow(dead_code))]
+impl Invalid {
+    fn set(&mut self, why: &str) {
+        if self.0.is_none() {
+            self.0 = Some(why.into());
+        }
+    }
 }
 
 impl std::fmt::Debug for DeviceErrors {
@@ -99,6 +130,7 @@ impl Default for DeviceErrors {
             handler: Mutex::new(None),
             is_lost: AtomicBool::new(false),
             lost: Mutex::new(Lost::default()),
+            full: AtomicBool::new(false),
         }
     }
 }
@@ -139,6 +171,41 @@ impl DeviceErrors {
     }
 
     /// The shader or the descriptor is wrong.
+    /// The device's validation (`Device::set_validation`).
+    #[cfg_attr(bloom_webgpu, allow(dead_code))]
+    pub(crate) fn full(&self) -> bool {
+        self.full.load(Relaxed)
+    }
+
+    pub(crate) fn set_validation(&self, validation: Validation) {
+        self.full.store(validation == Validation::Full, Relaxed);
+    }
+
+    /// A validation error while commands are recorded. With `Validation::Full` it makes them
+    /// invalid too: `invalid` keeps it, and the submit is refused (`refuse`), as WebGPU refuses
+    /// an invalid command buffer. Otherwise the call that erred records nothing, and the rest is
+    /// submitted.
+    #[cfg_attr(bloom_webgpu, allow(dead_code))]
+    pub(crate) fn recording(&self, invalid: &mut Invalid, description: String) {
+        if self.full() {
+            invalid.set(&description);
+        }
+        self.invalid(description);
+    }
+
+    /// At a submit: whether one of the command buffers is invalid (`recording`). If so it is
+    /// reported, and none of them may be submitted.
+    #[cfg_attr(bloom_webgpu, allow(dead_code))]
+    pub(crate) fn refuse<'a>(&self, buffers: impl IntoIterator<Item = &'a Invalid>) -> bool {
+        let Some(why) = buffers.into_iter().find_map(|invalid| invalid.0.as_deref()) else {
+            return false;
+        };
+        self.invalid(format!(
+            "submit: a command buffer is invalid, so nothing is submitted (its first error: {why})"
+        ));
+        true
+    }
+
     pub(crate) fn invalid(&self, description: String) {
         self.report(
             ErrorFilter::Validation,

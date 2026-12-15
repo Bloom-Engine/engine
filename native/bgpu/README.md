@@ -52,8 +52,12 @@ differences:
   are `Send` where the backend's are (Metal, at least), and a layer reports its own validation errors,
   such as a call on a locked encoder, with `device.report_validation_error(..)` (not on the web, whose
   scopes are the browser's).
-- **Fewer checks than WebGPU.** bgpu validates what keeps the GPU safe (limits, usage conflicts within a pass)
-  and leaves the rest to the program. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's promises on top.
+- **Fewer checks than WebGPU, unless asked.** bgpu validates what keeps the GPU safe (limits; usage conflicts
+  within a pass as panics in debug builds or under `BLOOM_GPU_CHECK=1`) and leaves the rest to the program.
+  `device.set_validation(gpu::Validation::Full)` turns on WebGPU's costlier checks as validation errors: a
+  texture drawn to and bound in one pass, depth targets included. With it, a recording error makes the command
+  buffer invalid, and a submit carrying one submits nothing. A WebGPU-API program turns it on; the renderer
+  leaves it off and pays nothing. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's other promises on top.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`
   buffer after `map_async`, and `Buffer::map_state()` gives WebGPU's `Unmapped`, `Pending` or `Mapped`.
   `map_async` calls back once all the work submitted before it is done, not only the work that used the

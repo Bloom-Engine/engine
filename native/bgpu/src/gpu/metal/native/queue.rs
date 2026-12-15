@@ -369,12 +369,18 @@ impl Queue {
         commands: impl IntoIterator<Item = super::CommandBuffer>,
     ) -> SubmissionIndex {
         let (mut raw, mut kept, mut open) = (Vec::with_capacity(1), Vec::new(), Vec::new());
-        let mut fresh = Vec::new();
+        let (mut fresh, mut invalid) = (Vec::new(), Vec::new());
         for commands in commands {
             raw.push(commands.raw);
             fresh.push(commands.fresh);
             kept.extend(commands.kept);
             open.push(commands.open);
+            invalid.push(commands.invalid);
+        }
+        // One is invalid (`Validation::Full`): none goes, as in WebGPU; the writes so far do.
+        // Never committed, the command buffers and what was made for them alone just drop.
+        if self.0.errors.refuse(&invalid) {
+            return self.0.submit(Vec::new(), Vec::new(), Vec::new(), open);
         }
         self.0.submit(raw, fresh, kept, open)
     }

@@ -25,6 +25,12 @@ impl Device {
         self.0.errors.invalid(description.into());
     }
 
+    /// How much of WebGPU this device checks: `Validation::Full` for a WebGPU-API program,
+    /// `Default` (what the renderer runs with) otherwise. Commands recorded after it see it.
+    pub fn set_validation(&self, validation: crate::gpu::Validation) {
+        self.0.errors.set_validation(validation);
+    }
+
     /// This thread's scopes on this device, to carry to a thread that works for this place (a
     /// pipeline made on a worker): `CarriedErrorScopes::run` there, and they catch its errors.
     pub fn carry_error_scopes(&self) -> CarriedErrorScopes {

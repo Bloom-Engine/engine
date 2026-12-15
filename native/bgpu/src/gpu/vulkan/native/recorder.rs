@@ -181,6 +181,8 @@ pub struct Recorder {
     /// Whether everything recorded since the last barrier is dispatches: what the next
     /// dispatch must wait for is then the compute stage alone (`flush_for_dispatch`).
     dispatches: bool,
+    /// Why these commands may not be submitted (`Validation::Full`).
+    pub invalid: crate::gpu::device_errors::Invalid,
 }
 
 /// What a recorder leaves to be submitted.
@@ -188,6 +190,8 @@ pub struct Recorded {
     pub pool: Pool,
     done: Vec<vk::CommandBuffer>,
     tracked: Vec<Tracked>,
+    /// Why they may not be submitted (`Validation::Full`).
+    pub invalid: crate::gpu::device_errors::Invalid,
 }
 
 impl Recorder {
@@ -206,6 +210,7 @@ impl Recorder {
             copied: HashMap::new(),
             synced: false,
             dispatches: false,
+            invalid: Default::default(),
         }
     }
 
@@ -491,6 +496,7 @@ impl Recorder {
             pool: self.pool,
             done: self.done,
             tracked: self.tracked,
+            invalid: self.invalid,
         }
     }
 }

@@ -5,8 +5,11 @@
 //! D3D12 draw it, with the texture in whichever state was asked for last, and the driver may draw
 //! anything. On the same switch as the limit checks (`limit_check::on`: debug builds, and
 //! `BLOOM_GPU_CHECK=1`), a backend keeps what a pass draws to and compares each bind group set
-//! in it; a part of a texture in both panics, naming the pass, the group and the parts. Parts
-//! that do not meet (another mip of a chain, another layer) are allowed, as in wgpu.
+//! in it; a part of a texture in both panics, naming the pass, the group and the parts. With
+//! `Validation::Full` on the device it is checked too, and is a validation error that makes the
+//! command buffer invalid instead (`Pass::full`), as WebGPU's is. Parts that do not meet (another
+//! mip of a chain, another layer) are allowed, as in wgpu. A depth target the pass only reads in
+//! all its aspects is not drawn to.
 
 use std::ops::Range;
 
@@ -33,15 +36,27 @@ impl Part {
 pub(crate) struct Pass {
     label: Option<Box<str>>,
     attached: Vec<Part>,
+    /// With `Validation::Full`: a refusal is a validation error, not a panic.
+    full: bool,
 }
 
 impl Pass {
-    /// None when the checks are off.
-    pub fn new(label: Option<&str>, attached: impl IntoIterator<Item = Part>) -> Option<Self> {
-        super::limit_check::on().then(|| Pass {
+    /// None when the checks are off and `full` (the device's `Validation::Full`) is false.
+    pub fn new(
+        label: Option<&str>,
+        attached: impl IntoIterator<Item = Part>,
+        full: bool,
+    ) -> Option<Self> {
+        (full || super::limit_check::on()).then(|| Pass {
             label: label.map(Into::into),
             attached: attached.into_iter().collect(),
+            full,
         })
+    }
+
+    /// A refusal is a validation error (`Validation::Full`), not a panic (`BLOOM_GPU_CHECK`).
+    pub fn full(&self) -> bool {
+        self.full
     }
 
     /// A bind group set at `index` in the pass: refused if it shows a part the pass draws to.
@@ -56,8 +71,7 @@ impl Pass {
                 return Err(format!(
                     "gpu: render pass `{}` binds in group {index} (bind group `{}`) mips {:?}, \
                      layers {:?} of a texture it draws to (mips {:?}, layers {:?}); a texture \
-                     is read or drawn to in a pass, not both (BLOOM_GPU_CHECK, \
-                     gpu/usage_check.rs)",
+                     is read or drawn to in a pass, not both (gpu/usage_check.rs)",
                     self.label.as_deref().unwrap_or("(unlabeled)"),
                     group.unwrap_or("(unlabeled)"),
                     part.mips,
@@ -71,9 +85,9 @@ impl Pass {
     }
 }
 
-/// A bind group's label, kept while the checks are on.
-pub(crate) fn label(label: Option<&str>) -> Option<Box<str>> {
-    super::limit_check::on()
+/// A bind group's label, kept while the checks are on or `full` (`Validation::Full`).
+pub(crate) fn label(label: Option<&str>, full: bool) -> Option<Box<str>> {
+    (full || super::limit_check::on())
         .then(|| label.map(Into::into))
         .flatten()
 }
@@ -95,6 +109,7 @@ mod tests {
         let pass = Pass {
             label: Some("scene".into()),
             attached: vec![part(1, 0..1, 0..1)],
+            full: false,
         };
         let err = pass
             .bind(0, Some("inputs"), &[part(1, 0..1, 0..1)])
@@ -110,6 +125,7 @@ mod tests {
         let pass = Pass {
             label: None,
             attached: vec![part(1, 2..3, 0..1)],
+            full: false,
         };
         // A depth pyramid: mip 1 read while mip 2 is drawn.
         assert!(pass.bind(1, None, &[part(1, 1..2, 0..1)]).is_ok());
