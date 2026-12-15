@@ -261,7 +261,6 @@ impl OcclusionCuller {
                     let view = rb.buffer.slice(..).get_mapped_range();
                     let floats: &[f32] = bytemuck::cast_slice(&view);
                     self.grid.copy_from_slice(&floats[..n]);
-                    drop(view);
                     self.grid_vp = rb.vp;
                     self.grid_capture_id = rb.capture_id;
                     self.grid_valid = true;

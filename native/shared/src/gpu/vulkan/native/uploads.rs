@@ -150,6 +150,7 @@ impl Queue {
         if data.is_empty() {
             return;
         }
+        crate::gpu::totals::uploaded(true, data.len());
         let size = data.len() as u64;
         assert!(
             offset + size <= buffer.size(),
@@ -184,6 +185,7 @@ impl Queue {
         if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
             return;
         }
+        crate::gpu::totals::uploaded(false, data.len());
         let shared = &*self.0;
         let core = &shared.core;
         let mut state = shared.state();

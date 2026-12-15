@@ -467,7 +467,6 @@ fn try_device_or_none(require_bc: bool) -> Option<(gpu::Device, gpu::Queue)> {
         required_features,
         required_limits: adapter.limits(),
         experimental_features: gpu::ExperimentalFeatures::disabled(),
-        trace: gpu::Trace::Off,
         ..Default::default()
     }))
     .ok()

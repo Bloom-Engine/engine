@@ -249,9 +249,6 @@ mod texture {
     fn height(texture: &Texture) -> u32 {
         texture.height()
     }
-    fn depth_or_array_layers(texture: &Texture) -> u32 {
-        texture.depth_or_array_layers()
-    }
     fn mip_level_count(texture: &Texture) -> u32 {
         texture.mip_level_count()
     }

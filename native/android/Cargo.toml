@@ -17,9 +17,8 @@ image-extras = ["bloom-shared/image-extras"]
 # Bloom's own Vulkan backend by name. It is what a 64-bit ARM or x86_64 build has anyway
 # (native/shared/build.rs, `default_backend`).
 vulkan-backend = ["bloom-shared/vulkan-backend"]
-# src/lib.rs reads the feature too (`BLOOM_VULKAN`: the words of the minimum). wgpu cannot be
-# chosen from this crate any more (issue 402): do not forward bloom-shared's features that imply
-# it (graph-check, frame-buffer-check).
+# src/lib.rs reads the feature too (`BLOOM_VULKAN`: the words of the minimum). wgpu is not a
+# backend any more (issue 402).
 
 [dependencies]
 bloom-shared = { path = "../shared", default-features = false, features = ["mp3"] }
@@ -36,7 +35,3 @@ oboe = "0.6"
 # logcat so the Adreno Vulkan material-compile failures are diagnosable.
 log = "0.4"
 android_logger = "0.14"
-
-# No wgpu-hal patch here: the npm package does not ship third_party/wgpu-hal-patched, and a [patch]
-# path that is not there stops Cargo before it builds anything (tools/ci/package_check.sh). wgpu's
-# Vulkan therefore makes its framebuffers every frame again in these crates, until wgpu goes.

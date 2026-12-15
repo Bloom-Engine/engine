@@ -24,7 +24,7 @@ function walkMarkdown(relative = "") {
     const child = path.join(relative, entry.name);
     if (entry.isDirectory()) {
       if ([".git", "node_modules", "target"].includes(entry.name)) continue;
-      if (child === "native/third_party" || child === "native/tvos/metal-patched") continue;
+      if (child === "native/third_party") continue;
       result.push(...walkMarkdown(child));
     } else if (entry.name.endsWith(".md")) {
       result.push(child);

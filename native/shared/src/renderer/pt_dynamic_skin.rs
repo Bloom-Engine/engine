@@ -24,11 +24,11 @@ pub(super) struct PtDynBlas {
     mesh_idx: usize,
 }
 
-/// Whether a per-frame build of a dynamic BLAS can be an in-place refit.
-/// wgpu-core 29 always rebuilds; the Apple platform crates link the patched
-/// copy in `native/third_party/wgpu-core-patched`, which refits a BLAS
-/// created with `PreferUpdate` + `ALLOW_UPDATE`. A crate that asks for
-/// refit without the patch still renders correctly, with full rebuilds.
+/// Whether a per-frame build of a dynamic BLAS can be an in-place refit: a BLAS
+/// created with `PreferUpdate` + `ALLOW_UPDATE`, which Bloom's Metal refits. On
+/// Apple's systems only, as when the patched wgpu-core did it (gone with wgpu,
+/// issue 402); a backend asked for a refit it does not do still renders
+/// correctly, with full rebuilds.
 const DYN_BLAS_REFIT: bool = cfg!(target_vendor = "apple");
 
 /// Frames between full rebuilds of a refitted dynamic BLAS.

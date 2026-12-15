@@ -16,8 +16,6 @@ models3d = ["bloom-shared/models3d"]
 image-extras = ["bloom-shared/image-extras"]
 # Metal without wgpu (docs/gpu-interface.md, 5d).
 metal-native = ["bloom-shared/metal-native"]
-# wgpu as the backend whatever the target's default is (native/shared/build.rs, `backend`).
-wgpu-backend = ["bloom-shared/wgpu-backend"]
 
 # Match perry-runtime's panic strategy so the final perry-driven link
 # doesn't see two copies of rust_eh_personality (and friends) from two
@@ -36,10 +34,6 @@ raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["hdr"] }
 
 [patch.crates-io]
-# wgpu-core 29 always rebuilds acceleration structures; the patched copy refits
-# skinned-mesh BLASes (see DYN_BLAS_REFIT in shared/src/renderer/mod.rs).
-wgpu-core = { path = "../third_party/wgpu-core-patched" }
-metal = { path = "metal-patched" }
 # minimp3's ring buffer: upstream 0.3.4 uses System V shared memory on tvOS,
 # and shmget is a forbidden syscall there (SIGSYS when music starts).
 slice-ring-buffer = { path = "../third_party/slice-ring-buffer" }

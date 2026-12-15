@@ -26,14 +26,12 @@ jolt = ["bloom-shared/jolt"]
 # unaffected; pure-2D games opt out via Perry feature forwarding.
 models3d = ["bloom-shared/models3d"]
 image-extras = ["bloom-shared/image-extras"]
-# Bloom's own Vulkan backend in place of wgpu (docs/vulkan-backend-known-issues.md). Off by
-# default: a build without it is what it was.
+# Bloom's own Vulkan backend in place of Direct3D 12 (docs/vulkan-backend-known-issues.md). Off by
+# default.
 vulkan-backend = ["bloom-shared/vulkan-backend"]
 # Bloom's own Direct3D 12 backend (docs/d3d12-backend-known-issues.md): the default on every
-# Windows target, so naming it changes nothing. wgpu-backend keeps a game on wgpu.
+# Windows target, so naming it changes nothing.
 d3d12-backend = ["bloom-shared/d3d12-backend"]
-# wgpu as the backend whatever the target's default is (native/shared/build.rs, `backend`).
-wgpu-backend = ["bloom-shared/wgpu-backend"]
 
 # Match perry-runtime's panic strategy so perry's final lld-link doesn't see
 # two copies of `rust_eh_personality` (and friends) from two independent Rust
@@ -73,7 +71,3 @@ windows = { version = "0.58", features = [
     "Win32_System_Threading",
     "Win32_UI_Input_XboxController",
 ] }
-
-# No wgpu-hal patch here: the npm package does not ship third_party/wgpu-hal-patched, and a [patch]
-# path that is not there stops Cargo before it builds anything (tools/ci/package_check.sh). wgpu's
-# Vulkan therefore makes its framebuffers every frame again in these crates, until wgpu goes.

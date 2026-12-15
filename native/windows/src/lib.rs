@@ -655,11 +655,8 @@ mod win32 {
 
 /// Whether this build draws with Bloom's own Direct3D 12 backend: the same answer as
 /// `default_backend` and `backend` in bloom-shared's build.rs give, in this crate's words (that
-/// script's cfgs are not visible here). Named, or any Windows target without another backend named.
-const BLOOM_D3D12: bool = cfg!(any(
-    feature = "d3d12-backend",
-    all(not(feature = "wgpu-backend"), not(feature = "vulkan-backend"))
-));
+/// script's cfgs are not visible here). Named, or any Windows target without Vulkan named.
+const BLOOM_D3D12: bool = cfg!(any(feature = "d3d12-backend", not(feature = "vulkan-backend")));
 
 /// The pack of cooked shaders a game ships for Bloom's Direct3D 12: `shaders/d3d12.pack`
 /// beside the executable (docs/d3d12-backend-known-issues.md, "Cooked shaders"). Says in one

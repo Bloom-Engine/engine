@@ -2,7 +2,7 @@ use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
 use bloom_shared::models::{MaterialAlphaMode, MeshData};
 use bloom_shared::renderer::device_negotiation::{
-    request_device_with_fallback_and_trace, DeviceRequestOptions, DeviceRequestProfile,
+    request_device_with_fallback, DeviceRequestOptions, DeviceRequestProfile,
 };
 use bloom_shared::renderer::material_pipeline::{Bucket, FragmentProfile};
 use bloom_shared::renderer::{Renderer, Vertex3D};
@@ -63,7 +63,6 @@ struct Config {
     /// Ask for the device the Android crate asks for (four bind groups), not the desktop one.
     folded_mobile: bool,
     workload: Workload,
-    trace_dir: Option<PathBuf>,
     output: PathBuf,
     /// Gets one more frame after the measured ones, as raw pixels.
     capture: Option<PathBuf>,
@@ -80,8 +79,7 @@ struct Percentiles {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct UploadStats {
-    submit_count: usize,
-    measured_submit_count: usize,
+    measured_frames: usize,
     buffer_total_bytes: u64,
     texture_total_bytes: u64,
     per_frame: Percentiles,
@@ -157,7 +155,7 @@ struct ReportMeasurements {
     render_submit: Percentiles,
     prepare: Percentiles,
     end_frame: Percentiles,
-    uploads: Option<UploadStats>,
+    uploads: UploadStats,
     pass_profile: Option<String>,
 }
 
@@ -186,7 +184,6 @@ fn config() -> Result<Config, String> {
     let mut profile_passes = false;
     let mut folded_mobile = false;
     let mut workload = Workload::StaticUltra;
-    let mut trace_dir = None;
     let mut output = None;
     let mut capture: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -213,10 +210,9 @@ fn config() -> Result<Config, String> {
                 )?;
             }
             "--trace-dir" => {
-                trace_dir = Some(PathBuf::from(
-                    args.next()
-                        .ok_or_else(|| "missing value for --trace-dir".to_owned())?,
-                ));
+                return Err("--trace-dir is gone with wgpu's API trace (issue 402): every report \
+                            has its uploads, counted by the backend"
+                    .to_owned());
             }
             "--capture" => {
                 capture = Some(PathBuf::from(
@@ -247,7 +243,6 @@ fn config() -> Result<Config, String> {
         profile_passes,
         folded_mobile,
         workload,
-        trace_dir,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
         capture,
     })
@@ -579,19 +574,7 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
             info.name
         ));
     }
-    if let Some(directory) = &config.trace_dir {
-        if directory.exists() {
-            std::fs::remove_dir_all(directory)
-                .map_err(|error| format!("clear trace directory: {error}"))?;
-        }
-        std::fs::create_dir_all(directory)
-            .map_err(|error| format!("create trace directory: {error}"))?;
-    }
-    let trace = config
-        .trace_dir
-        .as_ref()
-        .map_or(gpu::Trace::Off, |path| gpu::Trace::Directory(path.clone()));
-    let negotiated = pollster::block_on(request_device_with_fallback_and_trace(
+    let negotiated = pollster::block_on(request_device_with_fallback(
         &adapter,
         DeviceRequestOptions {
             // This workload measures the raster steady-state path. Requesting
@@ -603,7 +586,6 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
                 false => DeviceRequestProfile::NativeFull,
             },
         },
-        trace,
     ))
     .map_err(|error| format!("request_device failed: {error}"))?;
     let negotiation_report = negotiated.report.report_json();
@@ -628,75 +610,15 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
     Ok((engine, adapter_snapshot))
 }
 
-fn data_file(line: &str) -> Option<&str> {
-    let marker = "File(\"";
-    let start = line.find(marker)? + marker.len();
-    let end = line[start..].find("\")")? + start;
-    Some(&line[start..end])
-}
-
-fn trace_uploads(directory: &Path, measured_frames: u32) -> Result<UploadStats, String> {
-    let trace_path = directory.join("trace.ron");
-    let trace = std::fs::read_to_string(&trace_path)
-        .map_err(|error| format!("read {}: {error}", trace_path.display()))?;
-    // wgpu-core keeps its global trace recorder alive until process teardown,
-    // so a live-process snapshot need not have the final closing bracket yet.
-    // DiskTrace writes each action directly to File; complete Submit actions
-    // and their preceding upload payloads are safe to analyze here.
-    #[derive(Clone, Copy)]
-    enum WriteKind {
-        Buffer,
-        Texture,
+/// The bytes each measured frame handed to the queue's writes (`gpu::uploaded_bytes`, before and
+/// after each frame: `[buffers, textures]`).
+fn upload_stats(frames: &[[u64; 2]]) -> UploadStats {
+    UploadStats {
+        measured_frames: frames.len(),
+        buffer_total_bytes: frames.iter().map(|[buffer, _]| buffer).sum(),
+        texture_total_bytes: frames.iter().map(|[_, texture]| texture).sum(),
+        per_frame: percentiles(frames.iter().map(|[buffer, texture]| (buffer + texture) as f64)),
     }
-    let mut current_write = None;
-    let mut frame_buffer_bytes = 0u64;
-    let mut frame_texture_bytes = 0u64;
-    let mut frames = Vec::new();
-    for line in trace.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("WriteBuffer(") {
-            current_write = Some(WriteKind::Buffer);
-        } else if trimmed.starts_with("WriteTexture(") {
-            current_write = Some(WriteKind::Texture);
-        }
-        if let (Some(kind), Some(file)) = (current_write, data_file(trimmed)) {
-            let bytes = std::fs::metadata(directory.join(file))
-                .map_err(|error| format!("stat traced upload {file}: {error}"))?
-                .len();
-            match kind {
-                WriteKind::Buffer => frame_buffer_bytes += bytes,
-                WriteKind::Texture => frame_texture_bytes += bytes,
-            }
-            current_write = None;
-        }
-        if trimmed.starts_with("Submit(") {
-            frames.push((frame_buffer_bytes, frame_texture_bytes));
-            frame_buffer_bytes = 0;
-            frame_texture_bytes = 0;
-            current_write = None;
-        }
-    }
-    let measured = measured_frames as usize;
-    if frames.len() < measured {
-        return Err(format!(
-            "trace has {} submissions, fewer than {measured} measured frames",
-            frames.len()
-        ));
-    }
-    let selected = &frames[frames.len() - measured..];
-    let buffer_total_bytes = selected.iter().map(|(buffer, _)| *buffer).sum();
-    let texture_total_bytes = selected.iter().map(|(_, texture)| *texture).sum();
-    Ok(UploadStats {
-        submit_count: frames.len(),
-        measured_submit_count: selected.len(),
-        buffer_total_bytes,
-        texture_total_bytes,
-        per_frame: percentiles(
-            selected
-                .iter()
-                .map(|(buffer, texture)| (buffer + texture) as f64),
-        ),
-    })
 }
 
 fn json_escape(value: &str) -> String {
@@ -722,30 +644,25 @@ fn write_report(
             .map(|value| value.trim().to_owned())
             .unwrap_or_else(|| "unknown".to_owned())
     });
-    let upload_json = measurements.uploads.map_or_else(
-        || "null".to_owned(),
-        |value| {
-            format!(
-                concat!(
-                    "{{\"trace_submit_count\":{},\"measured_submit_count\":{},",
-                    "\"buffer_total_bytes\":{},\"texture_total_bytes\":{},",
-                    "\"total_bytes\":{},\"per_frame_mean_bytes\":{:.3},",
-                    "\"per_frame_p50_bytes\":{:.3},\"per_frame_p95_bytes\":{:.3},",
-                    "\"per_frame_p99_bytes\":{:.3},\"per_frame_max_bytes\":{:.3}}}"
-                ),
-                value.submit_count,
-                value.measured_submit_count,
-                value.buffer_total_bytes,
-                value.texture_total_bytes,
-                value.buffer_total_bytes + value.texture_total_bytes,
-                value.per_frame.mean,
-                value.per_frame.p50,
-                value.per_frame.p95,
-                value.per_frame.p99,
-                value.per_frame.max,
-            )
-        },
-    );
+    let value = measurements.uploads;
+    let upload_json = format!(
+            concat!(
+                "{{\"measured_frames\":{},",
+                "\"buffer_total_bytes\":{},\"texture_total_bytes\":{},",
+                "\"total_bytes\":{},\"per_frame_mean_bytes\":{:.3},",
+                "\"per_frame_p50_bytes\":{:.3},\"per_frame_p95_bytes\":{:.3},",
+                "\"per_frame_p99_bytes\":{:.3},\"per_frame_max_bytes\":{:.3}}}"
+            ),
+            value.measured_frames,
+            value.buffer_total_bytes,
+            value.texture_total_bytes,
+            value.buffer_total_bytes + value.texture_total_bytes,
+            value.per_frame.mean,
+            value.per_frame.p50,
+            value.per_frame.p95,
+            value.per_frame.p99,
+            value.per_frame.max,
+        );
     let pass_profile_json = measurements.pass_profile.as_deref().unwrap_or("null");
     let report = format!(
         concat!(
@@ -762,7 +679,6 @@ fn write_report(
             "  \"headless_uncapped\":true,\n",
             "  \"warmup_frames\":{},\n",
             "  \"measured_frames\":{},\n",
-            "  \"timing_includes_trace_io\":{},\n",
             "  \"cpu_render_submit_ms\":{{\"mean\":{:.6},\"p50\":{:.6},",
             "\"p95\":{:.6},\"p99\":{:.6},\"max\":{:.6}}},\n",
             "  \"cpu_prepare_ms\":{{\"mean\":{:.6},\"p50\":{:.6},",
@@ -783,7 +699,6 @@ fn write_report(
         pass_profile_json,
         config.warmup_frames,
         config.measured_frames,
-        config.trace_dir.is_some(),
         measurements.render_submit.mean,
         measurements.render_submit.p50,
         measurements.render_submit.p95,
@@ -831,8 +746,12 @@ fn run() -> Result<(), String> {
     let measurement_start = Instant::now();
     let mut timing_samples = Vec::with_capacity(config.measured_frames as usize);
     let mut memory = memory::Peak::new(&engine.renderer.device.adapter_info().name);
+    let mut uploads = Vec::with_capacity(config.measured_frames as usize);
     for _ in 0..config.measured_frames {
+        let before = gpu::uploaded_bytes();
         timing_samples.push(render_frame(&mut engine, config.workload, material));
+        let after = gpu::uploaded_bytes();
+        uploads.push([after[0] - before[0], after[1] - before[1]]);
         memory.sample();
     }
     if let Some(file) = &config.capture {
@@ -895,11 +814,7 @@ fn run() -> Result<(), String> {
         )
     });
     drop(engine);
-    let uploads = config
-        .trace_dir
-        .as_deref()
-        .map(|directory| trace_uploads(directory, config.measured_frames))
-        .transpose()?;
+    let uploads = upload_stats(&uploads);
     let measurements = ReportMeasurements {
         actual_render_scale,
         render_submit,
@@ -916,10 +831,10 @@ fn run() -> Result<(), String> {
         render_submit.p50,
         render_submit.p95,
         render_submit.p99,
-        measurements.uploads.map_or(String::new(), |value| format!(
+        format!(
             " upload/frame={:.0} bytes",
-            value.per_frame.mean
-        ))
+            measurements.uploads.per_frame.mean
+        )
     );
     Ok(())
 }

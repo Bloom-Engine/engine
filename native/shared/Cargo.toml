@@ -4,10 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-# `gpu::Trace::Directory` and `Memory`, wgpu's API trace: only with wgpu's own `trace` feature, which
-# the crate that turns this on enables itself (render-perf). Named here without it, so that
-# Cargo.lock does not take the trace's dependencies into every build.
-trace = []
 default = ["mp3", "jolt", "hot-reload", "models3d", "image-extras"]
 mp3 = ["dep:minimp3"]
 jolt = []
@@ -21,20 +17,11 @@ web = ["dep:web-time"]
 # diagnostics, which a web game does not have. Never in a shipped build.
 web-goldens = ["web"]
 # Bloom's own WebGPU backend for the browser (src/gpu/webgpu, docs/webgpu-backend.md): the backend of
-# the build, with wgpu's not compiled. Being brought up.
+# every wasm32 build with `web`, so naming it changes nothing there.
 webgpu-backend = ["web"]
-# wgpu as the backend of the build, on every target: the reference. Which backend a build has without
-# it is build.rs's `backend`: a backend feature that is named, else the target's default. The test
-# features that work on wgpu imply it, so that they stay on wgpu where the default is Bloom's own.
-wgpu-backend = ["dep:wgpu"]
 # Tests only: overwrites every `gpu::FrameBuffer` after each frame, so one its frame did not write shows.
 # On any backend (src/gpu/frame_buffer.rs, `check`).
 frame-buffer-check = []
-# Tests only: compares what each graph step declares with what wgpu's usage tracking saw (renderer/graph/check.rs).
-# Needs the patched wgpu-core.
-graph-check = ["wgpu-backend", "dep:wgpu-core", "wgpu-core/bloom-usage-dump"]
-# Tests on a Mac only: wgpu's Vulkan backend over MoltenVK, the reference the
-# native Vulkan backend is compared with. Run with WGPU_BACKEND=vulkan.
 # Bloom's own Vulkan backend, src/gpu/vulkan. Not a backend yet.
 vulkan-native = ["dep:ash"]
 # Vulkan without wgpu (src/gpu/vulkan/native): the backend of the build. Being brought up.
@@ -100,21 +87,15 @@ half = "2"
 [dependencies]
 bloom-geometry-format = { path = "../../crates/bloom-geometry-format", optional = true }
 bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true }
-# wgpu: compiled only where it is the backend. By name with `wgpu-backend` (and the test features
-# that imply it), and without a name on the targets whose default is still wgpu: the table
-# `[target.'cfg(not(any(...)))'.dependencies]` below, the complement of build.rs's
-# `default_backend()`. A build on a backend of Bloom's own does not compile it.
-wgpu = { version = "29", optional = true }
-wgpu-core = { version = "29", optional = true }
 ash = { version = "0.38", optional = true }
 # Its WGSL front end is the renderer's own on every target (shader checks, mobile shading, shadows) and every
-# backend of Bloom's; named here rather than coming with wgpu, so that it stays when wgpu goes.
+# backend of Bloom's.
 naga = { version = "29", features = ["glsl-in", "wgsl-in", "wgsl-out"] }
 log = "0.4"
 raw-window-handle = "0.6"
 fontdue = "0.9"
 libc = "0.2"
-# min_const_generics: Pod for arrays of any length (renderer/types.rs); wgpu turned it on before it was optional.
+# min_const_generics: Pod for arrays of any length (renderer/types.rs).
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 half = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -145,7 +126,7 @@ web-time = { version = "0.2", optional = true }
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
 # Bloom's Metal translates WGSL to Metal's language with naga's MSL writer, on every Apple target (the default
-# ones and those with `metal-native`); named here rather than coming with wgpu's Metal backend.
+# ones and those with `metal-native`).
 naga = { version = "29", features = ["msl-out"] }
 block2 = { version = "0.6", optional = true }
 objc2-metal = { version = "0.3", optional = true }
@@ -156,7 +137,7 @@ objc2-quartz-core = { version = "0.3", optional = true }
 raw-window-metal = { version = "1.1", optional = true }
 
 # Bloom's Direct3D 12 is the backend of Windows, every target: build.rs, `default_backend`, says
-# the same. Its crates without a feature: `windows` (which wgpu-hal takes too), and naga's two
+# the same. Its crates without a feature: `windows`, and naga's two
 # halves the shader cooker needs (`d3d12-cook`).
 [target.'cfg(windows)'.dependencies]
 naga = { version = "29", features = ["wgsl-in", "hlsl-out"] }
@@ -212,16 +193,12 @@ notify = { version = "6", optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["console"] }
 
-# AppKit wants the main thread, which the test harness keeps
 [[test]]
 name = "animation_unload"
 required-features = ["models3d"]
 
-[[test]]
-name = "framebuffer_surface"
-harness = false
-
-# The same, for Bloom's own Vulkan backend
+# A surface on Bloom's own Vulkan backend: no test harness, because AppKit wants the main thread,
+# which the harness keeps
 [[test]]
 name = "vulkan_surface"
 harness = false
@@ -231,29 +208,7 @@ required-features = ["vulkan-backend"]
 # there. Native builds do not compile it.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 bloom-web-test-macro = { path = "web-test-macro" }
-# wgpu's own `counters` reaches wgpu-types only through wgpu-core, which a browser build has not:
-# named here so that the leak tests can count objects on Bloom's own WebGPU backend.
-wgpu-types = { version = "29", features = ["counters"] }
-
-# wgpu where it is still the default backend: every target `default_backend()` in build.rs answers
-# None for. The complement of its arms (Macs, Apple's chips and Intel; iPhones and iPads with their
-# simulators and Mac Catalyst, both architectures; Apple TV, Vision Pro and its simulator; Android on
-# 64-bit ARM and x86_64; Windows, every target; Linux on x86_64 and 64-bit ARM); the web is in it because a wasm build without the `web` feature is on wgpu, which a
-# target table cannot tell apart. The two lists must agree.
-[target.'cfg(not(any(all(target_os = "macos", target_env = "", target_abi = ""), target_os = "ios", all(target_os = "tvos", target_arch = "aarch64"), all(target_os = "visionos", target_arch = "aarch64"), all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")), target_os = "windows", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))'.dependencies]
-wgpu = "29"
 
 [dev-dependencies]
 log = "0.4"
 pollster = "0.4"
-# Live GPU-object counters are enabled only while compiling tests. Production
-# builds keep wgpu's counter atomics disabled.
-wgpu = { version = "29", features = ["counters"] }
-
-# Same patched wgpu-core the Apple platform crates link (third_party/wgpu-core-patched/BLOOM_PATCH.md),
-# so this crate's own tests exercise the BLAS refit path.
-[patch.crates-io]
-wgpu-core = { path = "../third_party/wgpu-core-patched" }
-# Same patched wgpu-hal the Vulkan platform crates link (third_party/wgpu-hal-patched/BLOOM_PATCH.md);
-# tests/framebuffer_lifetimes.rs is about it.
-wgpu-hal = { path = "../third_party/wgpu-hal-patched" }

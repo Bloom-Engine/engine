@@ -1,7 +1,6 @@
-//! Bloom on Direct3D 12 with nothing of wgpu's running.
+//! Bloom on Direct3D 12.
 //!
-//! This file is the list of names a backend has, the same as `wgpu_backend.rs` and the Vulkan
-//! backend's.
+//! This file is the list of names a backend has, the same in every backend's `native/mod.rs`.
 
 pub(in crate::gpu) mod adapter;
 pub(in crate::gpu) mod buffer;

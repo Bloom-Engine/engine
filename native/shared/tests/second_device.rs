@@ -1,13 +1,11 @@
 //! A second device in one process, after the first is gone, on whichever backend the build has.
 //!
 //! Android makes a second device when the Activity is made anew, so no backend may hand a new
-//! device anything of an old one (staging memory, pools, caches). It was found on wgpu: the
-//! patched wgpu-core pools the staging buffers of `queue.write_buffer`
-//! (`third_party/wgpu-core-patched/BLOOM_PATCH.md`). That pool once outlived
-//! its device, and a later device that the allocator put at the same address
-//! was handed the dead device's buffers: on Vulkan an invalid `VkBuffer` in the
-//! copy, and a crash in MoltenVK. Android makes a second device when the
-//! Activity is made anew.
+//! device anything of an old one (staging memory, pools, caches). It was found on wgpu (gone,
+//! issue 402): the patched wgpu-core pooled the staging buffers of `queue.write_buffer`, and that
+//! pool once outlived its device, so a later device that the allocator put at the same address
+//! was handed the dead device's buffers: on Vulkan an invalid `VkBuffer` in the copy, and a crash
+//! in MoltenVK. Bloom's backends stage their writes too.
 //!
 //! The test makes devices one after another; each writes buffers of the pooled
 //! sizes and waits for the writes, so that its staging buffers are back in the

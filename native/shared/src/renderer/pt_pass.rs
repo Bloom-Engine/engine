@@ -858,7 +858,6 @@ impl Renderer {
                 let misses = vals.iter().filter(|v| v[3] == 0.0).count();
                 out.push_str(&format!("distinct hit ids: {:?}\n", ids));
                 out.push_str(&format!("misses: {}\n", misses));
-                drop(data);
                 buf.unmap();
                 let _ = std::fs::write("pt_trace_dump.txt", out);
                 self.pt_dump_written = true;

@@ -454,7 +454,7 @@ jobs:
   #   1. The platform crate compiles against the current shared API
   #   2. The Jolt C++ shim builds for that target (cmake picks a working
   #      toolchain)
-  #   3. wgpu + the platform's windowing + audio deps resolve cleanly
+  #   3. the backend + the platform's windowing + audio deps resolve cleanly
   # ---------------------------------------------------------------------------
   build-macos:
     runs-on: macos-15
@@ -503,8 +503,8 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # libwayland-dev for wayland-sys (through ashpd in the default build, and wgpu-hal on
-      # wgpu-backend): the x86_64 image has it already, the ARM image does not, so it is named.
+      # libwayland-dev for wayland-sys (through ashpd in the default build): the x86_64 image has
+      # it already, the ARM image does not, so it is named.
       - name: Install system deps (X11, Wayland, ALSA, cmake, C++ toolchain)
         run: |
           tools/ci/apt_update.sh \

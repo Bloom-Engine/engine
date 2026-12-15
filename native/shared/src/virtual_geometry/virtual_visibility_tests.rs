@@ -444,7 +444,6 @@ fn try_virtual_pbr_renderer_or_none() -> Option<Renderer> {
         required_features: plan.required_features | required,
         required_limits: plan.required_limits.clone(),
         experimental_features: plan.experimental_features.clone(),
-        trace: gpu::Trace::Off,
         ..Default::default()
     }))
     .ok()?;

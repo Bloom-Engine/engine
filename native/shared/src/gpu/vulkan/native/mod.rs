@@ -1,7 +1,6 @@
-//! Bloom on Vulkan with nothing of wgpu's running. wgpu's crate still lends the
-//! plain data: formats, limits, descriptors without objects.
+//! Bloom on Vulkan.
 //!
-//! This file is the list of names a backend has, the same as `wgpu_backend.rs`.
+//! This file is the list of names a backend has, the same in every backend's `native/mod.rs`.
 
 pub(in crate::gpu) mod adapter;
 pub(in crate::gpu) mod buffer;

@@ -29,7 +29,3 @@ rfd = "0.15"
 [target.'cfg(target_os = "linux")'.dependencies]
 x11 = "2"
 alsa = "0.9"
-
-# No wgpu-hal patch here: the npm package does not ship third_party/wgpu-hal-patched, and a [patch]
-# path that is not there stops Cargo before it builds anything (tools/ci/package_check.sh). wgpu's
-# Vulkan therefore makes its framebuffers every frame again in these crates, until wgpu goes.

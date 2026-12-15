@@ -1,6 +1,6 @@
 //! Headless renderer on Bloom's GPU interface (`bloom_shared::gpu`: the
-//! platform's own backend, Metal on macOS and Vulkan where that is the
-//! default, wgpu elsewhere): bake N×N octahedral views of a model into one
+//! platform's own backend: Metal on Apple's systems, Vulkan on Linux,
+//! Direct3D 12 on Windows): bake N×N octahedral views of a model into one
 //! or more atlas textures, then read back to PNGs.
 //!
 //! V1 shading: Lambert with a fixed sun. Optional normal-encoded and

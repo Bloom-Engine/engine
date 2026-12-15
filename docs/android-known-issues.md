@@ -148,9 +148,8 @@ logcat, tag `BloomPanic`:
 
     This device is below Bloom's minimum (Vulkan 1.1 with a swapchain, within the renderer's limits): <what was found>
 
-There is no second backend behind it. wgpu, with its Vulkan and its OpenGL ES, is in a build with the feature
-`wgpu-backend` (for a game: `features = ["wgpu-backend"]` under `[native-library."@bloomengine/engine"]` in
-`perry.toml`; see section 4 for how to check that the line arrived), and since 14 December 2026 it too uses Vulkan
+There is no second backend behind it. wgpu, with its Vulkan and its OpenGL ES, was in a build with the feature
+`wgpu-backend` until issue 402 (step 3, 15 December 2026) removed both; from 14 December 2026 it too used Vulkan
 only. The `debug.bloom.backend gl|vulkan` property that picked wgpu's OpenGL ES is gone; it is ignored if set.
 
 **What OpenGL ES gave on the one phone tried** (before the switch was removed). On a Pixel 4a (Adreno 618,

@@ -15,8 +15,6 @@
 // below. The original scheduler remains as a compatibility/test surface; the
 // live retained renderer binds directly to `ExecutableGraph`.
 
-#[cfg(feature = "graph-check")]
-pub mod check;
 mod compiler;
 mod diagnostics;
 mod frame_plan;

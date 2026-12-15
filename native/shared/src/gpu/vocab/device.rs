@@ -3,8 +3,8 @@
 //! the copy alignments. Shapes, values, messages and methods as wgpu-types 29 and wgpu 29 (under
 //! wgpu's MIT/Apache-2.0 licence); `Limits` is in limits.rs.
 //!
-//! `Features` names the features Bloom asks for or reads, not all of wgpu's; a backend converts
-//! them by name (`gpu::wgpu_vocab::features`), so their bits are Bloom's own.
+//! `Features` names the features Bloom asks for or reads, not all of wgpu's; their bits are
+//! Bloom's own.
 
 use super::super::types::flags;
 use super::super::Label;
@@ -72,18 +72,6 @@ impl ExperimentalFeatures {
     }
 }
 
-/// Whether the device records an API trace (the crate's `trace` feature; render-perf only).
-#[derive(Clone, Debug, Default)]
-#[non_exhaustive]
-pub enum Trace {
-    #[default]
-    Off,
-    #[cfg(feature = "trace")]
-    Directory(std::path::PathBuf),
-    #[cfg(feature = "trace")]
-    Memory,
-}
-
 /// How the device should weigh speed against memory when it allocates.
 #[derive(Clone, Debug, Default)]
 pub enum MemoryHints {
@@ -103,7 +91,6 @@ pub struct DeviceDescriptor<'a> {
     pub required_limits: Limits,
     pub experimental_features: ExperimentalFeatures,
     pub memory_hints: MemoryHints,
-    pub trace: Trace,
 }
 
 /// The cause of an error: `Send + Sync` where threads are, as wgpu's.
@@ -255,34 +242,6 @@ impl fmt::Debug for InternalCounter {
         self.read().fmt(f)
     }
 }
-
-/// Every count a backend keeps, in one list, for whoever copies them one by one.
-#[cfg_attr(bloom_native, allow(unused_macros))]
-macro_rules! with_hal_counters {
-    ($macro_name:ident) => {
-        $macro_name!(
-            buffers,
-            textures,
-            texture_views,
-            bind_groups,
-            bind_group_layouts,
-            render_pipelines,
-            compute_pipelines,
-            pipeline_layouts,
-            samplers,
-            command_encoders,
-            shader_modules,
-            query_sets,
-            fences,
-            buffer_memory,
-            texture_memory,
-            acceleration_structure_memory,
-            memory_allocations
-        );
-    };
-}
-#[cfg(not(bloom_native))]
-pub(crate) use with_hal_counters;
 
 /// Live objects and bytes, by kind.
 #[derive(Clone, Debug, Default)]

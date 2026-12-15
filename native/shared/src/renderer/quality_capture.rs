@@ -634,7 +634,6 @@ impl Renderer {
                 "bloom: MRT capture byte count mismatch: expected {expected_bytes}, got {}",
                 mapped.len()
             );
-            drop(mapped);
             readback.staging.unmap();
             return;
         }
@@ -648,7 +647,6 @@ impl Renderer {
             velocity.extend_from_slice(&pixel[12..16]);
             albedo.extend_from_slice(&pixel[16..20]);
         }
-        drop(mapped);
         readback.staging.unmap();
 
         let attachments = [
@@ -708,7 +706,6 @@ impl Renderer {
                 let end = start + (readback.width * 4) as usize;
                 rgba.extend_from_slice(&data[start..end]);
             }
-            drop(data);
             if let Some(path) = self.pending_screenshot_path.take() {
                 let mut rgb = Vec::with_capacity((readback.width * readback.height * 3) as usize);
                 for chunk in rgba.chunks_exact(4) {
@@ -821,7 +818,6 @@ impl Renderer {
                     readback.padded_bytes_per_row,
                 ),
             };
-            drop(data);
             readback.buffer.unmap();
             let path = directory.join(format!("{}.png", readback.name));
             match encode_png_simple(readback.width, readback.height, &rgb) {

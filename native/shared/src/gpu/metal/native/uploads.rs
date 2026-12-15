@@ -135,6 +135,7 @@ impl Queue {
         if data.is_empty() {
             return;
         }
+        crate::gpu::totals::uploaded(true, data.len());
         assert!(
             offset + data.len() as u64 <= buffer.size(),
             "gpu: writing {} bytes at {offset} of a buffer of {}",
@@ -166,6 +167,7 @@ impl Queue {
         if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
             return;
         }
+        crate::gpu::totals::uploaded(false, data.len());
         let mut state = self.0.state();
         #[cfg(feature = "unwritten-check")]
         super::unwritten::written(to.texture.raw());

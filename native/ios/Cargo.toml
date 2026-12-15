@@ -16,8 +16,6 @@ models3d = ["bloom-shared/models3d"]
 image-extras = ["bloom-shared/image-extras"]
 # Metal without wgpu (docs/gpu-interface.md, 5d).
 metal-native = ["bloom-shared/metal-native"]
-# wgpu as the backend whatever the target's default is (native/shared/build.rs, `backend`).
-wgpu-backend = ["bloom-shared/wgpu-backend"]
 
 # Match perry-runtime's panic strategy so the final perry-driven link
 # doesn't see two copies of rust_eh_personality (and friends) from two
@@ -33,8 +31,3 @@ bloom-shared = { path = "../shared", default-features = false, features = ["mp3"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSDate", "NSRunLoop", "NSString", "NSThread", "NSObject", "NSLocale", "NSArray"] }
 raw-window-handle = "0.6"
-
-[patch.crates-io]
-# wgpu-core 29 always rebuilds acceleration structures; the patched copy refits
-# skinned-mesh BLASes (see DYN_BLAS_REFIT in shared/src/renderer/mod.rs).
-wgpu-core = { path = "../third_party/wgpu-core-patched" }

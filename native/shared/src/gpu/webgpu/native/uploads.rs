@@ -11,6 +11,7 @@ use crate::gpu::{BufferDescriptor, BufferInitDescriptor, BufferUsages};
 
 impl Queue {
     pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) {
+        crate::gpu::totals::uploaded(true, data.len());
         unsafe { imports::write_buffer(buffer.handle(), offset as f64, data.as_ptr(), data.len()) };
     }
 
@@ -24,6 +25,7 @@ impl Queue {
         if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
             return;
         }
+        crate::gpu::totals::uploaded(false, data.len());
         let data = &data[layout.offset as usize..];
         unsafe {
             imports::write_texture(
