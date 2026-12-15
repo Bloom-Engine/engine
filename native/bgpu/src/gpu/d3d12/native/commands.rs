@@ -218,6 +218,9 @@ pub struct RenderPass<'encoder> {
     /// A depth target it only reads: a bind group that shows it moves both to GENERIC_READ
     /// (`set_bind_group`).
     read_only: Option<crate::gpu::usage_check::Part>,
+    /// The aspects of its depth target it holds read-only, and where to report a pipeline that
+    /// writes one (`set_pipeline`).
+    read_only_aspects: Option<([bool; 2], Arc<Shared>)>,
 }
 
 /// A multisampled target and where it is resolved to.
@@ -526,6 +529,12 @@ impl CommandEncoder {
             occlusion: None,
             blend_constant: false,
             read_only,
+            read_only_aspects: targets
+                .depth
+                .as_ref()
+                .map(|depth| depth.read_only_aspects())
+                .filter(|aspects| aspects.contains(&true))
+                .map(|aspects| (aspects, self.shared.clone())),
         }
     }
 
@@ -750,6 +759,12 @@ impl RenderPass<'_> {
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
         let pipeline = pipeline.0.as_ref().expect("gpu: a pipeline that was made");
+        if let Some((aspects, shared)) = &self.read_only_aspects {
+            if let Some(message) = crate::gpu::targets::writes_read_only(*aspects, pipeline.writes)
+            {
+                return shared.errors.invalid(message);
+            }
+        }
         let tape = &mut self.recorder.tape;
         tape.pipeline(&pipeline.raw.0, pipeline.topology);
         // Unset until now: WebGPU's 0 at the start of a pass.

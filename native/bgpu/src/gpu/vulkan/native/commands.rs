@@ -89,6 +89,9 @@ pub struct RenderPass<'encoder> {
     resolves: Vec<Resolve>,
     /// Its occlusion queries: the set, the queries begun, and the one running.
     occlusion: Option<(QuerySet, Vec<u32>, Option<u32>)>,
+    /// The aspects of its depth target it holds read-only, and where to report a pipeline that
+    /// writes one (`set_pipeline`).
+    read_only: Option<([bool; 2], Arc<Shared>)>,
 }
 
 /// A multisampled target and where it is resolved to.
@@ -386,6 +389,12 @@ impl CommandEncoder {
             check: crate::gpu::usage_check::Pass::new(targets.label, parts),
             resolves,
             occlusion: None,
+            read_only: targets
+                .depth
+                .as_ref()
+                .map(|depth| depth.read_only_aspects())
+                .filter(|aspects| aspects.contains(&true))
+                .map(|aspects| (aspects, self.shared.clone())),
         }
     }
 
@@ -653,8 +662,14 @@ impl RenderPass<'_> {
 
     #[inline(always)]
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
-        self.pass
-            .set_pipeline(pipeline.0.as_ref().expect("gpu: a pipeline that was made"));
+        let pipeline = pipeline.0.as_ref().expect("gpu: a pipeline that was made");
+        if let Some((aspects, shared)) = &self.read_only {
+            if let Some(message) = crate::gpu::targets::writes_read_only(*aspects, pipeline.writes)
+            {
+                return shared.errors.invalid(message);
+            }
+        }
+        self.pass.set_pipeline(pipeline);
     }
 
     #[inline(always)]

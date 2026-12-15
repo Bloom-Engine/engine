@@ -62,6 +62,8 @@ pub struct Built {
     /// The bindings whose sizes each stage wants.
     pub vertex_sizes: Vec<(u32, u32)>,
     pub fragment_sizes: Vec<(u32, u32)>,
+    /// The aspects it writes (`targets::writes`).
+    pub writes: [bool; 2],
 }
 
 impl RenderPipeline {
@@ -201,6 +203,7 @@ impl RenderPipeline {
             },
             vertex_sizes,
             fragment_sizes,
+            writes: crate::gpu::targets::writes(source.depth.as_ref(), source.primitive.cull_mode),
         })
     }
 }
