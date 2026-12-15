@@ -42,7 +42,8 @@ differences:
   `ColorTarget::new(view, load, store)` and `DepthTarget`. There is no default store operation. A
   multisampled target resolves with `.with_resolve_target(&view)` (WebGPU's `resolveTarget`).
   A depth target's stencil takes its own load and store with `.with_stencil(load, store)`; left
-  unsaid it follows the depth's load and is stored.
+  unsaid it follows the depth's load and is stored. A pass with occlusion queries begins with
+  `encoder.begin_render_occluded(&targets, &query_set)`.
 - **Fewer checks than WebGPU.** bgpu validates what keeps the GPU safe (limits, usage conflicts within a pass)
   and leaves the rest to the program. bgpu-webgpu, RFC 0004 section 6, adds WebGPU's promises on top.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`
@@ -57,7 +58,7 @@ differences:
 - **What is missing**, RFC 0004 sections 6 and 8:
   - `map_async` that waits only for the buffer's own last use;
   - errors from recording commands (today most are panics);
-  - render bundles, occlusion queries, and `destroy()`.
+  - render bundles and `destroy()`.
 
 ## A triangle
 

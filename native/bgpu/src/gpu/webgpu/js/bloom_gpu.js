@@ -113,6 +113,7 @@ export function createBloomGpu(device, canvas, adapter) {
   // carries no handle.
   let pass = null;
   let timestamps = null; // the next pass's timestampWrites (pass_timestamps)
+  let occlusion = null; // the next render pass's occlusionQuerySet (pass_occlusion)
 
   // Pipeline constants in a record: a count, then for each its name (where, how long) and its
   // value as the two halves of an f64.
@@ -215,8 +216,9 @@ export function createBloomGpu(device, canvas, adapter) {
 
     // ---- objects --------------------------------------------------------------------------
     /** A set of timestamp queries (the only kind the engine makes). */
-    query_set_create(count, label, labelLen) {
-      return put(device.createQuerySet({ type: "timestamp", count, label: text(label, labelLen) }));
+    query_set_create(type, count, label, labelLen) {
+      const kind = type === 1 ? "occlusion" : "timestamp";
+      return put(device.createQuerySet({ type: kind, count, label: text(label, labelLen) }));
     },
     buffer_create(size, usage, mapped, label, labelLen) {
       return put(device.createBuffer({ size, usage, mappedAtCreation: !!mapped, label: text(label, labelLen) }));
@@ -432,6 +434,8 @@ export function createBloomGpu(device, canvas, adapter) {
       }
       if (timestamps) descriptor.timestampWrites = timestamps;
       timestamps = null;
+      if (occlusion) descriptor.occlusionQuerySet = occlusion;
+      occlusion = null;
       return put((pass = objects[encoder].beginRenderPass(descriptor)));
     },
     compute_pass_begin(encoder) {
@@ -444,6 +448,10 @@ export function createBloomGpu(device, canvas, adapter) {
       timestamps = { querySet: objects[set] };
       if (beginning !== 0xffffffff) timestamps.beginningOfPassWriteIndex = beginning;
       if (end !== 0xffffffff) timestamps.endOfPassWriteIndex = end;
+    },
+    /** The occlusion query set of the next render pass begun. */
+    pass_occlusion(set) {
+      occlusion = objects[set];
     },
     resolve_query_set(encoder, set, first, count, buffer, offset) {
       objects[encoder].resolveQuerySet(objects[set], first, count, objects[buffer], offset);
@@ -481,6 +489,12 @@ export function createBloomGpu(device, canvas, adapter) {
     },
     set_stencil_reference(reference) {
       pass.setStencilReference(reference);
+    },
+    begin_occlusion_query(index) {
+      pass.beginOcclusionQuery(index);
+    },
+    end_occlusion_query() {
+      pass.endOcclusionQuery();
     },
     set_blend_constant(r, g, b, a) {
       pass.setBlendConstant([r, g, b, a]);

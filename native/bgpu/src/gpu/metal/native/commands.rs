@@ -52,6 +52,8 @@ pub struct RenderPass<'encoder>(
     Drawn,
     /// What it draws to, while the checks are on (gpu/usage_check.rs).
     Option<crate::gpu::usage_check::Pass>,
+    /// Its occlusion queries: how many the set has, the queries begun, and the one running.
+    Option<(u32, Vec<u32>, Option<u32>)>,
 );
 
 /// Dispatches until it is dropped.
@@ -68,8 +70,23 @@ const _: () = {
 #[derive(Clone, Debug)]
 pub struct QuerySet(Kept<Samples>);
 
+/// Timestamps in a counter sample buffer, or occlusion queries in a visibility result buffer of 8
+/// bytes a query, zeros at first.
 #[derive(Debug)]
-struct Samples(Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>);
+enum Samples {
+    Counters(Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>),
+    Visibility(Retained<ProtocolObject<dyn MTLBuffer>>, u32),
+}
+
+impl QuerySet {
+    /// Its timestamps; of an occlusion set, none.
+    fn counters(&self) -> Option<&ProtocolObject<dyn MTLCounterSampleBuffer>> {
+        match &*self.0 {
+            Samples::Counters(samples) => Some(&**samples),
+            Samples::Visibility(..) => None,
+        }
+    }
+}
 // As Metal's other objects.
 unsafe impl Send for Samples {}
 unsafe impl Sync for Samples {}
@@ -86,6 +103,20 @@ impl Device {
     }
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        let with = self.0.count(|c| &c.query_sets, None);
+        if let crate::gpu::QueryType::Occlusion = desc.ty {
+            let size = 8 * desc.count.max(1) as usize;
+            let options = MTLResourceOptions::StorageModeShared;
+            let buffer = self.0.raw.newBufferWithLength_options(size, options);
+            let buffer = buffer.unwrap_or_else(|| panic!("gpu: no memory for {size} bytes"));
+            // Shared memory: zeroed here, so a query no pass writes resolves to 0.
+            unsafe { std::ptr::write_bytes(buffer.contents().as_ptr().cast::<u8>(), 0, size) };
+            if let Some(label) = desc.label {
+                buffer.setLabel(Some(&NSString::from_str(label)));
+            }
+            let samples = Samples::Visibility(buffer, desc.count);
+            return QuerySet(Kept::with(&self.0.list, samples, with));
+        }
         // Made as timestamps all the same, so what uses it records harmlessly.
         if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) {
             let ty = desc.ty;
@@ -108,8 +139,7 @@ impl Device {
         out.setCounterSet(Some(&timestamps.expect("gpu: timestamps")));
         let samples = self.0.raw.newCounterSampleBufferWithDescriptor_error(&out);
         let samples = samples.unwrap_or_else(|e| panic!("gpu: {}", e.localizedDescription()));
-        let with = self.0.count(|c| &c.query_sets, None);
-        QuerySet(Kept::with(&self.0.list, Samples(samples), with))
+        QuerySet(Kept::with(&self.0.list, Samples::Counters(samples), with))
     }
 }
 
@@ -161,6 +191,23 @@ impl CommandEncoder {
 
     #[inline]
     pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
+        self.begin_render_with(targets, None)
+    }
+
+    /// A pass with occlusion queries in `queries` (WebGPU's `occlusionQuerySet`).
+    pub fn begin_render_occluded(
+        &mut self,
+        targets: &RenderTargets<'_>,
+        queries: &QuerySet,
+    ) -> RenderPass<'_> {
+        self.begin_render_with(targets, Some(queries))
+    }
+
+    fn begin_render_with(
+        &mut self,
+        targets: &RenderTargets<'_>,
+        queries: Option<&QuerySet>,
+    ) -> RenderPass<'_> {
         #[cfg(feature = "unwritten-check")]
         {
             super::unwritten::pass(targets.label);
@@ -237,30 +284,50 @@ impl CommandEncoder {
                 resolve: None,
             }
         });
-        let times = targets.timestamps.as_ref().map(|times| metal::Timestamps {
-            samples: &times.query_set.0 .0,
-            begin: times.beginning_of_pass_write_index,
-            end: times.end_of_pass_write_index,
+        let times = targets.timestamps.as_ref().and_then(|times| {
+            Some(metal::Timestamps {
+                samples: times.query_set.counters()?,
+                begin: times.beginning_of_pass_write_index,
+                end: times.end_of_pass_write_index,
+            })
+        });
+        let visibility = queries.and_then(|set| match &*set.0 {
+            Samples::Visibility(buffer, count) => Some((&**buffer, *count)),
+            Samples::Counters(_) => None,
         });
         let color = &color[..targets.color.len()];
-        let pass = metal::RenderPass::begin(&self.raw, targets.label, color, depth, stencil, times);
+        let pass = metal::RenderPass::begin(
+            &self.raw,
+            targets.label,
+            color,
+            depth,
+            stencil,
+            visibility.map(|(buffer, _)| buffer),
+            times,
+        );
         let drawn = targets.color.iter().flatten().map(|target| target.view);
         let drawn = drawn.chain(targets.depth.as_ref().map(|target| target.view));
         let check =
             crate::gpu::usage_check::Pass::new(targets.label, drawn.map(|view| view.part(true)));
-        RenderPass(pass, &mut self.fresh, Drawn::labelled(targets.label), check)
+        let occlusion = visibility.map(|(_, count)| (count, Vec::new(), None));
+        RenderPass(
+            pass,
+            &mut self.fresh,
+            Drawn::labelled(targets.label),
+            check,
+            occlusion,
+        )
     }
 
     #[inline]
     pub fn begin_compute_pass(&mut self, desc: &ComputePassDescriptor<'_>) -> ComputePass<'_> {
-        let times = desc
-            .timestamp_writes
-            .as_ref()
-            .map(|times| metal::Timestamps {
-                samples: &times.query_set.0 .0,
+        let times = desc.timestamp_writes.as_ref().and_then(|times| {
+            Some(metal::Timestamps {
+                samples: times.query_set.counters()?,
                 begin: times.beginning_of_pass_write_index,
                 end: times.end_of_pass_write_index,
-            });
+            })
+        });
         #[cfg(feature = "unwritten-check")]
         super::unwritten::pass(desc.label);
         self.blit = None;
@@ -362,15 +429,27 @@ impl CommandEncoder {
         to: &Buffer,
         to_at: u64,
     ) {
-        unsafe {
-            self.blit()
-                .resolveCounters_inRange_destinationBuffer_destinationOffset(
-                    &set.0 .0,
-                    NSRange::new(queries.start as usize, queries.len()),
-                    to.raw(),
-                    to_at as usize,
-                )
-        };
+        match &*set.0 {
+            Samples::Counters(samples) => unsafe {
+                self.blit()
+                    .resolveCounters_inRange_destinationBuffer_destinationOffset(
+                        samples,
+                        NSRange::new(queries.start as usize, queries.len()),
+                        to.raw(),
+                        to_at as usize,
+                    )
+            },
+            Samples::Visibility(buffer, _) => unsafe {
+                self.blit()
+                    .copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                        buffer,
+                        8 * queries.start as usize,
+                        to.raw(),
+                        to_at as usize,
+                        8 * queries.len(),
+                    )
+            },
+        }
     }
 }
 
@@ -419,6 +498,30 @@ impl RenderPass<'_> {
     #[inline(always)]
     pub fn set_stencil_reference(&mut self, reference: u32) {
         self.0.set_stencil_reference(reference);
+    }
+
+    /// Whether anything passes the depth and stencil tests until `end_occlusion_query`, into
+    /// query `index` of the set the pass began with: 0 or not. A query running, one begun before
+    /// in the pass, one past the set or a set of timestamps are WebGPU's validation errors, and
+    /// are not recorded.
+    pub fn begin_occlusion_query(&mut self, index: u32) {
+        let Some((count, begun, running)) = &mut self.4 else {
+            return;
+        };
+        if running.is_some() || index >= *count || begun.contains(&index) {
+            return;
+        }
+        begun.push(index);
+        *running = Some(index);
+        self.0.visibility(Some(index));
+    }
+
+    pub fn end_occlusion_query(&mut self) {
+        if let Some((_, _, running)) = &mut self.4 {
+            if running.take().is_some() {
+                self.0.visibility(None);
+            }
+        }
     }
 
     #[inline(always)]

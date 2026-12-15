@@ -116,10 +116,12 @@ fn misuse_is_a_validation_error_not_a_panic() {
         upload.slice(..).get_mapped_range_mut()[0] = 7
     });
 
-    caught(&device, "an occlusion query set", || {
+    caught(&device, "a pipeline-statistics query set", || {
         device.create_query_set(&gpu::QuerySetDescriptor {
-            label: Some("occlusion"),
-            ty: gpu::QueryType::Occlusion,
+            label: Some("statistics"),
+            ty: gpu::QueryType::PipelineStatistics(
+                gpu::PipelineStatisticsTypes::VERTEX_SHADER_INVOCATIONS,
+            ),
             count: 4,
         })
     });

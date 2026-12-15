@@ -72,6 +72,7 @@ impl RenderPass {
         color: &[Option<Target<'_, crate::gpu::Color>>],
         depth: Option<Target<'_, f32>>,
         stencil: Option<Target<'_, u32>>,
+        visibility: Option<&ProtocolObject<dyn MTLBuffer>>,
         timestamps: Option<Timestamps<'_>>,
     ) -> Self {
         let has_stencil = stencil.is_some();
@@ -131,6 +132,9 @@ impl RenderPass {
                     to.setClearStencil(value);
                 }
             }
+            if let Some(buffer) = visibility {
+                out.setVisibilityResultBuffer(Some(buffer));
+            }
             if let Some(times) = timestamps {
                 let to = out.sampleBufferAttachments();
                 unsafe {
@@ -165,6 +169,16 @@ impl RenderPass {
             depth: std::ptr::null(),
             stencil: has_stencil,
         }
+    }
+
+    /// Occlusion query `index` of the pass's visibility result buffer from here on, or none.
+    #[inline]
+    pub fn visibility(&mut self, index: Option<u32>) {
+        let (mode, offset) = match index {
+            Some(index) => (MTLVisibilityResultMode::Boolean, 8 * index as usize),
+            None => (MTLVisibilityResultMode::Disabled, 0),
+        };
+        self.encoder.setVisibilityResultMode_offset(mode, offset);
     }
 
     /// For the `Constant` blend factors. A new encoder's is 0, as WebGPU's at the start of a pass.

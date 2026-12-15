@@ -64,6 +64,8 @@ mod clear_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod mapping_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod occlusion_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod error_scope_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod layout_tests;
@@ -90,6 +92,9 @@ mod limit_check;
 // A buffer's mapping state, and mapping when made, on the native backends.
 #[cfg_attr(not(any(bloom_metal, bloom_vulkan, bloom_d3d12)), allow(dead_code))]
 mod mapping;
+// Which occlusion queries have been written, on Vulkan and Direct3D 12.
+#[cfg(any(bloom_vulkan, bloom_d3d12))]
+mod queries;
 // A device's error scopes, its handler and its loss, on the native backends; on the web, its loss.
 #[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12, bloom_webgpu))]
 #[cfg_attr(bloom_webgpu, allow(dead_code))]

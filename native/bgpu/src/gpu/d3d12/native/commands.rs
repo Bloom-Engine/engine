@@ -88,9 +88,13 @@ impl CommandBuffer {
 static PASSES: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
-pub struct RawQuerySet(pub Com<ID3D12QueryHeap>);
+pub struct RawQuerySet(
+    pub Com<ID3D12QueryHeap>,
+    /// Of occlusion queries: which a recorded pass has written.
+    Option<crate::gpu::queries::Written>,
+);
 
-/// Timestamps, one query each.
+/// Timestamps or occlusion queries, one query each.
 #[derive(Clone, Debug)]
 pub struct QuerySet(Kept<RawQuerySet>);
 
@@ -207,6 +211,8 @@ pub struct RenderPass<'encoder> {
     resolves: Vec<Resolve>,
     /// It has a stencil target.
     stencil: bool,
+    /// Its occlusion queries: the set, the queries begun, and the one running.
+    occlusion: Option<(QuerySet, Vec<u32>, Option<u32>)>,
     /// The blend constant has been set in the pass: the list may carry another pass's.
     blend_constant: bool,
 }
@@ -290,8 +296,9 @@ impl Device {
     }
 
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
+        let occlusion = matches!(desc.ty, crate::gpu::QueryType::Occlusion);
         // Made as timestamps all the same, so what uses it records harmlessly.
-        if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) {
+        if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) && !occlusion {
             let ty = desc.ty;
             let message = format!(
                 "query set {:?}: {ty:?} queries are not supported",
@@ -301,7 +308,10 @@ impl Device {
         }
         let core = &self.0.core;
         let heap = D3D12_QUERY_HEAP_DESC {
-            Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+            Type: match occlusion {
+                true => D3D12_QUERY_HEAP_TYPE_OCCLUSION,
+                false => D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+            },
             Count: desc.count,
             NodeMask: 0,
         };
@@ -310,7 +320,11 @@ impl Device {
             unsafe { core.raw.CreateQueryHeap(&heap, &mut raw) },
             "a query heap",
         );
-        QuerySet(Kept::new(core, RawQuerySet(Com(raw.expect("made")))))
+        let written = occlusion.then(|| crate::gpu::queries::Written::new(desc.count));
+        QuerySet(Kept::new(
+            core,
+            RawQuerySet(Com(raw.expect("made")), written),
+        ))
     }
 }
 
@@ -486,8 +500,20 @@ impl CommandEncoder {
             vertex_dirty: 0,
             signatures: core,
             read: 0,
+            occlusion: None,
             blend_constant: false,
         }
+    }
+
+    /// A pass with occlusion queries in `queries` (WebGPU's `occlusionQuerySet`).
+    pub fn begin_render_occluded(
+        &mut self,
+        targets: &RenderTargets<'_>,
+        queries: &QuerySet,
+    ) -> RenderPass<'_> {
+        let mut pass = self.begin_render(targets);
+        pass.occlusion = Some((queries.clone(), Vec::new(), None));
+        pass
     }
 
     #[inline]
@@ -592,22 +618,39 @@ impl CommandEncoder {
         if range.is_empty() {
             return;
         }
-        let list = self.recorder().flush_for(&[(id(&to.raw().raw.0), true)]);
-        unsafe {
-            list.ResolveQueryData(
-                &set.0 .0 .0,
-                D3D12_QUERY_TYPE_TIMESTAMP,
-                range.start,
-                range.end - range.start,
-                &to.raw().raw.0,
-                at,
-            )
+        // Occlusion queries no pass has written are 0: resolving them is undefined.
+        let (ty, runs) = match &set.0 .1 {
+            Some(written) => (
+                D3D12_QUERY_TYPE_BINARY_OCCLUSION,
+                written.runs(range.clone()),
+            ),
+            None => (D3D12_QUERY_TYPE_TIMESTAMP, vec![(true, range.clone())]),
         };
+        for (written, run) in runs {
+            let to_at = at + 8 * (run.start - range.start) as u64;
+            let count = run.end - run.start;
+            if !written {
+                self.clear_buffer(to, to_at, Some(8 * count as u64));
+                continue;
+            }
+            let list = self.recorder().flush_for(&[(id(&to.raw().raw.0), true)]);
+            unsafe {
+                list.ResolveQueryData(&set.0 .0 .0, ty, run.start, count, &to.raw().raw.0, to_at)
+            };
+        }
     }
 }
 
 impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
+        if let Some((set, begun, running)) = &self.occlusion {
+            if let Some(index) = running {
+                self.recorder.tape.occlusion(&set.0 .0 .0, *index, false);
+            }
+            if let Some(written) = &set.0 .1 {
+                written.mark(begun);
+            }
+        }
         if let Some((set, index)) = &self.stamp {
             self.recorder.tape.stamp(&set.0 .0 .0, *index);
         }
@@ -737,6 +780,32 @@ impl RenderPass<'_> {
             MaxDepth: far,
         };
         self.recorder.tape.viewport(viewport);
+    }
+
+    /// Counts what passes the depth and stencil tests until `end_occlusion_query`, into query
+    /// `index` of the set the pass began with: on Direct3D 12 0 or 1. A query running, one begun
+    /// before in the pass, one past the set or a set of timestamps are WebGPU's validation errors,
+    /// and are not recorded.
+    pub fn begin_occlusion_query(&mut self, index: u32) {
+        let Some((set, begun, running)) = &mut self.occlusion else {
+            return;
+        };
+        let count = set.0 .1.as_ref().map_or(0, |written| written.len());
+        if running.is_some() || index >= count || begun.contains(&index) {
+            return;
+        }
+        begun.push(index);
+        *running = Some(index);
+        self.recorder.tape.occlusion(&set.0 .0 .0, index, true);
+    }
+
+    pub fn end_occlusion_query(&mut self) {
+        let Some((set, _, running)) = &mut self.occlusion else {
+            return;
+        };
+        if let Some(index) = running.take() {
+            self.recorder.tape.occlusion(&set.0 .0 .0, index, false);
+        }
     }
 
     /// For the `Constant` blend factors; 0 at first, as WebGPU's.
