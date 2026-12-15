@@ -1,7 +1,11 @@
 fn main() {
     // the helmet in this checkout's renderer-test example, or the file named on the command line
     let path = std::env::args().nth(1).unwrap_or_else(|| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/renderer-test/assets/DamagedHelmet.glb").into()
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/renderer-test/assets/DamagedHelmet.glb"
+        )
+        .into()
     });
     let data = std::fs::read(path).unwrap();
     let gltf = gltf::Gltf::from_slice(&data).unwrap();
