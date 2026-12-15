@@ -264,7 +264,9 @@ impl Shared {
         if !state.running.iter().all(Submission::done) {
             return Dropped::new();
         }
-        if state.uploads.is_some() || !state.zeros.is_empty() {
+        // Only under `Full`, the one validation that empties destroyed memory early: otherwise
+        // the list waits for nothing, as a resize's old targets would live on with the new ones.
+        if self.errors.full() && (state.uploads.is_some() || !state.zeros.is_empty()) {
             return Dropped::new();
         }
         let dropped = self.list.take();
@@ -351,7 +353,11 @@ impl Device {
                 timeout,
             } => {
                 // Writes nothing was submitted after hold what they write to.
-                if submission_index.is_none() && self.0.state().uploads.is_some() {
+                // Under `Full`, zeroing too, for the dropped list waits for it (`unused`).
+                let pending = |state: &State| {
+                    state.uploads.is_some() || self.0.errors.full() && !state.zeros.is_empty()
+                };
+                if submission_index.is_none() && pending(&self.0.state()) {
                     self.0.submit([], [], Dropped::new(), Vec::new());
                 }
                 if !self.0.wait(submission_index.map(|i| i.0), timeout) {

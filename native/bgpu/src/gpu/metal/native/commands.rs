@@ -108,6 +108,9 @@ impl QuerySet {
 enum Samples {
     Counters(Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>),
     Visibility(Retained<ProtocolObject<dyn MTLBuffer>>, u32),
+    /// What stands for timestamps the device has none of: zeros, resolved as they are, and not
+    /// an occlusion set.
+    Zeros(Retained<ProtocolObject<dyn MTLBuffer>>),
 }
 
 impl QuerySet {
@@ -115,7 +118,7 @@ impl QuerySet {
     fn counters(&self) -> Option<&ProtocolObject<dyn MTLCounterSampleBuffer>> {
         match &*self.0 {
             Samples::Counters(samples) => Some(&**samples),
-            Samples::Visibility(..) => None,
+            Samples::Visibility(..) | Samples::Zeros(_) => None,
         }
     }
 }
@@ -158,10 +161,11 @@ impl Device {
             if let Some(label) = desc.label {
                 buffer.setLabel(Some(&NSString::from_str(label)));
             }
-            Samples::Visibility(buffer, desc.count)
+            buffer
         };
         if let crate::gpu::QueryType::Occlusion = desc.ty {
-            return QuerySet(Kept::with(&self.0.list, zeros(), with));
+            let samples = Samples::Visibility(zeros(), desc.count);
+            return QuerySet(Kept::with(&self.0.list, samples, with));
         }
         // Made as timestamps all the same, so what uses it records harmlessly.
         if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) {
@@ -198,7 +202,7 @@ impl Device {
                     let label = desc.label;
                     self.0.errors.invalid(format!("query set {label:?}: {why}"));
                 }
-                zeros()
+                Samples::Zeros(zeros())
             }
         };
         QuerySet(Kept::with(&self.0.list, samples, with))
@@ -364,7 +368,7 @@ impl CommandEncoder {
         });
         let visibility = queries.and_then(|set| match &*set.0 {
             Samples::Visibility(buffer, count) => Some((&**buffer, *count)),
-            Samples::Counters(_) => None,
+            Samples::Counters(_) | Samples::Zeros(_) => None,
         });
         let color = &color[..targets.color.len()];
         let pass = metal::RenderPass::begin(
@@ -565,7 +569,7 @@ impl CommandEncoder {
                         to_at as usize,
                     )
             },
-            Samples::Visibility(buffer, _) => unsafe {
+            Samples::Visibility(buffer, _) | Samples::Zeros(buffer) => unsafe {
                 self.blit()
                     .copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                         buffer,
