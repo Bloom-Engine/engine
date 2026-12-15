@@ -175,6 +175,88 @@ jobs:
           name: gpu-kit-windows
 
   # ---------------------------------------------------------------------------
+  # The cook proof on Direct3D 12 (RFC 0004 step 4a): the shader requests
+  # golden_shapes_2d makes on Bloom's Direct3D 12 (WARP, the runner's software
+  # adapter), cooked by the old cooker (the ignored test at 64e47b40) and by
+  # `bloom-cook shaders --target d3d12`, must make the same pack, byte for byte
+  # (tools/cook_proof.ps1, tools/pack_compare.py). DXC is the official release,
+  # pinned by version and sha256. The golden picture itself is not judged here:
+  # the requests are recorded as the pipelines are made.
+  # ---------------------------------------------------------------------------
+  cook-proof-d3d12:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-cook-proof-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cook-proof-
+
+      - name: DXC (the official release, pinned)
+        shell: pwsh
+        run: |
+          $version = "v1.10.2611"
+          $asset = "dxc_2026_11_26.zip"
+          $sha256 = "c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113"
+          $zip = Join-Path $env:RUNNER_TEMP $asset
+          Invoke-WebRequest -Uri "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$version/$asset" -OutFile $zip
+          $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($got -ne $sha256) { Write-Error "DXC: sha256 $got, expected $sha256"; exit 1 }
+          $dxc = Join-Path $env:RUNNER_TEMP "dxc"
+          Expand-Archive -Path $zip -DestinationPath $dxc -Force
+          $dll = Get-ChildItem -Path $dxc -Recurse -Filter dxcompiler.dll | Where-Object { $_.DirectoryName -match "x64$" } | Select-Object -First 1
+          if (-not $dll) { Write-Error "DXC: no x64 dxcompiler.dll in $asset"; exit 1 }
+          Write-Host "DXC ${version}: $($dll.DirectoryName)"
+          "BLOOM_DXC_DIR=$($dll.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Record golden_shapes_2d's shader requests on Bloom's Direct3D 12
+        shell: pwsh
+        run: |
+          $requests = Join-Path $env:GITHUB_WORKSPACE "target\ci\cook-proof\requests"
+          New-Item -ItemType Directory -Force -Path (Split-Path $requests) | Out-Null
+          $env:BLOOM_COOK_RECORD = $requests
+          $env:BLOOM_GOLDEN_CPU = "1"
+          Set-Location native\shared
+          & cmd /c "cargo test --release --test golden_render -- --exact golden_shapes_2d --nocapture > ..\..\target\ci\cook-proof\record.log 2>&1"
+          $tested = $LASTEXITCODE
+          Set-Location $env:GITHUB_WORKSPACE
+          Select-String -Path target\ci\cook-proof\record.log -Pattern "golden adapter:|^test result|bloom_d3d12|panicked" | Select-Object -First 8 | ForEach-Object { $_.Line }
+          $count = @(Get-ChildItem -Path $requests -Filter *.request -ErrorAction SilentlyContinue).Count
+          Write-Host "golden_shapes_2d exited $tested; $count requests recorded"
+          if ($count -eq 0) {
+            Get-Content target\ci\cook-proof\record.log -Tail 60
+            Write-Error "CI PROVED NOTHING: golden_shapes_2d recorded no shader requests on Bloom's Direct3D 12"
+            exit 1
+          }
+
+      - name: Cook both ways and compare
+        shell: pwsh
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tools\cook_proof.ps1 target\ci\cook-proof\requests target\ci\cook-proof\packs
+          exit $LASTEXITCODE
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: cook-proof-d3d12
+
+  # ---------------------------------------------------------------------------
   # FFI parity: every function in package.json's perry.nativeLibrary manifest
   # must be exported with matching arity by every platform crate (hand-written
   # or via define_core_ffi!/define_physics_ffi!). This is the check whose
