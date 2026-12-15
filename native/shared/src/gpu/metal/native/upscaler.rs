@@ -125,6 +125,11 @@ impl Adapter {
 }
 
 impl Device {
+    /// The same as the adapter's: the renderer holds only the device.
+    pub fn platform_upscaler_limits(&self) -> Option<PlatformUpscalerLimits> {
+        limits(&self.0.raw)
+    }
+
     /// A temporal scaler for these sizes and formats, or `None` where there is none or MetalFX
     /// refuses them.
     pub fn create_platform_upscaler(

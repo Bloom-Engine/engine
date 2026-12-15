@@ -78,7 +78,8 @@ impl Renderer {
     pub fn quality_adapter_json(&self) -> String {
         let info = self.device.adapter_info();
         let features = self.device.features();
-        let renderer_capabilities = RendererCapabilities::detect(features, &self.device.limits());
+        let renderer_capabilities = RendererCapabilities::detect(features, &self.device.limits())
+            .with_platform_upscaler(self.platform_upscaler_limits());
         let mut semantic_features = Vec::new();
         for (feature, enabled) in [
             (

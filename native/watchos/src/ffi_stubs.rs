@@ -563,6 +563,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_taa_enabled(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_platform_upscaler(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_hardware_rays(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_occlusion_culling(_p0: f64) -> f64 {
     0.0

@@ -58,6 +58,8 @@ export { setSkyRebakeThreshold, setShadowLightHold } from './core/light_threshol
 export { setRaySkinCut } from './core/ray_skin';
 // How fast new meshes join the ray scene (core/ray_scene.ts).
 export { setBlasBuildTriangleBudget, getBlasPending } from './core/ray_scene';
+// The platform upscaler, MetalFX on Apple (core/upscaler.ts).
+export { setPlatformUpscaler } from './core/upscaler';
 
 // Vec2, Vec3, Vec4 as types come from core, as values (constructors) from math
 export type { Vec2, Vec3, Vec4, Color } from './core/index';

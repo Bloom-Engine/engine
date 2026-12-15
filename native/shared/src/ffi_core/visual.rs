@@ -774,6 +774,15 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_platform_upscaler — the platform upscaler (MetalFX on Apple) in place of TAA
+        // and the upscale pass: 1 when the request holds, 0 where there is none (RFC 0003).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_platform_upscaler(on: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_platform_upscaler", move || {
+                f64::from(u8::from(engine().renderer.set_platform_upscaler(on != 0.0)))
+            })
+        }
+
         // bloom_set_render_scale  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_render_scale(scale: f64) -> f64 {

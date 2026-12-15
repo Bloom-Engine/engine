@@ -120,7 +120,7 @@ impl CapabilityTierDefinition {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RendererCapabilities {
     pub detected_tier: RendererCapabilityTier,
     pub selected_tier: RendererCapabilityTier,
@@ -137,6 +137,9 @@ pub struct RendererCapabilities {
     pub max_samplers: u32,
     pub max_bind_groups: u32,
     pub max_color_attachments: u32,
+    /// The device's platform upscaler (RFC 0003; `Renderer::set_platform_upscaler`), `None` where
+    /// there is none. Not part of tier selection: `with_platform_upscaler` fills it from a device.
+    pub platform_upscaler: Option<gpu::PlatformUpscalerLimits>,
     pub diagnostic: Option<String>,
 }
 
@@ -202,8 +205,15 @@ impl RendererCapabilities {
             max_samplers: limits.max_samplers_per_shader_stage,
             max_bind_groups: limits.max_bind_groups,
             max_color_attachments: limits.max_color_attachments,
+            platform_upscaler: None,
             diagnostic,
         }
+    }
+
+    /// The same report with the device's platform upscaler in it.
+    pub fn with_platform_upscaler(mut self, limits: Option<gpu::PlatformUpscalerLimits>) -> Self {
+        self.platform_upscaler = limits;
+        self
     }
 
     /// Optional paths are not restricted during automatic detection. A forced
@@ -277,7 +287,15 @@ impl RendererCapabilities {
         out.push_str(&json_string(selected_definition.textures));
         out.push_str(",\"path_tracing\":");
         out.push_str(&json_string(selected_definition.path_tracing));
-        out.push_str("}}");
+        out.push_str("},\"platform_upscaler\":");
+        match self.platform_upscaler {
+            Some(limits) => out.push_str(&format!(
+                "{{\"min_scale\":{},\"max_scale\":{},\"reactive_mask\":{}}}",
+                limits.min_scale, limits.max_scale, limits.reactive_mask
+            )),
+            None => out.push_str("null"),
+        }
+        out.push('}');
         out
     }
 }
@@ -452,5 +470,17 @@ mod tests {
             "Tier C per-material bind groups"
         );
         assert_eq!(json["paths"]["anti_aliasing"], "TAA/CAS/FXAA");
+        assert!(json["platform_upscaler"].is_null());
+        let report = report.with_platform_upscaler(Some(gpu::PlatformUpscalerLimits {
+            min_scale: 0.5,
+            max_scale: 1.0,
+            reactive_mask: true,
+            input_usage: gpu::TextureUsages::TEXTURE_BINDING,
+            output_usage: gpu::TextureUsages::TEXTURE_BINDING,
+        }));
+        let json: serde_json::Value =
+            serde_json::from_str(&report.report_json()).expect("valid capability report JSON");
+        assert_eq!(json["platform_upscaler"]["min_scale"], 0.5);
+        assert_eq!(json["platform_upscaler"]["reactive_mask"], true);
     }
 }

@@ -69,6 +69,14 @@ fn source(x: u32, y: u32) -> [f32; 3] {
     [0.1 + 0.6 * u, 0.1 + 0.6 * v, 0.2 + 0.3 * (1.0 - u)]
 }
 
+/// The source's alpha, a ramp: the renderer's colour carries a weight in alpha, so whether the
+/// upscaler keeps it is measured (`mean alpha` and its error in the output line). MetalFX on an M1
+/// Max, macOS 27.2, writes 1.0 everywhere; the renderer carries the weight around it
+/// (src/renderer/platform_upscale.rs), so this is reported, not asserted.
+fn alpha(x: u32) -> f32 {
+    0.25 + 0.5 * x as f32 / (IN.0 - 1) as f32
+}
+
 /// Bilinear sample of the source at output pixel centres.
 fn bilinear(x: u32, y: u32) -> [f32; 3] {
     let sx = ((x as f32 + 0.5) * IN.0 as f32 / OUT.0 as f32 - 0.5).clamp(0.0, (IN.0 - 1) as f32);
@@ -181,7 +189,7 @@ fn platform_upscaler_upscales_a_still_frame() {
     for y in 0..IN.1 {
         for x in 0..IN.0 {
             let [r, g, b] = source(x, y);
-            for c in [r, g, b, 1.0] {
+            for c in [r, g, b, alpha(x)] {
                 pixels.extend_from_slice(&half::f16::from_f32(c).to_le_bytes());
             }
         }
@@ -255,6 +263,7 @@ fn platform_upscaler_upscales_a_still_frame() {
     rx.recv().expect("map callback").expect("map ok");
     let data = slice.get_mapped_range();
     let (mut squared, mut lit, mut count) = (0.0f64, 0usize, 0usize);
+    let (mut alpha_error, mut alpha_sum) = (0.0f64, 0.0f64);
     for y in 0..OUT.1 {
         for x in 0..OUT.0 {
             let at = (y * row + x * 8) as usize;
@@ -273,6 +282,10 @@ fn platform_upscaler_upscales_a_still_frame() {
                 squared += d * d;
                 count += 1;
             }
+            let got = half::f16::from_le_bytes([data[at + 6], data[at + 7]]).to_f32();
+            let sx = ((x as f32 + 0.5) * IN.0 as f32 / OUT.0 as f32 - 0.5).max(0.0);
+            alpha_sum += got as f64;
+            alpha_error += (got - (0.25 + 0.5 * (sx / (IN.0 - 1) as f32).min(1.0))).abs() as f64;
         }
     }
     drop(data);
@@ -284,8 +297,13 @@ fn platform_upscaler_upscales_a_still_frame() {
     };
     eprintln!(
         "platform upscaler: {}x{} -> {}x{}, PSNR against bilinear {psnr:.2} dB (floor {PSNR_FLOOR}), \
-         {lit} of {count} channels lit",
-        IN.0, IN.1, OUT.0, OUT.1
+         {lit} of {count} channels lit, mean alpha {:.4}, error {:.4}",
+        IN.0,
+        IN.1,
+        OUT.0,
+        OUT.1,
+        alpha_sum / (OUT.0 * OUT.1) as f64,
+        alpha_error / (OUT.0 * OUT.1) as f64
     );
     assert!(
         lit > count / 2,

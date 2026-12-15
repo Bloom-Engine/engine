@@ -2915,6 +2915,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_platform_upscaler",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_hardware_rays",
           "params": [
             "f64"
