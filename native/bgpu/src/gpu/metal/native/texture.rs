@@ -57,11 +57,17 @@ impl Eq for TextureView {}
 impl Texture {
     /// Not zeroed: that is the caller's.
     pub(super) fn new(shared: &Arc<Shared>, desc: &TextureDescriptor<'_>) -> Self {
-        let mut texture = Self::of(shared, metal::new_texture(&shared.raw, desc), desc);
+        Self::try_new(shared, desc).unwrap_or_else(|| panic!("gpu: no texture {:?}", desc.label))
+    }
+
+    /// None where Metal makes none (`metal::try_new_texture`).
+    pub(super) fn try_new(shared: &Arc<Shared>, desc: &TextureDescriptor<'_>) -> Option<Self> {
+        let raw = metal::try_new_texture(&shared.raw, desc)?;
+        let mut texture = Self::of(shared, raw, desc);
         Arc::get_mut(&mut texture.1)
             .expect("gpu: a new texture")
             .ours = true;
-        texture
+        Some(texture)
     }
 
     pub(super) fn of(

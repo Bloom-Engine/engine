@@ -410,8 +410,21 @@ impl CommandEncoder {
         meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
         scene: &Tlas,
     ) {
+        // A destroyed or invalid vertex or index buffer: the build is not recorded
+        // (`DeviceErrors::uses`).
+        let meshes: Vec<_> = meshes.into_iter().collect();
+        for BlasBuildEntry { geometry, .. } in &meshes {
+            let BlasGeometries::TriangleGeometries(geometries) = geometry;
+            for g in geometries.iter() {
+                for buffer in std::iter::once(g.vertex_buffer).chain(g.index_buffer) {
+                    if !self.named(buffer.life(), || buffer.name()) {
+                        return;
+                    }
+                }
+            }
+        }
         objc2::rc::autoreleasepool(|_| {
-            self.build_meshes(meshes.into_iter().collect());
+            self.build_meshes(meshes);
             self.build_scene(scene);
         });
     }

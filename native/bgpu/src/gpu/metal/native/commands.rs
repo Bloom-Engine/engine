@@ -139,24 +139,29 @@ impl Device {
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
         // Timestamps the device was not asked for (`Validation::Full`): an error, the set made all
         // the same.
+        let mut said = false;
         if self.0.errors.full() {
             if let Some(why) = crate::gpu::feature_check::query_set(self.0.features, desc) {
                 self.0.errors.invalid(why);
+                said = true;
             }
         }
         let with = self.0.count(|c| &c.query_sets, None);
-        if let crate::gpu::QueryType::Occlusion = desc.ty {
+        // Zeros in shared memory: what an occlusion set is, and what stands for timestamps the
+        // device has none of, so that what uses it records harmlessly and resolves to 0.
+        let zeros = || {
             let size = 8 * desc.count.max(1) as usize;
             let options = MTLResourceOptions::StorageModeShared;
             let buffer = self.0.raw.newBufferWithLength_options(size, options);
             let buffer = buffer.unwrap_or_else(|| panic!("gpu: no memory for {size} bytes"));
-            // Shared memory: zeroed here, so a query no pass writes resolves to 0.
             unsafe { std::ptr::write_bytes(buffer.contents().as_ptr().cast::<u8>(), 0, size) };
             if let Some(label) = desc.label {
                 buffer.setLabel(Some(&NSString::from_str(label)));
             }
-            let samples = Samples::Visibility(buffer, desc.count);
-            return QuerySet(Kept::with(&self.0.list, samples, with));
+            Samples::Visibility(buffer, desc.count)
+        };
+        if let crate::gpu::QueryType::Occlusion = desc.ty {
+            return QuerySet(Kept::with(&self.0.list, zeros(), with));
         }
         // Made as timestamps all the same, so what uses it records harmlessly.
         if !matches!(desc.ty, crate::gpu::QueryType::Timestamp) {
@@ -166,6 +171,7 @@ impl Device {
                 desc.label
             );
             self.0.errors.invalid(message);
+            said = true;
         }
         let out = MTLCounterSampleBufferDescriptor::new();
         out.setStorageMode(MTLStorageMode::Shared);
@@ -173,14 +179,29 @@ impl Device {
         if let Some(label) = desc.label {
             out.setLabel(&NSString::from_str(label));
         }
-        let sets = self.0.raw.counterSets().expect("gpu: counters");
-        let timestamps = sets
-            .iter()
-            .find(|set| &*set.name() == ns_string!("timestamp"));
-        out.setCounterSet(Some(&timestamps.expect("gpu: timestamps")));
-        let samples = self.0.raw.newCounterSampleBufferWithDescriptor_error(&out);
-        let samples = samples.unwrap_or_else(|e| panic!("gpu: {}", e.localizedDescription()));
-        QuerySet(Kept::with(&self.0.list, Samples::Counters(samples), with))
+        // A device without a timestamp counter set, or one that makes no sample buffer of this
+        // count: an error unless one was said above, and zeros in its place.
+        let timestamps = self.0.raw.counterSets().and_then(|sets| {
+            sets.iter()
+                .find(|set| &*set.name() == ns_string!("timestamp"))
+        });
+        let made = timestamps.ok_or_else(|| "the device has no timestamp counters".to_string());
+        let made = made.and_then(|set| {
+            out.setCounterSet(Some(&set));
+            let samples = self.0.raw.newCounterSampleBufferWithDescriptor_error(&out);
+            samples.map_err(|e| e.localizedDescription().to_string())
+        });
+        let samples = match made {
+            Ok(samples) => Samples::Counters(samples),
+            Err(why) => {
+                if !said {
+                    let label = desc.label;
+                    self.0.errors.invalid(format!("query set {label:?}: {why}"));
+                }
+                zeros()
+            }
+        };
+        QuerySet(Kept::with(&self.0.list, samples, with))
     }
 }
 
@@ -234,7 +255,7 @@ impl CommandEncoder {
 
     /// A command names `life` (`DeviceErrors::uses`): whether it may be recorded.
     #[inline(always)]
-    fn named(&mut self, life: &Life, what: impl FnOnce() -> String) -> bool {
+    pub(super) fn named(&mut self, life: &Life, what: impl FnOnce() -> String) -> bool {
         let errors = &self.open.0.errors;
         errors.uses(&mut self.invalid, &mut self.uses, life, what)
     }

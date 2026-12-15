@@ -39,7 +39,11 @@ static BY_LABEL: Mutex<Vec<(Box<str>, [u64; 3])>> = Mutex::new(Vec::new());
 
 fn by_label() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("BLOOM_PASS_STATS").is_ok_and(|v| !v.is_empty() && v != "0"))
+    let legacy = || std::env::var("BLOOM_PASS_STATS").is_ok_and(|v| !v.is_empty() && v != "0");
+    // `Diagnostics::pass_stats`, process-wide; unsaid, the variable.
+    super::vocab::PASS_STATS
+        .get()
+        .unwrap_or_else(|| *ON.get_or_init(legacy))
 }
 
 /// The render passes ended since the previous call, by label: `[passes, draws, triangles]`.

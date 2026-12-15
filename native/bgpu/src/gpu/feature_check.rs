@@ -62,8 +62,178 @@ pub(crate) fn texture(features: Features, desc: &TextureDescriptor<'_>) -> Optio
     ))
 }
 
+/// Why a texture of `desc` is past the device's `limits` or WebGPU's rules on sizes: a side of 0
+/// or past the dimension's limit, more layers than the limit, more mips than the size has, or a
+/// sample count other than 1 or 4. Checked always, before the driver, which may end the program on
+/// such a texture (Metal does on a side of 0).
+pub(crate) fn size(limits: &crate::gpu::Limits, desc: &TextureDescriptor<'_>) -> Option<String> {
+    use crate::gpu::TextureDimension as D;
+    let label = desc.label.unwrap_or("(unlabeled)");
+    let size = desc.size;
+    let (width, height, depth) = (size.width, size.height, size.depth_or_array_layers);
+    let (side, sides, layers) = match desc.dimension {
+        D::D1 => (limits.max_texture_dimension_1d, [width, 1, 1], depth),
+        D::D2 => (limits.max_texture_dimension_2d, [width, height, 1], depth),
+        D::D3 => (limits.max_texture_dimension_3d, [width, height, depth], 1),
+    };
+    let storage = desc
+        .usage
+        .contains(crate::gpu::TextureUsages::STORAGE_BINDING);
+    let wrong = if width == 0 || height == 0 || depth == 0 {
+        format!("a size of 0 ({width}x{height}x{depth})")
+    } else if desc.dimension == D::D1 && (height, depth) != (1, 1) {
+        format!("a 1D texture of {width}x{height}x{depth}: height and depth must be 1")
+    } else if sides.iter().any(|&n| n > side) {
+        format!("{width}x{height}x{depth}, past the side of {side}")
+    } else if layers > limits.max_texture_array_layers {
+        let most = limits.max_texture_array_layers;
+        format!("{layers} layers, past {most}")
+    } else if desc.mip_level_count == 0 || desc.mip_level_count > size.max_mips(desc.dimension) {
+        format!("{} mips, which its size has not", desc.mip_level_count)
+    } else if !matches!(desc.sample_count, 1 | 4) {
+        format!("{} samples, not 1 or 4", desc.sample_count)
+    } else if desc.sample_count == 4
+        && (desc.dimension != D::D2 || desc.mip_level_count != 1 || depth != 1 || storage)
+    {
+        "4 samples, and not 2D of one mip and one layer without storage".into()
+    } else {
+        return None;
+    };
+    Some(format!("texture {label:?}: {wrong}"))
+}
+
+/// Why `desc` may not be made by a backend that has no format for one of its formats (`has`
+/// says which it has): checked always, not only with `Validation::Full`, as the texture could not
+/// be made at all. Then the texture is made of `INSTEAD`, invalid.
+pub(crate) fn unmapped(
+    has: impl Fn(TextureFormat) -> bool,
+    desc: &TextureDescriptor<'_>,
+) -> Option<String> {
+    let formats = std::iter::once(&desc.format).chain(desc.view_formats);
+    let format = formats.copied().find(|format| !has(*format))?;
+    let label = desc.label.unwrap_or("(unlabeled)");
+    Some(format!("texture {label:?}: this backend has no {format:?}"))
+}
+
 /// What a texture that may not be made is made of: every usage allows it.
 pub(crate) const INSTEAD: TextureFormat = TextureFormat::Rgba8Unorm;
+
+/// What stands for a depth or stencil texture that may not be made: every backend has it, with a
+/// What stands for a depth texture that may not be made: every backend has it, with a depth view,
+/// so a pass that attaches it as depth still begins.
+pub(crate) const INSTEAD_DEPTH: TextureFormat = TextureFormat::Depth32Float;
+
+/// What stands for a depth-and-stencil or stencil texture: the same, with a stencil aspect, so a
+/// stencil view and a pipeline with stencil match it (32-bit depth and 8-bit stencil everywhere).
+pub(crate) const INSTEAD_STENCIL: TextureFormat = TextureFormat::Depth24PlusStencil8;
+
+/// What stands for a texture that may not be made, made invalid: `INSTEAD`, `INSTEAD_DEPTH` or
+/// `INSTEAD_STENCIL`, fitted to `size`'s rules (which a driver may answer by ending the program, as
+/// Metal does on a side of 0). It keeps `desc`'s size, mips and layers where they fit, so that
+/// views and copies of it stay in range as they would be in `desc`; past them, the most there may
+/// be. `small` (the device refused even that, so memory): each side the least its mips need.
+pub(crate) fn instead<'a>(
+    limits: &crate::gpu::Limits,
+    desc: &TextureDescriptor<'a>,
+    small: bool,
+) -> TextureDescriptor<'a> {
+    use crate::gpu::{TextureDimension as D, TextureUsages};
+    let format = match (
+        desc.format.is_depth_stencil_format(),
+        desc.format.has_stencil_aspect(),
+    ) {
+        (false, _) => INSTEAD,
+        (true, false) => INSTEAD_DEPTH,
+        (true, true) => INSTEAD_STENCIL,
+    };
+    let mut usage = desc.usage;
+    if format != INSTEAD {
+        // No backend has storage of depth.
+        usage.set(TextureUsages::STORAGE_BINDING, false);
+    }
+    let side = match desc.dimension {
+        D::D1 => limits.max_texture_dimension_1d,
+        D::D2 => limits.max_texture_dimension_2d,
+        D::D3 => limits.max_texture_dimension_3d,
+    }
+    .max(1);
+    let multisampled = desc.sample_count == 4
+        && desc.dimension == D::D2
+        && !usage.contains(TextureUsages::STORAGE_BINDING);
+    let most_mips = match desc.dimension {
+        D::D1 => 1,
+        _ => 32 - side.leading_zeros(),
+    };
+    let mips = match multisampled {
+        true => 1,
+        false => desc.mip_level_count.clamp(1, most_mips),
+    };
+    // A side so long that the mips fit, and no longer than the limit.
+    let least = 1u32 << (mips - 1);
+    let fit = |n: u32| match small {
+        true => least,
+        false => n.clamp(least, side),
+    };
+    let size = desc.size;
+    let layers = match multisampled {
+        true => 1,
+        false => size
+            .depth_or_array_layers
+            .clamp(1, limits.max_texture_array_layers.max(1)),
+    };
+    let (width, height, depth) = match desc.dimension {
+        D::D1 => (fit(size.width), 1, 1),
+        D::D2 => (fit(size.width), fit(size.height), layers),
+        D::D3 => (
+            fit(size.width),
+            fit(size.height),
+            fit(size.depth_or_array_layers),
+        ),
+    };
+    TextureDescriptor {
+        size: crate::gpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: depth,
+        },
+        mip_level_count: mips,
+        sample_count: if multisampled { 4 } else { 1 },
+        format,
+        usage,
+        view_formats: &[],
+        ..*desc
+    }
+}
+
+/// Why `create_texture_with_data` may not write `data` to a texture of `desc`: a format with no
+/// one copy size (both aspects of depth and stencil, or two planes), mips the size has not, or
+/// fewer bytes than the texture has. Then the texture is made of `INSTEAD`, invalid, unwritten.
+pub(crate) fn with_data(desc: &TextureDescriptor<'_>, data: usize) -> Option<String> {
+    let label = desc.label.unwrap_or("(unlabeled)");
+    let format = desc.format;
+    let Some(block_bytes) = format.block_copy_size(None) else {
+        return Some(format!(
+            "texture {label:?}: {format:?} cannot be written whole; write each aspect"
+        ));
+    };
+    let mips = desc.mip_level_count;
+    if mips == 0 || mips > desc.size.max_mips(desc.dimension) {
+        return Some(format!(
+            "texture {label:?}: {mips} mips, more than its size has"
+        ));
+    }
+    let (block_width, block_height) = format.block_dimensions();
+    let mut needs = 0u64;
+    for mip in 0..mips {
+        let size = desc.size.mip_level_size(mip, desc.dimension);
+        let row = u64::from(size.width.div_ceil(block_width)) * u64::from(block_bytes);
+        let rows = u64::from(size.height.div_ceil(block_height));
+        // A 2D mip's size counts its layers as depth, so this is every layer's.
+        needs += row * rows * u64::from(size.depth_or_array_layers);
+    }
+    (needs > data as u64)
+        .then(|| format!("texture {label:?}: {data} bytes of data, and the texture has {needs}"))
+}
 
 /// Why `desc` may not be made on a device with `features`; the set is made all the same.
 pub(crate) fn query_set(features: Features, desc: &QuerySetDescriptor<'_>) -> Option<String> {

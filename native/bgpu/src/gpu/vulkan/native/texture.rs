@@ -137,7 +137,10 @@ pub fn aspect(format: TextureFormat) -> vk::ImageAspectFlags {
 
 impl Texture {
     /// Not zeroed: that is the caller's.
-    pub(super) fn new(core: &Arc<Core>, desc: &TextureDescriptor<'_>) -> Self {
+    /// The usage, the flags and the type Vulkan makes the image of `desc` with.
+    fn shape(
+        desc: &TextureDescriptor<'_>,
+    ) -> (vk::ImageUsageFlags, vk::ImageCreateFlags, vk::ImageType) {
         let attachment = match desc.format.is_depth_stencil_format() {
             true => vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
             false => vk::ImageUsageFlags::COLOR_ATTACHMENT,
@@ -167,13 +170,69 @@ impl Texture {
         if !desc.view_formats.is_empty() {
             flags |= vk::ImageCreateFlags::MUTABLE_FORMAT;
         }
+        let ty = match desc.dimension {
+            TextureDimension::D1 => vk::ImageType::TYPE_1D,
+            TextureDimension::D2 => vk::ImageType::TYPE_2D,
+            TextureDimension::D3 => vk::ImageType::TYPE_3D,
+        };
+        (usage, flags, ty)
+    }
+
+    /// Why the device cannot make `desc`, if it cannot (`vkGetPhysicalDeviceImageFormatProperties`):
+    /// making an image it cannot is undefined, so `create_texture` asks first, with
+    /// `Validation::Full`.
+    pub(super) fn unmakeable(core: &Core, desc: &TextureDescriptor<'_>) -> Option<String> {
+        let (usage, flags, ty) = Self::shape(desc);
+        let format = convert::try_format(desc.format)?;
+        let tiling = vk::ImageTiling::OPTIMAL;
+        let instance = &core.loaded.raw;
+        let has = unsafe {
+            instance.get_physical_device_image_format_properties(
+                core.physical,
+                format,
+                ty,
+                tiling,
+                usage,
+                flags,
+            )
+        };
+        let label = desc.label.unwrap_or("(unlabeled)");
+        let has = match has {
+            Ok(has) => has,
+            Err(error) => {
+                let format = desc.format;
+                return Some(format!(
+                    "texture {label:?}: the device has no {format:?} so: {error}"
+                ));
+            }
+        };
+        let size = desc.size;
+        let depth = match desc.dimension {
+            TextureDimension::D3 => size.depth_or_array_layers,
+            _ => 1,
+        };
+        let samples = convert::samples(desc.sample_count);
+        let fits = size.width <= has.max_extent.width
+            && size.height <= has.max_extent.height
+            && depth <= has.max_extent.depth
+            && desc.mip_level_count <= has.max_mip_levels
+            && desc.array_layer_count() <= has.max_array_layers
+            && has.sample_counts.contains(samples);
+        (!fits).then(|| {
+            format!(
+                "texture {label:?}: past what the device makes of {:?}",
+                desc.format
+            )
+        })
+    }
+
+    pub(super) fn new(core: &Arc<Core>, desc: &TextureDescriptor<'_>) -> Self {
+        let (usage, flags, ty) = Self::shape(desc);
+        let layers = desc.array_layer_count();
+        let size = desc.size;
         let info = vk::ImageCreateInfo::default()
             .flags(flags)
-            .image_type(match desc.dimension {
-                TextureDimension::D1 => vk::ImageType::TYPE_1D,
-                TextureDimension::D2 => vk::ImageType::TYPE_2D,
-                TextureDimension::D3 => vk::ImageType::TYPE_3D,
-            })
+            .image_type(ty)
             .format(convert::format(desc.format))
             .extent(vk::Extent3D {
                 width: size.width,

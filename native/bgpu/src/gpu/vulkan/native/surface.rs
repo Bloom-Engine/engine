@@ -501,7 +501,8 @@ impl Surface<'_> {
                 .height
                 .clamp(has.min_image_extent.height, has.max_image_extent.height),
         };
-        if std::env::var_os("BLOOM_VULKAN_SURFACE_LOG").is_some() {
+        let log = self.window.loaded.options.debug.surface_log;
+        if log.unwrap_or_else(|| std::env::var_os("BLOOM_VULKAN_SURFACE_LOG").is_some()) {
             eprintln!(
                 "gpu surface: asked {}x{}, surface {has:?}",
                 config.width, config.height

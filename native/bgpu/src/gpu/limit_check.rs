@@ -23,11 +23,15 @@ use super::{
 /// Whether layouts are checked in this process.
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("BLOOM_GPU_CHECK").as_deref() {
+    // `Diagnostics::checks`, process-wide; unsaid, the variable, then the build.
+    let legacy = || match std::env::var("BLOOM_GPU_CHECK").as_deref() {
         Ok("1") => true,
         Ok("0") => false,
         _ => cfg!(debug_assertions),
-    })
+    };
+    super::vocab::CHECKS
+        .get()
+        .unwrap_or_else(|| *ON.get_or_init(legacy))
 }
 
 /// What one shader stage binds.

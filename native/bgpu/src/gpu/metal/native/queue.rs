@@ -256,10 +256,15 @@ impl Shared {
         idle
     }
 
-    /// What was dropped, if no commands are left but the writes. Those count their
-    /// objects, so it need not wait for a submission.
+    /// What was dropped, if no commands are running or open and no writes wait for the next
+    /// submission. Writes count their objects, but not their memory: a destroyed buffer or texture
+    /// on the list (`metal::Purge`) empties its memory when dropped, under a pending upload or
+    /// zeroing into it. So the list waits for that submission, which takes it.
     fn unused(&self, state: &State) -> Dropped {
         if !state.running.iter().all(Submission::done) {
+            return Dropped::new();
+        }
+        if state.uploads.is_some() || !state.zeros.is_empty() {
             return Dropped::new();
         }
         let dropped = self.list.take();

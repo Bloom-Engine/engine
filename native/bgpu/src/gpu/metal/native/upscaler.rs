@@ -48,7 +48,11 @@ fn descriptor_class() -> Option<&'static AnyClass> {
 /// `BLOOM_PLATFORM_UPSCALER=off` hides it, for an A/B in one binary.
 fn off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
-    *OFF.get_or_init(|| std::env::var("BLOOM_PLATFORM_UPSCALER").is_ok_and(|v| v.trim() == "off"))
+    // `Lacking::platform_upscaler`, process-wide; unsaid, the variable.
+    let legacy = || std::env::var("BLOOM_PLATFORM_UPSCALER").is_ok_and(|v| v.trim() == "off");
+    crate::gpu::vocab::NO_PLATFORM_UPSCALER
+        .get()
+        .unwrap_or_else(|| *OFF.get_or_init(legacy))
 }
 
 fn usages(usage: MTLTextureUsage) -> TextureUsages {
@@ -208,6 +212,22 @@ impl CommandEncoder {
         upscaler: &mut PlatformUpscaler,
         inputs: &PlatformUpscaleInputs<'_>,
     ) {
+        // A destroyed or invalid input or output: not recorded (`DeviceErrors::uses`).
+        let textures = [
+            Some(inputs.color),
+            Some(inputs.depth),
+            Some(inputs.motion),
+            inputs.reactive,
+            inputs.exposure,
+            Some(inputs.output),
+        ];
+        for texture in textures.into_iter().flatten() {
+            if !self.named(texture.life(), || {
+                "a texture of the platform upscaler".into()
+            }) {
+                return;
+            }
+        }
         let desc = upscaler.desc;
         let check = |texture: &Texture, usage: TextureUsages, what: &str| {
             assert!(
