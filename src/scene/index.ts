@@ -77,6 +77,7 @@ declare function bloom_scene_attach_model_lod(
   maxCoverage: number,
 ): number;
 declare function bloom_scene_set_material_color(handle: number, r: number, g: number, b: number, a: number): number;
+declare function bloom_scene_set_indirect_occlusion(handle: number, occlusion: number): number;
 declare function bloom_scene_set_material_pbr(handle: number, roughness: number, metalness: number): number;
 declare function bloom_scene_set_material_emissive(handle: number, r: number, g: number, b: number): number;
 declare function bloom_scene_set_material_layered_pbr(
@@ -507,6 +508,16 @@ export function updateSceneNodeGeometry(
  */
 export function setSceneNodeColor(handle: SceneNodeHandle, r: number, g: number, b: number, a: number = 255): boolean {
   return bloom_scene_set_material_color(handle, r / 255, g / 255, b / 255, a / 255) !== 0;
+}
+
+/**
+ * Occlusion of a node's indirect light, 0 to 1 (1, the default: none). The probes, the bounce and the sky's diffuse and
+ * specular light on the node are multiplied by it, as by a vertex occlusion baked into its vertex alpha; direct light
+ * is not. Opt-in with setVertexOcclusion(true); opaque nodes only, and never makes a node blend. Per node, so per placed
+ * instance of a shared model: a jar inside a dark room takes that room's light, not the open sky's.
+ */
+export function setSceneNodeIndirectOcclusion(handle: SceneNodeHandle, occlusion: number): boolean {
+  return bloom_scene_set_indirect_occlusion(handle, occlusion) !== 0;
 }
 
 /**

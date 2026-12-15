@@ -180,6 +180,15 @@ impl Renderer {
                 [v[0][2], v[1][2], v[2][2], 0.0],
                 [0.0, 0.0, 0.0, 1.0],
             ];
+            // (a room's box, as the room light has it: a miss inside takes no sky)
+            let l = &self.lighting_uniforms;
+            let room_n = (l.room_count[0] as usize).min(super::types::MAX_ROOM_LIGHTS);
+            let mut rooms = [[0.0f32; 4]; super::types::MAX_ROOM_LIGHTS * 2];
+            for i in 0..room_n {
+                rooms[i * 2] = l.room_lights[i * super::types::ROOM_LIGHT_WORDS];
+                rooms[i * 2 + 1] = l.room_lights[i * super::types::ROOM_LIGHT_WORDS + 1];
+            }
+            let cam = l.camera_pos;
             let sp = SsrParams {
                 inv_proj,
                 proj: self.current_proj_matrix,
@@ -209,6 +218,8 @@ impl Renderer {
                     // fallback greys the sky as the scene shader does.
                     self.weather_params[0],
                 ],
+                cam_rooms: [cam[0], cam[1], cam[2], room_n as f32],
+                rooms,
             };
             self.ssr_uniform_buffer.write(&self.queue, &sp);
 

@@ -329,7 +329,19 @@ pub(super) struct LightingUniforms {
     /// room's fill: irradiance per unit flux, the light the room gives back
     /// to itself). See `room_light_irradiance` in the scene shader.
     pub(super) room_lights: [[f32; 4]; MAX_ROOM_LIGHTS * ROOM_LIGHT_WORDS],
+    /// How many occluders each room light has this frame (`set_room_occluder`,
+    /// opt-in; begin_frame resets them to 0): room i's count in word i / 4,
+    /// lane i % 4.
+    pub(super) room_occ_count: [[f32; 4]; MAX_ROOM_LIGHTS / 4],
+    /// MAX_ROOM_OCCLUDERS a room, two vec4s each: a capsule (or a sphere,
+    /// its two ends one point) standing for a thing in the room: one end xyz
+    /// and the radius, the other end xyz (w unused). The room light's patch
+    /// and fill are shaded by them. See `room_light_irradiance`.
+    pub(super) room_occ: [[f32; 4]; MAX_ROOM_LIGHTS * MAX_ROOM_OCCLUDERS * 2],
 }
+
+/// Occluders a room light can have a frame (`set_room_occluder`).
+pub(crate) const MAX_ROOM_OCCLUDERS: usize = 16;
 
 /// Room lights a frame (`set_room_light`) and the vec4 words of each.
 pub(crate) const MAX_ROOM_LIGHTS: usize = 12;
@@ -382,6 +394,8 @@ impl LightingUniforms {
             bounce_cells: [[0; 4]; BOUNCE_CELLS / 2],
             room_count: [0.0; 4],
             room_lights: [[0.0; 4]; MAX_ROOM_LIGHTS * ROOM_LIGHT_WORDS],
+            room_occ_count: [[0.0; 4]; MAX_ROOM_LIGHTS / 4],
+            room_occ: [[0.0; 4]; MAX_ROOM_LIGHTS * MAX_ROOM_OCCLUDERS * 2],
         }
     }
 }
@@ -1316,6 +1330,11 @@ pub(super) struct SsrParams {
     /// EN-021 — x = env max LOD, y = env intensity, z = step curve
     /// (1 = even steps), w unused.
     pub(super) params2: [f32; 4],
+    /// The camera's world position and w = the room boxes in use: a miss
+    /// inside a room box takes no sky (`env_outdoors` in the SSR shader).
+    pub(super) cam_rooms: [f32; 4],
+    /// The scene's room boxes this frame (set_room_box), two words each.
+    pub(super) rooms: [[f32; 4]; MAX_ROOM_LIGHTS * 2],
 }
 
 #[repr(C)]

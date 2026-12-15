@@ -179,6 +179,31 @@ impl Renderer {
         true
     }
 
+    /// Opt-in, for this frame: occluder `slot` (0 .. MAX_ROOM_OCCLUDERS) of
+    /// room light `index` is a capsule from `a` to `b` of `radius` (a sphere
+    /// when the two ends are one point): a thing standing in the room, a jar,
+    /// a grain bin, an open door's leaf. The room light is shaded by it: the
+    /// patch's light where the thing stands between a surface and the patch
+    /// (soft by the patch's size), and the room's fill close round it (a
+    /// sphere's occlusion, so the floor under a jar darkens to its foot). A
+    /// surface inside the capsule is not shaded by it (the thing itself).
+    /// Occluders in use are 0 .. the highest slot set this frame. False past
+    /// the limits, for a value that is not finite or a radius not above 0.
+    pub fn set_room_occluder(&mut self, index: usize, slot: usize, a: [f64; 3], b: [f64; 3], radius: f64) -> bool {
+        use super::types::{MAX_ROOM_LIGHTS, MAX_ROOM_OCCLUDERS};
+        let finite = a.iter().chain(b.iter()).all(|v| v.is_finite()) && radius.is_finite();
+        if index >= MAX_ROOM_LIGHTS || slot >= MAX_ROOM_OCCLUDERS || !finite || radius <= 0.0 {
+            return false;
+        }
+        let w = (index * MAX_ROOM_OCCLUDERS + slot) * 2;
+        let l = &mut self.lighting_uniforms;
+        l.room_occ[w] = [a[0] as f32, a[1] as f32, a[2] as f32, radius as f32];
+        l.room_occ[w + 1] = [b[0] as f32, b[1] as f32, b[2] as f32, 0.0];
+        let c = &mut l.room_occ_count[index / 4][index % 4];
+        *c = c.max((slot + 1) as f32);
+        true
+    }
+
     /// The bounce grid: "x0 z0 cell n" then n*n cells (z rows of x), each
     /// eight numbers: the ground's albedo rgb and sunlit share, the walls'
     /// albedo rgb and view share. n must be the engine's BOUNCE_SIDE. Kept

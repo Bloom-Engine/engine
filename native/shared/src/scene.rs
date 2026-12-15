@@ -359,6 +359,12 @@ pub struct SceneNode {
     /// A cross-fade with another level of detail of the same thing
     /// (`SceneGraph::set_dissolve`, the shader's `dissolved`): 0 solid.
     pub(crate) dissolve: f32,
+    /// Occlusion of the node's indirect light (`SceneGraph::set_indirect_occlusion`):
+    /// 1 none. For an opaque node it goes out as the tint's alpha, which the
+    /// scene shader (with set_vertex_occlusion on) multiplies into the vertex
+    /// alpha it reads as occlusion: a jar inside a dark room takes that room's
+    /// indirect light, not the open sky's. Per node, so per placed instance.
+    pub(crate) indirect_occlusion: f32,
 }
 
 /// What the frame's scene prepare was made of, for the profiler's hitch line
@@ -474,6 +480,17 @@ impl SceneNode {
     pub(crate) fn depth_prepassed(&self) -> bool {
         !self.material.opacity.is_finite() || self.material.opacity >= 1.0
     }
+    /// The tint's alpha: the opacity (non-finite draws as 1), or for an
+    /// opaque node its indirect occlusion (set_indirect_occlusion). The
+    /// routing still reads the opacity, so the occlusion never makes a node
+    /// blend.
+    pub(crate) fn tint_alpha(&self) -> f32 {
+        if self.depth_prepassed() {
+            self.indirect_occlusion
+        } else {
+            self.material.opacity
+        }
+    }
 
     fn new() -> Self {
         Self {
@@ -548,6 +565,7 @@ impl SceneNode {
             batch_uniform_key: None,
             batch_order: 0,
             dissolve: 0.0,
+            indirect_occlusion: 1.0,
         }
     }
 
@@ -790,6 +808,23 @@ impl SceneGraph {
             batch_order_dirty: false,
             batch_count: 0,
             residency: residency::State::default(),
+        }
+    }
+
+    /// Occlusion of a node's indirect light, 0 to 1 (1, the default: none):
+    /// the probes, the bounce and the sky's diffuse and specular light are
+    /// multiplied by it, as by a baked vertex occlusion; direct light is not.
+    /// Opt-in with set_vertex_occlusion (the renderer ignores it otherwise);
+    /// opaque nodes only. For things placed inside rooms whose walls carry
+    /// their occlusion in vertex alpha.
+    pub fn set_indirect_occlusion(&mut self, handle: f64, occlusion: f32) {
+        if let Some(node) = self.nodes.get_mut(handle) {
+            // in steps: batched nodes share a uniform slot per value
+            node.indirect_occlusion = if occlusion.is_finite() {
+                (occlusion.clamp(0.0, 1.0) * 255.0).round() / 255.0
+            } else {
+                1.0
+            };
         }
     }
 
@@ -2520,11 +2555,7 @@ impl SceneGraph {
                 for (i, value) in world.iter().flatten().enumerate() {
                     bits[i] = value.to_bits();
                 }
-                let opacity = if node.material.opacity.is_finite() {
-                    node.material.opacity
-                } else {
-                    1.0
-                };
+                let opacity = node.tint_alpha();
                 let key: BatchUniformKey = (
                     bits,
                     [
@@ -2669,11 +2700,7 @@ impl SceneGraph {
             // when a default-arg alpha isn't provided) — a single
             // NaN in model_tint.w propagates through every shader
             // output.
-            let opacity = if node.material.opacity.is_finite() {
-                node.material.opacity
-            } else {
-                1.0
-            };
+            let opacity = node.tint_alpha();
             let tint = [
                 node.material.color[0],
                 node.material.color[1],
