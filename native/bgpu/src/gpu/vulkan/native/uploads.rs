@@ -228,30 +228,35 @@ impl Device {
         buffer
     }
 
-    pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
-        // A format of a feature the device was not asked for (`Validation::Full`): an error, and an
-        // invalid texture of a plain format.
-        // A format this backend has none of: an error, never a panic, with or without it.
+    /// Why `desc` may not be made. A format this backend has none of: always (never a panic). With
+    /// `Validation::Full`, a format of a feature the device was not asked for, and one the device
+    /// cannot make even with it (its format properties).
+    fn refused(&self, desc: &TextureDescriptor<'_>) -> Option<String> {
         let has = |format| crate::gpu::vulkan::convert::try_format(format).is_some();
-        let refused = crate::gpu::feature_check::unmapped(has, desc).or_else(|| {
-            let full = self.0.errors.full();
-            let lacks = || crate::gpu::feature_check::texture(self.0.features, desc);
-            // Even with the feature, one the device cannot make (its format properties).
-            full.then(|| lacks().or_else(|| Texture::unmakeable(&self.0.core, desc)))?
-        });
-        let instead;
-        let desc = match &refused {
-            Some(why) => {
-                self.0.errors.invalid(why.clone());
-                instead = crate::gpu::TextureDescriptor {
-                    format: crate::gpu::feature_check::INSTEAD,
-                    view_formats: &[],
-                    ..*desc
-                };
-                &instead
+        let size = || crate::gpu::feature_check::size(&self.0.limits, desc);
+        crate::gpu::feature_check::unmapped(has, desc)
+            .or_else(size)
+            .or_else(|| {
+                let full = self.0.errors.full();
+                let lacks = || crate::gpu::feature_check::texture(self.0.features, desc);
+                full.then(|| lacks().or_else(|| Texture::unmakeable(&self.0.core, desc)))?
+            })
+    }
+
+    pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
+        // One that may not be made: an error, and an invalid texture of a plain format, small if
+        // the device cannot make even that at this size.
+        let refused = self.refused(desc);
+        let instead = refused.as_ref().map(|why| {
+            use crate::gpu::feature_check::instead;
+            self.0.errors.invalid(why.clone());
+            let fits = instead(&self.0.limits, desc, false);
+            match Texture::unmakeable(&self.0.core, &fits) {
+                None => fits,
+                Some(_) => instead(&self.0.limits, desc, true),
             }
-            None => desc,
-        };
+        });
+        let desc = instead.as_ref().unwrap_or(desc);
         let texture = Texture::new(&self.0.core, desc);
         // A compressed format cannot be cleared, and is made to be written all over.
         if desc.format.is_compressed() {
@@ -311,6 +316,21 @@ impl DeviceExt for Device {
         order: TextureDataOrder,
         data: &[u8],
     ) -> Texture {
+        // Data that cannot be written: an error, and an invalid texture, unwritten.
+        if let Some(why) = crate::gpu::feature_check::with_data(desc, data.len()) {
+            self.0.errors.invalid(why);
+            let texture = self.create_texture(&crate::gpu::feature_check::instead(
+                &self.0.limits,
+                desc,
+                false,
+            ));
+            texture.life().invalidate();
+            return texture;
+        }
+        // A texture that may not be made: what `create_texture` makes of it, unwritten.
+        if self.refused(desc).is_some() {
+            return self.create_texture(desc);
+        }
         // Every texel is written, so none is zeroed.
         let texture = Texture::new(&self.0.core, desc);
         texture.take_unzeroed();
