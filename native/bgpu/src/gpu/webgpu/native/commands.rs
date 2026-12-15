@@ -66,15 +66,16 @@ impl Device {
         CommandEncoder(Handle(unsafe { imports::encoder_begin() }))
     }
 
-    /// Timestamp queries only: a browser has occlusion queries too, which the engine does not make.
+    /// Timestamp and occlusion queries: a browser has no others.
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
-        assert!(
-            matches!(desc.ty, crate::gpu::QueryType::Timestamp),
-            "gpu: only timestamp query sets in a browser"
-        );
+        let ty = match desc.ty {
+            crate::gpu::QueryType::Timestamp => 0,
+            crate::gpu::QueryType::Occlusion => 1,
+            other => panic!("gpu: no {other:?} query sets in a browser"),
+        };
         let (label, len) = super::core::label(desc.label);
         QuerySet(Handle(unsafe {
-            imports::query_set_create(desc.count, label, len)
+            imports::query_set_create(ty, desc.count, label, len)
         }))
     }
 }
@@ -102,6 +103,16 @@ impl CommandEncoder {
     pub fn finish(self) -> CommandBuffer {
         unsafe { imports::encoder_finish(self.handle()) };
         CommandBuffer(self.0)
+    }
+
+    /// A pass with occlusion queries in `queries` (WebGPU's `occlusionQuerySet`).
+    pub fn begin_render_occluded(
+        &mut self,
+        targets: &RenderTargets<'_>,
+        queries: &QuerySet,
+    ) -> RenderPass<'_> {
+        unsafe { imports::pass_occlusion(queries.0 .0) };
+        self.begin_render(targets)
     }
 
     /// The record `render_pass_begin` of bloom_gpu.js reads.
@@ -411,6 +422,16 @@ impl RenderPass<'_> {
     pub fn set_stencil_reference(&mut self, reference: u32) {
         select(self.pass);
         unsafe { imports::set_stencil_reference(reference) };
+    }
+
+    pub fn begin_occlusion_query(&mut self, index: u32) {
+        select(self.pass);
+        unsafe { imports::begin_occlusion_query(index) };
+    }
+
+    pub fn end_occlusion_query(&mut self) {
+        select(self.pass);
+        unsafe { imports::end_occlusion_query() };
     }
 
     #[inline(always)]

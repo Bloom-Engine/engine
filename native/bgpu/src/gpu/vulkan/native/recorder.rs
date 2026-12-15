@@ -467,6 +467,12 @@ impl Recorder {
         *self.open.insert(self.pool.begin(&self.core.raw))
     }
 
+    /// The commands that run before the render pass being recorded: still open, for what must
+    /// happen outside it, such as resetting its queries.
+    pub fn before_pass(&self) -> vk::CommandBuffer {
+        self.before.expect("gpu: a pass that began")
+    }
+
     /// The render pass has ended and `require` was called for all it used.
     pub fn end_pass(&mut self) {
         let before = self.before.take().expect("gpu: a pass that began");

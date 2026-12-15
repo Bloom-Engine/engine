@@ -45,6 +45,8 @@ enum Op {
     Viewport(D3D12_VIEWPORT),
     Scissor(RECT),
     Stamp(Raw, u32),
+    /// An occlusion query begun (true) or ended.
+    Occlusion(Raw, u32, bool),
     Pipeline(Raw, D3D_PRIMITIVE_TOPOLOGY),
     Signature(Raw),
     Table(u32, D3D12_GPU_DESCRIPTOR_HANDLE),
@@ -130,6 +132,10 @@ impl Tape {
 
     pub fn stamp(&mut self, heap: &ID3D12QueryHeap, index: u32) {
         self.ops.push(Op::Stamp(Raw::of(heap), index));
+    }
+
+    pub fn occlusion(&mut self, heap: &ID3D12QueryHeap, index: u32, begin: bool) {
+        self.ops.push(Op::Occlusion(Raw::of(heap), index, begin));
     }
 
     #[inline(always)]
@@ -249,6 +255,16 @@ impl Tape {
                     Op::Stamp(heap, index) => list.EndQuery(
                         heap.get::<ID3D12QueryHeap>(),
                         D3D12_QUERY_TYPE_TIMESTAMP,
+                        *index,
+                    ),
+                    Op::Occlusion(heap, index, true) => list.BeginQuery(
+                        heap.get::<ID3D12QueryHeap>(),
+                        D3D12_QUERY_TYPE_BINARY_OCCLUSION,
+                        *index,
+                    ),
+                    Op::Occlusion(heap, index, false) => list.EndQuery(
+                        heap.get::<ID3D12QueryHeap>(),
+                        D3D12_QUERY_TYPE_BINARY_OCCLUSION,
                         *index,
                     ),
                     Op::Pipeline(state, topology) => {

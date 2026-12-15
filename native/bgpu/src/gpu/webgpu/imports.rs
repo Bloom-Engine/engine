@@ -101,7 +101,9 @@ extern "C" {
     pub fn render_pass_begin(encoder: u32, ptr: *const u32) -> u32;
     pub fn compute_pass_begin(encoder: u32) -> u32;
     pub fn pass_timestamps(set: u32, beginning: u32, end: u32);
-    pub fn query_set_create(count: u32, label: *const u8, label_len: usize) -> u32;
+    /// `ty`: 0 timestamps, 1 occlusion.
+    pub fn query_set_create(ty: u32, count: u32, label: *const u8, label_len: usize) -> u32;
+    pub fn pass_occlusion(set: u32);
     pub fn resolve_query_set(
         encoder: u32,
         set: u32,
@@ -120,6 +122,8 @@ extern "C" {
     pub fn set_viewport(x: f32, y: f32, width: f32, height: f32, near: f32, far: f32);
     pub fn set_scissor(x: u32, y: u32, width: u32, height: u32);
     pub fn set_stencil_reference(reference: u32);
+    pub fn begin_occlusion_query(index: u32);
+    pub fn end_occlusion_query();
     pub fn set_blend_constant(r: f64, g: f64, b: f64, a: f64);
     pub fn draw(vertices: u32, instances: u32, first_vertex: u32, first_instance: u32);
     pub fn draw_indexed(
