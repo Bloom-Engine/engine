@@ -191,7 +191,8 @@ notify = { version = "6", optional = true }
 # warnings — was silently dropped on the one platform whose users can't
 # attach a debugger. Route them to console.error instead.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["console"] }
+# HtmlCanvasElement: `gpu::SurfaceTarget::Canvas` (gpu/vocab.rs). wgpu turned it on until issue 402.
+web-sys = { version = "0.3", features = ["console", "HtmlCanvasElement"] }
 
 [[test]]
 name = "animation_unload"
