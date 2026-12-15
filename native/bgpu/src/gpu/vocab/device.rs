@@ -135,6 +135,15 @@ impl fmt::Display for Error {
     }
 }
 
+/// Why a device was lost: WebGPU's `GPUDeviceLostReason`, as wgpu names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceLostReason {
+    /// The GPU, its driver or the system took it away.
+    Unknown = 0,
+    /// The program destroyed it.
+    Destroyed = 1,
+}
+
 /// What is called with an error no scope caught.
 pub trait UncapturedErrorHandler: Fn(Error) + Send + Sync + 'static {}
 impl<T> UncapturedErrorHandler for T where T: Fn(Error) + Send + Sync + 'static {}

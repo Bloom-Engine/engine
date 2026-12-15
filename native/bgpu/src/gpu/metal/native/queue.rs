@@ -37,6 +37,8 @@ pub struct Shared {
     /// Encoders and command buffers not submitted. They may name what is on the list.
     open: AtomicUsize,
     state: Mutex<State>,
+    /// Its error scopes, its handler and its loss (`gpu/device_errors.rs`).
+    pub(crate) errors: crate::gpu::device_errors::DeviceErrors,
 }
 
 pub type Callback = Box<dyn FnOnce() + Send>;
@@ -124,6 +126,7 @@ impl Shared {
             builds: Default::default(),
             open: AtomicUsize::new(0),
             state: Default::default(),
+            errors: Default::default(),
         }
     }
 
@@ -218,9 +221,21 @@ impl Shared {
         for submission in &done {
             for commands in &submission.commands {
                 if let Some(error) = commands.error() {
+                    let code = error.code();
                     // Also what iOS says when an app draws in the background.
                     let error = error.localizedDescription();
                     crate::ffi::log_error(&format!("bloom: the GPU stopped a command: {error}"));
+                    // Only these two mean the device is gone (`gpu/device_errors.rs`); a command
+                    // refused in the background, or one that timed out, leaves it usable.
+                    let gone = [
+                        MTLCommandBufferError::DeviceRemoved,
+                        MTLCommandBufferError::AccessRevoked,
+                    ];
+                    if gone.iter().any(|gone| gone.0 as isize == code) {
+                        let message = format!("a command buffer failed: {error}");
+                        self.errors
+                            .lost(crate::gpu::DeviceLostReason::Unknown, message);
+                    }
                 }
             }
         }
@@ -236,6 +251,8 @@ impl Shared {
         // last): free that too, until nothing new lands. Freed one level a poll, it outlived the
         // poll that freed its holder, and what landed after the device's last poll stayed.
         self.sweep();
+        // Without a lock: the callback may use the device.
+        self.errors.tell();
         idle
     }
 

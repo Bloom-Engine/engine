@@ -3,7 +3,7 @@
 use super::fresh::FreshGroup;
 use super::queue::Queue;
 use super::queue::Shared;
-use super::{errors, Device};
+use super::Device;
 use crate::gpu::descriptors::*;
 use crate::gpu::mapping::{MappedMut, Mapping};
 use crate::gpu::metal::{self, GroupLayout, Kept, Resource, ShaderSource};
@@ -235,12 +235,12 @@ fn stage(
     }
 }
 
-fn check(label: crate::gpu::Label<'_>, built: Result<(), metal::BuildError>) {
+fn check(shared: &Shared, label: crate::gpu::Label<'_>, built: Result<(), metal::BuildError>) {
     let label = label.unwrap_or("(unlabeled)");
     match built {
         Ok(()) => {}
-        Err(metal::BuildError::Shader(error)) => errors::invalid(format!("{label}: {error}")),
-        Err(metal::BuildError::Metal(error)) => errors::failed(format!("{label}: {error}")),
+        Err(metal::BuildError::Shader(error)) => shared.errors.invalid(format!("{label}: {error}")),
+        Err(metal::BuildError::Metal(error)) => shared.errors.failed(format!("{label}: {error}")),
     }
 }
 
@@ -253,7 +253,9 @@ impl Device {
             crate::gpu::ShaderSource::Wgsl(text) => ShaderSource::new(text),
         };
         if let Err(error) = source.parsed() {
-            errors::invalid(format!("shader {:?}: {error}", desc.label));
+            self.0
+                .errors
+                .invalid(format!("shader {:?}: {error}", desc.label));
         }
         ShaderModule(source.into())
     }
@@ -399,7 +401,7 @@ impl Device {
             }),
         };
         let (pipeline, built) = metal::RenderPipeline::new(&self.0.raw, &source);
-        check(desc.label, built);
+        check(&self.0, desc.label, built);
         let with = self.0.count(|c| &c.render_pipelines, None);
         RenderPipeline(Kept::with(&self.0.list, pipeline, with))
     }
@@ -419,7 +421,7 @@ impl Device {
             &layouts,
             &stage(desc.module, desc.entry_point, &desc.compilation_options),
         );
-        check(desc.label, built);
+        check(&self.0, desc.label, built);
         let with = self.0.count(|c| &c.compute_pipelines, None);
         ComputePipeline(Kept::with(&self.0.list, pipeline, with), layouts)
     }

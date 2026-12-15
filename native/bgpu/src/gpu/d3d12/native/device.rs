@@ -33,6 +33,8 @@ pub struct Shared {
     pub info: AdapterInfo,
     pub samplers: Mutex<Vec<(super::objects::SamplerKey, super::objects::Sampler)>>,
     state: Mutex<State>,
+    /// Its error scopes, its handler and its loss (`gpu/device_errors.rs`).
+    pub(crate) errors: crate::gpu::device_errors::DeviceErrors,
 }
 
 pub type Callback = Box<dyn FnOnce() + Send>;
@@ -138,6 +140,7 @@ impl Shared {
             info,
             samplers: Default::default(),
             state: Default::default(),
+            errors: Default::default(),
         }
     }
 
@@ -201,8 +204,22 @@ impl Shared {
         SubmissionIndex(index)
     }
 
+    /// The fence's value: `u64::MAX` once the device is removed, which marks it lost.
     fn completed(&self) -> u64 {
-        unsafe { self.core.fence.GetCompletedValue() }
+        let completed = unsafe { self.core.fence.GetCompletedValue() };
+        if completed == u64::MAX && !self.errors.is_lost() {
+            self.removed("the queue's fence");
+        }
+        completed
+    }
+
+    /// Direct3D 12 removed the device, as `at` found (`gpu/device_errors.rs`). The callback hears it
+    /// at the end of the next `collect`, or at once from the surface.
+    pub(crate) fn removed(&self, at: &str) {
+        let why = unsafe { self.core.raw.GetDeviceRemovedReason() };
+        let message = format!("{at}: the device was removed ({why:?})");
+        self.errors
+            .lost(crate::gpu::DeviceLostReason::Unknown, message);
     }
 
     /// Frees what finished submissions held and calls who waited for them. Returns whether
@@ -235,6 +252,8 @@ impl Shared {
                 drop(more);
             }
         }
+        // Without a lock: the callback may use the device.
+        self.errors.tell();
         idle
     }
 

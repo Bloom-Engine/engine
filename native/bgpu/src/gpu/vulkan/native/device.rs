@@ -32,6 +32,8 @@ pub struct Shared {
     /// The layout of a group a pipeline layout leaves out.
     empty: std::sync::OnceLock<Empty>,
     state: Mutex<State>,
+    /// Its error scopes, its handler and its loss (`gpu/device_errors.rs`).
+    pub(crate) errors: crate::gpu::device_errors::DeviceErrors,
 }
 
 pub type Callback = Box<dyn FnOnce() + Send>;
@@ -114,6 +116,7 @@ impl Shared {
             samplers: Default::default(),
             empty: Default::default(),
             state: Default::default(),
+            errors: Default::default(),
         }
     }
 
@@ -170,11 +173,15 @@ impl Shared {
         let info = [vk::SubmitInfo::default()
             .command_buffers(&commands)
             .signal_semaphores(&signals)];
-        unsafe {
+        let submitted = unsafe {
             let queue = lock(&core.queue);
-            core.raw
-                .queue_submit(*queue, &info, fence)
-                .expect("gpu: commands submitted");
+            core.raw.queue_submit(*queue, &info, fence)
+        };
+        match submitted {
+            Ok(()) => {}
+            // Its fence never signals: `done` counts every submission done once the device is lost.
+            Err(vk::Result::ERROR_DEVICE_LOST) => self.lost_at("vkQueueSubmit"),
+            Err(error) => panic!("gpu: commands submitted: {error:?}"),
         }
         drop(opened);
         // What is dropped after `take` waits for the next submission. An encoder that names
@@ -200,7 +207,25 @@ impl Shared {
     }
 
     fn done(&self, submission: &Submission) -> bool {
-        unsafe { self.core.raw.get_fence_status(submission.fence) }.unwrap_or(true)
+        if self.errors.is_lost() {
+            return true;
+        }
+        match unsafe { self.core.raw.get_fence_status(submission.fence) } {
+            Ok(signalled) => signalled,
+            Err(vk::Result::ERROR_DEVICE_LOST) => {
+                self.lost_at("vkGetFenceStatus");
+                true
+            }
+            Err(_) => true,
+        }
+    }
+
+    /// Vulkan said `ERROR_DEVICE_LOST` to `call` (`gpu/device_errors.rs`). The callback hears it at
+    /// the end of the next `collect`, or at once from the surface.
+    pub(crate) fn lost_at(&self, call: &str) {
+        let message = format!("{call} answered VK_ERROR_DEVICE_LOST");
+        self.errors
+            .lost(crate::gpu::DeviceLostReason::Unknown, message);
     }
 
     /// Frees what finished submissions held and calls who waited for them. Returns whether
@@ -246,6 +271,8 @@ impl Shared {
                 drop(more);
             }
         }
+        // Without a lock: the callback may use the device.
+        self.errors.tell();
         idle
     }
 
@@ -290,8 +317,19 @@ impl Shared {
         if fences.is_empty() {
             return true;
         }
+        if self.errors.is_lost() {
+            return true;
+        }
         let nanoseconds = timeout.map_or(u64::MAX, |t| t.as_nanos().min(u64::MAX as u128) as u64);
-        unsafe { self.core.raw.wait_for_fences(&fences, true, nanoseconds) }.is_ok()
+        match unsafe { self.core.raw.wait_for_fences(&fences, true, nanoseconds) } {
+            Ok(()) => true,
+            // Nothing more will finish: no wait is left.
+            Err(vk::Result::ERROR_DEVICE_LOST) => {
+                self.lost_at("vkWaitForFences");
+                true
+            }
+            Err(_) => false,
+        }
     }
 }
 

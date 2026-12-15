@@ -46,9 +46,12 @@ differences:
   buffer after `map_async`, and `Buffer::map_state()` gives WebGPU's `Unmapped`, `Pending` or `Mapped`.
   `map_async` calls back once all the work submitted before it is done, not only the work that used the
   buffer. bgpu does not refuse a buffer that is used while mapped: that check is the program's.
+- **Errors and loss.** Error scopes are per device and per thread; `on_uncaptured_error`'s handler is per
+  device. With no handler, an uncaught error ends the process. `set_device_lost_callback` hears a lost
+  device once, also when it is set after the loss.
 - **What is missing**, RFC 0004 sections 6 and 8:
   - `map_async` that waits only for the buffer's own last use;
-  - error scopes for recording errors, and device loss;
+  - errors from recording commands (today most are panics);
   - automatic layouts for render pipelines;
   - render bundles, occlusion queries, the blend constant, `destroy()`, and stencil on Metal.
 
