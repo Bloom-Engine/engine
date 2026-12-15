@@ -174,6 +174,41 @@ pub struct Barrier(D3D12_TEXTURE_BARRIER);
 // SAFETY: a pointer to a free-threaded object, not counted.
 unsafe impl Send for Barrier {}
 
+/// Adds `barrier` to those `pending`, which are written in one call. One call must not change the
+/// same subresources twice: in a pass, whose barriers wait for its end, a depth target needed in
+/// DEPTH_READ and then sampled (GENERIC_READ) would be. So a barrier that goes on from where a
+/// pending one on the same subresources leaves them changes that one instead: X to DEPTH_READ
+/// then DEPTH_READ to GENERIC_READ is X to GENERIC_READ; one that comes back to X is dropped.
+/// A pending barrier on other but overlapping subresources is not looked for: the tracker splits
+/// by part only where the parts differ, and a pass needs one subresource in one layout but for
+/// that depth target, which it requires whole or by the same view both times.
+fn fold(pending: &mut Vec<Barrier>, barrier: Barrier) {
+    let new = &barrier.0;
+    let resource =
+        |b: &D3D12_TEXTURE_BARRIER| unsafe { std::mem::transmute_copy::<_, usize>(&b.pResource) };
+    let range = |b: &D3D12_TEXTURE_BARRIER| {
+        let r = &b.Subresources;
+        let planes = (r.FirstPlane, r.NumPlanes);
+        let mips = (r.IndexOrFirstMipLevel, r.NumMipLevels);
+        (mips, r.FirstArraySlice, r.NumArraySlices, planes)
+    };
+    let same = |old: &Barrier| {
+        resource(&old.0) == resource(new)
+            && range(&old.0) == range(new)
+            && old.0.LayoutAfter == new.LayoutBefore
+    };
+    let Some(at) = pending.iter().rposition(same) else {
+        return pending.push(barrier);
+    };
+    let old = &mut pending[at].0;
+    if old.LayoutBefore == new.LayoutAfter {
+        pending.remove(at);
+    } else {
+        old.LayoutAfter = new.LayoutAfter;
+        old.AccessAfter = new.AccessAfter;
+    }
+}
+
 /// Writes texture barriers and, if `memory`, one for all memory before them.
 pub fn write_barriers(list: &ID3D12GraphicsCommandList7, memory: bool, textures: &[Barrier]) {
     if checking() {
@@ -434,8 +469,8 @@ impl Recorder {
                 tracked.first = layout;
             } else {
                 let (mips, layers) = (0..image.mips, 0..image.layers);
-                self.pending
-                    .push(image.barrier(mips, layers, tracked.now, layout));
+                let barrier = image.barrier(mips, layers, tracked.now, layout);
+                fold(&mut self.pending, barrier);
             }
             tracked.now = layout;
             return;
@@ -484,8 +519,8 @@ impl Recorder {
                         parts.now[row + l as usize] = layout;
                     }
                     if was != NONE {
-                        self.pending
-                            .push(image.barrier(mip..mip + 1, layer..end, was, layout));
+                        let barrier = image.barrier(mip..mip + 1, layer..end, was, layout);
+                        fold(&mut self.pending, barrier);
                     }
                 }
                 layer = end;
@@ -754,5 +789,64 @@ fn check(list: &ID3D12GraphicsCommandList7, textures: &[Barrier]) {
                 desc.Flags.0,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+
+    fn barrier(mip: u32, from: Layout, to: Layout) -> Barrier {
+        Barrier(D3D12_TEXTURE_BARRIER {
+            AccessBefore: access(from),
+            AccessAfter: access(to),
+            LayoutBefore: from,
+            LayoutAfter: to,
+            Subresources: D3D12_BARRIER_SUBRESOURCE_RANGE {
+                IndexOrFirstMipLevel: mip,
+                NumMipLevels: 1,
+                FirstArraySlice: 0,
+                NumArraySlices: 1,
+                FirstPlane: 0,
+                NumPlanes: 1,
+            },
+            ..Default::default()
+        })
+    }
+
+    fn layouts(pending: &[Barrier]) -> Vec<(u32, Layout, Layout)> {
+        let at = |b: &Barrier| b.0.Subresources.IndexOrFirstMipLevel;
+        pending
+            .iter()
+            .map(|b| (at(b), b.0.LayoutBefore, b.0.LayoutAfter))
+            .collect()
+    }
+
+    /// A read-only depth target that arrives in SHADER_RESOURCE and is sampled in the pass: one
+    /// barrier, SHADER_RESOURCE to GENERIC_READ, with GENERIC_READ's access.
+    #[test]
+    fn a_second_change_of_the_same_subresources_is_folded_into_the_first() {
+        let shader = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
+        let mut pending = Vec::new();
+        fold(&mut pending, barrier(0, shader, DEPTH_READ));
+        fold(&mut pending, barrier(0, DEPTH_READ, GENERIC_READ));
+        assert_eq!(layouts(&pending), [(0, shader, GENERIC_READ)]);
+        assert_eq!(pending[0].0.AccessBefore, access(shader));
+        assert_eq!(pending[0].0.AccessAfter, access(GENERIC_READ));
+    }
+
+    /// Other subresources are not folded, and a change back to where it began is no change.
+    #[test]
+    fn other_subresources_stay_and_a_way_back_is_dropped() {
+        let shader = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
+        let mut pending = Vec::new();
+        fold(&mut pending, barrier(0, shader, DEPTH_READ));
+        fold(&mut pending, barrier(1, DEPTH_READ, GENERIC_READ));
+        assert_eq!(
+            layouts(&pending),
+            [(0, shader, DEPTH_READ), (1, DEPTH_READ, GENERIC_READ)]
+        );
+        fold(&mut pending, barrier(0, DEPTH_READ, shader));
+        assert_eq!(layouts(&pending), [(1, DEPTH_READ, GENERIC_READ)]);
     }
 }
