@@ -77,8 +77,9 @@ impl OwnedRenderPass {
     /// Ends the pass and gives back its encoder.
     pub fn end(self) -> CommandEncoder {
         let mut this = ManuallyDrop::new(self);
+        let encoder = this.encoder;
         // SAFETY: `this` is not dropped, so neither is used again.
-        unsafe { ends(&mut this.pass, this.encoder) }
+        unsafe { ends(&mut this.pass, encoder) }
     }
 }
 
@@ -100,8 +101,9 @@ impl OwnedComputePass {
     /// Ends the pass and gives back its encoder.
     pub fn end(self) -> CommandEncoder {
         let mut this = ManuallyDrop::new(self);
+        let encoder = this.encoder;
         // SAFETY: as in `OwnedRenderPass::end`.
-        unsafe { ends(&mut this.pass, this.encoder) }
+        unsafe { ends(&mut this.pass, encoder) }
     }
 }
 
