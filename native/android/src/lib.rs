@@ -188,8 +188,8 @@ fn sysprop(name: &str) -> String {
 }
 
 /// Whether this build draws with Bloom's own Vulkan backend: the same answer as
-/// `default_backend` and `backend` in bloom-shared's build.rs give, in this crate's words (that
-/// script's cfgs are not visible here). Named, or 64-bit ARM or x86_64; other targets are on wgpu until it goes (issue 402).
+/// `default_backend` and `backend` in bgpu's build.rs give, in this crate's words (that
+/// script's cfgs are not visible here). Named, or 64-bit ARM or x86_64; other targets have no backend (issue 402).
 const BLOOM_VULKAN: bool = cfg!(any(
     feature = "vulkan-backend",
     any(target_arch = "aarch64", target_arch = "x86_64")

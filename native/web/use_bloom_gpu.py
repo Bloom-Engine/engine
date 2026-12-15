@@ -12,7 +12,7 @@ import shutil
 import sys
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "shared/src/gpu/webgpu/js/bloom_gpu.js"
+SCRIPT = Path(__file__).resolve().parents[1] / "bgpu/src/gpu/webgpu/js/bloom_gpu.js"
 
 
 def main():

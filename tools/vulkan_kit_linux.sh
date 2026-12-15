@@ -71,7 +71,7 @@ checked() {
     fail "$what: the validation layer spoke ($(printf '%s\n' "$spoke" | wc -l | tr -d ' ') lines, first: $(printf '%s\n' "$spoke" | head -1 | cut -c1-200))"
   fi
 }
-# native/shared/src/gpu/vulkan/native/core.rs, `impl Drop for Loaded`.
+# native/bgpu/src/gpu/vulkan/native/core.rs, `impl Drop for Loaded`.
 naga_summary='gpu validation: [0-9]+ messages of VUID-StandaloneSpirv-None-10684 were not shown \(naga, wgpu issue 7696\)$'
 
 echo "== a. the golden suite on Bloom's Vulkan, ray queries required"

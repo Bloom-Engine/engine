@@ -33,7 +33,9 @@ pub mod ffi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffi_core;
 pub mod file_map;
-pub mod gpu;
+// Bloom's GPU layer, its own crate since RFC 0004 step 1 (native/bgpu): the same `crate::gpu` paths.
+pub use bgpu::gpu;
+pub use bgpu::vertex_attr_array;
 pub mod handles;
 pub mod input;
 pub mod locale;
@@ -43,7 +45,7 @@ pub mod models_cooked_scene;
 pub mod renderer;
 pub mod string_header;
 #[cfg(test)]
-mod test_device;
+use bgpu::test_device;
 pub mod text_renderer;
 pub mod textures;
 #[cfg(feature = "models3d")]

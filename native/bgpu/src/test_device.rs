@@ -4,12 +4,12 @@
 //! fails the job. The same treatment as the Vulkan test rig (`gpu/vulkan/testing.rs`).
 
 /// `BLOOM_GPU_TESTS_REQUIRED=1`: a test without its device fails.
-pub(crate) fn required() -> bool {
+pub fn required() -> bool {
     std::env::var("BLOOM_GPU_TESTS_REQUIRED").as_deref() == Ok("1")
 }
 
 /// A test that cannot run for want of `what`: a "skip:" line, or a failure when required.
-pub(crate) fn proved_nothing(what: &str) {
+pub fn proved_nothing(what: &str) {
     if required() {
         panic!("{what}, and BLOOM_GPU_TESTS_REQUIRED=1");
     }
@@ -17,7 +17,7 @@ pub(crate) fn proved_nothing(what: &str) {
 }
 
 /// What a device helper found: as it is, after `proved_nothing` when it is nothing.
-pub(crate) fn found<T>(what: &str, value: Option<T>) -> Option<T> {
+pub fn found<T>(what: &str, value: Option<T>) -> Option<T> {
     if value.is_none() {
         proved_nothing(what);
     }
@@ -31,7 +31,7 @@ pub(crate) fn found<T>(what: &str, value: Option<T>) -> Option<T> {
 /// without a device, and every other adapter, stay parallel. Called only where the wgpu device
 /// or Bloom's D3D12 is built, so unused in a Metal or Vulkan build.
 #[allow(dead_code)]
-pub(crate) fn warp_turn() {
+pub fn warp_turn() {
     use std::sync::{Condvar, Mutex};
     static BUSY: Mutex<bool> = Mutex::new(false);
     static FREED: Condvar = Condvar::new();
@@ -66,12 +66,12 @@ pub(crate) fn warp_turn() {
 /// 0x1414, device 0x8c) or its name, not by the software flag alone. On the Windows CI runners, VMs
 /// without a GPU, DXGI lists WARP as "Microsoft Basic Render Driver" without that flag, so a test
 /// of the flag (or of a CPU device type, which follows from it) passes on a PC and misses there.
-pub(crate) fn warp(vendor: u32, device: u32, name: &str, software: bool) -> bool {
+pub fn warp(vendor: u32, device: u32, name: &str, software: bool) -> bool {
     software || (vendor == 0x1414 && device == 0x8c) || name == "Microsoft Basic Render Driver"
 }
 
 /// Whether `adapter` is WARP (`warp`), on Direct3D 12 (Bloom's backend's or wgpu's).
-pub(crate) fn is_warp(adapter: &crate::gpu::Adapter) -> bool {
+pub fn is_warp(adapter: &crate::gpu::Adapter) -> bool {
     let info = adapter.get_info();
     info.backend == crate::gpu::Backend::Dx12
         && warp(
@@ -86,7 +86,7 @@ pub(crate) fn is_warp(adapter: &crate::gpu::Adapter) -> bool {
 /// at a time as WARP needs (`warp_turn`), so the suite would take hours (issue 329). They run on
 /// lavapipe (the vulkan-lavapipe job) and on every GPU (the kits). True, after a "skip:" line,
 /// when `adapter` is WARP.
-pub(crate) fn virtual_geometry_skips(adapter: &crate::gpu::Adapter) -> bool {
+pub fn virtual_geometry_skips(adapter: &crate::gpu::Adapter) -> bool {
     let warp = is_warp(adapter);
     if warp {
         proved_nothing("virtual geometry GPU test on WARP, where it takes minutes (issue 329)");

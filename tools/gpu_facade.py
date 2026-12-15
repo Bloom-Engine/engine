@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep the renderer behind Bloom's `gpu` module (native/shared/src/gpu).
+"""Keep the renderer behind Bloom's `gpu` module (native/bgpu/src/gpu).
 
     python3 tools/gpu_facade.py           rewrite every `wgpu::` outside the backend module to `gpu::`
     python3 tools/gpu_facade.py --check   change nothing; exit 1 if `wgpu` is used directly anywhere (CI)
@@ -28,12 +28,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BACKENDS = "native/shared/src/gpu/"        # the only place that may name a graphics API crate
+BACKENDS = "native/bgpu/src/gpu/"        # the only place that may name a graphics API crate
 GPU_DIR = ROOT / BACKENDS
 # The backends, all of them Bloom's own.
 NATIVE_BACKENDS = ("metal/native", "vulkan/native", "d3d12/native", "webgpu/native")
 EXCLUDE = (
     BACKENDS,
+    "native/bgpu/src/lib.rs",              # the bgpu crate's own root: part of the layer, re-exports gpu::*
     "native/third_party/",                 # vendored crates
     "tools/imposter-baker/",               # an offline tool of its own: does not link bloom-shared
 )
@@ -295,7 +296,7 @@ def exported():
     return set.union(*lists) | {n for group in groups for n in re.findall(r"\w+", group)} - {"Label"}
 
 
-GPU = "native/shared/src/gpu/"
+GPU = "native/bgpu/src/gpu/"
 # Each backend's list of what it is: the names `gpu::` means with that backend.
 BACKEND_LISTS = ("metal/native/mod.rs", "vulkan/native/mod.rs", "d3d12/native/mod.rs", "webgpu/native/mod.rs")
 WGPU_CRATE = r"(?:::)?wgpu(?:_types|_core|_hal)?\b"
