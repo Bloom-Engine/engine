@@ -85,7 +85,7 @@ fn spread(center_px: vec2<i32>, center: vec4<f32>, axis: vec2<i32>) -> vec3<f32>
             if (first) {
                 centre_weight += w;
             } else {
-                sum += colour * w;
+                sum += (colour - center.rgb) * w;
                 weights += w;
             }
             inner = outer;
@@ -99,11 +99,13 @@ fn spread(center_px: vec2<i32>, center: vec4<f32>, axis: vec2<i32>) -> vec3<f32>
             centre_weight += inner * 0.5;
         } else {
             let w = (inner - survival(at + 0.5 * (at - before))) * 0.5;
-            sum += colour * w;
+            sum += (colour - center.rgb) * w;
             weights += w;
         }
     }
-    return (center.rgb * centre_weight + sum) / max(centre_weight + weights, vec3<f32>(1.0e-6));
+    // (as the centre plus what the taps differ from it by: where they do not differ, the centre
+    // comes back bit for bit and the two passes add exactly nothing)
+    return center.rgb + sum / max(centre_weight + weights, vec3<f32>(1.0e-6));
 }
 
 @fragment

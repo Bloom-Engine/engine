@@ -364,6 +364,8 @@ pub(super) struct SkinScattering {
     disabled: bool,
     gpu: Option<Gpu>,
     targets: Option<Targets>,
+    /// Diagnostic (`set_skin_scattering_spread`): the two passes are left out.
+    unspread: bool,
     /// A skin pipeline wrote the target in this frame's main pass.
     drawn: std::cell::Cell<bool>,
 }
@@ -670,6 +672,12 @@ impl Renderer {
         }
     }
 
+    /// Diagnostic: leave the two passes out while the skin keeps the scattering
+    /// variant of its shader, to see or measure what the passes alone add.
+    pub fn set_skin_scattering_spread(&mut self, on: bool) {
+        self.skin_scattering.unspread = !on;
+    }
+
     /// Bytes the skin's two targets hold; 0 without them.
     pub fn skin_scattering_target_bytes(&self) -> u64 {
         self.skin_scattering.target_bytes()
@@ -685,6 +693,7 @@ impl Renderer {
         // (BLOOM_SKIP=skin_scattering: the skin's own shading as it is before the passes)
         if !self.skin_scattering.drawn.replace(false)
             || !self.skin_scattering.active()
+            || self.skin_scattering.unspread
             || self.dbg_skip("skin_scattering")
         {
             return;
@@ -801,10 +810,14 @@ mod tests {
 
     #[test]
     fn ki1_matches_its_known_values() {
-        // Ki1(0) = pi/2; Abramowitz and Stegun table 11.11 (Bickley functions)
+        // Ki1(0) = pi/2; the others are SciPy's quadrature of K0 from x to infinity
         assert!((ki1(0.0) - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-        for (x, want) in [(0.5, 0.749_871_5), (1.0, 0.328_286_5), (2.0, 0.085_390_0)] {
-            assert!((ki1(x) - want).abs() < 2e-6, "Ki1({x}) = {}", ki1(x));
+        for (x, want) in [
+            (0.5, 0.643_693_805_9),
+            (1.0, 0.328_286_478_2),
+            (2.0, 0.097_120_592_5),
+        ] {
+            assert!((ki1(x) - want).abs() < 1e-8, "Ki1({x}) = {}", ki1(x));
         }
     }
 
