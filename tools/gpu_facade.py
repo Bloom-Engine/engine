@@ -250,13 +250,13 @@ def leaf_names(words):
 
 
 def rustfmt(src):
-    r = subprocess.run(["rustfmt", "--edition", "2021", "--emit", "stdout"], input=src, capture_output=True, text=True)
+    r = subprocess.run(["rustfmt", "--edition", "2021", "--emit", "stdout"], input=src, capture_output=True, text=True, encoding="utf-8")
     return r.stdout if r.returncode == 0 else None
 
 
 def rust_files():
     out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "*.rs"], cwd=ROOT, capture_output=True,
-                         text=True, check=True).stdout
+                         text=True, encoding="utf-8", check=True).stdout
     return sorted(f for f in out.splitlines() if not f.startswith(EXCLUDE) and (ROOT / f).exists())
 
 
@@ -297,17 +297,17 @@ def exported():
     """What `gpu::` may mean: the names any backend's list hands out, and `gpu/`'s own. A name only some backends have
     is used where they are (`gpu::naga`, not on the web): the CI builds of every backend compile each use."""
     GPU_DIR = gpu_dir()
-    lists = [list_names((GPU_DIR / f"{b}/mod.rs").read_text()) for b in NATIVE_BACKENDS]
+    lists = [list_names((GPU_DIR / f"{b}/mod.rs").read_text(encoding="utf-8")) for b in NATIVE_BACKENDS]
     groups = []
-    own = re.sub(r"//[^\n]*", "", "".join((GPU_DIR / f).read_text() for f in ("mod.rs", "types.rs", "targets.rs", "frame_buffer.rs", "descriptors.rs", "vocab.rs")) + "".join(f.read_text() for f in sorted((GPU_DIR / "vocab").glob("*.rs"))))
+    own = re.sub(r"//[^\n]*", "", "".join((GPU_DIR / f).read_text(encoding="utf-8") for f in ("mod.rs", "types.rs", "targets.rs", "frame_buffer.rs", "descriptors.rs", "vocab.rs")) + "".join(f.read_text(encoding="utf-8") for f in sorted((GPU_DIR / "vocab").glob("*.rs"))))
     groups += re.findall(r"^pub (?:struct|enum|type|trait|const|fn) (\w+)", own, re.M) + re.findall(r"^flags! \{\s*(\w+):", own, re.M)
     groups += re.findall(r"^pub use [\w:]+ as (\w+);", own, re.M)  # a crate under Bloom's name (`rwh`)
-    groups += own_modules((GPU_DIR / "mod.rs").read_text())
+    groups += own_modules((GPU_DIR / "mod.rs").read_text(encoding="utf-8"))
     # What gpu/mod.rs hands out of its own modules (`pub use totals::{...}`), not a backend's or the vocabulary's.
-    for module, names in re.findall(r"^pub use (\w+)::(\{[^}]*\}|\w+);", (GPU_DIR / "mod.rs").read_text(), re.M):
+    for module, names in re.findall(r"^pub use (\w+)::(\{[^}]*\}|\w+);", (GPU_DIR / "mod.rs").read_text(encoding="utf-8"), re.M):
         if module not in ("metal", "vulkan", "d3d12", "webgpu", "external", "vocab"):
             groups.append(names)
-    groups += re.findall(r"^macro_rules! (\w+)", (GPU_DIR / "vocab.rs").read_text(), re.M)
+    groups += re.findall(r"^macro_rules! (\w+)", (GPU_DIR / "vocab.rs").read_text(encoding="utf-8"), re.M)
     return set.union(*lists) | {n for group in groups for n in re.findall(r"\w+", group)} - {"Label"}
 
 
@@ -318,7 +318,7 @@ def main():
     failures, changed, used = 0, 0, {}
     for rel in rust_files():
         path = ROOT / rel
-        src = path.read_text()
+        src = path.read_text(encoding="utf-8")
         if "wgpu" not in src and "gpu::" not in src:
             continue
         home = "crate" if rel.startswith("native/shared/src/") else "bloom_shared"
@@ -345,7 +345,7 @@ def main():
             if formatted is None:
                 sys.exit(f"{rel}: rustfmt rejects the rewritten file")
             new = formatted
-        path.write_text(new)
+        path.write_text(new, encoding="utf-8")
         changed += 1
         print(f"rewrote {rel}" + ("" if clean else "  (was not rustfmt-clean: not formatted)"))
     if check_names:
