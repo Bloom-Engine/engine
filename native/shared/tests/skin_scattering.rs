@@ -17,10 +17,18 @@ const IDENTITY: [[f32; 4]; 4] = [
 ];
 
 pub fn engine() -> Option<EngineState> {
-    assert!(bloom_shared::character_shadows::store_capacity(1));
-    assert!(bloom_shared::renderer::skin_scattering::store_requested(
-        true
-    ));
+    // Both are settled once per process, before its first device: the tests of this binary run
+    // on several threads, and each builds an engine. The first to come here reserves, the others
+    // wait for it and see what it got (a second call would be refused as late, rightly).
+    static RESERVED: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    let (tiles, scattering) = *RESERVED.get_or_init(|| {
+        (
+            bloom_shared::character_shadows::store_capacity(1),
+            bloom_shared::renderer::skin_scattering::store_requested(true),
+        )
+    });
+    assert!(tiles, "one character shadow tile was reserved");
+    assert!(scattering, "the skin's scattering target was reserved");
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         backend_options: gpu::BackendOptions::from_env_or_default(),
