@@ -114,11 +114,15 @@ fn fs_across(in: VsOut) -> @location(0) vec4<f32> {
     let center = textureLoad(source_tex, px, 0);
     if (center.a <= 0.0) { discard; }
     // Without a depth prepass a nearer surface may have been drawn over the skin after it: the
-    // skin's light is still in its target there, and is not this pixel's.
+    // skin's light is still in its target there, and is not this pixel's. The depth kept with
+    // the light is a half float, good to 0.05 %: 0.5 % tells a cloth 4 mm over the skin at
+    // 0.8 m (2 % let one 16 mm over it take the skin's red fringe). Not under an orthographic
+    // camera, where this test is not made: there a surface drawn over skin after it, with no
+    // depth prepass, keeps the skin's spread light.
     if (p.view.z < 0.5) {
         let depth = textureLoad(depth_tex, px, 0);
         let seen = p.size.w / (depth - p.size.z);
-        if (abs(seen - center.a) > 0.02 * center.a) { discard; }
+        if (abs(seen - center.a) > 0.005 * center.a) { discard; }
     }
     return vec4<f32>(spread(px, center, vec2<i32>(1, 0)), center.a);
 }

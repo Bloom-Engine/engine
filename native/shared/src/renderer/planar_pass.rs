@@ -783,6 +783,7 @@ impl Renderer {
                         ],
                         aux_skin_light_view.as_ref(),
                         gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        gpu::StoreOp::Discard,
                     ),
                     depth: Some(gpu::DepthTarget::new(
                         &depth_view,
