@@ -1,4 +1,4 @@
-# The golden tests that fail in headless Chrome on Bloom's WebGPU backend (the CI job browser-goldens,
+# The golden tests that fail in headless Chrome on Bloom's WebGPU backend (the goldens step of the CI job browser,
 # tools/web_goldens_kit.sh, macOS runner), and why. tools/ci/golden_expected.py checks each of the kit's two runs
 # against it: a test leaving or joining this list fails the job, and a listed test must fail with the words in its
 # last column. Both failed the same way on wgpu's WebGPU in the last run that compared (run 49500778183, 09a76f5f).
