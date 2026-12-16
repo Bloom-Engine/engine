@@ -3,6 +3,7 @@ import { Color, Model, Vec3, Mat4, BoundingBox } from '../core/types';
 
 // FFI declarations
 declare function bloom_load_model(path: number): number;
+declare function bloom_prefetch_model(path: number): number;
 declare function bloom_unload_model(handle: number): void;
 declare function bloom_draw_model(handle: number, x: number, y: number, z: number, scale: number, r: number, g: number, b: number, a: number): void;
 declare function bloom_draw_model_rotated(handle: number, x: number, y: number, z: number, scale: number, rotY: number, colorPackedArgb: number): void;
@@ -173,6 +174,14 @@ declare function bloom_read_file(path: number): number;
  */
 export function unloadModel(model: Model): void {
   bloom_unload_model(model.handle);
+}
+
+/** Start reading a model file into the system's file cache on a background thread, so a later loadModel of it
+ *  does not wait on the disk. Call it a while before the load (a scene or a phase early); it returns at once, keeps
+ *  nothing in the engine, and the system may drop the pages again under memory pressure. A loose .gltf brings the
+ *  buffers and images it names too. False where nothing can be read ahead (the web, or no thread). */
+export function prefetchModel(path: string): boolean {
+  return bloom_prefetch_model(path as any) !== 0;
 }
 
 export function loadModel(path: string): Model {

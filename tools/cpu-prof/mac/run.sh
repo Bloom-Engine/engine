@@ -1,14 +1,15 @@
 #!/bin/zsh
 # usage: run.sh <binary> <name> <warm seconds> <sample seconds> <game args...>
-# e.g.   run.sh ./build/bethlehem wolf 15 15 --scenario wolf --frames 2400
+# e.g.   run.sh ./build/game wolf 15 15 --scenario wolf --frames 2400
 # Runs the game under the machine-wide game lock and takes a `sample` capture of it
-# (build with PERRY_KEEP_SYMBOLS=1). GAME_DIR is where the game runs (its assets/).
+# (build with PERRY_KEEP_SYMBOLS=1). GAME_DIR is where the game runs (its assets/), GAME_LOCK the lock
+# file the machine's game runs share: both required.
 # Then: attr.py, incl.py, ops.py <capture>.
 H=${0:A:h}
 S=${PROF_OUT:-$H/../../target/cpu-prof/mac}; mkdir -p $S; S=${S:A}
-LOCK=${GAME_LOCK:-$HOME/projects/christiangames/bethlehem/.game.lock}
+LOCK=${GAME_LOCK:?set GAME_LOCK to the shared game lock file}
 bin=${1:A} name=$2 warm=$3 dur=$4; shift 4
-cd ${GAME_DIR:-$HOME/projects/christiangames/bethlehem/game} || exit 1
+cd ${GAME_DIR:?set GAME_DIR to the game folder} || exit 1
 # The inner shell holds the lock, so sampling starts only once the game has it.
 exec lockf -k $LOCK /bin/zsh -c '
   S=$1 name=$2 warm=$3 dur=$4 bin=$5; shift 5

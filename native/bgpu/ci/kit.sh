@@ -61,11 +61,30 @@ row() {
   shift 2
   echo "== $title"
   if ! "$@" > "$out/$log" 2>&1; then
-    grep -E "panicked|FAILED|failed|error(\[|:)|^golden|KIT PROVED|skip:" "$out/$log" | head -40
+    grep -E "panicked|FAILED|failed|error(\[|:)|^golden|KIT PROVED|skip:|fatal runtime" "$out/$log" | head -40
+    # The last test begun: with one thread (Metal's library row), the one that aborted the run.
+    echo "last begun: $(grep -E "^test " "$out/$log" | tail -1 | cut -c1-200)"
     failed "$title (log: $log)"
   fi
   grep -E "^test result" "$out/$log" | tail -3
 }
+
+# On Windows, Git's bash has /usr/bin/link (coreutils) before MSVC's link.exe, and rustc then
+# links with the wrong program ("/usr/bin/link: extra operand"). Where a Visual Studio environment
+# is set up (VCToolsInstallDir, as ilammy/msvc-dev-cmd sets it), MSVC's bin folder goes first, and
+# the kit stops if `link` is still not MSVC's. Without that environment rustc finds MSVC by itself.
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    if [ -n "${VCToolsInstallDir:-}" ]; then
+      msvc_bin="$(cygpath -u "${VCToolsInstallDir}bin/HostX64/x64")"
+      export PATH="$msvc_bin:$PATH"
+      case "$(command -v link)" in
+        "$msvc_bin/link" | "$msvc_bin/link.exe") echo "link: $msvc_bin/link" ;;
+        *) failed "MSVC link.exe is not first on PATH (found $(command -v link))" ;;
+      esac
+    fi
+    ;;
+esac
 
 export BGPU_TESTS_REQUIRED=1 BGPU_INFO=1
 # Spelled ${features[@]+...} where used: macOS's bash 3.2 calls an empty array unbound under set -u.
@@ -130,8 +149,13 @@ case "$target" in
     export BGPU_VULKAN_RIG_REQUIRED=1
     ;;
 esac
+# On Metal one test at a time: an Objective-C exception thrown inside a test aborts the whole
+# process ("Rust cannot catch foreign exceptions") with no test named, and one thread makes the
+# last "test <name> ..." line the test that threw. That line is shown on a failure.
+threads=()
+[ "$target" = metal ] && threads=(--test-threads=1)
 row library.log "bgpu's library tests on $target" \
-  cargo test --release --locked ${features[@]+"${features[@]}"} --lib -- --nocapture
+  cargo test --release --locked ${features[@]+"${features[@]}"} --lib -- --nocapture ${threads[@]+"${threads[@]}"}
 for line in "${lines[@]}"; do
   need library.log "$line" "a library test did not reach its end"
 done
@@ -175,6 +199,13 @@ if [ "$target" = lavapipe-linux ]; then
     cargo test --release --locked ${features[@]+"${features[@]}"} --test vulkan_surface -- --nocapture
   need window.log "^vulkan_surface: ok$" "the window test did not reach its end"
   quiet window.log
+fi
+
+# 4. On a Mac, Bloom's Vulkan compiles (MoltenVK's path: a view's surface gets a CAMetalLayer). No job
+# runs it, but a program may choose it, and nothing else compiles it on macOS.
+if [ "$target" = metal ]; then
+  row vulkan-check.log "Bloom's Vulkan compiles on macOS (cargo check --features vulkan-backend)" \
+    cargo check --release --locked --features vulkan-backend --lib --tests
 fi
 
 {

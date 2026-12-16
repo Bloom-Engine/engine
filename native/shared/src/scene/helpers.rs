@@ -45,7 +45,7 @@ pub(super) fn retained_order_is_gpu_safe(
 ///
 /// Eight bytes at a time, read little-endian, in one pass. Each word goes through two independent
 /// multiply-rotate lanes (four pairs, `KeyHasher`), and the lanes end with a full avalanche. It used to be byte-wise FNV in
-/// two passes, which was 2.6 s of a 3 s frame when a town's models came in (walk-out, M1 Max).
+/// two passes, which was 2.6 s of a 3 s frame when a game's scene switch loaded a town (M1 Max).
 /// No seed and no platform-dependent width, so a key is the same in every run and on every
 /// machine. Keys live only at runtime: nothing cooked or saved holds one (the world streamer
 /// hashes on its loader thread and hands the key over, `note_geometry_key`).

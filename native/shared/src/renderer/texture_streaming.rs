@@ -585,7 +585,7 @@ pub(crate) fn prepare_compressed(
 impl Renderer {
     /// Whether textures loaded now are streamed (the game's
     /// `setTextureStreaming`, else the environment).
-    pub(crate) fn texture_streaming_on(&self) -> bool {
+    pub fn texture_streaming_on(&self) -> bool {
         self.texture_streaming
             .enabled
             .unwrap_or_else(enabled_by_environment)

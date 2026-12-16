@@ -1,15 +1,15 @@
 # Two Android problems (the first fixed 11 December 2026, the second open)
 
-Seen on a Pixel 4a (Adreno 618, Android 13, driver build 85da404, compiler EV031.31.04.01) with the low-poly game
-(one-night-in-bethlehem/regular). No other Android device was tried. The game itself was not run again after the
+Seen on a Pixel 4a (Adreno 618, Android 13, driver build 85da404, compiler EV031.31.04.01) with a game's low-poly
+build. No other Android device was tried. The game itself was not run again after the
 fix of problem 1: that is shown by the golden tests on the phone only.
 
 ## 1. The Adreno shader compiler crashes on the scene depth-prepass pipelines
 
-**On:** bethlehem-perf 2235e4c9 and gpu-layer. **Not on:** main 6fdcb0f9 with the uncommitted edits that were in
+**On:** the game's perf branch of the engine (2235e4c9) and gpu-layer. **Not on:** main 6fdcb0f9 with the uncommitted edits that were in
 the engine checkout on 10 December (main alone did not compile for this game).
 
-**Repro:** build the game for Android against bethlehem-perf and start it. It dies about a second after start: 3 of 4
+**Repro:** build the game for Android against that perf branch and start it. It dies about a second after start: 3 of 4
 launches of the unmodified engine this way (the fourth died of problem 2) and 4 of 4 with two log lines added.
 
 **What happens:** SIGSEGV, fault address 0x8, in `libllvm-glnext.so` +0xa7fe84, below `QGLCCompileToIRShader` and
@@ -63,8 +63,8 @@ pipelines anyway. Whether they need to be in its list there is worth asking; tha
 
 ## 2. `nativeMain` starts twice in one process
 
-**On:** seen twice, each time on the first launch after `adb install -r`, with gpu-layer and with unmodified
-bethlehem-perf. Not on every such launch. The code involved is the game's Android project, so builds against main are
+**On:** seen twice, each time on the first launch after `adb install -r`, with gpu-layer and with the unmodified
+perf branch. Not on every such launch. The code involved is the game's Android project, so builds against main are
 presumably exposed too (not seen there).
 
 **What happens:** two `nativeMain: calling main()` lines from two threads of one process, 165 ms apart in the second

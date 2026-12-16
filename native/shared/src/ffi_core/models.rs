@@ -24,6 +24,10 @@ macro_rules! __bloom_ffi_models {
                     Ok(data) => {
                         let eng = engine();
                         let $crate::engine::EngineState { ref mut models, ref mut renderer, .. } = *eng;
+                        // Unstreamed, every byte is read: in large reads ahead, not page by page.
+                        if !renderer.texture_streaming_on() {
+                            data.will_need_all();
+                        }
                         // Passing the source directory is harmless for GLB
                         // and required for loose glTF buffers/images. The old
                         // FFI path always passed None, so valid external
@@ -37,6 +41,22 @@ macro_rules! __bloom_ffi_models {
                     Err(_) => 0.0,
                 }
         })
+        }
+        // bloom_prefetch_model  [models3d]: the file into the system's cache, on a thread.
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_prefetch_model(path_ptr: *const u8) -> f64 {
+            $crate::ffi::guard("bloom_prefetch_model", move || {
+                let path = $crate::string_header::str_from_header(path_ptr);
+                let resolved = bloom_resolve_asset_path(path);
+                $crate::file_map::prefetch(std::path::Path::new(resolved.as_ref())) as u8 as f64
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_prefetch_model(_path_ptr: *const u8) -> f64 {
+            $crate::ffi::feature_off_warn_once("bloom_prefetch_model", "models3d");
+            0.0
         }
         #[cfg(not(feature = "models3d"))]
         #[no_mangle]

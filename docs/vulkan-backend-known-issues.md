@@ -120,9 +120,9 @@ The released runtime (`release-0.5.1665/cross`) is the same. The folder was ther
 by the evening.
 
 - Before installing an Android build: the folder exists, the log has no "decompressing bundled", and
-  `llvm-nm -D libbethlehem.so | grep js_ext_http_native_dispatch` prints nothing.
+  `llvm-nm -D libgame.so | grep js_ext_http_native_dispatch` prints nothing.
 - The test this stopped: does the signed morph coordinate (5fb17fc6) end the crash in the Adreno shader compiler on
-  the Pixel 4a? Two builds of bethlehem-perf 2235e4c9, one with only that line, 8 launches each in turns: all 16
+  the Pixel 4a? Two builds of the game's perf branch 2235e4c9, one with only that line, 8 launches each in turns: all 16
   died at library load, the engine never started. **The question is open.** Recipe and the 16 logcats:
   kept outside the repository by the session that ran them (`RECIPE.txt`, `crash/`).
 

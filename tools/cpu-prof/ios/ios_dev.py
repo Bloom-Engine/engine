@@ -4,13 +4,13 @@
 import os, sys, shutil, plistlib, subprocess, time
 from pathlib import Path
 os.environ.setdefault("BLOOM_ENGINE", str(Path(__file__).resolve().parents[3]))   # the checkout this script is in
-GAME_REPO = Path(os.environ.get("GAME_REPO", Path.home() / "projects/christiangames/bethlehem"))
+GAME_REPO = Path(os.environ["GAME_REPO"])   # the game's repository (with tools/release)
 sys.path.insert(0, str(GAME_REPO / "tools/release"))
 import release as R
 R.WORK = R.GAME / "build/devprobe"
 R.DEVICE_ASTC = R.WORK / "astc_dev"
 TEAM = os.environ["TEAM"]        # the ten-character team id
-BID = "com.bloomengine.onenightinbethlehem.perfprobe"
+BID = os.environ["PROBE_BUNDLE_ID"]   # its own id, beside the store build's
 PROFILE = os.environ["PROFILE"]  # a wildcard development .mobileprovision
 SIGN = os.environ["SIGN"]        # "Apple Development: ..."
 t0 = time.time()
@@ -33,7 +33,7 @@ version, number = R.read_version()
 shutil.rmtree(app / "_CodeSignature", ignore_errors=True)
 R.finish_plist(app / "Info.plist", "ios", version, number, R.compile_catalog("ios", app))
 p = plistlib.loads((app / "Info.plist").read_bytes())
-p.update({"CFBundleIdentifier": BID, "CFBundleDisplayName": "Bethlehem Probe", "CFBundleName": "BethProbe"})
+p.update({"CFBundleIdentifier": BID, "CFBundleDisplayName": "Probe", "CFBundleName": "Probe"})
 (app / "Info.plist").write_bytes(plistlib.dumps(p))
 shutil.copy(PROFILE, app / "embedded.mobileprovision")
 for junk in list(app.rglob(".DS_Store")) + list(app.rglob(".gitkeep")):

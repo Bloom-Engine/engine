@@ -23,6 +23,8 @@ import functools, http.server, json, os, re, shutil, socket, struct, subprocess,
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from bgpu_source import bgpu_source
+
 ROOT = Path(__file__).resolve().parent.parent
 SHARED = ROOT / "native/shared"
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", SHARED / "target"))
@@ -178,7 +180,7 @@ def build(name, arguments):
     text, count = re.subn(r'"bloom_goldens": import\d+', '"bloom_goldens": globalThis.__bloomGoldens', text)
     # Bloom's own WebGPU backend (the build has `--features webgpu-backend`): its imports come from bloom_gpu.js.
     text, own = re.subn(r'"bloom_gpu": import\d+', '"bloom_gpu": globalThis.__bloomGpu.imports', text)
-    shutil.copy(ROOT / "native/bgpu/src/gpu/webgpu/js/bloom_gpu.js", to)
+    shutil.copy(bgpu_source(SHARED / "Cargo.toml") / "src/gpu/webgpu/js/bloom_gpu.js", to)
     if count == 0 or "import * as" in text:
         sys.exit("the bindings' shape is not the expected one: bloom_goldens is not imported as a module")
     glue.write_text(text)

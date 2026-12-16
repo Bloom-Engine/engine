@@ -643,6 +643,8 @@ pub struct Renderer {
     texture_bind_groups: Vec<gpu::BindGroup>,
     textures: Vec<gpu::Texture>,
     texture_sizes: Vec<(u32, u32)>,
+    /// Upload bytes an import has staged since it last waited for the GPU (`flush_import_uploads`).
+    import_staged: u64,
     /// Stable IDs parallel to `textures`; index zero is the white fallback.
     global_texture_ids: Vec<material_indirection::TextureId>,
     /// Lifetime count of registered MASK-specific coverage mip variants.
@@ -8208,6 +8210,7 @@ impl Renderer {
             texture_bind_groups,
             textures,
             texture_sizes,
+            import_staged: 0,
             global_texture_ids: vec![material_indirection::TextureId::FALLBACK],
             mask_coverage_texture_count: 0,
             sampler,

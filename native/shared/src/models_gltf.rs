@@ -368,11 +368,13 @@ fn import_gltf_with_textures(
                 }
             }
         }
-        // Imports complete before Bloom's first frame submission. Flush each
-        // completed image so wgpu can retire its queue-owned upload staging
-        // before the next decoded image is produced. The resident texture is
+        // An import can come before Bloom's first frame submission: past a
+        // bound of staged bytes, wait for the GPU so the queue can retire its
+        // upload staging before more is produced. The resident texture is
         // bit-identical; this only bounds transient CPU memory.
-        renderer.flush_import_uploads();
+        if let Some(&slot) = texture_indices.last() {
+            renderer.flush_import_uploads(slot);
+        }
     }
 
     // Detect armature scale for skinned meshes.

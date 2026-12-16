@@ -40,6 +40,21 @@ impl Deref for FileBytes {
     }
 }
 
+impl FileBytes {
+    /// The whole file will be read (a load without texture streaming): ask the system to bring
+    /// it in ahead of the reads (`MADV_WILLNEED`), in large reads rather than one fault per page.
+    /// It does not wait. Nothing where the file was read whole already.
+    pub fn will_need_all(&self) {
+        #[cfg(unix)]
+        if let Inner::Mapped { ptr, len } = self.0 {
+            // SAFETY: advice on the live mapping this value owns; it changes no contents.
+            unsafe {
+                libc::madvise(ptr as *mut libc::c_void, len, libc::MADV_WILLNEED);
+            }
+        }
+    }
+}
+
 impl Drop for FileBytes {
     fn drop(&mut self) {
         #[cfg(unix)]
@@ -91,6 +106,70 @@ pub unsafe fn read(path: &Path) -> std::io::Result<FileBytes> {
     std::fs::read(path).map(|bytes| FileBytes(Inner::Owned(bytes)))
 }
 
+/// Bring the file at `path` into the system's file cache on a background thread, so a later
+/// load maps pages that are already in memory instead of waiting on the disk (a scene switch in
+/// a game: 1.8 s of a 5.5 s frame was page-ins). The file is read in 4 MB pieces and the bytes
+/// dropped: nothing is kept by the engine, and the cache gives the pages back under memory
+/// pressure (so a prefetch made long before the load may be in vain). For a loose `.gltf`, the
+/// buffers and images it names beside it are read too. Requests go to one thread, in order;
+/// a missing file is skipped. Returns false where there is no thread to read on.
+pub fn prefetch(path: &Path) -> bool {
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::{Mutex, OnceLock};
+    static QUEUE: OnceLock<Option<Mutex<Sender<std::path::PathBuf>>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, receive) = channel::<std::path::PathBuf>();
+        std::thread::Builder::new()
+            .name("bloom-prefetch".into())
+            .spawn(move || {
+                let mut piece = vec![0u8; 4 << 20];
+                for path in receive {
+                    for file in files_of(&path) {
+                        warm(&file, &mut piece);
+                    }
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(send))
+    });
+    queue.as_ref().is_some_and(|send| {
+        send.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(path.to_path_buf())
+            .is_ok()
+    })
+}
+
+/// The file, and for a loose `.gltf` the relative files its buffers and images name.
+fn files_of(path: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = vec![path.to_path_buf()];
+    #[cfg(feature = "models3d")]
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gltf"))
+    {
+        if let Ok(gltf) = std::fs::read(path)
+            .map_err(|_| ())
+            .and_then(|bytes| gltf::json::Root::from_slice(&bytes).map_err(|_| ()))
+        {
+            let dir = path.parent().unwrap_or(Path::new(""));
+            let uris = gltf.buffers.iter().filter_map(|b| b.uri.as_deref());
+            let uris = uris.chain(gltf.images.iter().filter_map(|i| i.uri.as_deref()));
+            for uri in uris.filter(|u| !u.starts_with("data:")) {
+                files.push(dir.join(uri));
+            }
+        }
+    }
+    files
+}
+
+fn warm(path: &Path, piece: &mut [u8]) {
+    use std::io::Read;
+    if let Ok(mut file) = std::fs::File::open(path) {
+        while matches!(file.read(piece), Ok(n) if n > 0) {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -105,6 +184,34 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         assert!(unsafe { super::read(&path) }.unwrap().is_empty());
         assert!(unsafe { super::read(&dir.join("missing")) }.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_loose_gltf_prefetches_what_it_names() {
+        let dir = std::env::temp_dir().join(format!("bloom-prefetch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scene.gltf");
+        std::fs::write(
+            &path,
+            r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"mesh.bin","byteLength":4},{"uri":"data:application/octet-stream;base64,AAAA","byteLength":3}],"images":[{"uri":"tex/a.ktx2"}]}"#,
+        )
+        .unwrap();
+        let files = super::files_of(&path);
+        #[cfg(feature = "models3d")]
+        assert_eq!(
+            files,
+            vec![path.clone(), dir.join("mesh.bin"), dir.join("tex/a.ktx2")]
+        );
+        #[cfg(not(feature = "models3d"))]
+        assert_eq!(files, vec![path.clone()]);
+        assert_eq!(
+            super::files_of(&dir.join("model.glb")),
+            vec![dir.join("model.glb")]
+        );
+        // a missing file is skipped, and the thread goes on
+        assert!(super::prefetch(&dir.join("missing.glb")));
+        assert!(super::prefetch(&path));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
