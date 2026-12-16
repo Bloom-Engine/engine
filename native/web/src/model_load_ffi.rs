@@ -1,0 +1,95 @@
+//! Loading models by path, over frames, and as virtual geometry: none of it on the web, where models
+//! arrive as fetched bytes (`bloom_load_model_bytes`, `bloom_stage_model_bytes`).
+
+use crate::engine;
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+pub fn bloom_load_model(_path: f64) -> f64 {
+    0.0
+}
+
+/// No file system to warm on the web: models come as bytes.
+#[wasm_bindgen]
+pub fn bloom_prefetch_model(_path: f64) -> f64 {
+    0.0
+}
+
+/// Models come as bytes on the web (as `bloom_load_model`): nothing loads by path.
+#[wasm_bindgen]
+pub fn bloom_load_model_async(_path: f64) -> f64 {
+    0.0
+}
+
+/// A model made from bytes is ready at once.
+#[wasm_bindgen]
+pub fn bloom_is_model_ready(handle: f64) -> f64 {
+    engine().models.get(handle).is_some() as u8 as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_model_load_progress(handle: f64) -> f64 {
+    if engine().models.get(handle).is_some() {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+/// Nothing loads over frames on the web.
+#[wasm_bindgen]
+pub fn bloom_set_model_upload_budget(_megabytes: f64) -> f64 {
+    0.0
+}
+
+// Virtual geometry needs the visibility-shading path, which the web
+// renderer does not start: every call reports that nothing was done.
+#[wasm_bindgen]
+pub fn bloom_request_virtual_geometry() -> f64 {
+    0.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_enable_virtual_geometry(_p0: f64) -> f64 {
+    0.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_model_attach_virtual_geometry(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn bloom_draw_model_virtual_transform16(
+    _p0: f64,
+    _p1: f64,
+    _p2: f64,
+    _p3: f64,
+    _p4: f64,
+    _p5: f64,
+    _p6: f64,
+    _p7: f64,
+    _p8: f64,
+    _p9: f64,
+    _p10: f64,
+    _p11: f64,
+    _p12: f64,
+    _p13: f64,
+    _p14: f64,
+    _p15: f64,
+    _p16: f64,
+    _p17: f64,
+) -> f64 {
+    0.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_virtual_geometry_error_pixels(_p0: f64) -> f64 {
+    0.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_virtual_geometry_stat(_p0: f64) -> f64 {
+    0.0
+}
