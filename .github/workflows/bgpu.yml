@@ -15,8 +15,11 @@ on:
     paths: ["native/bgpu/**", ".github/workflows/bgpu.yml"]
   workflow_dispatch:
 
+# On main every push gets its own run (the commit is in the group's name): GitHub keeps one pending
+# run per group, so with one group for main a newer push cancelled the run still waiting for a
+# runner, and no main run finished while main moved. A pull request keeps one group, newest wins.
 concurrency:
-  group: bgpu-${{ github.ref }}
+  group: bgpu-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
