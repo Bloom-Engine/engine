@@ -16,6 +16,8 @@
 //!
 //! `0` is never a valid handle.
 
+use std::collections::HashSet;
+
 const SLOT_MASK: u64 = 0xFFFF_FFFF;
 const GEN_SHIFT: u32 = 32;
 /// Generations wrap below 2^21 so the full encoded value stays under
@@ -26,6 +28,8 @@ pub struct HandleRegistry<T> {
     items: Vec<Option<T>>,
     generations: Vec<u64>,
     free_list: Vec<usize>,
+    /// Slots given out by `reserve` and neither filled nor given up yet.
+    reserved: HashSet<usize>,
 }
 
 impl<T> Default for HandleRegistry<T> {
@@ -40,6 +44,7 @@ impl<T> HandleRegistry<T> {
             items: Vec::new(),
             generations: Vec::new(),
             free_list: Vec::new(),
+            reserved: HashSet::new(),
         }
     }
 
@@ -77,6 +82,60 @@ impl<T> HandleRegistry<T> {
             self.generations.push(0);
             self.encode(self.items.len() - 1)
         }
+    }
+
+    /// A handle for an item that is not there yet (a model loading on a
+    /// thread): every lookup of it fails, as for a freed one, until
+    /// [`fill`](Self::fill) puts the item in, or
+    /// [`release_reserved`](Self::release_reserved) gives the slot up.
+    pub fn reserve(&mut self) -> f64 {
+        let idx = self.free_list.pop().unwrap_or_else(|| {
+            self.items.push(None);
+            self.generations.push(0);
+            self.items.len() - 1
+        });
+        self.reserved.insert(idx);
+        self.encode(idx)
+    }
+
+    /// The slot of a handle that is still reserved. An empty slot of this
+    /// generation is not enough: one on the free list is empty too.
+    fn reserved_slot(&self, handle: f64) -> Option<usize> {
+        if !(handle.is_finite() && handle > 0.0) {
+            return None;
+        }
+        let v = handle as u64;
+        let slot = (v & SLOT_MASK) as usize;
+        if slot == 0 || slot > self.items.len() {
+            return None;
+        }
+        let idx = slot - 1;
+        (self.generations[idx] == v >> GEN_SHIFT && self.reserved.contains(&idx)).then_some(idx)
+    }
+
+    /// Put `item` into the reserved `handle`. False (and `item` dropped) when
+    /// the handle is not a reserved one.
+    pub fn fill(&mut self, handle: f64, item: T) -> bool {
+        match self.reserved_slot(handle) {
+            Some(idx) => {
+                self.reserved.remove(&idx);
+                self.items[idx] = Some(item);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Give up a reserved handle that was never filled: it becomes invalid, as
+    /// a freed one does, and its slot is reused.
+    pub fn release_reserved(&mut self, handle: f64) -> bool {
+        let Some(idx) = self.reserved_slot(handle) else {
+            return false;
+        };
+        self.reserved.remove(&idx);
+        self.generations[idx] = (self.generations[idx] + 1) % GEN_WRAP;
+        self.free_list.push(idx);
+        true
     }
 
     /// Get a reference to the item at the given handle.
@@ -181,6 +240,31 @@ mod tests {
         assert_eq!(collected.len(), 1);
         assert_eq!(collected[0].0.to_bits(), b.to_bits());
         assert_eq!(r.get(collected[0].0), Some(&2));
+    }
+
+    #[test]
+    fn only_a_reserved_slot_is_filled_or_given_up() {
+        let mut r = HandleRegistry::new();
+        let h = r.reserve();
+        assert_eq!(r.get(h), None);
+        assert!(r.release_reserved(h));
+        // the slot's next handle, not given out yet: the slot is free, not reserved
+        let next = ((1u64 << GEN_SHIFT) | 1) as f64;
+        assert!(!r.fill(next, "early"));
+        assert!(!r.release_reserved(next), "no second free-list entry");
+        let a = r.alloc("a");
+        let b = r.alloc("b");
+        assert_eq!(a, next);
+        assert_ne!(a, b);
+        assert_eq!((r.get(a), r.get(b)), (Some(&"a"), Some(&"b")));
+        // a late completion does not fill a newer reservation of the slot
+        let old = r.reserve();
+        r.release_reserved(old);
+        let new = r.reserve();
+        assert!(!r.fill(old, "late"));
+        assert!(r.fill(new, "new"));
+        assert!(!r.fill(new, "twice"));
+        assert_eq!(r.get(new), Some(&"new"));
     }
 
     #[test]

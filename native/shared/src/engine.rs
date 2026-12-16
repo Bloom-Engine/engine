@@ -48,6 +48,9 @@ pub struct EngineState {
     /// entities of the world and its save). Empty and idle until a game
     /// opens a streamed world.
     pub world_stream: crate::world_stream::WorldStream,
+    /// Models loading on threads (`loadModelAsync`), made a share each frame.
+    #[cfg(feature = "models3d")]
+    pub async_models: crate::models_async::AsyncModels,
     /// EN-025 — ragdoll slots. Bodies live in the Jolt world; this owns the
     /// bone->body mapping that turns them back into a skinned pose.
     #[cfg(all(feature = "models3d", feature = "jolt"))]
@@ -133,6 +136,8 @@ impl EngineState {
             particles: crate::particles::ParticleManager::new(),
             decals: crate::decals::DecalManager::new(),
             world_stream: crate::world_stream::WorldStream::default(),
+            #[cfg(feature = "models3d")]
+            async_models: Default::default(),
             #[cfg(all(feature = "models3d", feature = "jolt"))]
             ragdolls: crate::ragdoll::RagdollManager::new(),
             target_fps: 60.0,
@@ -193,6 +198,16 @@ impl EngineState {
         self.input.begin_frame();
         self.renderer.begin_frame();
         self.frame_count += 1;
+
+        // the frame's share of the loading models (`loadModelAsync`), before
+        // the game's callbacks see which are ready
+        #[cfg(feature = "models3d")]
+        {
+            self.profiler.begin("async_models");
+            self.async_models
+                .pump(&mut self.models, &mut self.renderer, &mut self.scene);
+            self.profiler.end("async_models");
+        }
 
         // Run frame callbacks after begin_frame (matching R3F's useFrame timing)
         self.profiler.begin("frame_callbacks");

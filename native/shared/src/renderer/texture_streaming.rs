@@ -546,6 +546,11 @@ pub(crate) struct PreparedCompressed {
 
 impl PreparedCompressed {
     /// Bytes this registration uploads.
+    /// The image's block encoding.
+    pub(crate) fn format(&self) -> crate::compressed_texture::BlockFormat {
+        self.resident.format
+    }
+
     pub(crate) fn upload_bytes(&self) -> usize {
         self.resident.levels.iter().map(Vec::len).sum()
     }

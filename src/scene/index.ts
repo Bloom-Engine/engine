@@ -543,7 +543,8 @@ export function setSceneNodeLod(
 /**
  * Attach a mesh from a loaded model as a reduced-detail variant — the
  * model-based counterpart of setSceneNodeLod. Export your LOD meshes as
- * separate meshes (or models) and attach each with its threshold.
+ * separate meshes (or models) and attach each with its threshold. A model
+ * still loading (loadModelAsync) is attached when it is ready (true now).
  */
 export function attachModelLodToNode(
   node: SceneNodeHandle, model: { handle: number }, meshIndex: number,
@@ -875,8 +876,10 @@ export function attachVirtualModelToNode(
  * placement be undone in the node's matrix). The node's bounds, culling,
  * shadow and GI all use the same combined transform.
  *
+ * A model still loading (loadModelAsync) is attached when it is ready, in the order asked.
+ *
  * @param nodeHandle — scene node to receive the geometry
- * @param modelHandle — loaded model handle (from loadModel())
+ * @param modelHandle — loaded model handle (from loadModel() or loadModelAsync())
  * @param meshIndex — which mesh in the model (0 for single-mesh models)
  */
 export function attachModelToNode(

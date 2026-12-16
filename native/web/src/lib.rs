@@ -950,6 +950,33 @@ pub fn bloom_prefetch_model(_path: f64) -> f64 {
     0.0
 }
 
+/// Models come as bytes on the web (as `bloom_load_model`): nothing loads by path.
+#[wasm_bindgen]
+pub fn bloom_load_model_async(_path: f64) -> f64 {
+    0.0
+}
+
+/// A model made from bytes is ready at once.
+#[wasm_bindgen]
+pub fn bloom_is_model_ready(handle: f64) -> f64 {
+    engine().models.get(handle).is_some() as u8 as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_model_load_progress(handle: f64) -> f64 {
+    if engine().models.get(handle).is_some() {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+/// Nothing loads over frames on the web.
+#[wasm_bindgen]
+pub fn bloom_set_model_upload_budget(_megabytes: f64) -> f64 {
+    0.0
+}
+
 // Virtual geometry needs the visibility-shading path, which the web
 // renderer does not start: every call reports that nothing was done.
 #[wasm_bindgen]

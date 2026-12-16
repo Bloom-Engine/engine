@@ -99,6 +99,17 @@ pub(crate) fn content_hash(extras: Option<&str>) -> Option<u128> {
 }
 
 impl Renderer {
+    /// The keys of the textures shared now (for a model loading on a thread,
+    /// which then need not read those images).
+    pub(crate) fn shared_texture_keys(&self) -> std::collections::HashSet<SharedTextureKey> {
+        self.shared_textures.by_key.keys().copied().collect()
+    }
+
+    /// Whether a texture `key` is shared now.
+    pub(crate) fn shared_texture_held(&self, key: SharedTextureKey) -> bool {
+        self.shared_textures.by_key.contains_key(&key)
+    }
+
     /// A model's import begins: what it takes is recorded until it ends.
     pub(crate) fn shared_import_begin(&mut self) {
         self.shared_textures.importing.clear();

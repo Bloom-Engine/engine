@@ -339,6 +339,16 @@ macro_rules! __bloom_ffi_scene {
         ) -> f64 {
             $crate::ffi::guard("bloom_scene_attach_model_lod", move || {
                 let eng = engine();
+                // a model still loading: attached when it is in
+                if eng.async_models.defer_attach_lod(
+                    model_handle,
+                    node_handle,
+                    mesh_index as usize,
+                    lod_index as usize,
+                    max_coverage as f32,
+                ) {
+                    return 1.0;
+                }
                 let mi = mesh_index as usize;
                 let model_data = match eng.models.models.get(model_handle) {
                     Some(md) => md,
@@ -354,6 +364,7 @@ macro_rules! __bloom_ffi_scene {
                     mesh,
                     max_coverage as f32,
                 );
+                eng.async_models.attached_now(node_handle, Some(lod_index as usize));
                 1.0
             })
         }
@@ -834,6 +845,13 @@ macro_rules! __bloom_ffi_scene {
         ) -> f64 {
             $crate::ffi::guard("bloom_scene_attach_virtual_model", move || {
                 let eng = engine();
+                if eng.async_models.is_pending(model_handle) {
+                    eprintln!(
+                        "bloom: attachVirtualModelToNode on a model still loading (loadModelAsync): \
+                         refused; call it once isModelReady"
+                    );
+                    return 0.0;
+                }
                 let mi = mesh_index as usize;
                 let Some(model_data) = eng.models.models.get(model_handle) else {
                     return 0.0;
@@ -852,6 +870,7 @@ macro_rules! __bloom_ffi_scene {
                             source_cast_shadow,
                             link,
                         );
+                        eng.async_models.attached_now(node_handle, None);
                         1.0
                     }
                     Some($crate::renderer::VirtualNodeRole::Compatibility) => {
@@ -861,6 +880,7 @@ macro_rules! __bloom_ffi_scene {
                             source_transform,
                             source_cast_shadow,
                         );
+                        eng.async_models.attached_now(node_handle, None);
                         2.0
                     }
                     None => 0.0,
@@ -888,6 +908,13 @@ macro_rules! __bloom_ffi_scene {
         ) {
             $crate::ffi::guard("bloom_scene_attach_model", move || {
                 let eng = engine();
+                // a model still loading: attached when it is in
+                {
+                    let $crate::engine::EngineState { ref mut async_models, ref mut scene, .. } = *eng;
+                    if async_models.defer_attach(model_handle, scene, node_handle, mesh_index as usize) {
+                        return;
+                    }
+                }
                 let mi = mesh_index as usize;
 
                 let model_data = match eng.models.models.get(model_handle) {
@@ -906,6 +933,7 @@ macro_rules! __bloom_ffi_scene {
                     source_transform,
                     source_cast_shadow,
                 );
+                eng.async_models.attached_now(node_handle, None);
             })
         }
         #[cfg(not(feature = "models3d"))]

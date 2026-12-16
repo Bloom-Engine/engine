@@ -531,6 +531,7 @@ pub use metadata::*;
 
 #[path = "models_source_cache.rs"]
 mod source_cache;
+pub(crate) use source_cache::SourceId;
 
 pub struct ModelData {
     /// Ordered drawable placements. Repeated glTF nodes clone the `Arc`, not
@@ -789,6 +790,26 @@ impl ModelManager {
 
     pub fn get(&self, handle: f64) -> Option<&ModelData> {
         self.models.get(handle)
+    }
+
+    /// The earlier import of `source_path` (see `load_model_with_textures_from_source_path`),
+    /// if the file is unchanged and its meshes are alive.
+    pub(crate) fn share_source(
+        &mut self,
+        source_path: &std::path::Path,
+        id: SourceId,
+    ) -> Option<ModelData> {
+        self.source_cache.share_id(source_path, id)
+    }
+
+    /// Remember `model` as the import of `source_path`, for later loads of the file to share.
+    pub(crate) fn remember_source(
+        &mut self,
+        source_path: &std::path::Path,
+        id: SourceId,
+        model: &ModelData,
+    ) {
+        self.source_cache.remember_id(source_path, id, model);
     }
 
     /// Return the axis-aligned bounding box of a loaded model as
