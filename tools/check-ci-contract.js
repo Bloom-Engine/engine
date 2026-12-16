@@ -15,7 +15,7 @@ const expectedLanes = new Map([
   ["web", ["wasm-check", "wasm-build", "browser-smoke"]],
   ["cross", ["target-check"]],
   ["software", ["vulkan-lavapipe", "vulkan-lavapipe-windows", "external-backend", "cook-proof-d3d12"]],
-  ["hardware", ["example-compile", "quality-check", "quality-faults", "quality-run", "fractional-native-throughput", "virtual-geometry-stress", "headless-capture"]],
+  ["hardware", ["example-compile", "quality-check", "quality-faults", "quality-run", "fractional-native-throughput", "virtual-geometry-stress", "headless-capture", "bgpu-metal-tests"]],
 ]);
 
 const listing = spawnSync("bash", ["scripts/ci-check.sh", "--list"], {
@@ -74,6 +74,7 @@ const workflowCommands = [
   "./scripts/ci-check.sh --hardware --component fractional-native-throughput",
   "./scripts/ci-check.sh --hardware --component virtual-geometry-stress",
   "./scripts/ci-check.sh --hardware --component headless-capture",
+  "./scripts/ci-check.sh --hardware --component bgpu-metal-tests",
 ];
 
 for (const command of workflowCommands) {
