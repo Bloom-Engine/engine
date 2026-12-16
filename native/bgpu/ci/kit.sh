@@ -11,6 +11,9 @@
 #   warp              Bloom's Direct3D 12 on WARP, Windows' software adapter
 #   metal             Bloom's Metal on the Mac's default device
 #
+# BGPU_REQUIRE_RAY_QUERY=1 in the environment (lavapipe sets it itself): a test that skips for want
+# of ray queries is nothing proved. For a real GPU; a CI runner's virtual Mac has none.
+#
 # Exit status: 0 every row passed; 1 a test failed; 2 "KIT PROVED NOTHING: <why>", when a row did
 # not run what it must (no device, no validation layer, a test that skipped). On a macOS CI runner,
 # which always has a Metal device, no device is a failure (1), not nothing proved.
@@ -173,6 +176,15 @@ case "$target" in
     done
     ;;
 esac
+# Ray queries required (BGPU_REQUIRE_RAY_QUERY=1: set here on lavapipe, and by the caller on a real
+# GPU that has them, as a Mac that is not a CI runner's virtual one): a library test that said its
+# device cannot trace rays proved nothing. The API tests fail by themselves with that variable.
+rays_required=0
+[ "${BGPU_REQUIRE_RAY_QUERY:-}" = 1 ] && rays_required=1
+# Not anchored: with --nocapture a skip line can follow "test <name> ... " on the same line.
+if [ "$rays_required" = 1 ] && grep -E "skip: .*(cannot trace rays|offers no ray queries)" "$out/library.log"; then
+  nothing "a library test skipped for want of ray queries, and BGPU_REQUIRE_RAY_QUERY=1 (above)"
+fi
 # The layer on, but not silent: the validation and format tests misuse the API on purpose.
 case "$target" in
   lavapipe-*) need library.log "bloom vulkan: validation layer on" "the library tests ran without the validation layer" ;;
@@ -215,13 +227,14 @@ pictures="$(sed -nE 's/^golden: ([0-9]+) pictures$/\1/p' "$out/api.log" | head -
 judged="$(grep -cE "^golden [a-z0-9_]+: (ok|expected failure)" "$out/api.log")"
 [ "$judged" = "$pictures" ] || nothing "$judged of $pictures golden pictures were judged"
 need api.log "^device negotiation: a limit too far: refused$" "device negotiation did not run"
-case "$target" in
-  lavapipe-*)
-    need api.log "^device negotiation: ray queries" "ray queries were not negotiated"
-    need api.log "^refit ordering, residency sets" "the refit ordering did not run"
-    need api.log "^refit ordering, no residency sets" "the refit ordering without residency sets did not run"
-    ;;
-esac
+if [ "$rays_required" = 1 ]; then
+  need api.log "^device negotiation: ray queries" "ray queries were not negotiated"
+  need api.log "^refit ordering, residency sets" "the refit ordering did not run"
+  need api.log "^refit ordering, no residency sets" "the refit ordering without residency sets did not run"
+  if grep -E "ray query trace: skipped|skip: .*(cannot trace rays|offers no ray queries)" "$out/api.log"; then
+    nothing "an API test skipped for want of ray queries, and BGPU_REQUIRE_RAY_QUERY=1 (above)"
+  fi
+fi
 quiet api.log
 
 # 3. On Linux, a window: an Xlib window on Xvfb, frames drawn and presented through four sizes.
@@ -244,6 +257,7 @@ fi
 {
   grep -hE "^adapter:|^golden: |^device negotiation: ray|^refit ordering|^ray query trace: [^\[]|^second_device adapter|^platform upscaler limits|^skip:" \
     "$out"/api.log | sort -u
-  grep -hE "^skip:" "$out"/library.log | sort -u
+  # -o: with --nocapture a library test's skip line can follow "test <name> ... " on its line.
+  grep -ohE "skip: .*" "$out"/library.log | sort -u
 } >> "$out/results.txt"
 say "kit $target: ok"

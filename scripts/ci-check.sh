@@ -945,21 +945,17 @@ run_component() {
         --out "$vg_stress_out"
       ;;
     bgpu-metal-tests)
-      # bgpu's GPU tests on Bloom's Metal: the lavapipe kit runs the same tests on Vulkan only, so a
-      # Metal-only gap (the constant blend factors once panicked at pipeline creation) went unseen.
-      hr "bgpu's GPU tests on Bloom's Metal"
-      mkdir -p metal-results
-      (
-        cd native/bgpu
-        BGPU_TESTS_REQUIRED=1 \
-          cargo test --release --lib -- --nocapture gpu::clear_tests gpu::mapping_tests gpu::error_scope_tests gpu::resolve_tests gpu::layout_tests gpu::stencil_tests gpu::occlusion_tests gpu::blend_tests \
-          > ../../metal-results/bgpu-tests.log 2>&1 \
-          || { grep -E "integer clears|mapping|error scopes|resolve|automatic layout|stencil|occlusion|blend constant|panicked|expected" ../../metal-results/bgpu-tests.log | head -20; exit 1; }
-      ) || return 1
-      for line in "^integer clears: ok$" "^resolve: ok$" "^automatic layout: ok$" "^stencil: ok$" "^stencil d32s8: ok$" "^occlusion: ok$" "^blend constant: ok$"; do
-        grep -q "$line" metal-results/bgpu-tests.log \
-          || { echo "KIT PROVED NOTHING: '$line' is not in the Metal run's log" >&2; return 2; }
-      done
+      # bgpu's conformance kit on this Mac's Metal (native/bgpu/ci/kit.sh metal), ray queries
+      # required: bgpu.yml's metal job runs the same kit on GitHub's virtual Mac, which cannot trace
+      # rays, has no MetalFX temporal scaler and no MULTI_DRAW_INDIRECT_COUNT, so its ray tests skip.
+      # Here a skipped ray test is "KIT PROVED NOTHING". The kit runs the whole library (the eight
+      # groups this row ran by name before, with their "ok" lines required) and the API tests.
+      hr "bgpu's conformance kit on Bloom's Metal, ray queries required"
+      kit=0
+      BGPU_REQUIRE_RAY_QUERY=1 native/bgpu/ci/kit.sh metal "$ROOT/metal-results/kit" || kit=$?
+      if [ "$kit" -ne 0 ]; then
+        return "$kit"
+      fi
       ;;
     headless-capture)
       hr "a BLOOM_HEADLESS=1 macOS run (no pixel-exact) writes its capture"
