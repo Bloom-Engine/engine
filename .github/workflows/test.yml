@@ -484,21 +484,51 @@ jobs:
           name: vulkan-lavapipe-windows
 
   # ---------------------------------------------------------------------------
-  # Lint: rustfmt plus a strict clippy correctness/performance ratchet.
-  # Legacy style debt is documented in scripts/ci-check.sh rather than making
-  # findings advisory or silently accepting new correctness regressions.
+  # Everything that needs a macOS runner and no GPU, in one job (issue 593): macOS runners are
+  # the queue's bottleneck, a waiting job costs its slot whatever its length, and GitHub gives up
+  # on a job that waits too long, which turns the run red with nothing failing. These were six
+  # jobs (lint, build-macos and four apple-targets groups) of 1 to 4 minutes each. Every step
+  # runs even when an earlier one failed, and the job is red if any did.
+  #
+  # Lint: rustfmt plus a strict clippy correctness/performance ratchet. Legacy style debt is
+  # documented in scripts/ci-check.sh rather than making findings advisory or silently
+  # accepting new correctness regressions.
+  #
+  # host-build: the macOS crate compiles against the current shared API, the Jolt C++ shim
+  # builds, and the backend, windowing and audio deps resolve.
+  #
+  # apple-targets: the same `cargo check` per crate x target x features as mobile-targets, every
+  # triple on every PR. Each triple is checked even after one fails; it passes only when
+  # tools/ci-ran.js finds its passing summary, and the job summary has a pass/fail row per triple.
   # ---------------------------------------------------------------------------
-  lint:
+  apple:
     runs-on: macos-15
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain, with every Apple target
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-ios-macabi,x86_64-apple-ios-macabi,aarch64-apple-watchos,aarch64-apple-watchos-sim,aarch64-apple-tvos,aarch64-apple-tvos-sim,aarch64-apple-visionos,aarch64-apple-visionos-sim,aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/macos/target
+            native/ios/target
+            native/tvos/target
+            native/visionos/target
+            native/watchos/target
+            native/shared/target
+          key: ${{ runner.os }}-apple-all-${{ hashFiles('native/*/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-apple-all-
 
       - name: quick / fmt
         run: |
@@ -512,52 +542,92 @@ jobs:
           ./scripts/ci-check.sh --quick --component clippy
           node tools/ci-ran.js --quick clippy
 
+      - name: full / host-build
+        if: ${{ !cancelled() }}
+        run: |
+          ./scripts/ci-check.sh --full --component host-build
+          node tools/ci-ran.js --full host-build
+
+      - name: cross / target-check, each triple of each group
+        if: ${{ !cancelled() }}
+        env:
+          # A row: crate, target, features (none: the crate's defaults off). A "group" line names
+          # the rows after it in the summary.
+          # ios-watchos: Mac Catalyst is the iOS crate. Every row is on its default, Bloom's Metal (wgpu's rows went
+          # with issue 402, step 2). The x86_64 simulator and x86_64 Catalyst are proven by this compile only
+          # (docs/gpu-interface.md, 5d).
+          # tvos-visionos: The tvOS and visionOS crates on their default, Bloom's Metal (device and simulator).
+          # shared-macos: The frame-buffer check compiles on Bloom's Metal.
+          # shared-metal: bloom-shared on Bloom's Metal where nothing runs it on a GPU: the Intel targets on their
+          # default (their only proof is this compile: no Intel hardware in the loop), and visionOS on
+          # its default (docs/gpu-interface.md, "Test kits").
+          BLOOM_CROSS_ROWS: |
+            group ios-watchos
+            ios aarch64-apple-ios models3d,image-extras
+            ios aarch64-apple-ios-sim models3d,image-extras
+            ios x86_64-apple-ios models3d,image-extras
+            ios aarch64-apple-ios-macabi models3d,image-extras
+            ios x86_64-apple-ios-macabi models3d,image-extras
+            watchos aarch64-apple-watchos
+            watchos aarch64-apple-watchos-sim
+            group tvos-visionos
+            tvos aarch64-apple-tvos models3d,image-extras
+            tvos aarch64-apple-tvos-sim models3d,image-extras
+            visionos aarch64-apple-visionos models3d,image-extras
+            visionos aarch64-apple-visionos-sim models3d,image-extras
+            group shared-macos
+            shared aarch64-apple-darwin frame-buffer-check,models3d,image-extras
+            group shared-metal
+            shared x86_64-apple-darwin models3d,image-extras
+            shared x86_64-apple-ios models3d,image-extras
+            shared aarch64-apple-visionos models3d,image-extras
+            shared aarch64-apple-visionos-sim models3d,image-extras
+            shared x86_64-apple-ios-macabi models3d,image-extras
+        run: |
+          # In an `if`, a failing call does not end the step; ci-ran.js's verdict is the triple's.
+          check() {
+            ./scripts/ci-check.sh --cross --component target-check
+            node tools/ci-ran.js --cross target-check
+          }
+          failed=""
+          ran=0
+          group=""
+          table="| group | crate | target | features | result |"$'\n'"|---|---|---|---|---|"
+          while read -r crate target features <&3; do
+            [ -n "$crate" ] || continue
+            if [ "$crate" = group ]; then group="$target"; continue; fi
+            ran=$((ran + 1))
+            export BLOOM_CROSS_CRATE="$crate" BLOOM_CROSS_TARGET="$target" BLOOM_CROSS_FEATURES="${features:-}"
+            if check </dev/null; then result=pass; else result="**FAIL**"; failed="$failed $group:$crate/$target/${features:-none}"; fi
+            table="$table"$'\n'"| $group | $crate | $target | ${features:-none} | $result |"
+          done 3<<< "$BLOOM_CROSS_ROWS"
+          printf '### apple-targets\n\n%s\n' "$table" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$table"
+          if [ "$ran" -ne 17 ]; then
+            echo "CI PROVED NOTHING: apple-targets: $ran rows ran, not 17" >&2
+            exit 1
+          fi
+          if [ -n "$failed" ]; then
+            echo "apple-targets: failed:$failed" >&2
+            exit 1
+          fi
+
       - name: Upload failure evidence
         if: failure()
         uses: ./.github/actions/upload-ci-failure
         with:
-          name: lint
+          name: apple
 
   # ---------------------------------------------------------------------------
   # Per-platform builds: each native crate is a separate Cargo workspace root
-  # (one Cargo.lock per platform) and they only build on their own OS.
+  # (one Cargo.lock per platform) and they only build on their own OS (macOS's is the
+  # host-build step of the apple job).
   # A successful build proves that:
   #   1. The platform crate compiles against the current shared API
   #   2. The Jolt C++ shim builds for that target (cmake picks a working
   #      toolchain)
   #   3. the backend + the platform's windowing + audio deps resolve cleanly
   # ---------------------------------------------------------------------------
-  build-macos:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            native/macos/target
-          key: ${{ runner.os }}-macos-crate-${{ hashFiles('native/macos/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-macos-crate-
-
-      - name: full / host-build
-        run: |
-          ./scripts/ci-check.sh --full --component host-build
-          node tools/ci-ran.js --full host-build
-
-      - name: Upload failure evidence
-        if: failure()
-        uses: ./.github/actions/upload-ci-failure
-        with:
-          name: build-macos
-
   # Both of Bloom's Linux targets, each on its own runner: x86_64, and 64-bit ARM (compiled on
   # GitHub's ARM runner; nothing runs it on a GPU).
   build-linux:
@@ -782,115 +852,6 @@ jobs:
           name: windows-${{ matrix.crate }}-${{ matrix.target }}-${{ strategy.job-index }}
 
   # ---------------------------------------------------------------------------
-  # The Apple cross-compiles: the same `cargo check` per crate x target x features as
-  # mobile-targets, every triple on every PR, but four macOS jobs instead of twenty. macOS
-  # runners are the queue's bottleneck and each check takes 12-33 s warm, so twenty jobs cost
-  # their slots and pickups more than their compute. Each triple is checked even after one
-  # fails; it passes only when tools/ci-ran.js finds its passing summary, and the job summary
-  # has a pass/fail row per triple.
-  # ---------------------------------------------------------------------------
-  apple-targets:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Each row of `rows`: crate, target, features (none: the crate's defaults off).
-          # Mac Catalyst is the iOS crate. Every row is on its default, Bloom's Metal (wgpu's rows went
-          # with issue 402, step 2). The x86_64 simulator and x86_64 Catalyst are proven by this compile only (docs/gpu-interface.md, 5d).
-          - group: ios-watchos
-            targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-ios-macabi,x86_64-apple-ios-macabi,aarch64-apple-watchos,aarch64-apple-watchos-sim
-            rows: |
-              ios aarch64-apple-ios models3d,image-extras
-              ios aarch64-apple-ios-sim models3d,image-extras
-              ios x86_64-apple-ios models3d,image-extras
-              ios aarch64-apple-ios-macabi models3d,image-extras
-              ios x86_64-apple-ios-macabi models3d,image-extras
-              watchos aarch64-apple-watchos
-              watchos aarch64-apple-watchos-sim
-          # The tvOS and visionOS crates on their default, Bloom's Metal (device and simulator).
-          - group: tvos-visionos
-            targets: aarch64-apple-tvos,aarch64-apple-tvos-sim,aarch64-apple-visionos,aarch64-apple-visionos-sim
-            rows: |
-              tvos aarch64-apple-tvos models3d,image-extras
-              tvos aarch64-apple-tvos-sim models3d,image-extras
-              visionos aarch64-apple-visionos models3d,image-extras
-              visionos aarch64-apple-visionos-sim models3d,image-extras
-          # The frame-buffer check compiles on Bloom's Metal.
-          - group: shared-macos
-            targets: aarch64-apple-darwin
-            rows: |
-              shared aarch64-apple-darwin frame-buffer-check,models3d,image-extras
-          # bloom-shared on Bloom's Metal where nothing runs it on a GPU: the Intel targets on their
-          # default (their only proof is this compile: no Intel hardware in the loop), and visionOS on
-          # its default (docs/gpu-interface.md, "Test kits").
-          - group: shared-metal
-            targets: x86_64-apple-darwin,x86_64-apple-ios,aarch64-apple-visionos,aarch64-apple-visionos-sim,x86_64-apple-ios-macabi
-            rows: |
-              shared x86_64-apple-darwin models3d,image-extras
-              shared x86_64-apple-ios models3d,image-extras
-              shared aarch64-apple-visionos models3d,image-extras
-              shared aarch64-apple-visionos-sim models3d,image-extras
-              shared x86_64-apple-ios-macabi models3d,image-extras
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.targets }}
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            native/ios/target
-            native/tvos/target
-            native/visionos/target
-            native/watchos/target
-            native/shared/target
-          key: ${{ runner.os }}-apple-${{ matrix.group }}-${{ hashFiles('native/*/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-apple-${{ matrix.group }}-
-
-      - name: cross / target-check, each triple of the group
-        env:
-          BLOOM_CROSS_ROWS: ${{ matrix.rows }}
-        run: |
-          # In an `if`, a failing call does not end the step; ci-ran.js's verdict is the triple's.
-          check() {
-            ./scripts/ci-check.sh --cross --component target-check
-            node tools/ci-ran.js --cross target-check
-          }
-          failed=""
-          ran=0
-          table="| crate | target | features | result |"$'\n'"|---|---|---|---|"
-          while read -r crate target features <&3; do
-            [ -n "$crate" ] || continue
-            ran=$((ran + 1))
-            export BLOOM_CROSS_CRATE="$crate" BLOOM_CROSS_TARGET="$target" BLOOM_CROSS_FEATURES="${features:-}"
-            if check </dev/null; then result=pass; else result="**FAIL**"; failed="$failed $crate/$target/${features:-none}"; fi
-            table="$table"$'\n'"| $crate | $target | ${features:-none} | $result |"
-          done 3<<< "$BLOOM_CROSS_ROWS"
-          printf '### apple-targets: %s\n\n%s\n' "${{ matrix.group }}" "$table" >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' "$table"
-          if [ "$ran" -eq 0 ]; then
-            echo "CI PROVED NOTHING: apple-targets ${{ matrix.group }}: no rows" >&2
-            exit 1
-          fi
-          if [ -n "$failed" ]; then
-            echo "apple-targets ${{ matrix.group }}: failed:$failed" >&2
-            exit 1
-          fi
-
-      - name: Upload failure evidence
-        if: failure()
-        uses: ./.github/actions/upload-ci-failure
-        with:
-          name: apple-${{ matrix.group }}
-
-  # ---------------------------------------------------------------------------
   # Web / WASM. No submodule needed: bloom-shared's build.rs early-exits on
   # target_arch=wasm32, and web physics is bridged to JoltPhysics.js at
   # runtime rather than a native Jolt static lib.
@@ -1062,20 +1023,66 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The browser smoke on Bloom's own WebGPU backend, in Chrome and in Firefox (WebDriver BiDi).
-  # A finding does not gate while the web default is wgpu; each browser's line goes to the job
-  # summary. A run that proved nothing (no browser, no result) fails.
-  browser-smoke-own:
-    needs: build-web-own
+  # ---------------------------------------------------------------------------
+  # Everything that needs a browser on a macOS runner, in one job (issue 593; these were three
+  # jobs). Each part runs when what it needs is there, whether or not an earlier part failed; the
+  # last step fails the job when a part that had to run could not, and the summary says which
+  # parts ran.
+  #
+  # The smoke: Linux remains the required WASM build host. Its GPU-less Chrome image can expose a
+  # SwiftShader adapter but cannot allocate a WebGPU swap-chain shared image, so the exact
+  # Linux-built package is validated in macOS Chrome, which has a working hosted WebGPU
+  # presentation path.
+  #
+  # The smoke on Bloom's own WebGPU backend, in Chrome and in Firefox (WebDriver BiDi), when the
+  # web paths changed. A finding does not gate while the web default is wgpu; each browser's line
+  # goes to the job summary. A run that proved nothing (no browser, no result) fails.
+  #
+  # The golden tests in headless Chrome on Bloom's WebGPU (the web's default), each against its
+  # stored picture, twice (tools/web_goldens_kit.sh), when the web paths changed. Each run must fail
+  # exactly the tests native/shared/tests/golden_web_expected.txt lists (kit exit 1 fails the job),
+  # and a kit that proved nothing (exit 2) fails it too. The line goes to the job summary either way.
+  # ---------------------------------------------------------------------------
+  browser:
+    needs: [build-web, web-paths, build-web-own]
+    # build-web-own is skipped when the web paths did not change; this job still runs.
+    if: ${{ !cancelled() }}
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+
+      - name: Download qualified web package
+        if: ${{ needs.build-web.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: bloom-web-package-${{ github.run_id }}
+          path: native/web/pkg
+
+      - name: web / browser-smoke
+        if: ${{ needs.build-web.result == 'success' }}
+        run: |
+          ./scripts/ci-check.sh --web --component browser-smoke
+          node tools/ci-ran.js --web browser-smoke
+
+      - name: Upload browser quality evidence
+        if: ${{ !cancelled() && needs.build-web.result == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloom-browser-quality-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ci/web-smoke
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Download the package with Bloom's WebGPU backend
+        if: ${{ !cancelled() && needs.build-web-own.result == 'success' }}
+        uses: actions/download-artifact@v4
         with:
           name: bloom-web-package-own-${{ github.run_id }}
           path: native/web/pkg-own
+
       - name: web / browser smoke on Bloom's backend, Chrome and Firefox
+        if: ${{ !cancelled() && needs.build-web-own.result == 'success' }}
         run: |
           broken=0
           echo "### Browser smoke on Bloom's own WebGPU backend" >> "$GITHUB_STEP_SUMMARY"
@@ -1101,8 +1108,9 @@ jobs:
             echo "- $browser: $line" | tee -a "$GITHUB_STEP_SUMMARY"
           done
           exit $broken
+
       - name: Upload the smoke's evidence
-        if: always()
+        if: ${{ !cancelled() && needs.build-web-own.result == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: bloom-browser-smoke-own-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1110,24 +1118,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The golden tests in headless Chrome on Bloom's WebGPU (the web's default), each against its stored
-  # picture, twice (tools/web_goldens_kit.sh). Each run must fail exactly the tests
-  # native/shared/tests/golden_web_expected.txt lists (kit exit 1 fails the job), and a kit that proved
-  # nothing (exit 2) fails it too. The line goes to the job summary either way.
-  browser-goldens:
-    needs: web-paths
-    if: needs.web-paths.outputs.changed == 'true'
-    runs-on: macos-15
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-
       - name: Install Rust toolchain (wasm32)
+        if: ${{ !cancelled() && needs.web-paths.outputs.changed == 'true' }}
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo
+        if: ${{ !cancelled() && needs.web-paths.outputs.changed == 'true' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -1138,9 +1136,11 @@ jobs:
           restore-keys: ${{ runner.os }}-web-goldens-
 
       - name: Python packages for the frame comparison (the two runs' repeatability)
+        if: ${{ !cancelled() && needs.web-paths.outputs.changed == 'true' }}
         run: python3 -m pip install --break-system-packages numpy pillow
 
       - name: web / browser goldens, Bloom's WebGPU backend against the stored pictures
+        if: ${{ !cancelled() && needs.web-paths.outputs.changed == 'true' }}
         run: |
           status=0
           tools/web_goldens_kit.sh target/web-goldens-kit || status=$?
@@ -1161,8 +1161,9 @@ jobs:
             *) echo "$line" >&2; exit 1 ;;
           esac
 
+
       - name: Upload the kit's log, frames and result
-        if: always()
+        if: ${{ !cancelled() && needs.web-paths.outputs.changed == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: browser-goldens-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1170,38 +1171,31 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Linux remains the required WASM build host. Its GPU-less Chrome image can
-  # expose a SwiftShader adapter but cannot allocate a WebGPU swap-chain shared
-  # image, so validate the exact Linux-built package in macOS Chrome, which has
-  # a working hosted WebGPU presentation path.
-  browser-smoke:
-    needs: build-web
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download qualified web package
-        uses: actions/download-artifact@v4
-        with:
-          name: bloom-web-package-${{ github.run_id }}
-          path: native/web/pkg
-
-      - name: web / browser-smoke
+      # A part that had to run and could not must not leave the job green.
+      - name: Which parts ran
+        if: ${{ !cancelled() }}
+        env:
+          BUILD_WEB: ${{ needs.build-web.result }}
+          WEB_PATHS: ${{ needs.web-paths.result }}
+          CHANGED: ${{ needs.web-paths.outputs.changed }}
+          BUILD_WEB_OWN: ${{ needs.build-web-own.result }}
         run: |
-          ./scripts/ci-check.sh --web --component browser-smoke
-          node tools/ci-ran.js --web browser-smoke
-
-      - name: Upload browser quality evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bloom-browser-quality-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/ci/web-smoke
-          if-no-files-found: error
-          retention-days: 30
+          bad=0
+          say() { echo "- $1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          echo "### browser: which parts ran" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$BUILD_WEB" = success ]; then say "browser-smoke: ran"; else say "browser-smoke: NOT RUN, build-web was $BUILD_WEB"; bad=1; fi
+          if [ "$WEB_PATHS" != success ]; then
+            say "the smoke on Bloom's backend and the browser goldens: NOT RUN, web-paths was $WEB_PATHS"; bad=1
+          elif [ "$CHANGED" != true ]; then
+            say "the smoke on Bloom's backend and the browser goldens: not run, the web paths did not change; this job's green says nothing about them"
+          else
+            say "browser-goldens: ran"
+            if [ "$BUILD_WEB_OWN" = success ]; then say "browser-smoke-own: ran"; else say "browser-smoke-own: NOT RUN, build-web-own was $BUILD_WEB_OWN"; bad=1; fi
+          fi
+          exit $bad
 
       - name: Upload failure evidence
         if: failure()
         uses: ./.github/actions/upload-ci-failure
         with:
-          name: browser-smoke
+          name: browser

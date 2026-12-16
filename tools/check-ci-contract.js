@@ -191,7 +191,7 @@ for (const evidencePath of [
     failures += 1;
   }
 }
-if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 19) {
+if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 17) {
   console.error("FAIL  every Tests job must upload failure evidence");
   failures += 1;
 }
@@ -213,6 +213,37 @@ for (const requiredReleaseText of [
 if (releaseWorkflow.includes("bypassing test gate")) {
   console.error("FAIL  manual releases may not bypass the exact-SHA test gate");
   failures += 1;
+}
+
+// macOS runners are the queue's bottleneck (issue 593): test.yml asks for three macOS jobs a run,
+// apple, browser and shared-tests' macOS row, and the apple job keeps all its parts.
+{
+  const jobs = testWorkflow.split(/^(?=  [a-z0-9-]+:\n)/m).filter((text) => /^  [a-z0-9-]+:\n/.test(text));
+  const onMac = jobs.filter((text) => /^    runs-on: macos-/m.test(text)).map((text) => text.match(/^  ([a-z0-9-]+):/)[1]);
+  if (JSON.stringify(onMac) !== JSON.stringify(["apple", "browser"])) {
+    console.error(`FAIL  test.yml: the jobs that run on macOS only must be apple and browser, found: ${onMac.join(" ")}`);
+    failures += 1;
+  }
+  const apple = jobs.find((text) => text.startsWith("  apple:\n")) || "";
+  for (const part of ["--quick --component fmt", "--quick --component clippy", "--full --component host-build", "--cross --component target-check"]) {
+    if (!apple.includes(`./scripts/ci-check.sh ${part}\n`)) {
+      console.error(`FAIL  test.yml: the apple job must run: ci-check.sh ${part}`);
+      failures += 1;
+    }
+  }
+  for (const group of ["ios-watchos", "tvos-visionos", "shared-macos", "shared-metal"]) {
+    if (!apple.includes(`            group ${group}\n`)) {
+      console.error(`FAIL  test.yml: the apple job's target-check lost its group: ${group}`);
+      failures += 1;
+    }
+  }
+  const browser = jobs.find((text) => text.startsWith("  browser:\n")) || "";
+  for (const part of ["./scripts/ci-check.sh --web --component browser-smoke\n", "tools/ci/web_smoke.py --browser", "tools/web_goldens_kit.sh target/web-goldens-kit", "      - name: Which parts ran\n"]) {
+    if (!browser.includes(part)) {
+      console.error(`FAIL  test.yml: the browser job must keep: ${part.trim()}`);
+      failures += 1;
+    }
+  }
 }
 
 // A closed pull request's Tests run is cancelled by pr-closed.yml joining its concurrency group:
