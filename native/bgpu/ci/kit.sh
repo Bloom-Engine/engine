@@ -201,6 +201,13 @@ if [ "$target" = lavapipe-linux ]; then
   quiet window.log
 fi
 
+# 4. On a Mac, Bloom's Vulkan compiles (MoltenVK's path: a view's surface gets a CAMetalLayer). No job
+# runs it, but a program may choose it, and nothing else compiles it on macOS.
+if [ "$target" = metal ]; then
+  row vulkan-check.log "Bloom's Vulkan compiles on macOS (cargo check --features vulkan-backend)" \
+    cargo check --release --locked --features vulkan-backend --lib --tests
+fi
+
 {
   grep -hE "^adapter:|^golden: |^device negotiation: ray|^refit ordering|^ray query trace: [^\[]|^second_device adapter|^platform upscaler limits|^skip:" \
     "$out"/api.log | sort -u
