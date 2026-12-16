@@ -75,6 +75,8 @@ pub enum FabricError {
     Values,
     /// A map whose length is not size x size x 4, or a size that is no power of two.
     Maps,
+    /// A fabric's file that is missing, is no image, or is not the size of the others.
+    Files,
 }
 
 struct Fabric {
@@ -1093,13 +1095,16 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
             SHEET,
             "    mr_sheet_thickness = mr_tex_sample.r * fabric_thread;",
         );
-        // (the lights after the directional ones are lamps: the mean normal's lobes)
-        const LAST_SUN: &str = "        lit += shade_pbr_f0(n, v, l, dl.color.rgb, dl.direction.w,\n                            light_diffuse, light_f0, roughness);\n    }";
-        source = replace_once(
-            &source,
-            LAST_SUN,
-            &format!("{LAST_SUN}\n    fabric_summed = false;"),
-        );
+    }
+    // A lamp is not summed over the yarns (there are many, and the sum is the sun's): each of
+    // their calls, the point lights' loop or its clustered form and the spot lights', says so
+    // first. The sun and the directional lights come before them in every shading.
+    for lamp in [
+        "lit += shade_pbr_f0(n, v, l, pl.color.rgb",
+        "sum += shade_pbr_f0(",
+    ] {
+        assert!(source.contains(lamp), "fabric layer: no lamp call {lamp:?}");
+        source = source.replace(lamp, &format!("fabric_summed = false;\n            {lamp}"));
     }
     let layer = include_str!("../../shaders/common/fabric_layer.wgsl");
     let layer = if full {
@@ -1113,6 +1118,10 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     };
     format!("{source}\n{layer}")
 }
+
+#[path = "fabric_files.rs"]
+mod files;
+pub use files::FabricFiles;
 
 #[cfg(test)]
 #[path = "fabric_layer_cost_tests.rs"]
@@ -1137,6 +1146,13 @@ mod tests {
                     let tiles = crate::character_shadows::scene_shader(&base);
                     for source in [base.to_string(), tiles] {
                         let fabric = fabric_shader_source(&source);
+                        // every lamp's call is marked as not summed, on every shading
+                        let lamps = fabric
+                            .matches("lit += shade_pbr_f0(n, v, l, pl.color.rgb")
+                            .count()
+                            + fabric.matches("sum += shade_pbr_f0(").count();
+                        assert!(lamps >= 2, "point and spot lights: {lamps}");
+                        assert_eq!(fabric.matches("fabric_summed = false;\n").count(), lamps);
                         for code in [
                             fabric.clone(),
                             layered_pbr_scene::strip_prepassed_discard(&fabric),

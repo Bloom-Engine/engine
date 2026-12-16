@@ -30,7 +30,7 @@ export {
 } from './pads';
 // Skinned meshes in the ray scene (also from the package root).
 export { setRaySkinCut } from './ray_skin';
-export { setSkinMaterialProfile, setFiberMaterialProfile, setEyeMaterialProfile, setCharacterShadowCapacity, setCharacterShadows, setPortraitShadowRange, setSkinScatteringCapacity, setSkinScattering } from './people';
+export { registerFabric, setFabricMaterialShift, setFabricDetail, setFabricFacetShading, setSkinMaterialProfile, setFiberMaterialProfile, setEyeMaterialProfile, setCharacterShadowCapacity, setCharacterShadows, setPortraitShadowRange, setSkinScatteringCapacity, setSkinScattering } from './people';
 // How fast new meshes join the ray scene (also from the package root).
 export { setBlasBuildTriangleBudget, getBlasPending } from './ray_scene';
 

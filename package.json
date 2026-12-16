@@ -2476,6 +2476,26 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_register_fabric",
+          "params": ["string", "string", "f64", "f64", "f64", "f64", "f64", "f64", "f64", "f64", "f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_fabric_material_shift",
+          "params": ["string", "f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_fabric_detail",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_fabric_facet_shading",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_shadow_filter_4tap",
           "params": [
             "f64"
