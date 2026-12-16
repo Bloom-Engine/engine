@@ -50,6 +50,50 @@ where
 }
 
 impl Renderer {
+    /// A posed skinned model's world bounds from its meshes' per-joint rest
+    /// bounds (`GpuMesh::joint_bounds`), padded for the wind's sway, or None
+    /// when a mesh names a joint past the model's palette (the rest-box union
+    /// is used then). The palette is `frame_joint_data[jstart..]`.
+    fn skinned_bounds(
+        &self,
+        handle_bits: u64,
+        model_matrix: &[[f32; 4]; 4],
+        jstart: usize,
+    ) -> Option<([f32; 3], [f32; 3])> {
+        const SWAY_PAD: f32 = 0.1;
+        let meshes = self.model_gpu_cache.get(&handle_bits)?.as_ref()?;
+        let palette = &self.frame_joint_data[jstart..];
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        let mut grow = |(m0, m1): ([f32; 3], [f32; 3])| {
+            for a in 0..3 {
+                lo[a] = lo[a].min(m0[a]);
+                hi[a] = hi[a].max(m1[a]);
+            }
+        };
+        for mesh in meshes.iter() {
+            if mesh.local_min[0] > mesh.local_max[0] {
+                continue;
+            }
+            if mesh.joint_bounds.is_empty() || mesh.joint_bounds.len() > palette.len() {
+                return None;
+            }
+            for (j, &(b0, b1)) in mesh.joint_bounds.iter().enumerate() {
+                if b0[0] <= b1[0] {
+                    grow(super::transform_aabb(&palette[j], b0, b1));
+                }
+            }
+            let (r0, r1) = mesh.rigid_bounds;
+            if r0[0] <= r1[0] {
+                grow(super::transform_aabb(model_matrix, r0, r1));
+            }
+        }
+        if lo[0] > hi[0] {
+            return None;
+        }
+        Some((lo.map(|v| v - SWAY_PAD), hi.map(|v| v + SWAY_PAD)))
+    }
+
     pub(super) fn begin_skin_motion_frame(&mut self) {
         self.skin_motion_epoch = self.skin_motion_epoch.wrapping_add(1);
         std::mem::swap(
@@ -834,19 +878,26 @@ impl Renderer {
         // model's joints occupy frame_joint_data[joint_offset..len] right
         // now: its group was staged just above and the next model's group
         // hasn't been staged yet.
-        let (mut wmin, mut wmax) = super::transform_aabb(&model_matrix, rest_min, rest_max);
         let jstart = (joint_offset.max(0.0) as usize).min(self.frame_joint_data.len());
-        for j in jstart..self.frame_joint_data.len() {
-            let (m0, m1) = super::transform_aabb(&self.frame_joint_data[j], rest_min, rest_max);
-            for a in 0..3 {
-                if m0[a] < wmin[a] {
-                    wmin[a] = m0[a];
+        let (wmin, wmax) = match self.skinned_bounds(handle_bits, &model_matrix, jstart) {
+            Some(tight) => tight,
+            None => {
+                let (mut wmin, mut wmax) = super::transform_aabb(&model_matrix, rest_min, rest_max);
+                for j in jstart..self.frame_joint_data.len() {
+                    let (m0, m1) =
+                        super::transform_aabb(&self.frame_joint_data[j], rest_min, rest_max);
+                    for a in 0..3 {
+                        if m0[a] < wmin[a] {
+                            wmin[a] = m0[a];
+                        }
+                        if m1[a] > wmax[a] {
+                            wmax[a] = m1[a];
+                        }
+                    }
                 }
-                if m1[a] > wmax[a] {
-                    wmax[a] = m1[a];
-                }
+                (wmin, wmax)
             }
-        }
+        };
         // Sentinel (min > max) → no bounds; the passes treat the draw as
         // uncullable rather than culling it away.
         let bounds_override = if wmin[0] <= wmax[0] {

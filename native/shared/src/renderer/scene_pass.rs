@@ -581,6 +581,10 @@ impl Renderer {
                 // occluded leaf cards instead of shading every one of them.
                 // Without prepass draws (wasm, Android): classic Less + write.
                 let cached_prepassed = prepass_draws;
+                let character_tiles = self
+                    .character_tile_pipelines
+                    .as_ref()
+                    .filter(|_| self.character_shadows.active > 0);
                 let base_cached_pipeline = if cached_prepassed {
                     &self.scene_pipeline_prepassed
                 } else {
@@ -693,10 +697,14 @@ impl Renderer {
                                     cmd.joint_offset,
                                     cmd.mesh_idx,
                                 );
+                                // (a character's own surfaces take the tiles' lookup; the
+                                // rest of the scene keeps the cascades and never runs it)
+                                let tiled = cmd.skinned && character_tiles.is_some();
                                 let key = (
                                     layered_material.is_some(),
                                     layered_uv1,
                                     mesh.skin_mask.is_some(),
+                                    tiled,
                                     draw.layout,
                                 );
                                 if current_cached_pipeline != Some(key) {
@@ -715,6 +723,10 @@ impl Renderer {
                                             self.skin_profiles
                                                 .pipeline(cached_prepassed)
                                                 .get(draw.layout),
+                                        );
+                                    } else if let (true, Some(tiles)) = (tiled, character_tiles) {
+                                        pass.set_pipeline(
+                                            tiles[usize::from(cached_prepassed)].get(draw.layout),
                                         );
                                     } else {
                                         pass.set_pipeline(base_cached_pipeline.get(draw.layout));

@@ -247,6 +247,16 @@ pub fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_character_shadow_capacity(tiles: f64) -> f64 {
+    bloom_shared::character_shadows::store_capacity(tiles.max(0.0) as u32) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_set_character_shadows(count: f64, range: f64) -> f64 {
+    engine()
+        .renderer
+        .set_character_shadows(count.max(0.0) as u32, range as f32) as u8 as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_skin_material_profile(name: String, r: f64, g: f64, b: f64) -> f64 {
     engine()
         .renderer
