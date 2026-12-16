@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep the renderer behind Bloom's `gpu` module (native/bgpu/src/gpu).
+"""Keep the renderer behind Bloom's `gpu` module (bgpu/src/gpu).
 
     python3 tools/gpu_facade.py                 rewrite every `wgpu::` outside the backend module to `gpu::`
     python3 tools/gpu_facade.py --check         change nothing; exit 1 if `wgpu` is used directly anywhere (CI)

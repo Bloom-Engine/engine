@@ -13,7 +13,7 @@ administrator rights (Graphics Tools, for the debug layer, were installed by the
   no 16-bit types), is frozen, and fails on loops it cannot unroll where DXC does not
   (`textureSample` in a loop, X3511). DXC writes DXIL for 6.0 and later and is what wgpu's
   Direct3D 12 backend uses on Windows today. A game ships neither: it ships DXIL in the pack.
-  The reasoning in full is at the top of `native/bgpu/src/gpu/d3d12/cook.rs`.
+  The reasoning in full is at the top of `bgpu/src/gpu/d3d12/cook.rs`.
 - **Two shader models per pack: 6.0 and 6.8.** 6.8 where the device has it: there a vertex
   shader reads where a draw starts from the system (`SV_StartVertexLocation`,
   `SV_StartInstanceLocation`). Below it, 6.0. `BLOOM_D3D12_SHADER_MODEL=6.0` takes 6.0 on any
@@ -25,7 +25,7 @@ administrator rights (Graphics Tools, for the debug layer, were installed by the
     root signature sets them from each record: [3 constants, draw]. A small compute shader,
     recorded before the pass, writes those records from the engine's arguments into scratch
     memory of the encoder (`native/indirect.rs`).
-  - Checked by `native/bgpu/tests/indirect_first_instance.rs` (8 draws, many at once, one at a time and
+  - Checked by `bgpu/tests/indirect_first_instance.rs` (8 draws, many at once, one at a time and
     5 of 8 counted by the GPU, plain and indexed) on both models. With the first instance zeroed on purpose, it fails as
     #269 describes ([1, 0, 0, 0, 0, 0, 0, 0]).
   - `native/windows` keeps GPU-driven submission on with this backend; the override that

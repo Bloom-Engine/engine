@@ -16,7 +16,7 @@
 //!   on frames that have it, else a render-size mask cleared to 0 once (trust the history).
 //! - **Output:** `upscale_rt`, made with the usages the upscaler asks for; the post chain after it
 //!   reads it as it reads the plain upscale's output. MetalFX writes alpha 1 (measured in
-//!   native/bgpu/tests/platform_upscaler.rs), and the composite weighs AO by the scene's indirect
+//!   bgpu/tests/platform_upscaler.rs), and the composite weighs AO by the scene's indirect
 //!   weight in alpha, so a bilinear alpha-only pass from `composed_rt` follows it: the weight the
 //!   plain upscale gives the composite. AO stays after the upscale, as on every other path.
 //! - **Resets:** every place that drops TAA history clears `taa_history_valid`; the upscaler's

@@ -657,7 +657,7 @@ jobs:
       matrix:
         include:
           # Bloom's Android targets: 64-bit ARM, and x86_64 for the emulators. Both default to
-          # Bloom's Vulkan (native/bgpu/build.rs, `default_backend`). 32-bit ARM and x86 are not
+          # Bloom's Vulkan (bgpu/build.rs, `default_backend`). 32-bit ARM and x86 are not
           # Bloom's targets (issue 402) and have no rows.
           - { crate: android, target: aarch64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
           - { crate: android, target: x86_64-linux-android, runner: ubuntu-22.04, features: "models3d,image-extras" }
@@ -704,7 +704,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # The Windows targets besides x86_64 with MSVC: ARM64 (MSVC) and the GNU toolchain. Bloom's
-  # Direct3D 12 is their default backend too (native/bgpu/build.rs, `default_backend`), and no
+  # Direct3D 12 is their default backend too (bgpu/build.rs, `default_backend`), and no
   # such machine is in the loop: this proves they compile, nothing more (docs/gpu-interface.md).
   # Jolt is left out as in mobile-targets; the C of minimp3 needs the target's compiler, which
   # the runner image has (the MSVC ARM64 tools; MinGW-w64).

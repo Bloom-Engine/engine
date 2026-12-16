@@ -23,7 +23,7 @@ fn main() {
     write_brdf_lut();
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_JOLT");
 
-    // The backend of the build, as bgpu's build script chose it (native/bgpu/build.rs; `links = "bgpu"`
+    // The backend of the build, as bgpu's build script chose it (bgpu/build.rs; `links = "bgpu"`
     // hands its answer on as DEP_BGPU_*): the same cfgs here, for the renderer's own `cfg(bloom_*)`.
     for cfg in [
         "bloom_native",

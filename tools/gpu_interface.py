@@ -9,7 +9,7 @@ bgpu's API list.
 
 bgpu's own check, ci/api_check.py in bgpu's source, holds bgpu's API list (src/gpu/api.rs) to its four backends and
 its external template. This tool runs it on the bgpu Cargo resolves for the engine (tools/bgpu_source.py:
-native/bgpu now, the pinned git revision once bgpu is its own repository), imports it, and adds the engine's half:
+the pinned git revision of bgpu's own repository), imports it, and adds the engine's half:
 
 - The engine's list: the pairs whose name is called anywhere outside bgpu's backends (`.name(` or `::name(`: the
   engine library, its tests, the platform crates), less the pairs in `EXCLUDED`; each must be in the API list too.
@@ -59,7 +59,7 @@ code_tokens = bgpu.code_tokens
 # A name is taken as called if anything outside the folder calls it, so a name called on something else keeps its pair
 # in: that only makes the list ask more of a backend, never less. A pair that must be left out goes here, with why.
 EXCLUDED = {
-    ("Device", "framebuffers_made"): "Vulkan's own test hook, called only by native/bgpu/tests/vulkan_surface.rs",
+    ("Device", "framebuffers_made"): "Vulkan's own test hook, called only by bgpu/tests/vulkan_surface.rs",
     ("Buffer", "destroy"): "not the renderer's; the one call of that name outside gpu/ is watchOS's scene::destroy",
     ("Texture", "destroy"): "not the renderer's; the one call of that name outside gpu/ is watchOS's scene::destroy",
     ("QuerySet", "destroy"): "not the renderer's; the one call of that name outside gpu/ is watchOS's scene::destroy",
