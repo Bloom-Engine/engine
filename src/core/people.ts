@@ -11,8 +11,9 @@ export function setSkinMaterialProfile(nameSuffix: string, red: number, green: n
   return bloom_set_skin_material_profile(nameSuffix, red, green, blue) !== 0;
 }
 declare function bloom_set_fiber_material_profile(suffix: string, value: number): number;
-/** Skinned glTF suffix. Use (0, 1] for hair cards, 2 for individual fibre ribbons, [-1, 0) for fleece, -2 for woven costume or 0 to clear.
- * Woven costume reads coverage and yarn type from the otherwise unused red channel of its metallic-roughness map. */
+/** Skinned glTF suffix. Use (0, 1] for hair cards, 2 for individual fibre ribbons, [-1, 0) for fleece, -2 for woven costume, -3 for woven costume without the built-in yarn relief, or 0 to clear.
+ * Woven costume reads coverage and yarn type from the otherwise unused red channel of its metallic-roughness map;
+ * -3 keeps its grazing sheen and wool roughness for cloth whose yarns are already in its own maps. */
 export function setFiberMaterialProfile(suffix: string, value: number): boolean {
   return bloom_set_fiber_material_profile(suffix, value) !== 0;
 }
