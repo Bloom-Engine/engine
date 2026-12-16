@@ -490,6 +490,40 @@ pub struct MeshData {
     pub morph: Option<Arc<crate::morph_targets::MorphTargets>>,
 }
 
+impl MeshData {
+    /// Every texture index the mesh's material names: the five plain maps, transmission's two
+    /// and the ten of the layered-material extensions (clearcoat, specular, sheen, anisotropy,
+    /// iridescence). A staged import's indices are 1-based into its own texture list until
+    /// the importer maps them to the renderer's slots; each importer passes its rule as `f`.
+    pub(crate) fn for_each_texture_index(&mut self, mut f: impl FnMut(&mut Option<u32>)) {
+        f(&mut self.texture_idx);
+        f(&mut self.normal_texture_idx);
+        f(&mut self.metallic_roughness_texture_idx);
+        f(&mut self.emissive_texture_idx);
+        f(&mut self.occlusion_texture_idx);
+        let l = &mut self.layered_pbr;
+        for binding in [
+            &mut self.transmission.texture,
+            &mut self.transmission.thickness_texture,
+            &mut l.clearcoat_texture,
+            &mut l.clearcoat_roughness_texture,
+            &mut l.clearcoat_normal_texture,
+            &mut l.specular_texture,
+            &mut l.specular_color_texture,
+            &mut l.sheen_color_texture,
+            &mut l.sheen_roughness_texture,
+            &mut l.anisotropy_texture,
+            &mut l.iridescence_texture,
+            &mut l.iridescence_thickness_texture,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            f(&mut binding.runtime_texture_idx);
+        }
+    }
+}
+
 #[path = "models_metadata.rs"]
 mod metadata;
 pub use metadata::*;
