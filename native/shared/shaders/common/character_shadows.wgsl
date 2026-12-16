@@ -38,6 +38,11 @@ fn character_tile_noise(frag_xy: vec2<f32>) -> f32 {
 // fixed, texel-sized speckle where a soft edge belongs.
 const CHARACTER_TILE_SEARCH: i32 = 16;
 const CHARACTER_TILE_TAPS: i32 = 32;
+// The widest penumbra's radius, in texels: the search and the filter both end there.
+const CHARACTER_TILE_WIDEST: f32 = 48.0;
+// How far off a blocker's penumbra is still found whole, in metres (foliage, an
+// eave), as far as CHARACTER_TILE_WIDEST allows.
+const CHARACTER_TILE_REACH: f32 = 10.0;
 
 fn sample_character_tile_penumbra(
     layer: i32,
@@ -53,29 +58,33 @@ fn sample_character_tile_penumbra(
     let k = lighting.light_color.w;
     let ang = character_tile_noise(frag_xy) * 6.2831853;
     let rot = vec2<f32>(cos(ang), sin(ang));
-    // the search reaches the penumbra of a blocker 15 cm away
-    let search = clamp(0.5 * k * 0.15 * texels_per_m, 2.0, 32.0);
+    // The search reaches the penumbra of a blocker CHARACTER_TILE_REACH away, its
+    // reads denser toward the middle, where a near blocker's is. A read counts
+    // only if what it found is far enough for its penumbra to come as far as the
+    // receiver: the surface itself beside the receiver is not, nor a near edge.
+    let reach = clamp(0.5 * k * CHARACTER_TILE_REACH * texels_per_m, 2.0, CHARACTER_TILE_WIDEST);
     let px_max = vec2<i32>(dims) - vec2<i32>(1);
     var sum = 0.0;
     var count = 0.0;
     for (var i = 0; i < CHARACTER_TILE_SEARCH; i = i + 1) {
         let fi = f32(i);
-        let r = sqrt((fi + 0.5) / f32(CHARACTER_TILE_SEARCH)) * search;
+        let t = (fi + 0.5) / f32(CHARACTER_TILE_SEARCH);
+        let r = t * t * t * reach;
         let a = fi * 2.3999632;
         let o = vec2<f32>(cos(a), sin(a)) * r;
         let ro = vec2<f32>(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
         let px = clamp(vec2<i32>(shadow_uv * dims + ro), vec2<i32>(0), px_max);
-        let d = textureLoad(shadow_tex, px, layer, 0);
-        if (d < depth_ref) {
-            sum += d;
+        let gap = (depth_ref - textureLoad(shadow_tex, px, layer, 0)) / ndc_per_m;
+        if (gap > 0.0 && 0.5 * k * gap * texels_per_m + 1.5 >= r) {
+            sum += gap;
             count += 1.0;
         }
     }
     if (count < 0.5) {
         return 1.0;
     }
-    let gap_m = max(depth_ref - sum / count, 0.0) / ndc_per_m;
-    let radius = clamp(0.5 * k * gap_m * texels_per_m, 1.0, 48.0);
+    let gap_m = sum / count;
+    let radius = clamp(0.5 * k * gap_m * texels_per_m, 1.0, CHARACTER_TILE_WIDEST);
     // the receiver plane leans across a wide disc: a little more bias with the radius
     let ref_wide = depth_ref - (radius - 1.0) * 0.6 * ndc_per_m / texels_per_m;
     if (radius < 2.0) {
