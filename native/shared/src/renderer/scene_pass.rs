@@ -466,6 +466,7 @@ impl Renderer {
                 color_attachments,
                 self.skin_scattering.target(),
                 gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                gpu::StoreOp::Store,
             );
             let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_hdr_pass"),
@@ -855,7 +856,9 @@ impl Renderer {
             let overlay_color_attachments = skin_scattering::main_attachments(
                 overlay_color_attachments,
                 self.skin_scattering.target(),
-                gpu::LoadOp::Load,
+                // (the passes that read it have run: nothing to bring in or keep)
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                gpu::StoreOp::Discard,
             );
             let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_hdr_overlay_pass"),

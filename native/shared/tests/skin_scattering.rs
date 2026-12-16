@@ -8,7 +8,7 @@ use bloom_shared::gpu;
 use bloom_shared::models::{MaterialAlphaMode, MeshData};
 use bloom_shared::renderer::{Renderer, Vertex3D};
 
-const SIZE: u32 = 256;
+pub const SIZE: u32 = 256;
 const IDENTITY: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
@@ -16,7 +16,7 @@ const IDENTITY: [[f32; 4]; 4] = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
-fn engine() -> Option<EngineState> {
+pub fn engine() -> Option<EngineState> {
     assert!(bloom_shared::character_shadows::store_capacity(1));
     assert!(bloom_shared::renderer::skin_scattering::store_requested(
         true
@@ -118,28 +118,27 @@ fn mesh(name: Option<&str>, vertices: Vec<Vertex3D>, indices: Vec<u32>) -> MeshD
     }
 }
 
-/// A skin slab 20 cm square under a 45 degree sun, seen through a long lens 4 m away (6 cm
-/// across the picture); with `bar`, a thin black bar 5 cm over it casts a shadow across it.
-fn cache_scene(eng: &mut EngineState, handle: u64, bar: bool) {
+/// A thin bar 5 cm over the slab: its shadow crosses the middle of the picture.
+pub const BAR: ([f32; 3], [f32; 3]) = ([-0.05, 0.0, 0.05], [0.02, 0.8, 0.002]);
+/// The long lens 4 m away that sees 6 cm of the slab: eye height and field of view.
+pub const LONG_LENS: (f32, f32) = (4.0, 0.859421);
+
+/// A skin slab 20 cm square under a 45 degree sun; with `bar` (centre, size), a grey box
+/// over it, drawn after it.
+pub fn cache_scene(eng: &mut EngineState, handle: u64, bar: Option<([f32; 3], [f32; 3])>) {
     let (mut sv, mut si) = (Vec::new(), Vec::new());
     push_box(&mut sv, &mut si, [0.0, 0.0, -0.01], [0.2, 0.2, 0.02], 1.0);
     let mut meshes = vec![mesh(Some("flat_test_skin"), sv, si)];
-    if bar {
+    if let Some((centre, size)) = bar {
         let (mut bv, mut bi) = (Vec::new(), Vec::new());
-        push_box(
-            &mut bv,
-            &mut bi,
-            [-0.05, 0.0, 0.05],
-            [0.02, 0.8, 0.002],
-            0.0,
-        );
+        push_box(&mut bv, &mut bi, centre, size, 0.6);
         meshes.push(mesh(None, bv, bi));
     }
     assert!(eng.renderer.cache_model_if_static(handle, &meshes));
 }
 
 /// The HDR scene as linear floats, rows from the bottom.
-fn render(eng: &mut EngineState, handle: u64, tag: &str) -> Vec<f32> {
+pub fn render(eng: &mut EngineState, handle: u64, tag: &str, eye_z: f32, fov: f32) -> Vec<f32> {
     let dir = std::env::temp_dir().join(format!(
         "bloom-skin-scattering-{}-{tag}",
         std::process::id()
@@ -149,7 +148,7 @@ fn render(eng: &mut EngineState, handle: u64, tag: &str) -> Vec<f32> {
         eng.begin_frame();
         let r = &mut eng.renderer;
         r.set_clear_color(0.0, 0.0, 0.0, 255.0);
-        r.begin_mode_3d(0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.859421, 0.0);
+        r.begin_mode_3d(0.0, 0.0, eye_z, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, fov, 0.0);
         r.set_directional_light(-0.70710678, 0.0, 0.70710678, 255.0, 255.0, 255.0, 3.0);
         r.set_ambient_light(0.0, 0.0, 0.0, 0.0);
         r.set_character_shadows(1, 20.0);
@@ -195,14 +194,26 @@ fn the_passes_add_nothing_to_evenly_lit_skin_and_spread_a_shadow_edge_by_colour(
         eng.renderer.skin_scattering_target_bytes(),
         2 * 8 * (SIZE * SIZE) as u64
     );
-    cache_scene(&mut eng, 0x5CA7_0001, false);
-    cache_scene(&mut eng, 0x5CA7_0002, true);
+    cache_scene(&mut eng, 0x5CA7_0001, None);
+    cache_scene(&mut eng, 0x5CA7_0002, Some(BAR));
 
     // evenly lit: bit for bit what the skin's own shading wrote
     eng.renderer.set_skin_scattering_spread(false);
-    let plain = render(&mut eng, 0x5CA7_0001, "flat-unspread");
+    let plain = render(
+        &mut eng,
+        0x5CA7_0001,
+        "flat-unspread",
+        LONG_LENS.0,
+        LONG_LENS.1,
+    );
     eng.renderer.set_skin_scattering_spread(true);
-    let spread = render(&mut eng, 0x5CA7_0001, "flat-spread");
+    let spread = render(
+        &mut eng,
+        0x5CA7_0001,
+        "flat-spread",
+        LONG_LENS.0,
+        LONG_LENS.1,
+    );
     assert!(
         plain.iter().all(|v| *v > 0.1),
         "the slab fills the picture, lit"
@@ -227,9 +238,21 @@ fn the_passes_add_nothing_to_evenly_lit_skin_and_spread_a_shadow_edge_by_colour(
 
     // a shadow edge: light in the shadow beside it, red farthest; none of it without the passes
     eng.renderer.set_skin_scattering_spread(false);
-    let hard = render(&mut eng, 0x5CA7_0002, "edge-unspread");
+    let hard = render(
+        &mut eng,
+        0x5CA7_0002,
+        "edge-unspread",
+        LONG_LENS.0,
+        LONG_LENS.1,
+    );
     eng.renderer.set_skin_scattering_spread(true);
-    let soft = render(&mut eng, 0x5CA7_0002, "edge-spread");
+    let soft = render(
+        &mut eng,
+        0x5CA7_0002,
+        "edge-spread",
+        LONG_LENS.0,
+        LONG_LENS.1,
+    );
     // the middle row; the shadow spans x = -11..+11 mm of the 60 mm across, lit to its left
     let row = |image: &[f32], x: u32| -> [f32; 3] {
         let i = ((SIZE / 2 * SIZE + x) * 3) as usize;

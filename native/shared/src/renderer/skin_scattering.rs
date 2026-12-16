@@ -129,23 +129,21 @@ pub(crate) fn decide(device: &gpu::Device) -> bool {
 }
 
 /// The main pass's colour attachments with the skin's, in bytes a sample as
-/// WebGPU counts them: each format's size, placed at its component alignment.
+/// WebGPU counts them: each format's cost as a render target (which is not its
+/// size: RGBA8 counts 8), placed at its component alignment.
 fn main_pass_bytes_per_sample() -> u32 {
-    // (size, alignment): HDR, material, velocity, albedo, skin light
-    const _: () = assert!(matches!(HDR_FORMAT, gpu::TextureFormat::Rgba16Float));
-    const _: () = assert!(matches!(
+    [
+        HDR_FORMAT,
         super::MATERIAL_FORMAT,
-        gpu::TextureFormat::Rg8Unorm
-    ));
-    const _: () = assert!(matches!(
         super::VELOCITY_FORMAT,
-        gpu::TextureFormat::Rg16Float
-    ));
-    [(8u32, 2u32), (2, 1), (4, 2), (4, 1), (8, 2)]
-        .iter()
-        .fold(0, |total, (size, align)| {
-            total.div_ceil(*align) * align + size
-        })
+        gpu::TextureFormat::Rgba8Unorm,
+        SKIN_LIGHT_FORMAT,
+    ]
+    .iter()
+    .fold(0, |total, format| {
+        let align = format.target_component_alignment().unwrap_or(1);
+        total.div_ceil(align) * align + format.target_pixel_byte_cost().unwrap_or(0)
+    })
 }
 
 /// What [`decide`] decided; false before any renderer exists (shader-source
@@ -205,10 +203,11 @@ pub(super) fn main_attachments<'a>(
     base: &[Option<gpu::ColorTarget<'a>>],
     skin: Option<&'a gpu::TextureView>,
     load: gpu::LoadOp<gpu::Color>,
+    store: gpu::StoreOp,
 ) -> Vec<Option<gpu::ColorTarget<'a>>> {
     let mut attachments = base.to_vec();
     if let Some(view) = skin {
-        attachments.push(Some(gpu::ColorTarget::new(view, load, gpu::StoreOp::Store)));
+        attachments.push(Some(gpu::ColorTarget::new(view, load, store)));
     }
     attachments
 }
@@ -906,7 +905,8 @@ mod tests {
     #[test]
     fn the_main_pass_with_the_skin_target_fits_the_default_sample_budget() {
         // WebGPU's default maxColorAttachmentBytesPerSample is 32
-        assert_eq!(main_pass_bytes_per_sample(), 26);
+        // 8 (RGBA16F) + 2 (RG8) + 4 (RG16F) + 8 (RGBA8, counted 8) + 8 (RGBA16F)
+        assert_eq!(main_pass_bytes_per_sample(), 30);
     }
 
     #[test]
