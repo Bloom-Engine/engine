@@ -490,12 +490,48 @@ pub struct MeshData {
     pub morph: Option<Arc<crate::morph_targets::MorphTargets>>,
 }
 
+impl MeshData {
+    /// Every texture index the mesh's material names: the five plain maps, transmission's two
+    /// and the ten of the layered-material extensions (clearcoat, specular, sheen, anisotropy,
+    /// iridescence). A staged import's indices are 1-based into its own texture list until
+    /// the importer maps them to the renderer's slots; each importer passes its rule as `f`.
+    /// (`pub`: `define_core_ffi` expands a call to it in the platform crates.)
+    pub fn for_each_texture_index(&mut self, mut f: impl FnMut(&mut Option<u32>)) {
+        f(&mut self.texture_idx);
+        f(&mut self.normal_texture_idx);
+        f(&mut self.metallic_roughness_texture_idx);
+        f(&mut self.emissive_texture_idx);
+        f(&mut self.occlusion_texture_idx);
+        let l = &mut self.layered_pbr;
+        for binding in [
+            &mut self.transmission.texture,
+            &mut self.transmission.thickness_texture,
+            &mut l.clearcoat_texture,
+            &mut l.clearcoat_roughness_texture,
+            &mut l.clearcoat_normal_texture,
+            &mut l.specular_texture,
+            &mut l.specular_color_texture,
+            &mut l.sheen_color_texture,
+            &mut l.sheen_roughness_texture,
+            &mut l.anisotropy_texture,
+            &mut l.iridescence_texture,
+            &mut l.iridescence_thickness_texture,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            f(&mut binding.runtime_texture_idx);
+        }
+    }
+}
+
 #[path = "models_metadata.rs"]
 mod metadata;
 pub use metadata::*;
 
 #[path = "models_source_cache.rs"]
 mod source_cache;
+pub(crate) use source_cache::SourceId;
 
 pub struct ModelData {
     /// Ordered drawable placements. Repeated glTF nodes clone the `Arc`, not
@@ -754,6 +790,26 @@ impl ModelManager {
 
     pub fn get(&self, handle: f64) -> Option<&ModelData> {
         self.models.get(handle)
+    }
+
+    /// The earlier import of `source_path` (see `load_model_with_textures_from_source_path`),
+    /// if the file is unchanged and its meshes are alive.
+    pub(crate) fn share_source(
+        &mut self,
+        source_path: &std::path::Path,
+        id: SourceId,
+    ) -> Option<ModelData> {
+        self.source_cache.share_id(source_path, id)
+    }
+
+    /// Remember `model` as the import of `source_path`, for later loads of the file to share.
+    pub(crate) fn remember_source(
+        &mut self,
+        source_path: &std::path::Path,
+        id: SourceId,
+        model: &ModelData,
+    ) {
+        self.source_cache.remember_id(source_path, id, model);
     }
 
     /// Return the axis-aligned bounding box of a loaded model as

@@ -32,6 +32,20 @@ defaults:
     shell: bash
 
 jobs:
+  # bgpu's two source checks, no device: no backend names wgpu (ci/facade_check.py), and api.rs
+  # against the four backends and the external template (ci/api_check.py).
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: no backend names wgpu
+        run: python3 native/bgpu/ci/facade_check.py
+      - name: api.rs against the backends and the template
+        run: |
+          python3 native/bgpu/ci/api_check.py --check
+          python3 native/bgpu/ci/api_check.py --self-test
+
   # Bloom's Vulkan on Mesa's lavapipe, validation layer on: the library's GPU tests, the Vulkan
   # test rig, the API tests (golden pictures, negotiation, ray queries and refits) and a window
   # on Xvfb.

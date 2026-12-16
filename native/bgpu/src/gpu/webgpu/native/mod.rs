@@ -1,5 +1,5 @@
 //! Bloom in the browser with nothing of wgpu's running: the renderer's `gpu` names, each an
-//! index into the table of `js/bloom_gpu.js`. No file here names wgpu (`tools/gpu_facade.py`).
+//! index into the table of `js/bloom_gpu.js`. No file here names wgpu (`ci/facade_check.py`).
 //!
 //! This file is the list of names a backend has, the same in every backend's `native/mod.rs`.
 

@@ -1301,6 +1301,7 @@ fn stage_image_variants(
             alpha_coverage_reference: None,
             compressed,
             source: None,
+            feeds_alpha_mask: coverage_references.is_some(),
         });
         primary = Some(staged.len() as u32);
     }
@@ -1315,6 +1316,7 @@ fn stage_image_variants(
                 alpha_coverage_reference: Some(*reference),
                 compressed: None,
                 source: None,
+                feeds_alpha_mask: true,
             });
             mask_indices.insert((image_index, reference.to_bits()), staged.len() as u32);
             primary.get_or_insert(staged.len() as u32);

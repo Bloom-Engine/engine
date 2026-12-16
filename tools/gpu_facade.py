@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Keep the renderer behind Bloom's `gpu` module (native/bgpu/src/gpu).
 
-    python3 tools/gpu_facade.py           rewrite every `wgpu::` outside the backend module to `gpu::`
-    python3 tools/gpu_facade.py --check   change nothing; exit 1 if `wgpu` is used directly anywhere (CI)
+    python3 tools/gpu_facade.py                 rewrite every `wgpu::` outside the backend module to `gpu::`
+    python3 tools/gpu_facade.py --check         change nothing; exit 1 if `wgpu` is used directly anywhere (CI)
+    python3 tools/gpu_facade.py --check-names   that, and the names check below (CI, where Cargo has the crates)
 
 The rewrite is meant to be run again: after a rebase, take the other side's version of a conflicting file and run
 it. On a converted tree it changes nothing.
@@ -15,21 +16,23 @@ What it does, per Rust file:
   - `wgpu::` in comments becomes `gpu::`. String literals are left alone.
   - a file that was rustfmt-clean before is formatted again (the shorter name joins some lines); a file that was
     not is left as it is, so the diff holds nothing but the rename.
-It also reports names the code uses that not every backend exports (each backend's list, its `native/mod.rs`, with
-what `gpu/` has of its own), and names every backend exports that nothing uses.
+The names check (with --check-names, and after a rewrite) reports names the code uses that not every backend exports
+(each backend's list, its `native/mod.rs`, with what `gpu/` has of its own), and names every backend exports that
+nothing uses. It reads bgpu's source where Cargo has it for the engine (tools/bgpu_source.py), so --check alone needs
+no Cargo; bgpu's source that cannot be found is a failure, never a pass.
 
-And it holds the backends to their rule: no backend's list hands out a name of wgpu's, and no backend
-(`metal/native`, `vulkan/native`, `d3d12/native`, `webgpu/native`) names wgpu at all. Every run tries the rule on text
-that breaks it first, so the rule cannot quietly stop seeing. wgpu itself is not a backend any more (issue 402).
+The backends' own rule (no backend names wgpu) is bgpu's: ci/facade_check.py in bgpu's source.
 """
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bgpu_source import NotFound, bgpu_source  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 BACKENDS = "native/bgpu/src/gpu/"        # the only place that may name a graphics API crate
-GPU_DIR = ROOT / BACKENDS
 # The backends, all of them Bloom's own.
 NATIVE_BACKENDS = ("metal/native", "vulkan/native", "d3d12/native", "webgpu/native")
 EXCLUDE = (
@@ -247,13 +250,13 @@ def leaf_names(words):
 
 
 def rustfmt(src):
-    r = subprocess.run(["rustfmt", "--edition", "2021", "--emit", "stdout"], input=src, capture_output=True, text=True)
+    r = subprocess.run(["rustfmt", "--edition", "2021", "--emit", "stdout"], input=src, capture_output=True, text=True, encoding="utf-8")
     return r.stdout if r.returncode == 0 else None
 
 
 def rust_files():
     out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "*.rs"], cwd=ROOT, capture_output=True,
-                         text=True, check=True).stdout
+                         text=True, encoding="utf-8", check=True).stdout
     return sorted(f for f in out.splitlines() if not f.startswith(EXCLUDE) and (ROOT / f).exists())
 
 
@@ -279,92 +282,43 @@ def list_names(src):
     return {n for group in groups for n in re.findall(r"\w+", group)}
 
 
+def gpu_dir():
+    """bgpu's src/gpu, where Cargo has bgpu for the engine; the run stops loudly without it."""
+    try:
+        folder = bgpu_source() / "src/gpu"
+    except NotFound as reason:
+        sys.exit(f"gpu facade: bgpu's source cannot be found, so the names are not checked: {reason}")
+    if not (folder / "mod.rs").is_file():
+        sys.exit(f"gpu facade: {folder} has no mod.rs, so the names are not checked")
+    return folder
+
+
 def exported():
     """What `gpu::` may mean: the names any backend's list hands out, and `gpu/`'s own. A name only some backends have
     is used where they are (`gpu::naga`, not on the web): the CI builds of every backend compile each use."""
-    lists = [list_names((GPU_DIR / f"{b}/mod.rs").read_text()) for b in NATIVE_BACKENDS]
+    GPU_DIR = gpu_dir()
+    lists = [list_names((GPU_DIR / f"{b}/mod.rs").read_text(encoding="utf-8")) for b in NATIVE_BACKENDS]
     groups = []
-    own = re.sub(r"//[^\n]*", "", "".join((GPU_DIR / f).read_text() for f in ("mod.rs", "types.rs", "targets.rs", "frame_buffer.rs", "descriptors.rs", "vocab.rs")) + "".join(f.read_text() for f in sorted((GPU_DIR / "vocab").glob("*.rs"))))
+    own = re.sub(r"//[^\n]*", "", "".join((GPU_DIR / f).read_text(encoding="utf-8") for f in ("mod.rs", "types.rs", "targets.rs", "frame_buffer.rs", "descriptors.rs", "vocab.rs")) + "".join(f.read_text(encoding="utf-8") for f in sorted((GPU_DIR / "vocab").glob("*.rs"))))
     groups += re.findall(r"^pub (?:struct|enum|type|trait|const|fn) (\w+)", own, re.M) + re.findall(r"^flags! \{\s*(\w+):", own, re.M)
     groups += re.findall(r"^pub use [\w:]+ as (\w+);", own, re.M)  # a crate under Bloom's name (`rwh`)
-    groups += own_modules((GPU_DIR / "mod.rs").read_text())
+    groups += own_modules((GPU_DIR / "mod.rs").read_text(encoding="utf-8"))
     # What gpu/mod.rs hands out of its own modules (`pub use totals::{...}`), not a backend's or the vocabulary's.
-    for module, names in re.findall(r"^pub use (\w+)::(\{[^}]*\}|\w+);", (GPU_DIR / "mod.rs").read_text(), re.M):
+    for module, names in re.findall(r"^pub use (\w+)::(\{[^}]*\}|\w+);", (GPU_DIR / "mod.rs").read_text(encoding="utf-8"), re.M):
         if module not in ("metal", "vulkan", "d3d12", "webgpu", "external", "vocab"):
             groups.append(names)
-    groups += re.findall(r"^macro_rules! (\w+)", (GPU_DIR / "vocab.rs").read_text(), re.M)
+    groups += re.findall(r"^macro_rules! (\w+)", (GPU_DIR / "vocab.rs").read_text(encoding="utf-8"), re.M)
     return set.union(*lists) | {n for group in groups for n in re.findall(r"\w+", group)} - {"Label"}
 
 
-GPU = "native/bgpu/src/gpu/"
-# Each backend's list of what it is: the names `gpu::` means with that backend.
-BACKEND_LISTS = ("metal/native/mod.rs", "vulkan/native/mod.rs", "d3d12/native/mod.rs", "webgpu/native/mod.rs")
-WGPU_CRATE = r"(?:::)?wgpu(?:_types|_core|_hal)?\b"
-
-
-def code_of(text):
-    """The text without comments, with each line where it was (line numbers stay right)."""
-    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
-
-
-def backend_problems(files):
-    """The rule (docs/gpu-interface.md section 8, slice 5): no backend's list hands out a name of wgpu's, and no
-    backend names wgpu at all. `files` holds (path under the gpu folder, text) pairs."""
-    problems = []
-    for rel, text in files:
-        code = code_of(text)
-        line = lambda at: code.count("\n", 0, at) + 1
-        if rel in BACKEND_LISTS:
-            for m in re.finditer(r"\bpub(?:\([^)]*\))?\s+use\s+" + WGPU_CRATE + r"[^;]*;", code):
-                problems.append(f"{GPU}{rel}:{line(m.start())}: a backend's list hands out wgpu's names; give the backend its own (gpu/vocab)")
-        if rel.startswith(tuple(n + "/" for n in NATIVE_BACKENDS)):
-            for m in re.finditer(r"(?<![\w:])" + WGPU_CRATE + r"(?=::|\s*;|\s*\{)", code):
-                problems.append(f"{GPU}{rel}:{line(m.start())}: a backend of Bloom's own names wgpu")
-    return problems
-
-
-def backend_rule_fires():
-    """The rule, tried on text that breaks it, so a change to it that stops it seeing wgpu fails the check."""
-    must = [
-        ("d3d12/native/mod.rs", "pub use ::wgpu::{Features, Limits};"),
-        ("metal/native/mod.rs", "pub use wgpu::Limits;"),
-        ("vulkan/native/mod.rs", "pub use ::wgpu::{\n    Features,\n    Limits,\n};"),
-        ("webgpu/native/mod.rs", "pub use ::wgpu::wgt::PollStatus;"),
-        ("d3d12/native/mod.rs", "pub(crate) use ::wgpu::Trace;"),
-        ("webgpu/native/borrowed.rs", "pub use ::wgpu::wgt::{InternalCounters, PollError};"),
-        ("metal/native/queue.rs", "fn f(s: ::wgpu::SubmissionIndex) {}"),
-        ("vulkan/native/device.rs", "use wgpu_types::Limits;"),
-    ]
-    must_not = [
-        ("d3d12/native/mod.rs", "pub use super::device::{Adapter, Device};\npub use ::naga;"),
-        ("metal/native/mod.rs", "// wgpu::Features was here\n/* pub use ::wgpu::Limits; */\npub use super::super::vocab::Limits;"),
-        ("vulkan/native/device.rs", "let wgpu_like = 1; // as wgpu::Device does"),
-        ("frame_buffer.rs", "pub(super) fn f(x: ::wgpu::Buffer) {}"),
-    ]
-    missed = [f"{rel}: {text!r}" for rel, text in must if not backend_problems([(rel, text)])]
-    wrong = [f"{rel}: {text!r}" for rel, text in must_not if backend_problems([(rel, text)])]
-    return [f"backend rule misses {m}" for m in missed] + [f"backend rule wrongly flags {w}" for w in wrong]
-
-
-def backend_rule():
-    """The rule on the tree. A backend's leftover file that only has comments (a list emptied out) is noted."""
-    files = [(p.relative_to(ROOT / GPU).as_posix(), p.read_text()) for p in sorted((ROOT / GPU).rglob("*.rs"))]
-    for rel, text in files:
-        if rel.startswith(tuple(n + "/" for n in NATIVE_BACKENDS)) and not code_of(text).strip():
-            print(f"note: {GPU}{rel} has no code left; delete it")
-    return backend_rule_fires() + backend_problems(files)
-
-
 def main():
-    check = "--check" in sys.argv[1:]
+    check_names = "--check-names" in sys.argv[1:]
+    check = check_names or "--check" in sys.argv[1:]
+    check_names = check_names or not check
     failures, changed, used = 0, 0, {}
-    for problem in backend_rule():
-        print(problem)
-        failures += 1
     for rel in rust_files():
         path = ROOT / rel
-        src = path.read_text()
+        src = path.read_text(encoding="utf-8")
         if "wgpu" not in src and "gpu::" not in src:
             continue
         home = "crate" if rel.startswith("native/shared/src/") else "bloom_shared"
@@ -391,15 +345,16 @@ def main():
             if formatted is None:
                 sys.exit(f"{rel}: rustfmt rejects the rewritten file")
             new = formatted
-        path.write_text(new)
+        path.write_text(new, encoding="utf-8")
         changed += 1
         print(f"rewrote {rel}" + ("" if clean else "  (was not rustfmt-clean: not formatted)"))
-    have = exported()
-    for n in sorted(set(used) - have):
-        print(f"{used[n]}: gpu::{n} is exported by no backend ({', '.join(b + '/mod.rs' for b in NATIVE_BACKENDS)}) and not by gpu/ itself")
-        failures += 1
-    for n in sorted(have - set(used)):
-        print(f"note: gpu exports {n}, which nothing uses")
+    if check_names:
+        have = exported()
+        for n in sorted(set(used) - have):
+            print(f"{used[n]}: gpu::{n} is exported by no backend ({', '.join(b + '/mod.rs' for b in NATIVE_BACKENDS)}) and not by gpu/ itself")
+            failures += 1
+        for n in sorted(have - set(used)):
+            print(f"note: gpu exports {n}, which nothing uses")
     print("gpu facade: " + (f"{failures} problem(s)" if failures else "ok") + ("" if check else f", {changed} file(s) rewritten"))
     sys.exit(1 if failures else 0)
 

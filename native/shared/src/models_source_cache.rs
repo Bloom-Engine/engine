@@ -17,8 +17,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 struct Entry {
-    byte_len: usize,
-    fingerprint: u64,
+    id: SourceId,
     meshes: Vec<Weak<MeshData>>,
     mesh_transforms: Vec<[[f32; 4]; 4]>,
     mesh_cast_shadows: Vec<bool>,
@@ -67,48 +66,68 @@ fn fingerprint(file_data: &[u8]) -> u64 {
     h ^ (h >> 32)
 }
 
-/// What tells a changed file from the one loaded before: its size, time of
-/// change and (on Unix) inode and device when the file can be asked, else the
-/// bytes. Hashing the bytes read every page of a mapped file, most of them
-/// texture levels the load would otherwise never touch.
-fn file_identity(source_path: &Path, file_data: &[u8]) -> u64 {
-    let Ok(meta) = std::fs::metadata(source_path) else {
-        return fingerprint(file_data);
-    };
-    if meta.len() != file_data.len() as u64 {
-        return fingerprint(file_data);
+/// What tells a changed file from the one loaded before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SourceId {
+    byte_len: u64,
+    fingerprint: u64,
+}
+
+impl SourceId {
+    /// A file's size, time of change and (on Unix) inode and device. Hashing
+    /// the bytes would read every page of a mapped file, most of them texture
+    /// levels the load would otherwise never touch.
+    pub(crate) fn of_file(meta: &std::fs::Metadata) -> Self {
+        // nanoseconds from the epoch, before it (the high bit set) or after
+        let changed = match meta.modified() {
+            Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
+                Ok(after) => after.as_nanos() as u64,
+                Err(before) => (before.duration().as_nanos() as u64) | 1 << 63,
+            },
+            Err(_) => 0,
+        };
+        #[cfg(unix)]
+        let (ino, dev) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ino(), meta.dev())
+        };
+        #[cfg(not(unix))]
+        let (ino, dev) = (0u64, 0u64);
+        let mut id = Vec::with_capacity(32);
+        for v in [meta.len(), changed, ino, dev] {
+            id.extend_from_slice(&v.to_le_bytes());
+        }
+        Self {
+            byte_len: meta.len(),
+            fingerprint: fingerprint(&id),
+        }
     }
-    // nanoseconds from the epoch, before it (the high bit set) or after
-    let changed = match meta.modified() {
-        Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
-            Ok(after) => after.as_nanos() as u64,
-            Err(before) => (before.duration().as_nanos() as u64) | 1 << 63,
-        },
-        Err(_) => 0,
-    };
-    #[cfg(unix)]
-    let (ino, dev) = {
-        use std::os::unix::fs::MetadataExt;
-        (meta.ino(), meta.dev())
-    };
-    #[cfg(not(unix))]
-    let (ino, dev) = (0u64, 0u64);
-    let mut id = Vec::with_capacity(32);
-    for v in [meta.len(), changed, ino, dev] {
-        id.extend_from_slice(&v.to_le_bytes());
+
+    /// The file at `source_path` when it can be asked and is as long as the
+    /// bytes read from it, else the bytes.
+    fn of(source_path: &Path, file_data: &[u8]) -> Self {
+        match std::fs::metadata(source_path) {
+            Ok(meta) if meta.len() == file_data.len() as u64 => Self::of_file(&meta),
+            _ => Self {
+                byte_len: file_data.len() as u64,
+                fingerprint: fingerprint(file_data),
+            },
+        }
     }
-    fingerprint(&id)
 }
 
 impl SourceModelCache {
     /// A model sharing the earlier import of `source_path`, if that file was
     /// loaded before with the same bytes and its meshes are still alive.
     pub fn share(&mut self, source_path: &Path, file_data: &[u8]) -> Option<ModelData> {
+        self.share_id(source_path, SourceId::of(source_path, file_data))
+    }
+
+    /// As [`share`](Self::share), of a file identified already.
+    pub(crate) fn share_id(&mut self, source_path: &Path, id: SourceId) -> Option<ModelData> {
         let key = source_path.display().to_string();
         let entry = self.entries.get(&key)?;
-        if entry.byte_len != file_data.len()
-            || entry.fingerprint != file_identity(source_path, file_data)
-        {
+        if entry.id != id {
             return None;
         }
         let meshes: Option<Vec<Arc<MeshData>>> = entry.meshes.iter().map(Weak::upgrade).collect();
@@ -128,11 +147,15 @@ impl SourceModelCache {
     }
 
     pub fn remember(&mut self, source_path: &Path, file_data: &[u8], model: &ModelData) {
+        self.remember_id(source_path, SourceId::of(source_path, file_data), model);
+    }
+
+    /// As [`remember`](Self::remember), of a file identified already.
+    pub(crate) fn remember_id(&mut self, source_path: &Path, id: SourceId, model: &ModelData) {
         self.entries.insert(
             source_path.display().to_string(),
             Entry {
-                byte_len: file_data.len(),
-                fingerprint: file_identity(source_path, file_data),
+                id,
                 meshes: model.meshes.iter().map(Arc::downgrade).collect(),
                 mesh_transforms: model.mesh_transforms.clone(),
                 mesh_cast_shadows: model.mesh_cast_shadows.clone(),

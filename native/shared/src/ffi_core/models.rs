@@ -58,6 +58,76 @@ macro_rules! __bloom_ffi_models {
             $crate::ffi::feature_off_warn_once("bloom_prefetch_model", "models3d");
             0.0
         }
+
+        // bloom_load_model_async  [models3d]: a handle at once; the model is read on threads
+        // and made over frames (crate::models_async).
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_load_model_async(path_ptr: *const u8) -> f64 {
+            $crate::ffi::guard("bloom_load_model_async", move || {
+                let path = $crate::string_header::str_from_header(path_ptr);
+                let resolved = bloom_resolve_asset_path(path);
+                let eng = engine();
+                let $crate::engine::EngineState { ref mut async_models, ref mut models, ref mut renderer, .. } = *eng;
+                async_models.request(std::path::Path::new(resolved.as_ref()), models, renderer)
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_load_model_async(_path_ptr: *const u8) -> f64 {
+            $crate::ffi::feature_off_warn_once("bloom_load_model_async", "models3d");
+            0.0
+        }
+
+        // bloom_is_model_ready  [models3d]
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_is_model_ready(handle: f64) -> f64 {
+            $crate::ffi::guard("bloom_is_model_ready", move || {
+                let eng = engine();
+                eng.async_models.is_ready(&eng.models, handle) as u8 as f64
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_is_model_ready(_handle: f64) -> f64 {
+            0.0
+        }
+
+        // bloom_model_load_progress  [models3d]: 0..1 loading, 1 in, -1 failed or unknown
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_model_load_progress(handle: f64) -> f64 {
+            $crate::ffi::guard("bloom_model_load_progress", move || {
+                let eng = engine();
+                eng.async_models.progress(&eng.models, handle)
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_model_load_progress(_handle: f64) -> f64 {
+            -1.0
+        }
+
+        // bloom_set_model_upload_budget  [models3d]: megabytes of textures a frame
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_upload_budget(megabytes: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_model_upload_budget", move || {
+                if !(megabytes >= 0.0) {
+                    return 0.0;
+                }
+                engine()
+                    .async_models
+                    .set_upload_budget((megabytes * 1048576.0).min(usize::MAX as f64) as usize);
+                1.0
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_upload_budget(_megabytes: f64) -> f64 {
+            0.0
+        }
         #[cfg(not(feature = "models3d"))]
         #[no_mangle]
         pub extern "C" fn bloom_load_model(_path_ptr: *const u8) -> f64 {
@@ -239,6 +309,13 @@ macro_rules! __bloom_ffi_models {
         pub extern "C" fn bloom_unload_model(handle: f64) {
             $crate::ffi::guard("bloom_unload_model", move || {
                 let eng = engine();
+                // a model still loading: its load stops, and what it made goes
+                {
+                    let $crate::engine::EngineState { ref mut async_models, ref mut models, ref mut renderer, .. } = *eng;
+                    if async_models.cancel(handle, models, renderer) {
+                        return;
+                    }
+                }
                 // Evict cached GPU meshes (keyed by handle bits) before the
                 // handle dies — without this the buffers leak and a slot-
                 // reusing future model would render the stale geometry.
@@ -321,6 +398,13 @@ macro_rules! __bloom_ffi_models {
                         return 0.0;
                     }
                 };
+                if eng.async_models.is_pending(handle) {
+                    eprintln!(
+                        "bloom: attachVirtualGeometry on a model still loading (loadModelAsync): \
+                         refused; call it once isModelReady"
+                    );
+                    return 0.0;
+                }
                 let $crate::engine::EngineState { ref models, ref mut renderer, .. } = *eng;
                 let Some(model) = models.get(handle) else {
                     return 0.0;
@@ -881,6 +965,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_get_model_mesh_count(handle: f64) -> f64 {
             $crate::ffi::guard("bloom_get_model_mesh_count", move || {
+                engine().async_models.read_while_loading(handle, "getModelMeshCount");
                 match engine().models.get(handle) {
                     Some(model) => model.meshes.len() as f64,
                     None => 0.0,
@@ -899,6 +984,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_get_model_material_count(handle: f64) -> f64 {
             $crate::ffi::guard("bloom_get_model_material_count", move || {
+                engine().async_models.read_while_loading(handle, "getModelMaterialCount");
                 match engine().models.get(handle) {
                     Some(model) => model.meshes.len() as f64,
                     None => 0.0,
@@ -917,6 +1003,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_get_model_bounds_min_x(model_handle: f64) -> f64 {
             $crate::ffi::guard("bloom_get_model_bounds_min_x", move || {
+                engine().async_models.read_while_loading(model_handle, "getModelBounds");
                 engine().models.get_bounds(model_handle).0[0] as f64
         })
         }
@@ -932,6 +1019,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_get_model_bounds_min_y(model_handle: f64) -> f64 {
             $crate::ffi::guard("bloom_get_model_bounds_min_y", move || {
+                engine().async_models.read_while_loading(model_handle, "getModelBounds");
                 engine().models.get_bounds(model_handle).0[1] as f64
         })
         }
@@ -947,6 +1035,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_get_model_bounds_min_z(model_handle: f64) -> f64 {
             $crate::ffi::guard("bloom_get_model_bounds_min_z", move || {
+                engine().async_models.read_while_loading(model_handle, "getModelBounds");
                 engine().models.get_bounds(model_handle).0[2] as f64
         })
         }
@@ -962,6 +1051,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_get_model_bounds_max_x(model_handle: f64) -> f64 {
             $crate::ffi::guard("bloom_get_model_bounds_max_x", move || {
+                engine().async_models.read_while_loading(model_handle, "getModelBounds");
                 engine().models.get_bounds(model_handle).1[0] as f64
         })
         }
@@ -977,6 +1067,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_get_model_bounds_max_y(model_handle: f64) -> f64 {
             $crate::ffi::guard("bloom_get_model_bounds_max_y", move || {
+                engine().async_models.read_while_loading(model_handle, "getModelBounds");
                 engine().models.get_bounds(model_handle).1[1] as f64
         })
         }
@@ -992,6 +1083,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_get_model_bounds_max_z(model_handle: f64) -> f64 {
             $crate::ffi::guard("bloom_get_model_bounds_max_z", move || {
+                engine().async_models.read_while_loading(model_handle, "getModelBounds");
                 engine().models.get_bounds(model_handle).1[2] as f64
         })
         }
@@ -1109,19 +1201,10 @@ macro_rules! __bloom_ffi_models {
                         };
                     }
                 };
+                // (the layered-material ones too: clearcoat, sheen, ... kept
+                // their staged index and drew some other texture)
                 for mesh in &mut model.meshes {
-                    let mesh = std::sync::Arc::make_mut(mesh);
-                    remap(&mut mesh.texture_idx);
-                    remap(&mut mesh.normal_texture_idx);
-                    remap(&mut mesh.metallic_roughness_texture_idx);
-                    remap(&mut mesh.emissive_texture_idx);
-                    remap(&mut mesh.occlusion_texture_idx);
-                    if let Some(binding) = &mut mesh.transmission.texture {
-                        remap(&mut binding.runtime_texture_idx);
-                    }
-                    if let Some(binding) = &mut mesh.transmission.thickness_texture {
-                        remap(&mut binding.runtime_texture_idx);
-                    }
+                    std::sync::Arc::make_mut(mesh).for_each_texture_index(&remap);
                 }
                 eng.models.models.alloc(model)
         })
@@ -1598,6 +1681,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_model_find_joint(handle: f64, name_ptr: *const u8) -> f64 {
             $crate::ffi::guard("bloom_model_find_joint", move || {
+                engine().async_models.read_while_loading(handle, "findJoint");
                 let name = $crate::string_header::str_from_header(name_ptr);
                 engine().models.find_joint(handle, &name) as f64
         })
@@ -1616,6 +1700,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_model_morph_count(model: f64) -> f64 {
             $crate::ffi::guard("bloom_model_morph_count", move || {
+                engine().async_models.read_while_loading(model, "modelMorphCount");
                 engine().models.model_morph_count(model) as f64
         })
         }
@@ -1629,6 +1714,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_model_morph_index(model: f64, name_ptr: *const u8) -> f64 {
             $crate::ffi::guard("bloom_model_morph_index", move || {
+                engine().async_models.read_while_loading(model, "modelMorphIndex");
                 let name = $crate::string_header::str_from_header(name_ptr);
                 engine().models.model_morph_index(model, &name) as f64
         })
@@ -1711,6 +1797,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_model_joint_world(handle: f64, joint: f64, comp: f64) -> f64 {
             $crate::ffi::guard("bloom_model_joint_world", move || {
+                engine().async_models.read_while_loading(handle, "jointWorld");
                 let j = joint as i64;
                 let c = comp as usize;
                 if j < 0 || c > 15 { return 0.0; }

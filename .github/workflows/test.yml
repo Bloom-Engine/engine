@@ -338,8 +338,9 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # The render backend layer's rule (tools/gpu_facade.py): no direct wgpu use
-  # outside native/bgpu/src/gpu, and no backend that names wgpu. Also in
-  # contracts; a job of its own so a red contracts job cannot hide it.
+  # outside native/bgpu/src/gpu; and bgpu's own checks (native/bgpu/ci). Also in
+  # contracts; a job of its own so a red contracts job cannot hide it. No Cargo
+  # here: the checks that read bgpu where Cargo has it run in shared-tests.
   # ---------------------------------------------------------------------------
   gpu-facade:
     runs-on: ubuntu-22.04
