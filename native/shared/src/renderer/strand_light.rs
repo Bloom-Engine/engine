@@ -107,6 +107,14 @@ pub(super) struct StrandLight {
     map: Option<Map>,
     /// This frame's draws, by their place in `model_draw_commands`.
     placed: HashMap<usize, Placed>,
+    /// Hair whose mesh is not made of ribbons, said once each.
+    said: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl StrandLight {
@@ -269,16 +277,28 @@ impl Renderer {
             let Some(mesh) = meshes.get(command.mesh_idx) else {
                 continue;
             };
-            let Some(strands) = mesh.strands.as_ref().filter(|_| command.skinned) else {
-                continue;
-            };
             let groom = mesh
                 .profile_name
                 .as_deref()
                 .is_some_and(|name| self.surface_profiles[0].matching(name) == Some(GROOM_PROFILE));
-            if !groom || mesh.layered_material_bg.is_some() || mesh.transmission.is_active() {
+            if !groom
+                || !command.skinned
+                || mesh.alpha_mode != MaterialAlphaMode::Blend
+                || mesh.layered_material_bg.is_some()
+                || mesh.transmission.is_active()
+            {
                 continue;
             }
+            let Some(strands) = mesh.strands.as_ref() else {
+                let name = mesh.profile_name.as_deref().unwrap_or_default();
+                if lock(&self.strand_light.said).insert(name.to_owned()) {
+                    eprintln!(
+                        "bloom: hair `{name}` is not made of ribbons two vertices wide: it is lit \
+                         per pixel (strand_rows.rs)"
+                    );
+                }
+                continue;
+            };
             let (min, max) = command
                 .bounds_override
                 .unwrap_or_else(|| transform_aabb(&command.model, mesh.local_min, mesh.local_max));
