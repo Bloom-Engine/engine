@@ -1030,6 +1030,12 @@ fn replace_once(source: &str, from: &str, to: &str) -> String {
     source.replacen(from, to, 1)
 }
 
+/// The cost test's switch: lamps told apart by a flag inside the one light function, the form
+/// the lamps' copy replaced, so that the two can alternate in one run.
+#[cfg(test)]
+pub(super) static LAMPS_BY_FLAG: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// `source` with a second copy of its light function for the lamps, `shade_pbr_f0_lamp`: the
 /// surface lit by its mean normal, the fuzz a cosine lobe (`fabric_plain_fuzz`). Made before
 /// the sun's copy takes the yarn sums, and marked so that their anchors stay single.
@@ -1117,7 +1123,13 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
              fabric_begin(in.fabric_uv, in.world_pos, in.normal, {mr}, lighting.shadow_cascade_splits.w);"
         ),
     );
-    source = with_lamp_copy(&source);
+    #[cfg(test)]
+    let by_flag = LAMPS_BY_FLAG.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    let by_flag = false;
+    if !by_flag {
+        source = with_lamp_copy(&source);
+    }
     for (from, to) in ALWAYS {
         source = replace_once(&source, from, to);
     }
@@ -1146,7 +1158,26 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
         "sum += shade_pbr_f0(",
     ] {
         assert!(source.contains(lamp), "fabric layer: no lamp call {lamp:?}");
-        source = source.replace(lamp, &lamp.replace("shade_pbr_f0(", "shade_pbr_f0_lamp("));
+        source = if by_flag {
+            source.replace(lamp, &format!("fabric_lamp = true;\n            {lamp}"))
+        } else {
+            source.replace(lamp, &lamp.replace("shade_pbr_f0(", "shade_pbr_f0_lamp("))
+        };
+    }
+    if by_flag {
+        // (the form this replaced, for the cost test alone: one light function, which asks
+        // per light whether it is a lamp)
+        source = replace_once(
+            &source,
+            "    let n_dot_l = fabric_n_dot_l(n, l_dir);\n",
+            "    var n_dot_l = max(dot(n, l_dir), 0.0);\n    if (!fabric_lamp) { n_dot_l = fabric_n_dot_l(n, l_dir); }\n",
+        );
+        source = replace_once(
+            &source,
+            "    specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular);",
+            "    if (!fabric_lamp) { specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular); } else { specular += fabric_plain_fuzz; }",
+        );
+        source = format!("var<private> fabric_lamp: bool = false;\n{source}");
     }
     let layer = include_str!("../../shaders/common/fabric_layer.wgsl");
     let layer = if full {
