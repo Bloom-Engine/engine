@@ -61,7 +61,15 @@ row() {
   shift 2
   echo "== $title"
   if ! "$@" > "$out/$log" 2>&1; then
-    grep -E "panicked|FAILED|failed|error(\[|:)|^golden|KIT PROVED|skip:" "$out/$log" | head -40
+    # "process didn't exit successfully": cargo's line for a test program that died (its exit code
+    # or signal, as an access violation on Windows), which no test line reports.
+    grep -E "panicked|FAILED|failed|error(\[|:)|^golden|KIT PROVED|skip:|fatal runtime|process didn't exit successfully" \
+      "$out/$log" | cut -c1-400 | head -40
+    # The last test line of the last test program cargo started: with one thread (Metal's library
+    # row), the test that aborted the run. "test result:" is not one, and an earlier program's
+    # tests are not this one's (cargo's "Running" line, coloured or not, starts a program).
+    echo "last begun: $(awk '/(^|m) +Running/{last=""} /^test /&&!/^test result/{last=$0} END{print (last==""?"no test line in the last test program":last)}' \
+      "$out/$log" | cut -c1-200)"
     failed "$title (log: $log)"
   fi
   grep -E "^test result" "$out/$log" | tail -3
@@ -147,8 +155,13 @@ case "$target" in
     export BGPU_VULKAN_RIG_REQUIRED=1
     ;;
 esac
+# On Metal one test at a time: an Objective-C exception thrown inside a test aborts the whole
+# process ("Rust cannot catch foreign exceptions") with no test named, and one thread makes the
+# last "test <name> ..." line the test that threw. That line is shown on a failure.
+threads=()
+[ "$target" = metal ] && threads=(--test-threads=1)
 row library.log "bgpu's library tests on $target" \
-  cargo test --release --locked ${features[@]+"${features[@]}"} --lib -- --nocapture
+  cargo test --release --locked ${features[@]+"${features[@]}"} --lib -- --nocapture ${threads[@]+"${threads[@]}"}
 for line in "${lines[@]}"; do
   need library.log "$line" "a library test did not reach its end"
 done
@@ -164,6 +177,33 @@ esac
 case "$target" in
   lavapipe-*) need library.log "bloom vulkan: validation layer on" "the library tests ran without the validation layer" ;;
 esac
+
+# Not judged, and to go when the cause is known: on WARP the refit ordering's test program dies of
+# an access violation in most runs of row 2, before either of its two tests prints a line. Here it
+# runs five more times, before that row: its two tests one at a time, each alone with the debug
+# layer asked for (BGPU_VALIDATION=1), both at once with the layer, and both at once without it.
+# Each run's exit status and telling lines go to the results; none of them fails the kit.
+look() {
+  local log="$1" title="$2" status=0
+  shift 2
+  "$@" > "$out/$log" 2>&1 || status=$?
+  say "not judged: $title: exit status $status (log: $log)"
+  grep -E "^refit ordering|^skip:|^bloom d3d12:|gpu validation:|panicked|process didn't exit successfully" "$out/$log" |
+    sort | uniq -c | cut -c1-400 | head -20 | tee -a "$out/results.txt"
+}
+if [ "$target" = warp ]; then
+  refit=(cargo test --release --locked ${features[@]+"${features[@]}"} --test refit_ordering -- --nocapture)
+  look refit-one-thread.log "the refit ordering, one test at a time" "${refit[@]}" --test-threads=1
+  look refit-residency-layer.log "the refit ordering with residency sets, alone, debug layer asked for" \
+    env BGPU_VALIDATION=1 "${refit[@]}" --exact a_refit_is_ordered_after_the_previous_trace
+  look refit-no-residency-layer.log "the refit ordering without residency sets, alone, debug layer asked for" \
+    env BGPU_VALIDATION=1 "${refit[@]}" --exact a_refit_is_ordered_after_the_previous_trace_without_residency_sets
+  # Both tests at once, as row 2 runs them: with the debug layer asked for, then without it (a
+  # second sample of row 2's own case, for a rate).
+  look refit-both-layer.log "the refit ordering, both tests at once, debug layer asked for" \
+    env BGPU_VALIDATION=1 "${refit[@]}"
+  look refit-both.log "the refit ordering, both tests at once" "${refit[@]}"
+fi
 
 # 2. The tests of bgpu's API (native/bgpu/tests): the golden pictures, device negotiation, ray
 # queries and refits, a second device, indirect draws, the platform upscaler.
@@ -192,6 +232,13 @@ if [ "$target" = lavapipe-linux ]; then
     cargo test --release --locked ${features[@]+"${features[@]}"} --test vulkan_surface -- --nocapture
   need window.log "^vulkan_surface: ok$" "the window test did not reach its end"
   quiet window.log
+fi
+
+# 4. On a Mac, Bloom's Vulkan compiles (MoltenVK's path: a view's surface gets a CAMetalLayer). No job
+# runs it, but a program may choose it, and nothing else compiles it on macOS.
+if [ "$target" = metal ]; then
+  row vulkan-check.log "Bloom's Vulkan compiles on macOS (cargo check --features vulkan-backend)" \
+    cargo check --release --locked --features vulkan-backend --lib --tests
 fi
 
 {

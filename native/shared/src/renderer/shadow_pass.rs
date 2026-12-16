@@ -1743,6 +1743,173 @@ impl Renderer {
                 );
                 profiler.end("virtual_shadow_pages");
             }
+            // Character shadow tiles (crate::character_shadows): every frame,
+            // after joint_flush (this frame's poses), from the whole caster list.
+            if let Some(tiles) = self.shadow_map.character.as_ref() {
+                profiler.begin("character_shadow_tiles");
+                let mut casters = std::mem::take(&mut self.character_shadows.casters);
+                casters.clear();
+                casters.extend(
+                    shadow_nodes
+                        .iter()
+                        .map(|e| crate::character_shadows::Caster {
+                            wmin: e.wmin,
+                            wmax: e.wmax,
+                            character: (e.skinned && e.wmin[0] <= e.wmax[0])
+                                .then(|| e.joint_offset.to_bits()),
+                            dynamic: e.dynamic,
+                        }),
+                );
+                // The cascades' light direction (it may hold still while the sun
+                // turns a little): the tiles' seed reprojects their static depth,
+                // which needs the same direction.
+                let cascade_dir =
+                    crate::character_shadows::light_dir_of(&self.shadow_map.light_vps[0]);
+                let plans = self.character_shadows.plan(
+                    &casters,
+                    cascade_dir,
+                    self.current_camera_pos,
+                    crate::shadows::cascade_map_size(),
+                );
+                let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
+                let region = stride * crate::character_shadows::TILE_MAX_CASTERS;
+                self.character_shadows.casters = casters;
+                // Each tile's seed: the finest cascade that holds the whole tile,
+                // not the far layer (drawn with an older projection), not one
+                // whose static cache holds only the clear.
+                let tile_size = crate::shadows::cascade_map_size();
+                let seeds: Vec<Option<usize>> = plans
+                    .iter()
+                    .enumerate()
+                    .map(|(tile, plan)| {
+                        (0..crate::shadows::NUM_CASCADES).find_map(|c| {
+                            if (far_on && c == crate::shadows::NUM_CASCADES - 1)
+                                || self.shadow_map.static_cache_clear[c]
+                            {
+                                return None;
+                            }
+                            let seed = crate::character_shadows::seed_params(
+                                &plan.params.vp,
+                                tile_size,
+                                &self.shadow_map.light_vps[c],
+                                tile_size,
+                            )?;
+                            self.queue.write_buffer(
+                                &tiles.seed_uniforms,
+                                tile as u64 * crate::character_shadows::SEED_STRIDE,
+                                bytemuck::bytes_of(&seed),
+                            );
+                            Some(c)
+                        })
+                    })
+                    .collect();
+                let mut uniform_data = std::mem::take(&mut self.character_shadows.uniform_data);
+                for (tile, plan) in plans.iter().enumerate() {
+                    uniform_data.clear();
+                    uniform_data.resize(stride * plan.casters.len().max(1), 0);
+                    for (slot, &ei) in plan.casters.iter().enumerate() {
+                        let entry = &shadow_nodes[ei];
+                        let uniforms = crate::shadows::ShadowUniforms {
+                            light_vp: plan.params.vp,
+                            model: entry.transform,
+                            misc: [
+                                joint_pages::joint_offset_in_page(entry.joint_offset),
+                                0.0,
+                                entry.foliage,
+                                0.0,
+                            ],
+                            wind: self.lighting_uniforms.wind,
+                        };
+                        let offset = slot * stride;
+                        uniform_data[offset
+                            ..offset + std::mem::size_of::<crate::shadows::ShadowUniforms>()]
+                            .copy_from_slice(bytemuck::bytes_of(&uniforms));
+                    }
+                    let base = tile * region;
+                    if !plan.casters.is_empty() {
+                        self.queue.write_buffer(
+                            &tiles.caster_uniforms,
+                            base as u64,
+                            &uniform_data[..plan.casters.len() * stride],
+                        );
+                    }
+                    let tile_ts = profiler.pass_timestamp_writes("character_shadow_tiles");
+                    let mut tile_pass = encoder.begin_render(&gpu::RenderTargets {
+                        label: Some("character_shadow_tile"),
+                        color: &[],
+                        depth: Some(gpu::DepthTarget::new(
+                            &tiles.tile_views[tile],
+                            gpu::LoadOp::Clear(1.0),
+                            gpu::StoreOp::Store,
+                        )),
+                        timestamps: tile_ts,
+                    });
+                    if let Some(cascade) = seeds[tile] {
+                        tile_pass.set_pipeline(&tiles.seed_pipeline);
+                        tile_pass.set_bind_group(
+                            0,
+                            &tiles.seed_bind_groups[cascade],
+                            &[(tile as u64 * crate::character_shadows::SEED_STRIDE) as u32],
+                        );
+                        tile_pass.draw(0..3, 0..1);
+                    }
+                    let mut current_kind: Option<(u8, VertexLayout)> = None;
+                    for (slot, &ei) in plan.casters.iter().enumerate() {
+                        let entry = &shadow_nodes[ei];
+                        let kind = if entry.skinned {
+                            2
+                        } else if entry.cutout_idx >= 0 {
+                            1
+                        } else {
+                            0
+                        };
+                        if current_kind != Some((kind, entry.layout)) {
+                            tile_pass.set_pipeline(self.shadow_caster_pipeline(kind, entry.layout));
+                            current_kind = Some((kind, entry.layout));
+                        }
+                        tile_pass.set_bind_group(
+                            0,
+                            &tiles.caster_bind_group,
+                            &[(base + slot * stride) as u32],
+                        );
+                        if kind == 1 {
+                            tile_pass.set_bind_group(1, cutout_bgs[entry.cutout_idx as usize], &[]);
+                        } else if kind == 2 {
+                            tile_pass.set_bind_group(
+                                1,
+                                self.joint_page_bind_group(joint_pages::joint_page_of(
+                                    entry.joint_offset,
+                                )),
+                                &[],
+                            );
+                        }
+                        tile_pass.set_vertex_buffer(0, shadow_vbs[entry.vb_idx].slice(..));
+                        bind_skin_zero(
+                            &mut tile_pass,
+                            entry.layout,
+                            1,
+                            self.gpu_driven.skin_zero(),
+                        );
+                        tile_pass.set_index_buffer(
+                            shadow_ibs[entry.ib_idx].slice(..),
+                            gpu::IndexFormat::Uint32,
+                        );
+                        tile_pass.draw_indexed(
+                            entry.index_start..entry.index_start + entry.index_count,
+                            entry.base_vertex,
+                            0..1,
+                        );
+                    }
+                }
+                self.character_shadows.uniform_data = uniform_data;
+                let params = crate::character_shadows::params_for(&plans, self.taa_enabled);
+                if self.character_shadows.written != Some(params) {
+                    self.queue
+                        .write_buffer(&tiles.params_buffer, 0, bytemuck::bytes_of(&params));
+                    self.character_shadows.written = Some(params);
+                }
+                profiler.end("character_shadow_tiles");
+            }
             // Shadow cubes of the few local lights a game asked for, drawn
             // from the same caster lists (renderer/local_light_shadows.rs).
             let local_inputs = local_light_shadows::PassInputs {

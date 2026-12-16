@@ -160,6 +160,19 @@ declare function bloom_set_eye_material_profile(suffix: string, value: number): 
 export function setEyeMaterialProfile(suffix: string, value: number): boolean {
   return bloom_set_eye_material_profile(suffix, value) !== 0;
 }
+declare function bloom_set_character_shadow_capacity(tiles: number): number;
+/** Reserve high-resolution sun shadow tiles for nearby characters (0-8). Call before initWindow, like setShadowMapSize:
+ * each tile is one more depth layer the size of the cascades (setShadowMapSize): 16 MB at 2048, 64 MB at 4096, 4 MB at 1024. False after the window exists. */
+export function setCharacterShadowCapacity(tiles: number): boolean {
+  return bloom_set_character_shadow_capacity(tiles) !== 0;
+}
+declare function bloom_set_character_shadows(count: number, range: number): number;
+/** Give the nearest `count` characters within `range` metres their own sun shadow tile (about 1 mm texels at 2048),
+ * drawn every frame with everything over them; receivers on and near them sample it instead of the cascades.
+ * Sun only: local lights keep their own shadows. 0 turns it off. False above the capacity reserved before initWindow. */
+export function setCharacterShadows(count: number, range: number): boolean {
+  return bloom_set_character_shadows(count, range) !== 0;
+}
 declare function bloom_set_portrait_shadow_range(value: number): number;
 /** Set the near shadow cascade reach in metres for a portrait and soften lamp penumbrae. Zero restores the standard fit and filtering. */
 export function setPortraitShadowRange(value: number): void {

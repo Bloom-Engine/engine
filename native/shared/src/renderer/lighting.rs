@@ -132,6 +132,9 @@ pub(super) fn create_lighting_layout(
     }
     // 16/17: shadows from local lights for the scene shader's own point-light
     // loop (renderer/local_light_shadows.rs), where the device carries them.
+    if crate::character_shadows::decide(device) > 0 {
+        entries.push(crate::character_shadows::layout_entry());
+    }
     if super::local_light_shadows::decide_scene_receivers(device) {
         entries.extend(super::local_light_shadows::scene_layout_entries());
     }
@@ -230,6 +233,12 @@ pub(super) fn create_lighting_bind_group(
                     .as_entire_binding(),
             },
         ]);
+    }
+    if let Some(character) = src.shadow_map.character.as_ref() {
+        entries.push(gpu::BindGroupEntry {
+            binding: crate::character_shadows::PARAMS_BINDING,
+            resource: character.params_buffer.as_entire_binding(),
+        });
     }
     entries.extend(super::local_light_shadows::scene_bind_entries(
         &src.shadow_map.local_lights,

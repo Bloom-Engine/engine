@@ -509,6 +509,25 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_character_shadow_capacity — before initWindow only; needs no engine.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_character_shadow_capacity(tiles: f64) -> f64 {
+            if $crate::character_shadows::store_capacity(tiles.max(0.0) as u32) {
+                1.0
+            } else {
+                0.0
+            }
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_character_shadows(count: f64, range: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_character_shadows", move || {
+                engine()
+                    .renderer
+                    .set_character_shadows(count.max(0.0) as u32, range as f32) as u8 as f64
+            })
+        }
+
         #[no_mangle]
         pub extern "C" fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_portrait_shadow_range", move || {

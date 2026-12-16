@@ -68,7 +68,15 @@ struct Window {
     loaded: Arc<Loaded>,
     surfaces: ash::khr::surface::Instance,
     raw: vk::SurfaceKHR,
+    /// Kept as long as the surface: dropped after it (`Drop` below runs first).
+    _kept: Kept,
 }
+
+/// What a surface keeps besides its handle: on a Mac, the Metal layer MoltenVK draws to.
+#[cfg(target_os = "macos")]
+type Kept = Option<raw_window_metal::Layer>;
+#[cfg(not(target_os = "macos"))]
+type Kept = ();
 
 impl Drop for Window {
     fn drop(&mut self) {
@@ -160,9 +168,13 @@ pub enum CurrentSurfaceTexture {
     Validation,
 }
 
-/// The surface of a window of this system.
+/// The surface of a window of this system; what it must keep goes in `kept`.
 #[allow(unused_variables)]
-unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::SurfaceKHR, String> {
+unsafe fn create(
+    loaded: &Loaded,
+    target: SurfaceTargetUnsafe,
+    kept: &mut Kept,
+) -> Result<vk::SurfaceKHR, String> {
     #[allow(unused_imports)]
     use crate::gpu::rwh::{RawDisplayHandle as D, RawWindowHandle as W};
     let (entry, instance) = (&loaded.entry, &loaded.raw);
@@ -228,18 +240,22 @@ unsafe fn create(loaded: &Loaded, target: SurfaceTargetUnsafe) -> Result<vk::Sur
             let make = ash::khr::wayland_surface::Instance::new(entry, instance);
             unsafe { make.create_wayland_surface(&info, None) }.map_err(failed)
         }
-        // MoltenVK, for tests on a Mac: a view and its layer.
+        // MoltenVK on a Mac: a view of AppKit's has no Metal layer of its own (its `layer` is
+        // nil or a plain CALayer, and a surface on it offers no formats). As Bloom's Metal does,
+        // the view gets one that follows its size and scale (raw-window-metal), or keeps the
+        // CAMetalLayer it has. On the main thread only, as there (raw-window-metal panics
+        // elsewhere).
         #[cfg(target_os = "macos")]
         SurfaceTargetUnsafe::RawHandle {
             raw_window_handle: W::AppKit(window),
             ..
         } => {
-            use objc2::{msg_send, runtime::AnyObject};
-            let view = window.ns_view.as_ptr() as *mut AnyObject;
-            let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
-            let info = vk::MetalSurfaceCreateInfoEXT::default().layer(layer as _);
+            let layer = unsafe { raw_window_metal::Layer::from_ns_view(window.ns_view) };
+            let info = vk::MetalSurfaceCreateInfoEXT::default().layer(layer.as_ptr().as_ptr() as _);
             let make = ash::ext::metal_surface::Instance::new(entry, instance);
-            unsafe { make.create_metal_surface(&info, None) }.map_err(failed)
+            let made = unsafe { make.create_metal_surface(&info, None) }.map_err(failed);
+            *kept = Some(layer);
+            made
         }
         #[cfg(target_vendor = "apple")]
         SurfaceTargetUnsafe::CoreAnimationLayer(layer) => {
@@ -279,10 +295,12 @@ impl Instance {
         if !loaded.surfaces {
             return Err("gpu: this Vulkan has no surfaces for windows".into());
         }
+        let mut kept = Kept::default();
         let window = Window {
-            raw: unsafe { create(loaded, target) }?,
+            raw: unsafe { create(loaded, target, &mut kept) }?,
             surfaces: ash::khr::surface::Instance::new(&loaded.entry, &loaded.raw),
             loaded: loaded.clone(),
+            _kept: kept,
         };
         Ok(Surface {
             window: Arc::new(window),

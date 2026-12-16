@@ -105,9 +105,13 @@ pub(super) struct SurfacePasses {
 
 impl Renderer {
     pub(super) fn select_surface_passes(&mut self) {
+        if self.character_shadows.active > 0 {
+            self.ensure_character_tile_pipelines();
+        }
         let detailed = self.weather_params[2] > 0.
             || self.weather_params[3] > 0.
             || self.lighting_uniforms.probe_step[3] > 0.
+            || self.character_shadows.active > 0
             || self
                 .surface_profiles
                 .iter()
@@ -127,5 +131,25 @@ impl Renderer {
         std::mem::swap(&mut self.composite_pipeline, &mut other.composite);
         self.detailed_surface = detailed;
         self.prewarm_signature = u64::MAX;
+    }
+
+    /// Use `count` of the character shadow tiles reserved before the window
+    /// (`crate::character_shadows::store_capacity`), for the nearest characters
+    /// within `range` metres of the camera. 0 turns them off. False where fewer
+    /// tiles exist than asked for (none reserved, or the device or the reduced
+    /// scene shading has none).
+    pub fn set_character_shadows(&mut self, count: u32, range: f32) -> bool {
+        let capacity = self
+            .shadow_map
+            .character
+            .as_ref()
+            .map_or(0, |tiles| tiles.tile_views.len() as u32);
+        if count > capacity || range.is_nan() || range < 0.0 {
+            return false;
+        }
+        self.character_shadows.active = count;
+        self.character_shadows.range = range;
+        self.select_surface_passes();
+        true
     }
 }

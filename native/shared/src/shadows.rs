@@ -29,6 +29,12 @@ static CASCADE_SIZE: std::sync::atomic::AtomicU32 =
 static CASCADE_SIZE_LOCKED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the shadow maps are built (the cascade size and the character tiles
+/// are fixed from then on).
+pub(crate) fn cascade_size_locked() -> bool {
+    CASCADE_SIZE_LOCKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The side of each cascade map in texels (default `CASCADE_MAP_SIZE`).
 pub fn cascade_map_size() -> u32 {
     CASCADE_SIZE.load(std::sync::atomic::Ordering::Relaxed)
@@ -324,6 +330,9 @@ pub struct ShadowMap {
     pub depth_views: [gpu::TextureView; NUM_CASCADES],
     /// All the cascades as a 2D array view, the layer being the cascade.
     pub depth_array_view: gpu::TextureView,
+    /// The character shadow tiles' GPU side, where they exist
+    /// (`crate::character_shadows`): their layers follow the cascades'.
+    pub(crate) character: Option<crate::character_shadows::CharacterShadowGpu>,
     /// Cached static-caster depth per cascade ("cached whole-scene
     /// shadows"): scene nodes / cached models / material draws render in
     /// here only when the cascade's VP or static content changes. Every
@@ -600,13 +609,16 @@ impl ShadowMap {
         // another inlined copy of the filter.) `depth_views` are the layers'
         // own views, for rendering and for the consumers that bind cascades
         // one by one. The static caches are separate copy sources.
+        // Character shadow tiles (`crate::character_shadows`) are more layers of
+        // the same array, after the cascades.
+        let character_tiles = crate::character_shadows::decide(device);
         CASCADE_SIZE_LOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
         let depth_texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("shadow_depth_cascades"),
             size: gpu::Extent3d {
                 width: cascade_map_size(),
                 height: cascade_map_size(),
-                depth_or_array_layers: NUM_CASCADES as u32,
+                depth_or_array_layers: NUM_CASCADES as u32 + character_tiles,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -764,6 +776,16 @@ impl ShadowMap {
             size: (SHADOW_UNIFORM_STRIDE * SHADOW_MAX_NODES * NUM_CASCADES as u32) as u64,
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+
+        let character = (character_tiles > 0).then(|| {
+            crate::character_shadows::CharacterShadowGpu::new(
+                device,
+                &depth_texture,
+                character_tiles,
+                &uniform_layout,
+                &static_depth_views,
+            )
         });
 
         let uniform_bind_group = device.create_bind_group(&gpu::BindGroupDescriptor {
@@ -965,6 +987,7 @@ impl ShadowMap {
             depth_texture,
             depth_views,
             depth_array_view,
+            character,
             static_depth_textures,
             static_depth_views,
             restore_pipeline,
