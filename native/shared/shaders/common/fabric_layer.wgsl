@@ -400,12 +400,14 @@ fn fabric_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, fresnel:
     return mean_normal_specular + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
 }
 
-// The fuzz under light from all around, over the same five facets; below that level the mean
-// normal's, read as the base's loss to the fuzz is (`fabric_begin`): at the yarns' mean cosine
-// to the view. The cloth's own normal seen head on reflects half of what its yarn sides do,
-// and under a low sun the sky is a large part of the light.
+// The fuzz under light from all around, over the same five facets. Below that level, with a
+// fitted lobe: the mean normal's, read as the base's loss to the fuzz is (`fabric_begin`), at
+// the yarns' mean cosine to the view. The cloth's own normal seen head on reflects half of what
+// its yarn sides do, and under a low sun the sky is a large part of the light. The built-in
+// lobe keeps the cloth's own normal: it is too bright as it is, and this would add to that.
 fn fabric_sheen_ambient(n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     var albedo = fabric_mean_view.w;
+    if (fabric.relief.z <= 0.5) { albedo = fabric_sheen_albedo(abs(dot(n, v))); }
     if (fabric_facets) {
         albedo = 0.33333334 * fabric_facet_view[0].w
             + 0.16666667 * (fabric_facet_view[1].w + fabric_facet_view[2].w + fabric_facet_view[3].w + fabric_facet_view[4].w);
