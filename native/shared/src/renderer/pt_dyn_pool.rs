@@ -103,7 +103,10 @@ impl Renderer {
     /// its BLAS must be rebuilt (someone else is in it now); `None` for a draw
     /// left out of the ray scene. Writes new windows to the megabuffers.
     /// Returns `None` (the caller lays the windows out the old way) when a
-    /// draw needs the secondary-UV stream, which the pool does not keep.
+    /// draw needs the secondary-UV stream, which the pool does not keep. Only a
+    /// layered material's textures read it (`layered_pbr_pt::append_record`):
+    /// a mesh that has the stream for its raster alone, as cloth with a
+    /// fabric does, keeps its window.
     pub(super) fn pool_assign(
         &mut self,
         draws: &[PtDynamicDraw],
@@ -111,12 +114,14 @@ impl Renderer {
         let uv1 = self.pt_texture_arrays_enabled
             && draws.iter().any(|d| {
                 matches!(self.model_gpu_cache.get(&d.cache_handle),
-                    Some(Some(m)) if m.get(d.mesh_idx).is_some_and(|m| m.cpu_secondary_uvs.is_some()))
+                Some(Some(m)) if m.get(d.mesh_idx).is_some_and(|m| {
+                    m.cpu_secondary_uvs.is_some() && m.layered_pbr.is_active()
+                }))
             });
         if uv1 {
             static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("bloom: skinned meshes with a second UV set: the ray-scene skin pool is not used for them");
+                eprintln!("bloom: a layered skinned mesh with a second UV set: the ray-scene skin pool is not used while one is drawn");
             }
             self.pt_dyn_pool.clear();
             return None;
