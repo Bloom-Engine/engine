@@ -39,7 +39,9 @@ def bgpu_source(manifest=DEFAULT_MANIFEST):
         return folder
     command = ["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", str(manifest)]
     try:
-        done = subprocess.run(command, capture_output=True, text=True)
+        # UTF-8 said, not the platform's: cargo writes UTF-8, and on Windows Python would read it
+        # as cp1252 and stop at a byte that has no character there.
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except FileNotFoundError:
         raise NotFound("cargo is not installed (set BGPU_SOURCE to bgpu's folder instead)")
     if done.returncode != 0:
