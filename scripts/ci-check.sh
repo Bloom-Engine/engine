@@ -412,7 +412,7 @@ run_component() {
         return 2
       fi
       if [ "${BLOOM_WEB_OWN_GPU:-}" = 1 ]; then
-        # Bloom's own WebGPU backend by name (the browser-smoke-own job), into pkg-own, marked for
+        # Bloom's own WebGPU backend by name (the browser job's smoke on Bloom's backend), into pkg-own, marked for
         # bloom_gpu.js; the default package is untouched.
         hr "bloom-web: wasm-pack build --release --target web, Bloom's WebGPU backend, into pkg-own"
         ( cd native/web && wasm-pack build --release --target web --out-dir pkg-own -- --features webgpu-backend )
