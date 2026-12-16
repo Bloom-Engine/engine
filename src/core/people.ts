@@ -56,3 +56,46 @@ declare function bloom_set_skin_scattering(radiusRed: number, radiusGreen: numbe
 export function setSkinScattering(radiusRed: number, radiusGreen: number, radiusBlue: number, albedoRed: number, albedoGreen: number, albedoBlue: number): boolean {
   return bloom_set_skin_scattering(radiusRed, radiusGreen, radiusBlue, albedoRed, albedoGreen, albedoBlue) !== 0;
 }
+
+declare function bloom_register_fabric(name: string, filePrefix: string, tileMetres: number, yarnsU: number, yarnsV: number,
+  weaveRepeatU: number, weaveRepeatV: number, sheenRed: number, sheenGreen: number, sheenBlue: number, sheenRoughness: number): number;
+declare function bloom_set_fabric_material_shift(nameSuffix: string, moved: number): number;
+declare function bloom_set_fabric_detail(level: number): number;
+declare function bloom_set_fabric_facet_shading(on: number): number;
+
+/** Register a woven fabric for the tiling fabric layer (engine side: native/shared/src/renderer/fabric_layer.rs).
+ * A skinned garment whose glTF material has `extras.cloth = { "fabric": name, "tile_m": tileMetres }` and a second
+ * texture coordinate set in metres of cloth (u across the warps, v along the warp) then shows this fabric's yarns,
+ * tiled; the garment's own maps keep the dye, the folds and the dirt, and the blue channel of its metal-rough map wears
+ * the yarns away. Models loaded before or after are both taken. Materials that name no registered fabric are unchanged.
+ *
+ * The fabric's six images are read from `filePrefix` + `_albedo.png`, `_ao.png`, `_rough.png`, `_height.png`,
+ * `_sheen.png` and `_normal.png`: square, a power of two, all one size, one tile of `tileMetres` each.
+ * `yarnsU`/`yarnsV` are the yarns on the tile and `weaveRepeatU`/`weaveRepeatV` the yarns in one repeat of the weave;
+ * the repeat must divide the yarns, because each tile-sized cell is moved by whole repeats so that the tile does not
+ * show. The sheen colour (0..1) and roughness are the fuzz of the fibres.
+ * Returns false, with a line in the log, when the description or a file is refused. Not on the web yet. */
+export function registerFabric(name: string, filePrefix: string, tileMetres: number, yarnsU: number, yarnsV: number,
+  weaveRepeatU: number, weaveRepeatV: number, sheenRed: number, sheenGreen: number, sheenBlue: number, sheenRoughness: number): boolean {
+  return bloom_register_fabric(name, filePrefix, tileMetres, yarnsU, yarnsV, weaveRepeatU, weaveRepeatV,
+    sheenRed, sheenGreen, sheenBlue, sheenRoughness) !== 0;
+}
+
+/** Whether the cells of a fabric are moved on materials whose name ends in `nameSuffix` (default: moved).
+ * Unmoved, the tile repeats exactly: for a printed or striped cloth whose pattern must run on. */
+export function setFabricMaterialShift(nameSuffix: string, moved: boolean): boolean {
+  return bloom_set_fabric_material_shift(nameSuffix, moved ? 1 : 0) !== 0;
+}
+
+/** How much of the light on a fabric's yarns is worked out: 2 sums the sun's light and fuzz over the yarns' normals,
+ * 1 sums the sun's light and corrects the fuzz per fabric, 0 lights the fabric's maps as any surface.
+ * applyQualityPreset sets it (presets 0 to 2: 0; preset 3: 1; the highest: 2); call this after it to override. */
+export function setFabricDetail(level: number): void {
+  bloom_set_fabric_detail(level);
+}
+
+/** Whether a yarn that faces the sun more than the cloth does is dimmed, as yarns standing in their neighbours' shade
+ * are (default on). For comparison. */
+export function setFabricFacetShading(on: boolean): void {
+  bloom_set_fabric_facet_shading(on ? 1 : 0);
+}

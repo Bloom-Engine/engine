@@ -596,6 +596,70 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        /// A fabric for the tiling fabric layer, from `<prefix>_albedo.png` and its five
+        /// companions (renderer/fabric_files.rs). 1 when registered.
+        #[no_mangle]
+        pub extern "C" fn bloom_register_fabric(
+            name: *const u8,
+            prefix: *const u8,
+            tile_m: f64,
+            yarns_u: f64,
+            yarns_v: f64,
+            repeat_u: f64,
+            repeat_v: f64,
+            sheen_r: f64,
+            sheen_g: f64,
+            sheen_b: f64,
+            sheen_roughness: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_register_fabric", move || {
+                let name = $crate::string_header::str_from_header(name);
+                let prefix = $crate::string_header::str_from_header(prefix);
+                let prefix: &str = &bloom_resolve_asset_path(prefix);
+                let whole = |v: f64| if v.is_finite() && v >= 0.0 { v as u32 } else { 0 };
+                let desc = $crate::renderer::fabric_layer::FabricDesc {
+                    tile_m: tile_m as f32,
+                    yarns: [whole(yarns_u), whole(yarns_v)],
+                    weave_repeat: [whole(repeat_u), whole(repeat_v)],
+                    range: [1.0; 3],
+                    sheen: [sheen_r as f32, sheen_g as f32, sheen_b as f32],
+                    sheen_roughness: sheen_roughness as f32,
+                    sheen_fit: None,
+                };
+                match engine().renderer.register_fabric_prefix(name, &desc, prefix) {
+                    Ok(()) => 1.0,
+                    Err(error) => {
+                        eprintln!("[bloom] fabric {name:?} not registered: {error:?}");
+                        0.0
+                    }
+                }
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_fabric_material_shift(name: *const u8, moved: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_fabric_material_shift", move || {
+                let suffix = $crate::string_header::str_from_header(name);
+                engine()
+                    .renderer
+                    .set_fabric_material_shift(suffix, moved != 0.0) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_fabric_detail(level: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_fabric_detail", move || {
+                engine().renderer.set_fabric_detail(level.clamp(0.0, 2.0) as u32);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_fabric_facet_shading(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_fabric_facet_shading", move || {
+                engine().renderer.set_fabric_facet_shading(on != 0.0);
+            })
+        }
+
         // bloom_set_shadow_filter_4tap
         #[no_mangle]
         pub extern "C" fn bloom_set_shadow_filter_4tap(on: f64) -> f64 {

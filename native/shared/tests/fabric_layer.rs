@@ -303,3 +303,76 @@ fn a_garment_takes_its_fabric_and_wear_takes_the_yarns_out() {
         "worn cloth is the plain cloth: {own}"
     );
 }
+
+/// A fabric from its six files: packed as `register_fabric` takes them, and refused when a
+/// file is no image or not the size of the others.
+#[test]
+fn a_fabric_registers_from_its_files() {
+    use bloom_shared::renderer::fabric_layer::FabricFiles;
+    let Some(mut eng) = engine() else {
+        eprintln!("no adapter: nothing proved");
+        return;
+    };
+    let (desc, albedo, packed, normal) = weave();
+    let png = |texels: &[u8], size: u32| {
+        let mut file = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_raw(size, size, texels.to_vec())
+            .unwrap()
+            .write_to(&mut file, image::ImageFormat::Png)
+            .unwrap();
+        file.into_inner()
+    };
+    let channel = |c: usize| -> Vec<u8> {
+        packed
+            .chunks_exact(4)
+            .flat_map(|t| [t[c], t[c], t[c], 255])
+            .collect()
+    };
+    let white = vec![255u8; (TEXELS * TEXELS * 4) as usize];
+    let (albedo, occlusion, normal) = (
+        png(&albedo, TEXELS),
+        png(&white, TEXELS),
+        png(&normal, TEXELS),
+    );
+    let (roughness, height, sheen) = (
+        png(&channel(0), TEXELS),
+        png(&channel(1), TEXELS),
+        png(&channel(2), TEXELS),
+    );
+    let small = png(&white[..(TEXELS * TEXELS) as usize], TEXELS / 2);
+    let files = FabricFiles {
+        albedo: &albedo,
+        occlusion: &occlusion,
+        roughness: &roughness,
+        height: &height,
+        sheen: &sheen,
+        normal: &normal,
+    };
+    assert_eq!(
+        eng.renderer.register_fabric_files(
+            "from_files",
+            &desc,
+            &FabricFiles {
+                height: &small,
+                ..files
+            }
+        ),
+        Err(FabricError::Files)
+    );
+    assert_eq!(
+        eng.renderer.register_fabric_files(
+            "from_files",
+            &desc,
+            &FabricFiles {
+                sheen: b"no image",
+                ..files
+            }
+        ),
+        Err(FabricError::Files)
+    );
+    assert_eq!(
+        eng.renderer
+            .register_fabric_files("from_files", &desc, &files),
+        Ok(())
+    );
+}
