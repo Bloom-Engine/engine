@@ -13,14 +13,15 @@
 // from the sun) and to anything beyond the reach: under a sheet without end at height h it finds
 // reach^2 / (reach^2 + h^2) of it.
 //
-// x: the share seen, 0..1. y: how far the first thing between the point and the sun is, in units of
-// the reach, 0 where nothing is: the caller keeps its own guess for the shade of far things.
+// x: the share seen, 0..1. y: 1 where the caller should keep its own guess at the shade of what stands
+// between the point and the sun, down to 0 where that thing is within the reach and is what fills the
+// share found here (a cloth over the skin); 1 too where the skin shades itself and nothing lies over it.
 const SKIN_CONTACT_TAPS: i32 = 24;
 const SKIN_CONTACT_REACH: f32 = 0.04;
 
 fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> vec2<f32> {
     if (lighting.dir_light_count.y < 0.5 || skin_weight <= 0.0) {
-        return vec2<f32>(1.0, 2.0);
+        return vec2<f32>(1.0, 1.0);
     }
     let count = min(character_shadows.count.x, 8u);
     for (var i = 0u; i < count; i = i + 1u) {
@@ -31,7 +32,7 @@ fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> v
         // (a texel of several millimetres is no height field of a cloth's edge)
         let fade = 1.0 - smoothstep(0.0015, 0.004, t.lo.w);
         if (fade <= 0.0) {
-            return vec2<f32>(1.0, 2.0);
+            return vec2<f32>(1.0, 1.0);
         }
         let clip = t.vp * vec4<f32>(world_pos, 1.0);
         let ndc = clip.xyz / clip.w;
@@ -90,15 +91,16 @@ fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> v
         // what the sun meets first on its way here, and how far off
         let first = textureLoad(shadow_tex, clamp(vec2<i32>(at), vec2<i32>(0), hi), layer, 0);
         let gap = max(ndc.z - first, 0.0) * length(axis_z);
-        return vec2<f32>(seen, mix(2.0, gap / SKIN_CONTACT_REACH, fade));
+        let near = (1.0 - smoothstep(1.0, 2.0, gap / SKIN_CONTACT_REACH)) * clamp(2.0 * filled, 0.0, 1.0);
+        return vec2<f32>(seen, 1.0 - near * fade);
     }
-    return vec2<f32>(1.0, 2.0);
+    return vec2<f32>(1.0, 1.0);
 }
 
 // The forward pass's guess at how much less of the sky a shaded point sees (0.35 in the sun's shadow)
-// is for the shade of far things. What shades from within the reach is in `skin_contact`'s share, so
-// the guess fades out there.
+// is for the shade of far things and of the skin's own far side. What lies over the skin within the
+// reach is in `skin_contact`'s share, so the guess gives way to it there.
 fn skin_indirect_shadow(shadow_factor: f32, contact: vec2<f32>) -> f32 {
     let guess = mix(0.35, 1.0, shadow_factor);
-    return contact.x * mix(1.0, guess, smoothstep(1.0, 2.0, contact.y));
+    return contact.x * mix(1.0, guess, contact.y);
 }

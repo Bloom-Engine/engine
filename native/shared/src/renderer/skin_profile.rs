@@ -339,7 +339,7 @@ fn skin_scattering_shader_source(
     let contact = if tiles {
         include_str!("../../shaders/common/skin_contact.wgsl")
     } else {
-        "fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> vec2<f32> { return vec2<f32>(1.0, 2.0); }\nfn skin_indirect_shadow(shadow_factor: f32, contact: vec2<f32>) -> f32 { return mix(0.35, 1.0, shadow_factor); }\n"
+        "fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> vec2<f32> { return vec2<f32>(1.0, 1.0); }\nfn skin_indirect_shadow(shadow_factor: f32, contact: vec2<f32>) -> f32 { return mix(0.35, 1.0, shadow_factor); }\n"
     };
     format!("{source}\n{transmission}\n{contact}")
 }
