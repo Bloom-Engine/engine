@@ -104,6 +104,10 @@ naga = { version = "29", features = ["wgsl-in", "spv-out"] }
 web-sys = { version = "0.3", features = ["console", "HtmlCanvasElement"] }
 
 [dev-dependencies]
+# Itself, for `test-support`: the integration tests (tests/) link the library as it is built without
+# `cfg(test)`, and need its one test at a time on WARP as the library's own tests do. Run in parallel
+# there they die in WARP's threads with 0xc0000005 (issue 329; tests/refit_ordering.rs in CI).
+bgpu = { path = ".", features = ["test-support"] }
 pollster = "0.4"
 
 # AppKit wants the main thread: no test harness (tests/vulkan_surface.rs).
