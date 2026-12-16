@@ -98,6 +98,32 @@ native/               Rust implementations (one crate per platform)
                       watchos-swift-app feature (see docs/watchos-target.md)
 ```
 
+## Working on bgpu and the engine together
+
+bgpu, the GPU layer, is its own repository:
+[Bloom-Engine/bgpu](https://github.com/Bloom-Engine/bgpu). The engine
+depends on one commit of its main (`native/shared/Cargo.toml`, both
+`bgpu = { git = …, rev = … }` entries; `tools/ci/bgpu_rev.sh` checks the
+commit is on bgpu's main). The first build fetches it, so it needs the
+network once.
+
+- A change to bgpu is a pull request there; the engine then moves its
+  `rev` (both entries, and every `Cargo.lock` that names bgpu:
+  `cargo update -p bgpu` in that crate's folder).
+- To build the engine against a local bgpu checkout next to it, put this
+  in `.cargo/config.toml` at the repository root and do not commit it:
+
+  ```toml
+  [patch."https://github.com/Bloom-Engine/bgpu"]
+  bgpu = { path = "../bgpu" }
+  ```
+
+- A machine without network: run `cargo vendor` once where there is
+  network and carry the `vendor/` folder with the source replacement
+  Cargo prints, or use the `[patch]` above with a copied bgpu checkout.
+- The engine's tools find bgpu's folder through Cargo
+  (`python3 tools/bgpu_source.py`; `BGPU_SOURCE` overrides it).
+
 ## FFI Pattern
 
 Each platform implements ~470 `bloom_*` FFI functions declared in `package.json` under `perry.nativeLibrary.functions`. Native platforms use `#[no_mangle] extern "C"`, web uses `#[wasm_bindgen]`.
