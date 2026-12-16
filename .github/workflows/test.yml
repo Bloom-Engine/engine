@@ -911,12 +911,18 @@ jobs:
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+          # An empty list is not "nothing for Android": it is what a re-run after the merge gets
+          # (the branch is in its base then), and a failed diff too. Then the kit runs.
+          files="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" || true)"
+          if [ -z "$files" ]; then
+            echo "Android emulator kit: no changed file found against origin/${{ github.base_ref }}; running."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif echo "$files" \
               | grep -qE '^(native/android/|native/shared/Cargo\.toml|tools/android_goldens\.py|tools/ci/android_emulator_kit\.sh)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Android emulator kit: not run, this pull request touches neither Android nor Bloom's Vulkan." >> "$GITHUB_STEP_SUMMARY"
+            echo "Android emulator kit: NOT RUN. This pull request touches neither Android nor the pinned bgpu (native/shared/Cargo.toml); this job's green says nothing about Android." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
       - name: KVM for the emulator
         if: steps.paths.outputs.run == 'true'
