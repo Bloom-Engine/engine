@@ -149,7 +149,8 @@ impl Renderer {
                 self.skin_scattering
                     .transmission()
                     .filter(|_| crate::character_shadows::decided() > 0),
-                crate::character_shadows::decided() > 0,
+                (crate::character_shadows::decided() > 0)
+                    .then(|| self.skin_scattering.contact_taps()),
             )
         } else {
             source
@@ -303,10 +304,15 @@ fn skin_shader_source(base: &str) -> String {
 /// colour target. Direct light adds itself in `shade_pbr_f0` (the sun's shadow
 /// is handed to it); the indirect diffuse light is what `lit` holds before the
 /// direct lights, and the diffuse environment.
+///
+/// Where the contact term (skin_contact.wgsl) found what lies over the skin,
+/// screen-space ambient occlusion would darken the same sky a second time: the
+/// occlusion weight in the albedo target's alpha is scaled by the term's
+/// keep-the-guess weight, 1 where it found nothing, 0 from half the sky filled.
 fn skin_scattering_shader_source(
     skin: &str,
     transmission: Option<super::skin_scattering::Transmission>,
-    tiles: bool,
+    contact_taps: Option<u32>,
 ) -> String {
     const EDITS: [(&str, &str); 6] = [
         ("    @location(3) albedo: vec4<f32>,\n};",
@@ -320,7 +326,7 @@ fn skin_scattering_shader_source(
         ("        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,",
          "        skin_light_scale = direct_shadow;\n        lit += skin_transmission(in.world_pos, normalize(in.normal)) * lighting.light_color.rgb * lighting.light_dir.w;\n        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,"),
         ("            1.0 - shadow_factor,\n        ),\n    );",
-         "            1.0 - shadow_factor,\n        ),\n        skin_light_out(skin_indirect + ibl_diffuse * indirect_shadow, base_color, in.curr_clip.w),\n    );"),
+         "            (1.0 - shadow_factor) * skin_near.y,\n        ),\n        skin_light_out(skin_indirect + ibl_diffuse * indirect_shadow, base_color, in.curr_clip.w),\n    );"),
     ];
     let source = EDITS.iter().fold(skin.to_owned(), |source, (from, to)| {
         replace_once(&source, from, to)
@@ -336,10 +342,14 @@ fn skin_scattering_shader_source(
             .to_owned(),
     };
     // (and no height field of what lies over the skin: the forward guess as it was)
-    let contact = if tiles {
-        include_str!("../../shaders/common/skin_contact.wgsl")
+    let contact = if let Some(taps) = contact_taps {
+        include_str!("../../shaders/common/skin_contact.wgsl").replace(
+            "const SKIN_CONTACT_TAPS: i32 = 24;",
+            &format!("const SKIN_CONTACT_TAPS: i32 = {taps};"),
+        )
     } else {
         "fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> vec2<f32> { return vec2<f32>(1.0, 1.0); }\nfn skin_indirect_shadow(shadow_factor: f32, contact: vec2<f32>) -> f32 { return mix(0.35, 1.0, shadow_factor); }\n"
+            .to_owned()
     };
     format!("{source}\n{transmission}\n{contact}")
 }
@@ -387,15 +397,15 @@ mod tests {
                     virtual_shadows,
                 );
                 let tiles = crate::character_shadows::scene_shader(&base);
-                for (source, transmission, tiles) in [
-                    (base.to_string(), None, false),
-                    (tiles.clone(), None, true),
-                    (tiles, Some(transmission), true),
+                for (source, transmission, tiles, taps) in [
+                    (base.to_string(), None, false, 24),
+                    (tiles.clone(), None, true, 12),
+                    (tiles, Some(transmission), true, 24),
                 ] {
                     let skin = skin_scattering_shader_source(
                         &skin_shader_source(&source),
                         transmission,
-                        tiles,
+                        tiles.then_some(taps),
                     );
                     assert!(skin.contains("@location(4) skin_light: vec4<f32>,"));
                     for code in [

@@ -152,6 +152,23 @@ pub fn render_lit(
     sun: f64,
     sky: f64,
 ) -> Vec<f32> {
+    render_under(eng, handle, None, false, tag, eye_z, fov, sun, sky)
+}
+
+/// The same with a static model `leaf` drawn too (scenery: it is in no character's tile but by the
+/// cascade's depth).
+#[allow(clippy::too_many_arguments)]
+pub fn render_under(
+    eng: &mut EngineState,
+    handle: u64,
+    leaf: Option<u64>,
+    env_light: bool,
+    tag: &str,
+    eye_z: f32,
+    fov: f32,
+    sun: f64,
+    sky: f64,
+) -> Vec<f32> {
     let dir = std::env::temp_dir().join(format!(
         "bloom-skin-scattering-{}-{tag}",
         std::process::id()
@@ -164,9 +181,18 @@ pub fn render_lit(
         r.begin_mode_3d(0.0, 0.0, eye_z, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, fov, 0.0);
         r.set_directional_light(-0.70710678, 0.0, 0.70710678, 255.0, 255.0, 255.0, sun);
         r.set_ambient_light(255.0, 255.0, 255.0, sky);
+        // (image-based light is what the forward guess at a shaded point's sky scales)
+        r.set_env_intensity(if leaf.is_some() || env_light {
+            1.0
+        } else {
+            0.0
+        });
         r.set_character_shadows(1, 20.0);
         r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
         r.draw_model_cached_skinned(handle, [0.0; 3], 1.0, [0.8, 0.52, 0.42, 1.0]);
+        if let Some(leaf) = leaf {
+            r.draw_model_cached(leaf, [0.0; 3], 1.0, [0.5, 0.5, 0.5, 1.0]);
+        }
         if f + 1 == frames {
             r.screenshot_requested = true;
             r.pending_quality_capture_dir = Some(dir.to_string_lossy().into_owned());
@@ -375,4 +401,86 @@ fn a_sheet_over_skin_takes_sky_from_it_and_bare_skin_keeps_all() {
             "{mm} mm from the sheet's edge: {seen} of the sky, Cycles {want}"
         );
     }
+}
+
+/// Scenery far toward the sun (a leaf 1 m off) reaches the tile at the cascade's coarser texels and
+/// stands there for the cloth under it. A tap that finds it is left out, so beside the sheet the
+/// skin under the leaf's shadow stays as it is next to it: no step along the leaf's texels (there
+/// was one of 0.056 when a single texel decided whether the forward guess applies).
+#[test]
+fn a_leaf_far_toward_the_sun_prints_no_step_on_skin_beside_a_sheet() {
+    let Some(mut eng) = engine() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    assert!(eng
+        .renderer
+        .set_skin_material_profile("flat_test_skin", [0.5, 0.2, 0.1]));
+    assert!(eng
+        .renderer
+        .set_skin_scattering([3.67, 1.37, 0.68], [0.8, 0.52, 0.42]));
+    cache_scene(
+        &mut eng,
+        0x5CA7_0022,
+        Some(([-0.2, 0.0, 0.00825], [0.4, 0.8, 0.0005])),
+    );
+    // 1 m toward the sun from 4 mm beside the sheet's edge; its shadow is a strip 1 cm wide
+    let (mut v, mut i) = (Vec::new(), Vec::new());
+    let centre = [0.004 - 0.70710678, 0.0, 0.70710678];
+    push_box(&mut v, &mut i, centre, [0.03, 0.01, 0.002], 0.5);
+    assert!(eng
+        .renderer
+        .cache_model_if_static(0x5CA7_0023, &[mesh(None, v, i)]));
+    let (z, fov) = LONG_LENS;
+    let open = render_under(
+        &mut eng,
+        0x5CA7_0022,
+        None,
+        true,
+        "leaf-0",
+        z,
+        fov,
+        0.0001,
+        1.0,
+    );
+    let leaf = render_under(
+        &mut eng,
+        0x5CA7_0022,
+        Some(0x5CA7_0023),
+        true,
+        "leaf-1",
+        z,
+        fov,
+        0.0001,
+        1.0,
+    );
+    let px = |mm: f32| ((mm + 30.0) / 60.0 * SIZE as f32) as u32;
+    // 4 mm beside the edge (in the sheet's shadow), along the edge across the leaf's strip
+    let at = |image: &[f32], y_mm: f32| -> f32 {
+        let (cx, cy) = (px(4.0), px(y_mm));
+        let mut sum = 0.0;
+        for y in cy - 2..=cy + 2 {
+            for x in cx - 4..=cx + 4 {
+                sum += image[((y * SIZE + x) * 3) as usize];
+            }
+        }
+        sum / 45.0
+    };
+    let level = at(&open, 0.0);
+    assert!(level > 0.1, "{level}");
+    let mut seen_leaf = false;
+    for step in -12..12 {
+        let (y0, y1) = (step as f32, step as f32 + 2.0);
+        let (a, b) = (at(&leaf, y0) / level, at(&leaf, y1) / level);
+        assert!(
+            (a - b).abs() < 0.035,
+            "a step of {} between {y0} and {y1} mm along the edge",
+            a - b
+        );
+        let moved = a - at(&open, y0) / level;
+        assert!(moved.abs() < 0.10, "{moved} under the leaf at {y0} mm");
+        seen_leaf |= moved.abs() > 0.02;
+    }
+    // (the leaf is in the tile: without it this test would say nothing)
+    assert!(seen_leaf, "the leaf did not reach the tile");
 }

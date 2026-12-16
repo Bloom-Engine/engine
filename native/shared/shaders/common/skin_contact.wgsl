@@ -13,9 +13,19 @@
 // from the sun) and to anything beyond the reach: under a sheet without end at height h it finds
 // reach^2 / (reach^2 + h^2) of it.
 //
+// The tile keeps only what the sun meets first. Where something far off stands between the sun and
+// the point's surroundings (a leaf, a roof's edge: static things reach the tile at the cascade's
+// coarser texels), a tap finds that and not the cloth under it. Such a tap says nothing: it is left
+// out and the others stand for it, so a leaf's texels do not print themselves on the skin. With
+// under half the taps left the share fades to all of the sky, and under a whole roof nothing is
+// found: the caller's guess is then all there is.
+// Known error: the taps a far leaf takes are often the nearest ones, which count most, so skin
+// beside a sheet reads up to 0.08 of the sky brighter under a leaf's shadow than next to it
+// (tests/skin_scattering.rs, the leaf test).
+//
 // x: the share seen, 0..1. y: 1 where the caller should keep its own guess at the shade of what stands
-// between the point and the sun, down to 0 where that thing is within the reach and is what fills the
-// share found here (a cloth over the skin); 1 too where the skin shades itself and nothing lies over it.
+// between the point and the sun, down to 0 where what was found within the reach fills half the sky or
+// more (a cloth over the skin); 1 where the skin shades itself and nothing lies over it.
 const SKIN_CONTACT_TAPS: i32 = 24;
 const SKIN_CONTACT_REACH: f32 = 0.04;
 
@@ -60,6 +70,9 @@ fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> v
         let ang = character_tile_noise(frag_xy) * 6.2831853;
         let rot = vec2<f32>(cos(ang), sin(ang));
         var filled = 0.0;
+        var inside = 0.0;
+        var told = 0.0;
+        let m_per_depth = length(axis_z);
         for (var k = 0; k < SKIN_CONTACT_TAPS; k = k + 1) {
             let fk = f32(k);
             let share = (fk + 0.5) / f32(SKIN_CONTACT_TAPS);
@@ -77,6 +90,12 @@ fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> v
                 1.0 - (f32(px.y) + 0.5) / dims.y * 2.0,
             );
             let d = textureLoad(shadow_tex, px, layer, 0);
+            inside += 1.0;
+            // (three reaches toward the sun: nothing of this neighbourhood)
+            if ((ndc.z - d) * m_per_depth > 3.0 * SKIN_CONTACT_REACH) {
+                continue;
+            }
+            told += 1.0;
             let v = axis_x * (tap_ndc.x - ndc.x) + axis_y * (tap_ndc.y - ndc.y) + axis_z * (d - ndc.z);
             let above = dot(geo_n, v);
             if (above <= 0.0) {
@@ -87,12 +106,14 @@ fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> v
             let d2 = max(dot(v, v), 0.25 * tap_area);
             filled += tap_area * above * above / (d2 * d2);
         }
-        let seen = 1.0 - clamp(filled, 0.0, 1.0) * fade * clamp(skin_weight, 0.0, 1.0);
-        // what the sun meets first on its way here, and how far off
-        let first = textureLoad(shadow_tex, clamp(vec2<i32>(at), vec2<i32>(0), hi), layer, 0);
-        let gap = max(ndc.z - first, 0.0) * length(axis_z);
-        let near = (1.0 - smoothstep(1.0, 2.0, gap / SKIN_CONTACT_REACH)) * clamp(2.0 * filled, 0.0, 1.0);
-        return vec2<f32>(seen, 1.0 - near * fade);
+        if (told < 0.5) {
+            return vec2<f32>(1.0, 1.0);
+        }
+        // the taps that told nothing are taken to be as the others
+        let found = clamp(filled * inside / told, 0.0, 1.0)
+            * smoothstep(0.0, 0.5, told / inside) * fade * clamp(skin_weight, 0.0, 1.0);
+        // (the guess gives way as what was found fills the sky: wholly from half of it)
+        return vec2<f32>(1.0 - found, 1.0 - clamp(2.0 * found, 0.0, 1.0));
     }
     return vec2<f32>(1.0, 1.0);
 }
