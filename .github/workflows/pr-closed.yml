@@ -1,0 +1,40 @@
+name: Pull request closed
+
+# A pull request's Tests run is cancelled when the pull request closes, merged or not. Nothing else
+# did that: a newer push to the branch cancels the older run, but after the merge the run's queued
+# jobs stayed in the queue for good, and on 16 December 2026 some ninety macOS jobs stood there,
+# most of them for pull requests merged hours before.
+#
+# How: this run joins the concurrency group of the pull request's Tests run and cancels what is in
+# progress there. That group's name is "test-" and the run's github.ref, which for a pull request is
+# refs/pull/<number>/merge; it is spelled out here because github.ref on a closed event is not
+# promised to be the same. The check of the workflows holds the two names together.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: test-refs/pull/${{ github.event.pull_request.number }}/merge
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cancel-the-run:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Say what was done
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          MERGED: ${{ github.event.pull_request.merged }}
+        run: |
+          line="Pull request $NUMBER closed (merged: $MERGED): its Tests run, if one was queued or running, is cancelled by this run's concurrency group."
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"

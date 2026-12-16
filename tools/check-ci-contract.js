@@ -215,6 +215,20 @@ if (releaseWorkflow.includes("bypassing test gate")) {
   failures += 1;
 }
 
+// A closed pull request's Tests run is cancelled by pr-closed.yml joining its concurrency group:
+// the two names must stay the same name.
+const closedWorkflow = read(".github/workflows/pr-closed.yml");
+for (const [file, text, required] of [
+  ["test.yml", testWorkflow, "  group: test-${{ github.ref }}"],
+  ["pr-closed.yml", closedWorkflow, "  group: test-refs/pull/${{ github.event.pull_request.number }}/merge\n  cancel-in-progress: true\n"],
+  ["pr-closed.yml", closedWorkflow, "    types: [closed]\n"],
+]) {
+  if (!text.includes(required)) {
+    console.error(`FAIL  ${file} must keep the group a closed pull request cancels: ${required.trim()}`);
+    failures += 1;
+  }
+}
+
 // bgpu's own workflow and kit are held to their rules in Bloom-Engine/bgpu (ci/check_workflow.py there).
 
 const duplicatedTestCommands = [
