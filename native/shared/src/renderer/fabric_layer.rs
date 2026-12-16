@@ -90,7 +90,7 @@ struct Fabric {
     /// The spread of the whole tile's normals along u and v.
     relief: [f32; 2],
     /// `far_fuzz` of the whole tile.
-    sheen_far: [[f32; 4]; 8],
+    sheen_far: [[[f32; 4]; 8]; 2],
     views: [gpu::TextureView; 3],
 }
 
@@ -141,6 +141,7 @@ struct FabricUniforms {
     sheen_a: [f32; 8],
     sheen_b: [f32; 8],
     sheen_far: [[f32; 4]; 8],
+    sheen_far_turn: [[f32; 4]; 8],
 }
 
 fn srgb_to_linear(v: f32) -> f32 {
@@ -284,7 +285,10 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
 /// with its share of the light, less the one lobe the shader takes below its highest level of
 /// detail, both per unit of the light the tile takes. By the view's cosine to the cloth (rows,
 /// at 1 - n.v = 0, 1/7 .. 1) and the light's (at 1/8, 3/8, 5/8, 7/8), averaged over their
-/// directions round the normal. The shader adds it to its one lobe by how much of the tile's
+/// directions round the normal: the first table is that average, the second how it turns with
+/// the cosine of the angle between the view and the light round the normal (the fuzz throws
+/// its light forward: a light behind the viewer gets less than the average, one ahead more).
+/// The shader adds it to its one lobe by how much of the tile's
 /// spread of normals a pixel holds, so that cloth at a distance keeps what its yarn sides
 /// reflect. `mean` and `spread` are the last level of `normal_moment_mips`; `fit` is the
 /// fitted lobe if the fabric has one, `albedo` the lobe's reflectance by view angle. The
@@ -296,7 +300,7 @@ pub fn far_fuzz(
     sheen_roughness: f32,
     albedo: &[f32; 8],
     fit: Option<&[[f32; 3]; 8]>,
-) -> [[f32; 4]; 8] {
+) -> [[[f32; 4]; 8]; 2] {
     use std::f32::consts::{PI, TAU};
     let table = |entries: [f32; 8], n_dot_v: f32| {
         let x = (1.0 - n_dot_v).clamp(0.0, 1.0) * 7.0;
@@ -379,12 +383,12 @@ pub fn far_fuzz(
         let angle = (turn as f32 + 0.5) / around as f32 * TAU;
         [sine * angle.cos(), sine * angle.sin(), cosine]
     };
-    let mut out = [[0.0f32; 4]; 8];
-    for (i, row) in out.iter_mut().enumerate() {
-        for (j, entry) in row.iter_mut().enumerate() {
+    let mut out = [[[0.0f32; 4]; 8]; 2];
+    for i in 0..8 {
+        for j in 0..4 {
             let (view_cosine, light_cosine) =
                 ((1.0 - i as f32 / 7.0).max(0.02), j as f32 / 4.0 + 0.125);
-            let (mut summed, mut one) = (0.0f64, 0.0f64);
+            let (mut summed, mut turned, mut one) = (0.0f64, 0.0f64, 0.0f64);
             for turn_v in 0..around {
                 let v = direction(view_cosine, turn_v);
                 let views = facets.map(|(n, _)| view_of(dot3(n, v)));
@@ -408,12 +412,18 @@ pub fn far_fuzz(
                         })
                         .sum();
                     // (the shader multiplies by `whole`)
-                    summed += (sum - lobe(facets[0].0, mean_view, v, l) * whole) as f64;
+                    let over = (sum - lobe(facets[0].0, mean_view, v, l) * whole) as f64;
+                    let between =
+                        (turn_l as f64 - turn_v as f64) / around as f64 * std::f64::consts::TAU;
+                    summed += over;
+                    turned += over * between.cos();
                     one += whole as f64;
                 }
             }
             if one > 1e-9 {
-                *entry = ((summed / one) as f32).clamp(-64.0, 64.0);
+                out[0][i][j] = ((summed / one) as f32).clamp(-64.0, 64.0);
+                // (the first harmonic's weight is twice its mean product)
+                out[1][i][j] = ((2.0 * turned / one) as f32).clamp(-64.0, 64.0);
             }
         }
     }
@@ -872,7 +882,8 @@ impl Renderer {
                     ],
                     sheen_a: fabric.sheen_fit.map_or([0.0; 8], |fit| fit.map(|at| at[0])),
                     sheen_b: fabric.sheen_fit.map_or([0.0; 8], |fit| fit.map(|at| at[1])),
-                    sheen_far: fabric.sheen_far,
+                    sheen_far: fabric.sheen_far[0],
+                    sheen_far_turn: fabric.sheen_far[1],
                 }),
                 usage: gpu::BufferUsages::UNIFORM,
             });
@@ -1019,6 +1030,36 @@ fn replace_once(source: &str, from: &str, to: &str) -> String {
     source.replacen(from, to, 1)
 }
 
+/// `source` with a second copy of its light function for the lamps, `shade_pbr_f0_lamp`: the
+/// surface lit by its mean normal, the fuzz a cosine lobe (`fabric_plain_fuzz`). Made before
+/// the sun's copy takes the yarn sums, and marked so that their anchors stay single.
+fn with_lamp_copy(source: &str) -> String {
+    let start = source
+        .find("fn shade_pbr_f0(")
+        .expect("fabric layer: the light function");
+    let end = start
+        + source[start..]
+            .find("\n}\n")
+            .expect("fabric layer: the light function's end")
+        + 3;
+    let lamp = replace_once(
+        &source[start..end],
+        "fn shade_pbr_f0(",
+        "fn shade_pbr_f0_lamp(",
+    );
+    let lamp = replace_once(
+        &lamp,
+        "    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission",
+        "    let n_dot_l = max(dot(n, l_dir), 0.0); // (a lamp: not summed)\n    var transmission",
+    );
+    let lamp = replace_once(
+        &lamp,
+        "    } else if (strand_strength < 0.0) {\n        specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;\n    }",
+        "    }\n    specular += fabric_plain_fuzz;",
+    );
+    format!("{}{}\n{}", &source[..end], lamp, &source[end..])
+}
+
 const MR_SAMPLE: &str = "    let mr_tex_sample = textureSample(mr_tex, mr_samp, mr_uv);";
 const SHEET: &str = "    mr_sheet_thickness = mr_tex_sample.r;";
 
@@ -1029,7 +1070,7 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     // What every shading has.
     const ALWAYS: [(&str, &str); 8] = [
         ("    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission = vec3<f32>(0.0);",
-         "    var n_dot_l = max(dot(n, l_dir), 0.0);\n    if (fabric_summed) { n_dot_l = fabric_n_dot_l(n, l_dir); }\n    var transmission = vec3<f32>(0.0);"),
+         "    let n_dot_l = fabric_n_dot_l(n, l_dir);\n    var transmission = vec3<f32>(0.0);"),
         // (the fuzz under the ambient light)
         ("    var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;",
          "    var lit = lighting.ambient.rgb * lighting.ambient.a * (base_color + fabric_sheen_ambient(n, normalize(lighting.camera_pos.xyz - in.world_pos)));"),
@@ -1042,7 +1083,7 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
         // (the fuzz's lobe in place of the woven profiles' grazing term, which a fabric
         // material never has: its weave does not run)
         ("    } else if (strand_strength < 0.0) {\n        specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;\n    }",
-         "    }\n    if (fabric_summed) { specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular); } else { specular += fabric_plain_fuzz; }"),
+         "    }\n    specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular);"),
     ];
     // What the shadings that read the metal-rough map have (full and mobile).
     const WITH_MR: [(&str, &str); 5] = [
@@ -1076,6 +1117,7 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
              fabric_begin(in.fabric_uv, in.world_pos, in.normal, {mr}, lighting.shadow_cascade_splits.w);"
         ),
     );
+    source = with_lamp_copy(&source);
     for (from, to) in ALWAYS {
         source = replace_once(&source, from, to);
     }
@@ -1096,15 +1138,15 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
             "    mr_sheet_thickness = mr_tex_sample.r * fabric_thread;",
         );
     }
-    // A lamp is not summed over the yarns (there are many, and the sum is the sun's): each of
-    // their calls, the point lights' loop or its clustered form and the spot lights', says so
-    // first. The sun and the directional lights come before them in every shading.
+    // A lamp is not summed over the yarns (there are many, and the sum is the sun's): the point
+    // lights' loop or its clustered form and the spot lights' call the lamps' own copy of the
+    // light function. The sun and the directional lights keep the summed one.
     for lamp in [
         "lit += shade_pbr_f0(n, v, l, pl.color.rgb",
         "sum += shade_pbr_f0(",
     ] {
         assert!(source.contains(lamp), "fabric layer: no lamp call {lamp:?}");
-        source = source.replace(lamp, &format!("fabric_summed = false;\n            {lamp}"));
+        source = source.replace(lamp, &lamp.replace("shade_pbr_f0(", "shade_pbr_f0_lamp("));
     }
     let layer = include_str!("../../shaders/common/fabric_layer.wgsl");
     let layer = if full {
@@ -1146,13 +1188,18 @@ mod tests {
                     let tiles = crate::character_shadows::scene_shader(&base);
                     for source in [base.to_string(), tiles] {
                         let fabric = fabric_shader_source(&source);
-                        // every lamp's call is marked as not summed, on every shading
+                        // every lamp calls the lamps' copy, on every shading
                         let lamps = fabric
                             .matches("lit += shade_pbr_f0(n, v, l, pl.color.rgb")
                             .count()
                             + fabric.matches("sum += shade_pbr_f0(").count();
+                        assert_eq!(lamps, 0, "a lamp calls the summed light function");
+                        let lamps = fabric
+                            .matches("lit += shade_pbr_f0_lamp(n, v, l, pl.color.rgb")
+                            .count()
+                            + fabric.matches("sum += shade_pbr_f0_lamp(").count();
                         assert!(lamps >= 2, "point and spot lights: {lamps}");
-                        assert_eq!(fabric.matches("fabric_summed = false;\n").count(), lamps);
+                        assert_eq!(fabric.matches("fn shade_pbr_f0_lamp(").count(), 1);
                         for code in [
                             fabric.clone(),
                             layered_pbr_scene::strip_prepassed_discard(&fabric),

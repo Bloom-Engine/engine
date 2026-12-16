@@ -28,6 +28,8 @@ struct FabricUniforms {
     // (fabric_layer.rs, far_fuzz): rows by the view's cosine to the cloth at the tables' eight
     // angles, columns by the light's at 1/8, 3/8, 5/8, 7/8.
     sheen_far: array<vec4<f32>, 8>,
+    // and how that turns with the cosine of the angle between view and light round the normal
+    sheen_far_turn: array<vec4<f32>, 8>,
 };
 
 @group(2) @binding(11) var fabric_colour_tex: texture_2d<f32>;
@@ -76,11 +78,8 @@ var<private> fabric_view: vec3<f32>;
 var<private> fabric_mean_n: vec3<f32>;
 var<private> fabric_mean_x: vec3<f32>;
 var<private> fabric_mean_view: vec4<f32>;
-// Whether the light being shaded is summed over the facets (the sun and the other directional
-// lights) or takes the mean normal's lobes (lamps: there are many, and the sum is five times
-// the work of each).
-var<private> fabric_summed: bool;
-// The fuzz of a light that is not summed: a cosine lobe of the mean normal's reflectance.
+// The fuzz of a lamp, which is not summed over the yarns (the lamps' copy of the light function
+// adds it): a cosine lobe of the mean normal's reflectance.
 var<private> fabric_plain_fuzz: vec3<f32>;
 // The garment's roughness with the fabric's, before the normals' spread widens it (alpha^2).
 var<private> fabric_alpha2: f32;
@@ -215,7 +214,6 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     fabric_variance = dot(fabric_spread, fabric_spread);
     fabric_framed = false;
     fabric_facets = false;
-    fabric_summed = FABRIC_DETAIL >= 1;
     // (until `fabric_yarn` has the shading normal; a shading that never calls it keeps these)
     fabric_under = normalize(geo_normal);
     fabric_world_mean = fabric_under * fabric_mean.z;
@@ -302,7 +300,7 @@ fn fabric_facet(cosine: f32, facing: f32, cloth_cosine: f32) -> f32 {
 // yarns the difference is a fifth of the light at a high sun and more at a low one, and it
 // would change with distance.
 fn fabric_n_dot_l(n: vec3<f32>, l: vec3<f32>) -> f32 {
-    if (fabric_variance <= 1e-5) { return max(dot(n, l), 0.0); }
+    if (FABRIC_DETAIL < 1 || fabric_variance <= 1e-5) { return max(dot(n, l), 0.0); }
     let cloth = dot(fabric_under, l);
     if (cloth <= 0.0) { return 0.0; }
     let mean = dot(fabric_world_mean, l);
@@ -363,18 +361,28 @@ fn fabric_far_fuzz(l: vec3<f32>, lobe: f32) -> f32 {
         + fabric.sheen_far[2] * near.z + fabric.sheen_far[3] * near.w
         + fabric.sheen_far[4] * far.x + fabric.sheen_far[5] * far.y
         + fabric.sheen_far[6] * far.z + fabric.sheen_far[7] * far.w;
-    let y = clamp(dot(fabric_under, l) * 4.0 - 0.5, 0.0, 3.0);
+    let turn = fabric.sheen_far_turn[0] * near.x + fabric.sheen_far_turn[1] * near.y
+        + fabric.sheen_far_turn[2] * near.z + fabric.sheen_far_turn[3] * near.w
+        + fabric.sheen_far_turn[4] * far.x + fabric.sheen_far_turn[5] * far.y
+        + fabric.sheen_far_turn[6] * far.z + fabric.sheen_far_turn[7] * far.w;
+    let n_dot_l = dot(fabric_under, l);
+    let y = clamp(n_dot_l * 4.0 - 0.5, 0.0, 3.0);
     let by_light = max(vec4<f32>(1.0) - abs(vec4<f32>(y) - vec4<f32>(0.0, 1.0, 2.0, 3.0)), vec4<f32>(0.0));
-    return max(lobe + dot(row, by_light) * clamp(fabric_variance / tile, 0.0, 1.0), 0.0);
+    // the view and the light as they lie on the cloth: the cosine of the angle between them
+    let on_cloth_v = fabric_view - fabric_under * dot(fabric_under, fabric_view);
+    let on_cloth_l = l - fabric_under * n_dot_l;
+    let between = dot(on_cloth_v, on_cloth_l) * inverseSqrt(max(dot(on_cloth_v, on_cloth_v) * dot(on_cloth_l, on_cloth_l), 1e-8));
+    return max(lobe + dot(row + turn * between, by_light) * clamp(fabric_variance / tile, 0.0, 1.0), 0.0);
 }
 
 // The specular and fuzz lobes of a pixel's worth of yarns for one light, per unit of the light
 // they take together (`whole`, fabric_n_dot_l). The sun's are summed over the five facets, each
 // with its share of the light: the lobes of the mean normal alone lose the steep yarn sides,
 // which is most of what cloth reflects back at a distance. Below that level the sun's fuzz is
-// the mean normal's lobe. (A light that is not summed never comes here: `fabric_plain_fuzz`.)
+// the mean normal's lobe. (A lamp never comes here: `fabric_plain_fuzz`.)
 // `mean_normal_specular` is the scene shader's own.
 fn fabric_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> vec3<f32> {
+    if (FABRIC_DETAIL < 1) { return mean_normal_specular + fabric_plain_fuzz; }
     if (!fabric_facets || whole <= 1e-5) {
         return mean_normal_specular
             + fabric.sheen.rgb * (fabric_sheen_weight * fabric_far_fuzz(l, fabric_sheen_lobe(fabric_mean_n, fabric_mean_x, fabric_mean_view, l, h)));

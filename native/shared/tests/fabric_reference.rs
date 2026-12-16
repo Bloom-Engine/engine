@@ -284,8 +284,8 @@ fn render_the_reference_cases() {
             whole[2] as f32 / 255.0,
             whole[3] as f32 / 255.0
         );
-        for row in table {
-            println!("  far fuzz {row:.2?}");
+        for (row, turn) in table[0].iter().zip(&table[1]) {
+            println!("  far fuzz {row:.3?} turning {turn:.3?}");
         }
     }
     let mean_colour = three(&fabric["mean_linear"]);
@@ -302,9 +302,15 @@ fn render_the_reference_cases() {
         eprintln!("skip: no GPU adapter");
         return;
     };
+    // (FABRIC_REF_PLAIN=1: the fabric is not registered, and the patches are the plain material)
+    let plain = std::env::var("FABRIC_REF_PLAIN").is_ok_and(|s| s == "1");
     eng.renderer
         .register_fabric(
-            "reference",
+            if plain {
+                "not the patches'"
+            } else {
+                "reference"
+            },
             &desc,
             &FabricMaps {
                 size,
@@ -402,7 +408,7 @@ fn render_the_reference_cases() {
         let a = number(&case["sun_from_normal_deg"]).to_radians();
         let distance = number(&case["camera_distance_m"]);
         // (and at the far distance the cloth moved a third of a pixel to the side, as one frame
-        // of a slow pan: `<case>_pan.pfm`)
+        // of a slow pan, on the cylinder slid round it: `<case>_pan.pfm`)
         let pixel = 2.0 * distance * (fov.to_radians() / 2.0).tan() / width as f32;
         let pans: &[(f32, &str)] = if distance >= 4.0 {
             &[(0.0, ""), (0.37, "_pan")]
@@ -430,7 +436,19 @@ fn render_the_reference_cases() {
                 r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
                 // (the cloth moves with its joint)
                 let mut joint = IDENTITY;
-                joint[3][0] = pan * pixel;
+                // (FABRIC_REF_SIDEWAYS=1: the cylinder itself moved, to show what that measures)
+                let sideways = std::env::var("FABRIC_REF_SIDEWAYS").is_ok_and(|s| s == "1");
+                if handle == 2 && !sideways {
+                    // (round the cylinder's axis: the cloth slides and the cylinder stays, or
+                    // the shading across it would move under the measured region and count
+                    // as flicker)
+                    let (sine, cosine) = (pan * pixel / radius).sin_cos();
+                    joint[0] = [cosine, 0.0, -sine, 0.0];
+                    joint[2] = [sine, 0.0, cosine, 0.0];
+                    joint[3] = [radius * sine, 0.0, radius * cosine - radius, 1.0];
+                } else {
+                    joint[3][0] = pan * pixel;
+                }
                 r.set_joint_matrices_scaled(0x10_0001, &[joint], 1.0, [0.0; 3], 0.0, 1.0);
                 r.draw_model_cached_skinned(handle, [0.0; 3], 1.0, [1.0, 1.0, 1.0, 1.0]);
                 if f + 1 == frames {
