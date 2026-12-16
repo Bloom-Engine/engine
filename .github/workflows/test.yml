@@ -1131,6 +1131,26 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # Issue 600: Firefox has never given the smoke above a WebGPU adapter on this runner. This
+      # asks a page with no Bloom in it, in Firefox headless and with a window, with the smoke's
+      # preferences and with acceleration forced. A diagnostic: its lines go to the job summary
+      # and it gates nothing. It goes when the question is answered.
+      - name: Firefox adapter probe (a diagnostic for issue 600, gates nothing)
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          python3 tools/ci/firefox_adapter_probe.py --out target/ci/firefox-adapter-probe --summary "$GITHUB_STEP_SUMMARY" || status=$?
+          echo "firefox adapter probe: exit $status (0: every Firefox answered; 2: one did not, and the probe proved nothing about it)"
+
+      - name: Upload the probe's evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloom-firefox-adapter-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ci/firefox-adapter-probe
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Install Rust toolchain (wasm32)
         if: ${{ !cancelled() && needs.web-paths.outputs.changed == 'true' }}
         uses: dtolnay/rust-toolchain@stable
