@@ -19,7 +19,7 @@
 use crate::gpu::{
     util, Adapter, AdapterInfo, Backends, BindGroup, BindGroupDescriptor, BindGroupLayout,
     BindGroupLayoutDescriptor, BindingResource, Blas, BlasBuildEntry, BlasGeometrySizeDescriptors,
-    Buffer, BufferAsyncError, BufferDescriptor, BufferSlice, BufferUsages, Color, CommandBuffer,
+    Buffer, BufferAsyncError, BufferDescriptor, BufferSlice, BufferUsages, CommandBuffer,
     CommandEncoder, CommandEncoderDescriptor, ComputePass, ComputePassDescriptor, ComputePipeline,
     ComputePipelineDescriptor, CreateBlasDescriptor, CreateTlasDescriptor, CurrentSurfaceTexture,
     Device, DeviceDescriptor, Error, ErrorFilter, Extent3d, Features, IndexFormat, Instance,
@@ -334,14 +334,6 @@ mod command_encoder {
     ) {
         encoder.copy_buffer_to_buffer(from, from_at, to, to_at, size)
     }
-    fn copy_buffer_to_texture(
-        encoder: &mut CommandEncoder,
-        from: TexelCopyBufferInfo<'_>,
-        to: TexelCopyTextureInfo<'_>,
-        size: Extent3d,
-    ) {
-        encoder.copy_buffer_to_texture(from, to, size)
-    }
     fn copy_texture_to_buffer(
         encoder: &mut CommandEncoder,
         from: TexelCopyTextureInfo<'_>,
@@ -413,12 +405,6 @@ mod render_pass {
     fn set_scissor_rect(pass: &mut RenderPass<'_>, x: u32, y: u32, w: u32, h: u32) {
         pass.set_scissor_rect(x, y, w, h)
     }
-    fn set_stencil_reference(pass: &mut RenderPass<'_>, reference: u32) {
-        pass.set_stencil_reference(reference)
-    }
-    fn set_blend_constant(pass: &mut RenderPass<'_>, color: Color) {
-        pass.set_blend_constant(color)
-    }
     fn draw(pass: &mut RenderPass<'_>, vertices: Range<u32>, instances: Range<u32>) {
         pass.draw(vertices, instances)
     }
@@ -429,12 +415,6 @@ mod render_pass {
         instances: Range<u32>,
     ) {
         pass.draw_indexed(indices, base, instances)
-    }
-    fn draw_indirect(pass: &mut RenderPass<'_>, arguments: &Buffer, at: u64) {
-        pass.draw_indirect(arguments, at)
-    }
-    fn draw_indexed_indirect(pass: &mut RenderPass<'_>, arguments: &Buffer, at: u64) {
-        pass.draw_indexed_indirect(arguments, at)
     }
     fn multi_draw_indirect(pass: &mut RenderPass<'_>, arguments: &Buffer, at: u64, count: u32) {
         pass.multi_draw_indirect(arguments, at, count)
@@ -489,14 +469,6 @@ mod surface {
     use super::*;
     fn get_capabilities(surface: &Surface<'_>, adapter: &Adapter) -> SurfaceCapabilities {
         surface.get_capabilities(adapter)
-    }
-    fn get_default_config(
-        surface: &Surface<'_>,
-        adapter: &Adapter,
-        width: u32,
-        height: u32,
-    ) -> Option<SurfaceConfiguration> {
-        surface.get_default_config(adapter, width, height)
     }
     fn configure(surface: &Surface<'_>, device: &Device, config: &SurfaceConfiguration) {
         surface.configure(device, config)
