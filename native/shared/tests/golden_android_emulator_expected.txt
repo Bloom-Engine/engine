@@ -5,6 +5,8 @@
 # Recorded from run 49500778183 (09a76f5f); runs 49488835776 and 49483507335 failed the same 35 with the same numbers.
 # frame_objects::a_refit_is_ordered_after_the_previous_trace added from run 49510089570 (f3757526): a ray-query
 # test that merged after the list was recorded (#441).
+# The six traced_room_light tests added from run 49786606892 (633f17a4): ray-query tests that merged on
+# 15 December without this job running (it runs on pushes to main and on pull requests that touch Android).
 # None fails against a stored picture. Two kinds (issue 443):
 #   - ray queries are off on Android by default, and these tests fail where they should skip;
 #   - temporal tests (TAA, the fractional and half-scale upscalers, SSGI) that miss bounds measured in the same run;
@@ -45,4 +47,10 @@ temporal_history::ssr_quality::ssgi_quality::hardware_ssgi_skips_single_sided_hi
 temporal_history::ssr_quality::ssgi_quality::ssgi_capture_exposes_probe_history_without_normal_frame_resources | temporal bound missed on SwiftShader, issue 443 |  | SSGI resolve corpus did not exercise a complete coherent footprint with zero strict support
 temporal_history::ssr_quality::ssgi_quality::ssgi_hiz_immediate_scene_produces_finite_indirect_radiance | temporal bound missed on SwiftShader, issue 443 | 0.31439208984375 0.419189453125 0.0053308716420157765 0.0022744485017770805
 temporal_history::ssr_quality::ssgi_quality::two_sided_mesh_cards_do_not_light_the_hidden_face_with_the_front_normal | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+traced_room_light::traced_room_light_camera_cut_settles | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+traced_room_light::traced_room_light_door_toggle_settles | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+traced_room_light::traced_room_light_open_court_matches_the_forward_sky | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+traced_room_light::traced_room_light_shut_room_does_not_leak | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+traced_room_light::traced_room_light_sun_over_a_shut_wall_does_not_leak | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
+traced_room_light::traced_room_light_thin_partition_does_not_leak | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
 transparency::layered_path_tracing_scalar_lobes_are_isolated_and_energy_bounded | needs ray queries, off on Android; should skip, issue 443 |  | no ray queries here
