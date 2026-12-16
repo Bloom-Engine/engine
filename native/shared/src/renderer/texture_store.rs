@@ -24,6 +24,14 @@ const MODEL_TEXTURE_USAGE: gpu::TextureUsages = gpu::TextureUsages::TEXTURE_BIND
 /// (`flush_import_uploads`).
 const IMPORT_STAGING_LIMIT: u64 = 256 << 20;
 
+/// Whether a device with `features` takes blocks of `format`.
+pub(crate) fn block_format_supported(
+    features: gpu::Features,
+    format: crate::compressed_texture::BlockFormat,
+) -> bool {
+    format.texture_format().is_some() && features.contains(format.required_feature())
+}
+
 impl Renderer {
     /// Bound synchronous asset-import staging memory. `Queue::write_texture`
     /// retains its internal upload allocations until a submission is observed;
@@ -775,11 +783,12 @@ impl Renderer {
         &self,
         image: &crate::compressed_texture::CompressedImage,
     ) -> bool {
-        image.format.texture_format().is_some()
-            && self
-                .device
-                .features()
-                .contains(image.format.required_feature())
+        block_format_supported(self.device.features(), image.format)
+    }
+
+    /// The features a loader thread asks [`block_format_supported`] with.
+    pub(crate) fn device_features(&self) -> gpu::Features {
+        self.device.features()
     }
 
     /// Register a block-compressed texture with its authored mip chain

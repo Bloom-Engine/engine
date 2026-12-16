@@ -349,7 +349,6 @@ macro_rules! __bloom_ffi_scene {
                 ) {
                     return 1.0;
                 }
-                eng.async_models.attached_now(node_handle, Some(lod_index as usize));
                 let mi = mesh_index as usize;
                 let model_data = match eng.models.models.get(model_handle) {
                     Some(md) => md,
@@ -365,6 +364,7 @@ macro_rules! __bloom_ffi_scene {
                     mesh,
                     max_coverage as f32,
                 );
+                eng.async_models.attached_now(node_handle, Some(lod_index as usize));
                 1.0
             })
         }
@@ -852,7 +852,6 @@ macro_rules! __bloom_ffi_scene {
                     );
                     return 0.0;
                 }
-                eng.async_models.attached_now(node_handle, None);
                 let mi = mesh_index as usize;
                 let Some(model_data) = eng.models.models.get(model_handle) else {
                     return 0.0;
@@ -871,6 +870,7 @@ macro_rules! __bloom_ffi_scene {
                             source_cast_shadow,
                             link,
                         );
+                        eng.async_models.attached_now(node_handle, None);
                         1.0
                     }
                     Some($crate::renderer::VirtualNodeRole::Compatibility) => {
@@ -880,6 +880,7 @@ macro_rules! __bloom_ffi_scene {
                             source_transform,
                             source_cast_shadow,
                         );
+                        eng.async_models.attached_now(node_handle, None);
                         2.0
                     }
                     None => 0.0,
@@ -909,12 +910,11 @@ macro_rules! __bloom_ffi_scene {
                 let eng = engine();
                 // a model still loading: attached when it is in
                 {
-                    let $crate::engine::EngineState { ref mut async_models, ref scene, .. } = *eng;
+                    let $crate::engine::EngineState { ref mut async_models, ref mut scene, .. } = *eng;
                     if async_models.defer_attach(model_handle, scene, node_handle, mesh_index as usize) {
                         return;
                     }
                 }
-                eng.async_models.attached_now(node_handle, None);
                 let mi = mesh_index as usize;
 
                 let model_data = match eng.models.models.get(model_handle) {
@@ -933,6 +933,7 @@ macro_rules! __bloom_ffi_scene {
                     source_transform,
                     source_cast_shadow,
                 );
+                eng.async_models.attached_now(node_handle, None);
             })
         }
         #[cfg(not(feature = "models3d"))]

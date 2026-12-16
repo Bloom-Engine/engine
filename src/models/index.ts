@@ -1505,7 +1505,7 @@ export function loadModelAsync(path: string): Model {
   const handle = bloom_load_model_async(path as any);
   // the counts are not known yet (a file loaded before is in at once: then they are)
   if (handle !== 0 && bloom_is_model_ready(handle) !== 0) { return makeModel(handle); }
-  return { handle, meshCount: 0, materialCount: 0, transform: [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] };
+  return { handle: handle, meshCount: 0, materialCount: 0, transform: [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] };
 }
 
 /** Whether the model is in: true for any loaded model, false while loadModelAsync loads it, and for a failed or
@@ -1525,8 +1525,8 @@ export function modelLoadProgress(model: Model): number {
   return bloom_model_load_progress(model.handle);
 }
 
-/** Megabytes of texture uploads loadModelAsync makes a frame (default 64); at least one texture a frame, however
- *  large. Lower spreads a load over more frames, higher finishes it sooner. False where nothing loads over frames
+/** Megabytes of texture uploads loadModelAsync makes a frame, at most (default 64); one texture is made every
+ *  frame, however large. Lower spreads a load over more frames, higher finishes it sooner. False where nothing loads over frames
  *  (the web). */
 export function setModelUploadBudget(megabytes: number): boolean {
   return bloom_set_model_upload_budget(megabytes) !== 0;

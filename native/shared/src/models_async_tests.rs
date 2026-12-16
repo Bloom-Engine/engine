@@ -266,6 +266,40 @@ fn load_sync(eng: &mut EngineState, path: &Path) -> f64 {
     models.load_model_with_textures_from_source_path(&data, path, renderer)
 }
 
+fn request(eng: &mut EngineState, path: &Path) -> f64 {
+    let EngineState {
+        ref mut async_models,
+        ref mut models,
+        ref mut renderer,
+        ..
+    } = *eng;
+    async_models.request(path, models, renderer)
+}
+
+fn defer_attach(eng: &mut EngineState, handle: f64, node: f64, mesh: usize) {
+    let EngineState {
+        ref mut async_models,
+        ref mut scene,
+        ..
+    } = *eng;
+    assert!(async_models.defer_attach(handle, scene, node, mesh));
+}
+
+/// Run frames until `handle` is in.
+fn wait(eng: &mut EngineState, handle: f64) {
+    let started = std::time::Instant::now();
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        assert!(started.elapsed().as_secs() < 30, "the load ends");
+        pump(eng);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+fn attached(eng: &EngineState, node: f64) -> Option<Arc<crate::models::MeshData>> {
+    let node = eng.scene.nodes.get(node).unwrap();
+    node.shared_model_mesh_for_test().cloned()
+}
+
 type TextureLevels = (gpu::TextureFormat, u32, u32, Vec<Vec<u8>>);
 
 /// What a model is, its texture slots replaced by the textures' contents.
@@ -328,7 +362,9 @@ fn an_async_load_makes_what_load_model_makes() {
             asynchronous.renderer.texture_streaming_bytes(),
             "the same textures stream (streaming {streaming})"
         );
-        if streaming {
+        // without BC7 the images are decoded, and those do not stream
+        let bc = gpu::Features::TEXTURE_COMPRESSION_BC;
+        if streaming && sync.renderer.device_features().contains(bc) {
             assert!(
                 sync.renderer.texture_streaming_bytes().1 > 0,
                 "something streams"
@@ -394,8 +430,8 @@ fn textures_are_made_within_the_budget_over_frames() {
     let materials: Vec<&str> = materials.iter().map(String::as_str).collect();
     let path = write_model(&dir, "big.glb", &images, &materials);
     let one = BlockFormat::Bc7.level_bytes(1024, 1024) * 4 / 3; // about a chain's bytes
-                                                                // two textures a frame: the second passes the budget
-    eng.async_models.set_upload_budget(one + one / 2);
+                                                                // two textures a frame: a third would pass the budget
+    eng.async_models.set_upload_budget(2 * one + one / 2);
     let handle = {
         let EngineState {
             ref mut async_models,
@@ -405,14 +441,26 @@ fn textures_are_made_within_the_budget_over_frames() {
         } = eng;
         async_models.request(&path, models, renderer)
     };
-    // the threads' half first
+    if !eng
+        .renderer
+        .device_features()
+        .contains(gpu::Features::TEXTURE_COMPRESSION_BC)
+    {
+        eprintln!("skipped: without BC7 the textures are larger than counted here");
+        return;
+    }
+    // the threads' half, up to the first frame that makes textures (progress says
+    // 0.5 a moment before the thread hands the images over)
     let started = std::time::Instant::now();
-    while eng.async_models.progress(&eng.models, handle) < 0.5 {
+    let none = eng.renderer.texture_count();
+    while eng.renderer.texture_count() == none {
         assert!(started.elapsed().as_secs() < 30, "the threads finish");
         std::thread::sleep(std::time::Duration::from_millis(2));
+        pump(&mut eng);
     }
-    let mut frames = 0;
-    let mut last = 0.5;
+    assert_eq!(eng.renderer.texture_count() - none, 2, "two in the first");
+    let mut frames = 1;
+    let mut last = eng.async_models.progress(&eng.models, handle);
     while !eng.async_models.is_ready(&eng.models, handle) {
         let before = eng.renderer.texture_count();
         pump(&mut eng);
@@ -534,16 +582,16 @@ fn a_scene_attach_asked_while_loading_is_done_and_keeps_what_the_game_set_since(
         eng.async_models.read_while_loading(handle, "test"),
         "it reads as loading"
     );
-    let EngineState {
-        ref mut async_models,
-        ref scene,
-        ..
-    } = eng;
-    assert!(async_models.defer_attach(handle, scene, node, 0));
-    assert!(async_models.defer_attach(handle, scene, other, 2));
+    defer_attach(&mut eng, handle, node, 0);
+    defer_attach(&mut eng, handle, other, 2);
+    // an attach of a mesh the model turns out not to have replaces nothing
+    defer_attach(&mut eng, handle, node, 99);
     // the game tints the node and turns its shadow off after asking
     eng.scene.set_material_color(node, 1.0, 0.0, 0.0, 1.0);
     eng.scene.set_cast_shadow(node, false);
+    // and sets the roughness the node has already: set is set
+    let (roughness, metalness) = (0.8, 0.0);
+    eng.scene.set_material_pbr(node, roughness, metalness);
     // and attaches something else to the other node now: that one wins
     eng.async_models.attached_now(other, None);
     while !eng.async_models.is_ready(&eng.models, handle) {
@@ -562,6 +610,12 @@ fn a_scene_attach_asked_while_loading_is_done_and_keeps_what_the_game_set_since(
         "the tint set since is kept"
     );
     assert!(!n.cast_shadow, "so is the shadow flag");
+    assert_ne!(model.meshes[0].roughness_factor, roughness);
+    assert_eq!(
+        (n.material.roughness, n.material.metalness),
+        (roughness, metalness),
+        "so is a value set to what it was"
+    );
     assert_eq!(
         n.material.texture_idx,
         model.meshes[0].texture_idx.unwrap(),
@@ -574,5 +628,139 @@ fn a_scene_attach_asked_while_loading_is_done_and_keeps_what_the_game_set_since(
         .unwrap()
         .shared_model_mesh_for_test()
         .is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_latest_attach_that_can_be_done_wins_whichever_model_is_in_first() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("latest");
+    let one = every_kind(&dir);
+    let two = dir.join("two.glb");
+    std::fs::copy(&one, &two).unwrap();
+    let broken = dir.join("broken.glb");
+    std::fs::write(&broken, b"not a model").unwrap();
+    for later_first in [false, true] {
+        let node = eng.scene.create_node();
+        let (a, b, c) = (
+            request(&mut eng, &one),
+            request(&mut eng, &two),
+            request(&mut eng, &broken),
+        );
+        // asked in this order, whatever order they come in
+        let (first, second) = if later_first { (b, a) } else { (a, b) };
+        defer_attach(&mut eng, first, node, 0);
+        defer_attach(&mut eng, second, node, 1);
+        defer_attach(&mut eng, c, node, 0);
+        wait(&mut eng, a);
+        wait(&mut eng, b);
+        let want = eng.models.get(second).unwrap().meshes[1].clone();
+        assert!(
+            attached(&eng, node).is_some_and(|mesh| Arc::ptr_eq(&mesh, &want)),
+            "the later attach is the one seen (later model first: {later_first})"
+        );
+        let started = std::time::Instant::now();
+        while eng.async_models.progress(&eng.models, c) >= 0.0 {
+            assert!(started.elapsed().as_secs() < 30, "the broken file fails");
+            pump(&mut eng);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            attached(&eng, node).is_some_and(|mesh| Arc::ptr_eq(&mesh, &want)),
+            "a load that fails undoes nothing"
+        );
+        eng.models.unload_model(a);
+        eng.models.unload_model(b);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_shared_texture_unloaded_before_the_commit_is_read_again_within_the_budget() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("reread");
+    let path = every_kind(&dir);
+    let copy = dir.join("copy.glb");
+    std::fs::copy(&path, &copy).unwrap();
+    let first = load_sync(&mut eng, &path);
+    let want = describe(&eng, first);
+    let slots: HashSet<u32> = eng
+        .models
+        .get(first)
+        .unwrap()
+        .meshes
+        .iter()
+        .flat_map(|m| [m.texture_idx, m.normal_texture_idx])
+        .flatten()
+        .collect();
+    // asked while the textures are shared, and they go before the load commits
+    let handle = request(&mut eng, &copy);
+    eng.models.unload_model(first);
+    for slot in slots {
+        eng.renderer.release_model_texture(slot);
+    }
+    eng.async_models.set_upload_budget(1);
+    let started = std::time::Instant::now();
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        assert!(started.elapsed().as_secs() < 30, "the load ends");
+        let before = eng.renderer.texture_count();
+        pump(&mut eng);
+        assert!(
+            eng.renderer.texture_count() - before <= 1,
+            "one texture a frame, the ones read again too"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(describe(&eng, handle), want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_changed_while_it_loads_is_not_joined() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("changed");
+    let path = every_kind(&dir);
+    let old = request(&mut eng, &path);
+    let same = request(&mut eng, &path);
+    // replaced as an exporter does: a new file moved over the old one
+    let other = write_model(&dir, "new.glb", &[], &["{}"]);
+    std::fs::rename(&other, &path).unwrap();
+    let new = request(&mut eng, &path);
+    for handle in [old, same, new] {
+        wait(&mut eng, handle);
+    }
+    let meshes = |handle: f64| eng.models.get(handle).unwrap().meshes.clone();
+    assert!(Arc::ptr_eq(&meshes(old)[0], &meshes(same)[0]), "joined");
+    assert_eq!(meshes(new).len(), 1, "the new file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_primitive_placed_many_times_stays_one() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("placed");
+    let path = every_kind(&dir);
+    let handle = load_sync(&mut eng, &path);
+    let mut model = eng.models.models.free(handle).unwrap();
+    let mut mesh = (*model.meshes[0]).clone();
+    mesh.texture_idx = Some(2);
+    let mesh = Arc::new(mesh);
+    model.meshes = vec![mesh.clone(), model.meshes[1].clone(), mesh];
+    remap_textures(&mut model, &[70, 80]);
+    assert!(Arc::ptr_eq(&model.meshes[0], &model.meshes[2]));
+    assert!(!Arc::ptr_eq(&model.meshes[0], &model.meshes[1]));
+    assert_eq!(model.meshes[0].texture_idx, Some(80), "mapped once");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -105,6 +105,11 @@ impl Renderer {
         self.shared_textures.by_key.keys().copied().collect()
     }
 
+    /// Whether a texture `key` is shared now.
+    pub(crate) fn shared_texture_held(&self, key: SharedTextureKey) -> bool {
+        self.shared_textures.by_key.contains_key(&key)
+    }
+
     /// A model's import begins: what it takes is recorded until it ends.
     pub(crate) fn shared_import_begin(&mut self) {
         self.shared_textures.importing.clear();

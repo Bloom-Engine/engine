@@ -81,11 +81,25 @@ impl Drop for FileBytes {
 /// a new end of file faults. Engine loads hold it only for the load of one
 /// model from the game's own assets.
 pub unsafe fn read(path: &Path) -> std::io::Result<FileBytes> {
+    // SAFETY: the caller's promise, passed on.
+    unsafe { read_with_metadata(path) }.map(|(bytes, _)| bytes)
+}
+
+/// As [`read`], with the metadata of the very file read (the path may name
+/// another one by the time it is asked again).
+///
+/// # Safety
+///
+/// As [`read`].
+pub(crate) unsafe fn read_with_metadata(
+    path: &Path,
+) -> std::io::Result<(FileBytes, std::fs::Metadata)> {
+    let mut file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
-        let file = std::fs::File::open(path)?;
-        let len = file.metadata()?.len() as usize;
+        let len = metadata.len() as usize;
         if len > 0 {
             // SAFETY: a private read-only mapping of an open file; the fd may be
             // closed afterwards, the mapping keeps the file.
@@ -100,14 +114,17 @@ pub unsafe fn read(path: &Path) -> std::io::Result<FileBytes> {
                 )
             };
             if ptr != libc::MAP_FAILED {
-                return Ok(FileBytes(Inner::Mapped {
+                let mapped = Inner::Mapped {
                     ptr: ptr as *const u8,
                     len,
-                }));
+                };
+                return Ok((FileBytes(mapped), metadata));
             }
         }
     }
-    std::fs::read(path).map(|bytes| FileBytes(Inner::Owned(bytes)))
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+    Ok((FileBytes(Inner::Owned(bytes)), metadata))
 }
 
 /// Bring the file at `path` into the system's file cache on a background thread, so a later

@@ -770,6 +770,8 @@ pub struct SceneGraph {
     /// Hidden nodes giving their geometry back, and warm and re-shown nodes'
     /// BLAS builds ahead of the queue (`residency.rs`).
     residency: residency::State,
+    /// What the game sets on nodes whose attach waits (`late_attach.rs`).
+    set_watch: late_attach::SetWatch,
 }
 
 impl SceneGraph {
@@ -814,6 +816,7 @@ impl SceneGraph {
             batch_order_dirty: false,
             batch_count: 0,
             residency: residency::State::default(),
+            set_watch: Default::default(),
         }
     }
 
@@ -1011,63 +1014,6 @@ impl SceneGraph {
     /// Attach one immutable model primitive and copy its authored material
     /// contract onto a retained node. Both the scalar-node FFI and native
     /// instance-batch ingestion use this path so their results stay identical.
-    /// What an attach of a model mesh sets on a node that the game may also
-    /// set itself: its material and whether it casts shadows.
-    pub(crate) fn attach_state(&self, node: f64) -> Option<(PbrMaterial, bool)> {
-        self.nodes
-            .get(node)
-            .map(|n| (n.material.clone(), n.cast_shadow))
-    }
-
-    /// An attach made late (a model that was loading, `models_async`) keeps what
-    /// the game set on the node after asking for it: every material field, and
-    /// the shadow flag, that changed from `asked` (the node then) to `before` (the
-    /// node just before the attach) is put back over what the attach set.
-    pub(crate) fn keep_changes_since(
-        &mut self,
-        node: f64,
-        asked: &(PbrMaterial, bool),
-        before: &(PbrMaterial, bool),
-    ) {
-        let Some(n) = self.nodes.get_mut(node) else {
-            return;
-        };
-        let (was, now, into) = (&asked.0, &before.0, &mut n.material);
-        macro_rules! keep {
-            ($($field:ident),*) => {$(
-                if was.$field != now.$field {
-                    into.$field = now.$field.clone();
-                }
-            )*};
-        }
-        keep!(
-            color,
-            roughness,
-            metalness,
-            opacity,
-            emissive,
-            double_sided,
-            alpha_mode,
-            transmission,
-            layered_pbr,
-            alpha_cutoff,
-            alpha_coverage_mips,
-            texture_idx,
-            normal_texture_idx,
-            metallic_roughness_texture_idx,
-            specular_glossiness_factor,
-            emissive_texture_idx,
-            occlusion_texture_idx,
-            texture_transforms,
-            normal_scale,
-            occlusion_strength
-        );
-        n.mat_dirty = true;
-        if asked.1 != before.1 {
-            self.set_cast_shadow(node, before.1);
-        }
-    }
-
     pub fn attach_model_mesh(
         &mut self,
         node_handle: f64,
@@ -1222,6 +1168,7 @@ impl SceneGraph {
     }
 
     pub fn set_cast_shadow(&mut self, handle: f64, cast: bool) {
+        self.set_watch.note(handle, late_attach::CAST_SHADOW);
         if let Some(node) = self.nodes.get_mut(handle) {
             if node.visible && node.cast_shadow != cast {
                 self.shadow_version = self.shadow_version.wrapping_add(1);
@@ -1724,6 +1671,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_pbr(&mut self, handle: f64, roughness: f32, metalness: f32) {
+        self.set_watch.note(handle, late_attach::PBR);
         let mut changed_visible_transmission = false;
         if let Some(node) = self.nodes.get_mut(handle) {
             if node.material.roughness == roughness && node.material.metalness == metalness {
@@ -1749,6 +1697,7 @@ impl SceneGraph {
     /// glTF MASK alpha cutoff for the node's material (0 = opaque).
     /// Routes the node through the scene shader's alpha-cutout path.
     pub fn set_material_alpha_cutoff(&mut self, handle: f64, cutoff: f32) {
+        self.set_watch.note(handle, late_attach::ALPHA);
         if let Some(node) = self.nodes.get_mut(handle) {
             node.material.alpha_cutoff = cutoff;
             node.material.alpha_mode = if cutoff > 0.0 {
@@ -1767,6 +1716,7 @@ impl SceneGraph {
         cutoff: f32,
         double_sided: bool,
     ) {
+        self.set_watch.note(handle, late_attach::ALPHA | late_attach::DOUBLE_SIDED);
         if let Some(node) = self.nodes.get_mut(handle) {
             node.material.alpha_mode = alpha_mode;
             node.material.alpha_cutoff = cutoff;
@@ -1776,6 +1726,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_alpha_coverage_mips(&mut self, handle: f64, enabled: bool) {
+        self.set_watch.note(handle, late_attach::COVERAGE_MIPS);
         if let Some(node) = self.nodes.get_mut(handle) {
             if node.material.alpha_coverage_mips == enabled {
                 return;
@@ -1786,6 +1737,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_transmission(&mut self, handle: f64, transmission: MaterialTransmission) {
+        self.set_watch.note(handle, late_attach::TRANSMISSION);
         let mut changed_visible = false;
         if let Some(node) = self.nodes.get_mut(handle) {
             if node.material.transmission == transmission {
@@ -1803,6 +1755,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_layered_pbr(&mut self, handle: f64, layered_pbr: MaterialLayeredPbr) {
+        self.set_watch.note(handle, late_attach::LAYERED);
         if let Some(node) = self.nodes.get_mut(handle) {
             if node.material.layered_pbr == layered_pbr {
                 return;
@@ -1825,6 +1778,7 @@ impl SceneGraph {
         b: f32,
         a: f32,
     ) {
+        self.set_watch.note(handle, late_attach::PBR);
         if let Some(node) = self.nodes.get_mut(handle) {
             node.material.color = [r, g, b];
             node.material.opacity = a;
@@ -1834,6 +1788,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_texture(&mut self, handle: f64, texture_idx: u32) {
+        self.set_watch.note(handle, late_attach::BASE_COLOR_TEX);
         if let Some(node) = self.nodes.get_mut(handle) {
             if node.material.texture_idx == texture_idx {
                 return;
@@ -1844,6 +1799,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_normal_texture(&mut self, handle: f64, texture_idx: u32) {
+        self.set_watch.note(handle, late_attach::NORMAL_TEX);
         if let Some(node) = self.nodes.get_mut(handle) {
             node.material.normal_texture_idx = texture_idx;
             node.mat_dirty = true;
@@ -1851,6 +1807,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_metallic_roughness_texture(&mut self, handle: f64, texture_idx: u32) {
+        self.set_watch.note(handle, late_attach::METAL_ROUGH_TEX);
         if let Some(node) = self.nodes.get_mut(handle) {
             node.material.metallic_roughness_texture_idx = texture_idx;
             node.mat_dirty = true;
@@ -1862,6 +1819,7 @@ impl SceneGraph {
         handle: f64,
         factor: Option<[f32; 4]>,
     ) {
+        self.set_watch.note(handle, late_attach::SPEC_GLOSS);
         if let Some(node) = self.nodes.get_mut(handle) {
             if node.material.specular_glossiness_factor == factor {
                 return;
@@ -1872,6 +1830,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_emissive_texture(&mut self, handle: f64, texture_idx: u32) {
+        self.set_watch.note(handle, late_attach::EMISSIVE_TEX);
         if let Some(node) = self.nodes.get_mut(handle) {
             node.material.emissive_texture_idx = texture_idx;
             node.mat_dirty = true;
@@ -1879,6 +1838,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_occlusion_texture(&mut self, handle: f64, texture_idx: u32) {
+        self.set_watch.note(handle, late_attach::OCCLUSION_TEX);
         if let Some(node) = self.nodes.get_mut(handle) {
             node.material.occlusion_texture_idx = texture_idx;
             node.mat_dirty = true;
@@ -1932,6 +1892,7 @@ impl SceneGraph {
     }
 
     pub fn set_material_emissive_factor(&mut self, handle: f64, r: f32, g: f32, b: f32) {
+        self.set_watch.note(handle, late_attach::EMISSIVE);
         if let Some(node) = self.nodes.get_mut(handle) {
             let emissive = [r, g, b];
             if node.material.emissive == emissive {
@@ -3379,6 +3340,7 @@ impl SceneGraph {
 pub(crate) mod cull_stats;
 mod draw_lists;
 mod helpers;
+mod late_attach;
 mod node_vertices;
 mod residency;
 mod shared_mesh;
