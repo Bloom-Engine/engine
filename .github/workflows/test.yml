@@ -12,7 +12,9 @@ on:
     branches: [main]
 
 concurrency:
-  group: test-${{ github.ref }}
+  # On main the commit is in the group's name: GitHub keeps one pending run per group, so with one
+  # group for main a newer push cancelled the run still waiting behind the one in progress.
+  group: test-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
   # A PR's newer push cancels its older run; every push to main runs to its end, so main has
   # complete runs (and its proof rows run) when merges come close together.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
