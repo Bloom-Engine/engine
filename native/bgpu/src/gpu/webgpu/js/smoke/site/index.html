@@ -1,0 +1,32 @@
+<!doctype html><meta charset="utf-8"><body><canvas id="c" width="64" height="48"></canvas><script type="module">
+import { createBloomGpu } from "./bloom_gpu.js";
+const out = {};
+try {
+  const adapter = await navigator.gpu.requestAdapter();
+  const device = await adapter.requestDevice();
+  const errors = [];
+  device.addEventListener("uncapturederror", (e) => errors.push(e.error.message));
+  const gpu = createBloomGpu(device, document.getElementById("c"));
+  const { instance } = await WebAssembly.instantiateStreaming(fetch("./smoke.wasm"), { bloom_gpu: gpu.imports });
+  gpu.setExports(instance.exports);
+  instance.exports.start();
+  instance.exports.start_compute();
+  out.canvas_width = instance.exports.show();
+  // The canvas as the page will show it, read through a 2D canvas in the same task: its texture is gone after.
+  const copy = document.createElement("canvas");
+  copy.width = 64; copy.height = 48;
+  const c2d = copy.getContext("2d");
+  c2d.drawImage(document.getElementById("c"), 0, 0);
+  out.canvas = Array.from(c2d.getImageData(32, 24, 1, 1).data);
+  await device.queue.onSubmittedWorkDone();
+  const pending = () => instance.exports.result() === 0 || instance.exports.compute_result() === 0;
+  for (let n = 0; n < 200 && pending(); n++) await new Promise((r) => setTimeout(r, 10));
+  out.compute = instance.exports.compute_result();
+  out.result = instance.exports.result();
+  out.inside = (instance.exports.pixel(8, 56) >>> 0).toString(16);
+  out.outside = (instance.exports.pixel(56, 8) >>> 0).toString(16);
+  out.live = gpu.live();
+  out.errors = errors;
+} catch (e) { out.error = String(e && e.stack || e); }
+globalThis.__result = out; document.title = "done";
+</script>
