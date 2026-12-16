@@ -6,7 +6,9 @@ use bloom_web_test_macro::test;
 #[test]
 fn skin_profile_switch_restores_cached_material_pixels() {
     let Some(mut eng) = try_engine() else { return };
-    let handle = eng.models.gen_mesh_cube(1.0, 1.0, 1.0);
+    // A centimetre, about a nose's tip: the profile wraps light by curvature, so a cube of a metre
+    // got 0.6 % of the width, and whether one pixel changed was left to rounding (issue 564).
+    let handle = eng.models.gen_mesh_cube(0.01, 0.01, 0.01);
     let mut mesh = (*eng.models.get(handle).unwrap().meshes[0]).clone();
     mesh.material_name = Some("actor_face".into());
     let mut vertices = mesh.vertices.to_vertices();
@@ -25,7 +27,11 @@ fn skin_profile_switch_restores_cached_material_pixels() {
     let capture = |eng: &mut EngineState| {
         render(eng, 2, |eng| {
             let r = &mut eng.renderer;
-            r.begin_mode_3d(1.0, 0.4, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 40.0, 0.0);
+            r.begin_mode_3d(0.063, 0.025, 0.19, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 6.5, 0.0);
+            // One light, from behind the faces in view: they are black but for what the profile wraps.
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_env_intensity(0.0);
+            r.set_directional_light(0.5, 1.0, 0.3, 255.0, 255.0, 255.0, 0.0);
             r.add_directional_light(-1.0, -0.5, -0.4, 1.0, 0.85, 0.70, 2.0);
             r.set_joint_matrices_scaled(
                 7,
@@ -47,7 +53,18 @@ fn skin_profile_switch_restores_cached_material_pixels() {
     assert!(eng
         .renderer
         .set_skin_material_profile("_face", [0.5, 0.2, 0.1]));
-    assert!(original != capture(&mut eng), "matched mesh did not change");
+    let matched = capture(&mut eng);
+    // Red, which wraps farthest: one face goes from 0 to about 63 of 255, over 13600 pixels.
+    let redder = original
+        .chunks_exact(4)
+        .zip(matched.chunks_exact(4))
+        .filter(|(before, after)| after[0] >= before[0].saturating_add(20))
+        .count();
+    println!("skin profile: {redder} pixels redder by 20 steps or more");
+    assert!(
+        redder > 5000,
+        "matched mesh did not change enough: {redder} pixels redder by 20 steps or more"
+    );
     assert!(eng.renderer.set_skin_material_profile("_face", [0.0; 3]));
     assert!(
         original == capture(&mut eng),
