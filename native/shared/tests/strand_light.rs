@@ -52,7 +52,9 @@ fn engine() -> Option<EngineState> {
 }
 
 /// Ribbons side by side, 10 cm long and bent towards the eye in the middle. Every third is wound
-/// the other way round, so it shows its back.
+/// the other way round, so it shows its back, and every second twists by half a turn in its last two
+/// steps, as hair does at its tips: there one triangle of a step shows its front and the other
+/// its back.
 fn cache_hair(eng: &mut EngineState) {
     let (mut vertices, mut indices) = (Vec::<Vertex3D>::new(), Vec::<u32>::new());
     for ribbon in 0..RIBBONS {
@@ -62,12 +64,14 @@ fn cache_hair(eng: &mut EngineState) {
         for step in 0..STEPS {
             let v = step as f32 / (STEPS - 1) as f32;
             let bend = (v - 0.5) * 2.0;
+            let past = (step as f32 - (STEPS - 3) as f32).max(0.0) / 2.0;
+            let twist = if ribbon % 2 == 1 { past } else { 0.0 } * std::f32::consts::PI;
             for side in 0..2 {
                 vertices.push(Vertex3D {
                     position: [
-                        x + (side as f32 - 0.5) * 0.0038,
+                        x + (side as f32 - 0.5) * 0.0038 * twist.cos(),
                         0.05 - 0.1 * v,
-                        0.02 * (1.0 - bend * bend),
+                        0.02 * (1.0 - bend * bend) + (side as f32 - 0.5) * 0.0038 * twist.sin(),
                     ],
                     // 17 degrees either way across, as a ribbon standing for a round lock has
                     normal: [(side as f32 - 0.5) * 0.6, -0.6 * bend, 0.8],
@@ -155,9 +159,9 @@ fn render(eng: &mut EngineState, turned: bool) -> (Vec<f32>, usize) {
     (image, eng.renderer.strand_light_draws())
 }
 
-/// Over the pixels `today` has hair in: how many, the mean of `today`, and the mean and the 99th
-/// percentile of the difference as shares of it.
-fn compare(today: &[f32], other: &[f32]) -> (usize, f32, f32, f32) {
+/// Over the pixels `today` has hair in: how many, the mean of `today`, and the mean, the 99th
+/// percentile and the 99.9th of the difference as shares of it.
+fn compare(today: &[f32], other: &[f32]) -> (usize, f32, [f32; 3]) {
     let (mut sum, mut differences) = (0.0f32, Vec::new());
     for (a, b) in today.chunks_exact(3).zip(other.chunks_exact(3)) {
         if a.iter().sum::<f32>() > 0.02 {
@@ -169,8 +173,12 @@ fn compare(today: &[f32], other: &[f32]) -> (usize, f32, f32, f32) {
     let mean = sum / n as f32;
     differences.sort_by(f32::total_cmp);
     let off = differences.iter().sum::<f32>() / n as f32;
-    let p99 = differences.get(n * 99 / 100).copied().unwrap_or(0.0);
-    (differences.len(), mean, off / mean, p99 / mean)
+    let at = |share: usize| differences.get(n * share / 1000).copied().unwrap_or(0.0);
+    (
+        differences.len(),
+        mean,
+        [off, at(990), at(999)].map(|v| v / mean),
+    )
 }
 
 #[test]
@@ -189,10 +197,13 @@ fn hair_lit_along_its_strands_looks_as_hair_lit_per_pixel() {
             eng.renderer.set_strand_light(spacing);
             let (strands, draws) = render(&mut eng, turned);
             assert_eq!(draws, 1, "the hair did not take the strand path");
-            let (pixels, mean, off, p99) = compare(&today, &strands);
-            println!("turned {turned}, every {spacing} px: {pixels} pixels, mean {mean:.4}, off by {off:.4}, p99 {p99:.4}");
+            let (pixels, mean, [off, p99, p999]) = compare(&today, &strands);
+            println!("turned {turned}, every {spacing} px: {pixels} pixels, mean {mean:.4}, off by {off:.4}, p99 {p99:.4}, p99.9 {p999:.4}");
             assert!(pixels > 5000, "the hair is not in the picture: {pixels}");
-            assert!(off < 0.02 && p99 < 0.10, "off by {off}, p99 {p99}");
+            assert!(
+                off < 0.02 && p999 < 0.10,
+                "off by {off}, p99.9 {p999}"
+            );
         }
     }
 }

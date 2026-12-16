@@ -3,10 +3,11 @@
 //! A close head shows more than twenty layers of blended hair per pixel, and the scene shader
 //! lights every one of them. Here a hair mesh made of ribbons (`strand_rows.rs`) is lit once per
 //! strand and step along it: before the translucent pass it is drawn unrolled into a map, two
-//! columns per ribbon (its normal turns from one side to the other) and as many rows along it as
-//! its size on screen asks for, with the scene shader itself, so every light and shadow it knows
-//! is in it. The translucent pass then draws
-//! the hair with the light read from the map, and only works out colour coverage per pixel.
+//! columns per ribbon (its normal turns from one side to the other) for each of its faces (one
+//! that twists shows both within a step) and as many rows along it as its size on screen asks
+//! for, with the scene shader itself, so every light and shadow it knows is in it. The
+//! translucent pass then draws the hair with the light read from the map, and only works out its
+//! coverage per pixel.
 //!
 //! Only blended, skinned ribbon meshes with the groom profile (2.0) take this path; everything
 //! else, and all of it while the switch is off, draws as before.
@@ -24,8 +25,9 @@ const MAX_PLACED: usize = 32;
 const MIN_STEPS: f32 = 24.0;
 const MAX_STEPS: f32 = 1024.0;
 const GROOM_PROFILE: f32 = 2.0;
-/// Samples across a ribbon (`strand_color` reads between the two).
-const ACROSS: u32 = 2;
+/// Columns a ribbon takes: two across its front, which `strand_color` reads between, and two
+/// across its back.
+const COLUMNS: u32 = 4;
 /// Columns of the map; heads past them go below.
 const WIDEST: u32 = 8192;
 
@@ -190,27 +192,44 @@ pub(super) fn light_shader(scene: &str) -> String {
         "    let nm_dx = dpdx(geometric_n) / strand_pixels.x;\n    \
              let nm_dy = dpdy(geometric_n) / strand_pixels.y;",
     );
+    // A normal map's frame goes by how the triangle lies on screen, not in the map.
+    let source = replace_once(
+        source,
+        "    let tbn_dp2 = dpdy(in.world_pos);",
+        "    let tbn_dp2 = dpdy(in.world_pos) * strand_turn;",
+    );
+    let source = replace_once(
+        source,
+        "    let tbn_duv2 = dpdy(normal_uv);",
+        "    let tbn_duv2 = dpdy(normal_uv) * strand_turn;",
+    );
+    // Drawn twice: the fronts, then the backs.
+    let source = replace_once(
+        source,
+        "fn vs_main_scene(in: VertexInputScene",
+        "fn vs_main_scene(@builtin(instance_index) face: u32, in: VertexInputScene",
+    );
     let source = replace_once(
         source,
         "        o.clip_position = c;",
         "        o.clip_position = vec4<f32>(\n            \
-             (in.strand.x + select(0.0, 1.0, in.uv.x > 0.5)) / in.strand.w * 2.0 - 1.0,\n            \
+             (in.strand.x + 0.5 * (f32(face) + select(0.0, 1.0, in.uv.x > 0.5))) / in.strand.w * 2.0 - 1.0,\n            \
              1.0 - in.strand.y * 2.0, 0.0, 1.0);",
     );
     source
         + r#"
 // Pixels on screen between two samples, across the ribbon and along it.
 var<private> strand_pixels: vec2<f32>;
+// -1 where the map shows the triangle mirrored against the screen.
+var<private> strand_turn: f32;
 
 @fragment
-fn fs_strand_light(
-    unrolled: VertexOutputScene,
-    @builtin(front_facing) unrolled_front: bool,
-) -> @location(0) vec4<f32> {
+fn fs_strand_light(unrolled: VertexOutputScene) -> @location(0) vec4<f32> {
     var in = unrolled;
-    // The map's x runs across the ribbon and its y along it, as the ribbon's own sides do.
-    let normal = cross(dpdx(in.world_pos), dpdy(in.world_pos));
-    let front = (dot(normal, lighting.camera_pos.xyz - in.world_pos) < 0.0) == unrolled_front;
+    // Four columns a ribbon, from a multiple of four: two of its front, two of its back.
+    let front = (u32(unrolled.clip_position.x) & 2u) == 0u;
+    let across = cross(dpdx(in.world_pos), dpdy(in.world_pos));
+    strand_turn = select(1.0, -1.0, dot(across, lighting.camera_pos.xyz - in.world_pos) > 0.0);
     // Where the sample is on screen: the light clusters and the shadow dither go by it.
     let w = max(in.curr_clip.w, 1e-4);
     let ndc = in.curr_clip.xyz / w;
@@ -234,7 +253,7 @@ pub(super) fn hair_shader(scene: &str) -> String {
 // x = first column, y = rows of the map the longest strand takes, z = first row
 @group(1) @binding(41) var<uniform> strand_place: vec4<f32>;
 
-fn strand_color(in: VertexOutputScene) -> vec4<f32> {
+fn strand_color(in: VertexOutputScene, front: bool) -> vec4<f32> {
     let base_uv = material_uv(in.uv, material.uv_transforms[0], material.uv_transforms[1]);
     let base_alpha = textureSampleBias(
         base_color_tex, base_color_samp, base_uv, lighting.shadow_cascade_splits.w).a * in.color.a;
@@ -243,7 +262,7 @@ fn strand_color(in: VertexOutputScene) -> vec4<f32> {
     let at = clamp(in.strand.y * strand_place.y - 0.5, 0.0, last);
     let low = floor(at);
     // The two samples across lie at a quarter and three quarters of the ribbon.
-    let column = i32(strand_place.x + 2.0 * round(in.strand.x));
+    let column = i32(strand_place.x + 4.0 * round(in.strand.x)) + select(2, 0, front);
     let side = clamp(in.uv.x * 2.0 - 0.5, 0.0, 1.0);
     let here = i32(strand_place.z + low);
     let next = i32(strand_place.z + min(low + 1.0, last));
@@ -260,13 +279,17 @@ struct StrandOut {
 };
 
 @fragment
-fn fs_strand(in: VertexOutputScene) -> @location(0) vec4<f32> {
-    return strand_color(in);
+fn fs_strand(
+    in: VertexOutputScene, @builtin(front_facing) front: bool,
+) -> @location(0) vec4<f32> {
+    return strand_color(in, front);
 }
 
 @fragment
-fn fs_strand_reactive(in: VertexOutputScene) -> StrandOut {
-    let color = strand_color(in);
+fn fs_strand_reactive(
+    in: VertexOutputScene, @builtin(front_facing) front: bool,
+) -> StrandOut {
+    let color = strand_color(in, front);
     return StrandOut(color, clamp(color.a, 0.0, 1.0));
 }
 "#
@@ -340,7 +363,7 @@ impl Renderer {
             let per_metre = 0.5 * height as f32 * self.current_proj_matrix_unjittered[1][1].abs()
                 / near.max(0.05);
             let steps = steps(strands.longest, per_metre, self.strand_light.spacing);
-            let columns = strands.rows * ACROSS;
+            let columns = strands.rows * COLUMNS;
             if column + columns > widest {
                 (column, top, band) = (0, top + band, 0);
             }
@@ -430,7 +453,7 @@ impl Renderer {
                     self.model_draw_commands[id].joint_offset,
                     &mut joint_page,
                 );
-                self.draw_strand_mesh(&mut pass, id);
+                self.draw_strand_mesh(&mut pass, id, 2);
             }
         }
         profiler.end("strand_light");
@@ -439,7 +462,7 @@ impl Renderer {
 
     /// The mesh, its material and its strand stream; the pipeline, the light and the joints are
     /// the caller's.
-    fn draw_strand_mesh<'a>(&'a self, pass: &mut gpu::RenderPass<'a>, id: usize) {
+    fn draw_strand_mesh<'a>(&'a self, pass: &mut gpu::RenderPass<'a>, id: usize, faces: u32) {
         let command = &self.model_draw_commands[id];
         let mesh = &self.model_gpu_cache[&command.cache_handle]
             .as_ref()
@@ -465,7 +488,7 @@ impl Renderer {
         pass.set_vertex_buffer(0, vertex.slice(vertex_offset..));
         pass.set_vertex_buffer(1, strands.stream.slice(..));
         pass.set_index_buffer(draw.index.slice(index_offset..), gpu::IndexFormat::Uint32);
-        pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
+        pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..faces);
     }
 
     /// Draw one imported blended draw with its light from the map. False, and nothing drawn, if
@@ -486,7 +509,7 @@ impl Renderer {
         pass.set_bind_group(1, &map.group, &[place.slot * PLACE_STRIDE as u32]);
         let page = joint_pages::joint_page_of(self.model_draw_commands[id].joint_offset);
         pass.set_bind_group(3, self.joint_page_bind_group(page), &[]);
-        self.draw_strand_mesh(pass, id);
+        self.draw_strand_mesh(pass, id, 1);
         true
     }
 
