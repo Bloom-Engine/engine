@@ -169,3 +169,134 @@ fn a_wall_shadows_a_scene_node_from_a_local_light() {
          to {largest} of 255"
     );
 }
+
+/// A square panel in the plane x = 0 whose vertices follow the last of `joints` joints only.
+fn cache_panel(eng: &mut EngineState, handle: u64, joints: usize) {
+    let vertex = |y: f32, z: f32| Vertex3D {
+        position: [0.0, y * 1.5, z * 1.5],
+        normal: [-1.0, 0.0, 0.0],
+        color: [0.5, 0.5, 0.5, 1.0],
+        uv: [0.0; 2],
+        joints: [(joints - 1) as f32, 0.0, 0.0, 0.0],
+        weights: [1.0, 0.0, 0.0, 0.0],
+        tangent: [0.0, 1.0, 0.0, 1.0],
+    };
+    assert!(eng.renderer.cache_model_if_static(
+        handle,
+        &[MeshData {
+            material_name: None,
+            vertices: vec![
+                vertex(-1.0, -1.0),
+                vertex(1.0, -1.0),
+                vertex(1.0, 1.0),
+                vertex(-1.0, 1.0),
+            ]
+            .into(),
+            secondary_tex_coords: None,
+            fabric: None,
+            indices: vec![0, 1, 2, 0, 2, 3],
+            texture_idx: None,
+            normal_texture_idx: None,
+            metallic_roughness_texture_idx: None,
+            specular_glossiness_factor: None,
+            emissive_texture_idx: None,
+            occlusion_texture_idx: None,
+            metallic_factor: 0.0,
+            roughness_factor: 1.0,
+            emissive_factor: [0.0; 3],
+            alpha_mode: MaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.0,
+            alpha_coverage_mips: false,
+            double_sided: true,
+            transmission: Default::default(),
+            layered_pbr: Default::default(),
+            morph: None,
+        }]
+    ));
+    assert!(eng.renderer.is_model_skinned(handle));
+}
+
+/// A skinned caster shadows from a lamp on whichever page of the joint
+/// palette its pose lies (`renderer/joint_pages.rs`). The lamp's pass used to
+/// bind the first page for all of them, so a figure past the first 1024
+/// joints of a frame cast no shadow.
+#[test]
+fn a_skinned_caster_past_the_first_joint_page_shadows_from_a_local_light() {
+    const PANEL: u64 = 0x701A_0011;
+    const FILLER: u64 = 0x701A_0012;
+    const JOINTS: usize = 23;
+    const PAGE: usize = 1024;
+    let Some((mut eng, _)) = try_engine_rt().expect("a high-tier GPU device") else {
+        eprintln!("skip: no high-tier GPU device");
+        return;
+    };
+    eng.renderer.set_shadows_enabled(true);
+    if !eng.renderer.set_local_light_shadows(4, 512)
+        || !eng.renderer.local_light_shadows_on_scene_models()
+    {
+        eprintln!("skip: this device does not carry local-light shadows on scene models");
+        return;
+    }
+    let mut add = |color: [f32; 4], transform: [[f32; 4]; 4]| {
+        let (vertices, indices) = cube_verts(0.5, color);
+        let node = eng.scene.create_node();
+        eng.scene.update_geometry(node, vertices, indices);
+        eng.scene.set_transform(node, transform);
+    };
+    add(
+        [0.5, 0.5, 0.5, 1.0],
+        placed(14.0, 0.2, 14.0, 0.0, -0.1, 0.0),
+    );
+    add([1.0, 0.1, 0.1, 1.0], placed(1.0, 1.0, 1.0, 2.5, 0.5, 0.0));
+    cache_panel(&mut eng, PANEL, JOINTS);
+    cache_panel(&mut eng, FILLER, PAGE);
+
+    // `pages` whole pages of joints are posed before the panel, if there is one.
+    let shoot = |eng: &mut EngineState, panel: Option<usize>| {
+        render(eng, 24, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 40.0, 255.0);
+            r.begin_mode_3d(5.0, 6.0, 0.01, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.02);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+            r.add_point_light_with_shadow(-3.0, 3.0, 0.0, 12.0, 1.0, 1.0, 1.0, 12.0);
+            let Some(pages) = panel else { return };
+            // Every joint a wrong page or offset could reach is far away.
+            let away = placed(1.0, 1.0, 1.0, 500.0, 500.0, 0.0);
+            for page in 0..pages {
+                let key = 0x10_0100 + page as u64;
+                r.set_joint_matrices_scaled(key, &[away; PAGE], 1.0, [0.0; 3], 0.0, 1.0);
+                r.draw_model_cached_skinned(FILLER, [0.0; 3], 1.0, [1.0; 4]);
+            }
+            let mut palette = [away; JOINTS];
+            palette[JOINTS - 1] = placed(1.0, 1.0, 1.0, 0.0, 1.5, 0.0);
+            r.set_joint_matrices_scaled(0x10_0001, &palette, 1.0, [0.0; 3], 0.0, 1.0);
+            r.draw_model_cached_skinned(PANEL, [0.0; 3], 1.0, [1.0; 4]);
+        })
+        .2
+    };
+
+    let lit = shoot(&mut eng, None);
+    let red: Vec<bool> = lit
+        .chunks_exact(4)
+        .map(|p| p[0] > p[1].max(p[2]).saturating_add(40))
+        .collect();
+    let (lit, pixels) = mean_where(&lit, &red);
+    assert!(pixels > 200, "no red cube in the picture: {pixels} pixels");
+    let first = mean_where(&shoot(&mut eng, Some(0)), &red).0;
+    assert_eq!(eng.renderer.joint_page_count(), 1);
+    assert!(
+        first < lit - 10.0,
+        "a skinned panel on the first page does not shadow the cube: {first:.1}, {lit:.1} lit"
+    );
+    for pages in [1, 2] {
+        let later = mean_where(&shoot(&mut eng, Some(pages)), &red).0;
+        assert_eq!(eng.renderer.joint_page_count(), pages + 1);
+        eprintln!("red cube {lit:.1} lit, {first:.1} behind a panel on page 0, {later:.1} on page {pages}");
+        assert!(
+            (later - first).abs() < 2.0,
+            "a skinned panel on joint page {pages} shadows the cube to {later:.1}, on page 0 to \
+             {first:.1}; {lit:.1} lit"
+        );
+    }
+}

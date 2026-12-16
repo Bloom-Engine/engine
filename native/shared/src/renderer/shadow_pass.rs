@@ -1922,7 +1922,10 @@ impl Renderer {
                 pipeline_cutout: &self.shadow_map.pipeline_cutout,
                 pipeline_skinned: &self.shadow_map.pipeline_skinned,
                 skin_zero: self.gpu_driven.skin_zero(),
-                joint_bind_group: &self.joint_bind_group,
+                joint_pages: joint_pages::JointPageBindGroups {
+                    first: &self.joint_bind_group,
+                    extra: &self.joint_extra_pages,
+                },
                 camera_pos: self.current_camera_pos,
                 camera_planes: crate::scene::extract_frustum_planes(&mat4_multiply(
                     self.current_proj_matrix_unjittered,
