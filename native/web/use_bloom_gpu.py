@@ -12,7 +12,12 @@ import shutil
 import sys
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "bgpu/src/gpu/webgpu/js/bloom_gpu.js"
+WEB = Path(__file__).resolve().parent
+sys.path.insert(0, str(WEB.parents[1] / "tools"))
+from bgpu_source import NotFound, bgpu_source  # noqa: E402
+
+# Inside bgpu's package, wherever Cargo has it (tools/bgpu_source.py).
+SCRIPT = "src/gpu/webgpu/js/bloom_gpu.js"
 
 
 def main():
@@ -29,7 +34,11 @@ def main():
     if uses != lines:
         sys.exit(f"use_bloom_gpu: {lines} import lines but {uses} uses in {glue}")
     glue.write_text(text + "\nexport const bloomOwnGpu = true;\n")
-    shutil.copy(SCRIPT, package / "bloom_gpu.js")
+    try:
+        script = bgpu_source(WEB / "Cargo.toml") / SCRIPT
+    except NotFound as reason:
+        sys.exit(f"use_bloom_gpu: bloom_gpu.js not found: {reason}")
+    shutil.copy(script, package / "bloom_gpu.js")
     print(f"use_bloom_gpu: {glue} takes its GPU calls from bloom_gpu.js")
 
 

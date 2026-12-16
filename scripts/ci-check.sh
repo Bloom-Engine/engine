@@ -340,8 +340,10 @@ run_component() {
         # folder must be an absolute Windows path: cygpath gives one under Git Bash.
         hr "bloom-shared: cargo check --features external-backend,d3d12-backend (the stub over Direct3D 12)"
         (
+          # Windows' runners name their Python `python` (no python3 there).
+          bgpu="$(python tools/bgpu_source.py)" || exit 1
           cd native/shared
-          stub="$(cygpath -m "$PWD/../bgpu/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$PWD/../bgpu/tests/external_backend_stub_d3d12")"
+          stub="$(cygpath -m "$bgpu/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$bgpu/tests/external_backend_stub_d3d12")"
           BLOOM_EXTERNAL_BACKEND="$stub" cargo check --release --features external-backend,d3d12-backend --lib --tests
         )
       else
@@ -467,15 +469,24 @@ run_component() {
       # The template of an external backend with no base (native/bgpu/tests/external_backend_template,
       # every body todo!()): the library and its tests must compile through it, so the shape the
       # first private backends have is built, and the template cannot fall behind the engine.
+      # bgpu's folder from Cargo (tools/bgpu_source.py): native/bgpu now, a git checkout once bgpu is
+      # its own repository. It must have every file the engine's tools read there.
+      hr "bgpu's folder as Cargo gives it (tools/bgpu_source.py) has what the engine's tools read there"
+      bgpu="$(python3 tools/bgpu_source.py)" || return 1
+      echo "bgpu: $bgpu"
+      for file in tests/external_backend_template/mod.rs tests/external_backend_stub/mod.rs \
+        tests/external_backend_stub_d3d12/mod.rs src/gpu/webgpu/js/bloom_gpu.js; do
+        [ -f "$bgpu/$file" ] || { echo "bgpu's folder has no $file" >&2; return 1; }
+      done
       hr "the no-base template through the external-backend seam: cargo check, library and tests"
       ( cd native/shared &&
-        BLOOM_EXTERNAL_BACKEND="$ROOT/native/bgpu/tests/external_backend_template" \
+        BLOOM_EXTERNAL_BACKEND="$bgpu/tests/external_backend_template" \
           cargo check --release --features external-backend --lib --tests ) || return 1
       hr "the golden suite through the external-backend seam (the stub over Bloom's Vulkan) on lavapipe"
       mkdir -p vulkan-results
       ext=0
       BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan EXTERNAL_GOLDENS_LOG="$ROOT/vulkan-results/golden-external.log" \
-        tools/external_goldens.sh --base vulkan native/bgpu/tests/external_backend_stub --test-threads=2 || ext=$?
+        tools/external_goldens.sh --base vulkan "$bgpu/tests/external_backend_stub" --test-threads=2 || ext=$?
       if [ "$ext" -eq 2 ]; then
         return 2
       fi
