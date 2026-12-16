@@ -14273,7 +14273,15 @@ impl Renderer {
                     (Vec::new(), ([1.0; 3], [-1.0; 3]))
                 };
                 // whole vertices for the upload (the mesh keeps them compact)
-                let whole = mesh.vertices.to_vertices();
+                let mut whole = mesh.vertices.to_vertices();
+                let strand_rows = (is_skinned
+                    && mesh.alpha_mode == MaterialAlphaMode::Blend
+                    && mesh.material_name.is_some())
+                .then(|| strand_rows::analyze(&whole, &mesh.indices))
+                .flatten();
+                if let Some(rows) = strand_rows.as_ref() {
+                    rows.fill_tangents(&mut whole);
+                }
                 if mesh.vertices.is_empty() {
                     local_min = [1.0; 3];
                     local_max = [-1.0; 3];
@@ -14546,11 +14554,8 @@ impl Renderer {
                         profile.write(&self.queue, &material_uniform, name, row, false);
                     }
                 }
-                let strands = (is_skinned
-                    && mesh.alpha_mode == MaterialAlphaMode::Blend
-                    && profile_name.is_some())
-                .then(|| strand_light::StrandMesh::new(&self.device, &whole, &mesh.indices))
-                .flatten();
+                let strands =
+                    strand_rows.map(|rows| strand_light::StrandMesh::new(&self.device, rows));
                 GpuMesh {
                     profile_name,
                     strands,

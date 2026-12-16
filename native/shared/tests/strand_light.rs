@@ -126,7 +126,13 @@ fn cache_hair(eng: &mut EngineState) {
 /// The HDR picture, rgb, and how many draws were lit along their strands. `turned`: the hair
 /// seen from behind.
 fn render(eng: &mut EngineState, turned: bool) -> (Vec<f32>, usize) {
-    let dir = std::env::temp_dir().join(format!("bloom-strand-light-{}", std::process::id()));
+    // The tests run side by side: a folder each time.
+    static PICTURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let picture = PICTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "bloom-strand-light-{}-{picture}",
+        std::process::id()
+    ));
     let frames = 3;
     for f in 0..frames {
         eng.begin_frame();
@@ -200,10 +206,7 @@ fn hair_lit_along_its_strands_looks_as_hair_lit_per_pixel() {
             let (pixels, mean, [off, p99, p999]) = compare(&today, &strands);
             println!("turned {turned}, every {spacing} px: {pixels} pixels, mean {mean:.4}, off by {off:.4}, p99 {p99:.4}, p99.9 {p999:.4}");
             assert!(pixels > 5000, "the hair is not in the picture: {pixels}");
-            assert!(
-                off < 0.02 && p999 < 0.10,
-                "off by {off}, p99.9 {p999}"
-            );
+            assert!(off < 0.02 && p999 < 0.10, "off by {off}, p99.9 {p999}");
         }
     }
 }

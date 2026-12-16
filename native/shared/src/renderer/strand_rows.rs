@@ -19,10 +19,24 @@ pub(super) struct StrandRows {
     pub rows: u32,
     /// Per vertex: its row, and metres along the ribbon's middle from its first step.
     pub coords: Vec<[f32; 2]>,
+    /// Per vertex: a glTF tangent, across the ribbon, whose bitangent runs back along the hair.
+    /// The way along turns evenly from step to step, where the triangles' own jumps.
+    pub tangents: Vec<[f32; 4]>,
     /// Per ribbon: its length in metres.
     pub lengths: Vec<f32>,
     /// The longest ribbon, in metres.
     pub longest: f32,
+}
+
+impl StrandRows {
+    /// Give a ribbon mesh without tangents these, so its highlights follow the hair evenly.
+    pub(super) fn fill_tangents(&self, vertices: &mut [Vertex3D]) {
+        if vertices.iter().all(|v| v.tangent == [0.0; 4]) {
+            for (vertex, tangent) in vertices.iter_mut().zip(&self.tangents) {
+                vertex.tangent = *tangent;
+            }
+        }
+    }
 }
 
 fn find(parent: &mut [u32], mut x: u32) -> u32 {
@@ -39,6 +53,28 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 fn length(a: [f32; 3]) -> f32 {
     (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Zero for what has no direction.
+fn unit(a: [f32; 3]) -> [f32; 3] {
+    let l = length(a);
+    if l > 1e-12 {
+        a.map(|v| v / l)
+    } else {
+        [0.0; 3]
+    }
 }
 
 /// `None` where any part of the mesh is not such a ribbon.
@@ -84,6 +120,7 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
     let mut out = StrandRows {
         rows: 0,
         coords: vec![[0.0; 2]; vertices.len()],
+        tangents: vec![[0.0; 4]; vertices.len()],
         lengths: Vec::new(),
         longest: 0.0,
     };
@@ -118,6 +155,35 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
             }
             for &i in pair {
                 out.coords[i as usize] = [out.rows as f32, at];
+            }
+        }
+        for (step, pair) in members.chunks_exact(2).enumerate() {
+            // Half of the step before and half of the one after, however long each is.
+            let way = |from: usize, to: usize| unit(sub(middles[to], middles[from]));
+            let before = if step > 0 {
+                way(step - 1, step)
+            } else {
+                [0.0; 3]
+            };
+            let after = if step + 1 < middles.len() {
+                way(step, step + 1)
+            } else {
+                [0.0; 3]
+            };
+            let along = unit([0, 1, 2].map(|k| before[k] + after[k]));
+            let (low, high) = if uv(pair[0])[0] > 0.5 {
+                (pair[1], pair[0])
+            } else {
+                (pair[0], pair[1])
+            };
+            let across = sub(
+                vertices[high as usize].position,
+                vertices[low as usize].position,
+            );
+            for &i in pair {
+                let side = unit(cross(along, vertices[i as usize].normal));
+                let sign = if dot(side, across) < 0.0 { -1.0 } else { 1.0 };
+                out.tangents[i as usize] = [side[0] * sign, side[1] * sign, side[2] * sign, -sign];
             }
         }
         if at <= 1e-6 {
@@ -194,6 +260,51 @@ mod tests {
             let [row, at] = rows.coords[i];
             assert_eq!(row, 1.0);
             assert!((at - ((i - 10) / 2) as f32 * 0.03).abs() < 1e-6);
+        }
+    }
+
+    /// The way along the hair as the scene shader has it from a tangent (`set_strand_flow`).
+    fn along(vertex: &Vertex3D, tangent: [f32; 4]) -> [f32; 3] {
+        cross(vertex.normal, [tangent[0], tangent[1], tangent[2]]).map(|v| -tangent[3] * v)
+    }
+
+    #[test]
+    fn tangents_run_across_and_give_the_way_along() {
+        let (mut vertices, indices) = two_ribbons();
+        // The first ribbon turns from down to sideways at its middle step.
+        for i in 6..10 {
+            let past = (i / 2 - 2) as f32 * 0.01;
+            vertices[i].position[1] = -0.02;
+            vertices[i].position[2] = (i % 2) as f32 * 0.002;
+            vertices[i].position[0] = 0.0;
+            vertices[i].position[2] += past;
+        }
+        // The second has a normal its way lies across.
+        for vertex in &mut vertices[10..] {
+            vertex.normal = [0.0, 1.0, 0.0];
+        }
+        let tangents = analyze(&vertices, &indices).expect("two ribbons").tangents;
+        let near = |a: [f32; 3], b: [f32; 3]| length(sub(a, b)) < 1e-4;
+        for i in [0, 1, 2, 3] {
+            assert!(near(along(&vertices[i], tangents[i]), [0.0, -1.0, 0.0]));
+            assert!(
+                tangents[i][2] > 0.999,
+                "from low u to high: {:?}",
+                tangents[i]
+            );
+        }
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(near(along(&vertices[4], tangents[4]), [0.0, -half, half]));
+        for i in [6, 8] {
+            assert!(near(along(&vertices[i], tangents[i]), [0.0, 0.0, 1.0]));
+        }
+        for i in 10..16 {
+            assert!(near(along(&vertices[i], tangents[i]), [1.0, 0.0, 0.0]));
+            assert!(
+                tangents[i][2] > 0.999,
+                "from low u to high: {:?}",
+                tangents[i]
+            );
         }
     }
 

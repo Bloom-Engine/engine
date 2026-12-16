@@ -532,7 +532,7 @@ var<private> strand_flow: vec3<f32>;
 var<private> strand_strength: f32;
 // (the weave's thickness for a thin sheet's transmission: the metal-rough map's red channel, read where the map is sampled)
 var<private> mr_sheet_thickness: f32;
-fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f32) {
+fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, tangent: vec4<f32>, strength: f32) {
     strand_strength = select(0.0, strength, BLOOM_DETAILED_SURFACE);
     // Woven surfaces set a grazing response after sampling the garment mask.
     if (strand_strength <= -2.0) { strand_strength = 0.0; }
@@ -543,6 +543,10 @@ fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f
     // Only its direction counts: near the eye a pixel's step is far below what counts as a tangent.
     let way = dv - normal*dot(normal,dv);
     strand_flow = safe_scene_tangent(way / max(max(abs(way.x), max(abs(way.y), abs(way.z))), 1e-12));
+    // Tangents run across the card; from them the direction does not jump between its triangles.
+    if (dot(tangent.xyz, tangent.xyz) > 0.0001) {
+        strand_flow = safe_scene_tangent(-tangent.w * cross(normal, tangent.xyz));
+    }
 }
 
 // A plain weave alternates which yarn crosses above its neighbour. Integrate
@@ -1287,7 +1291,7 @@ fn fs_depth_prepass(in: VertexOutputScene) {
 
 fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     var n = normalize(in.normal);
-    set_strand_flow(in.world_pos, in.uv, n, material.uv_transforms[0].w);
+    set_strand_flow(in.world_pos, in.uv, n, in.tangent, material.uv_transforms[0].w);
     let optical_uv = eye_uv(in.uv, in, material.uv_transforms[1].w);
     let base_uv = material_uv(
         optical_uv, material.uv_transforms[0], material.uv_transforms[1],

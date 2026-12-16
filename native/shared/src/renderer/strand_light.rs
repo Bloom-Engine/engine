@@ -40,17 +40,14 @@ pub(super) struct StrandMesh {
 }
 
 impl StrandMesh {
-    pub(super) fn new(
-        device: &gpu::Device,
-        vertices: &[Vertex3D],
-        indices: &[u32],
-    ) -> Option<Self> {
+    pub(super) fn new(device: &gpu::Device, rows: StrandRows) -> Self {
         let StrandRows {
             rows,
             coords,
             lengths,
             longest,
-        } = strand_rows::analyze(vertices, indices)?;
+            tangents: _,
+        } = rows;
         let stream: Vec<[f32; 4]> = coords
             .iter()
             .map(|&[row, at]| {
@@ -58,7 +55,7 @@ impl StrandMesh {
                 [row, at / longest, length / longest, rows as f32]
             })
             .collect();
-        Some(Self {
+        Self {
             stream: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("strand_rows"),
                 contents: bytemuck::cast_slice(&stream),
@@ -66,7 +63,7 @@ impl StrandMesh {
             }),
             rows,
             longest,
-        })
+        }
     }
 }
 
@@ -192,17 +189,6 @@ pub(super) fn light_shader(scene: &str) -> String {
         "    let nm_dx = dpdx(geometric_n) / strand_pixels.x;\n    \
              let nm_dy = dpdy(geometric_n) / strand_pixels.y;",
     );
-    // A normal map's frame goes by how the triangle lies on screen, not in the map.
-    let source = replace_once(
-        source,
-        "    let tbn_dp2 = dpdy(in.world_pos);",
-        "    let tbn_dp2 = dpdy(in.world_pos) * strand_turn;",
-    );
-    let source = replace_once(
-        source,
-        "    let tbn_duv2 = dpdy(normal_uv);",
-        "    let tbn_duv2 = dpdy(normal_uv) * strand_turn;",
-    );
     // Drawn twice: the fronts, then the backs.
     let source = replace_once(
         source,
@@ -220,16 +206,17 @@ pub(super) fn light_shader(scene: &str) -> String {
         + r#"
 // Pixels on screen between two samples, across the ribbon and along it.
 var<private> strand_pixels: vec2<f32>;
-// -1 where the map shows the triangle mirrored against the screen.
-var<private> strand_turn: f32;
 
 @fragment
 fn fs_strand_light(unrolled: VertexOutputScene) -> @location(0) vec4<f32> {
     var in = unrolled;
     // Four columns a ribbon, from a multiple of four: two of its front, two of its back.
     let front = (u32(unrolled.clip_position.x) & 2u) == 0u;
-    let across = cross(dpdx(in.world_pos), dpdy(in.world_pos));
-    strand_turn = select(1.0, -1.0, dot(across, lighting.camera_pos.xyz - in.world_pos) > 0.0);
+    // Lit at 0.36 and 0.64 of the way across, near the shaft's sides, not at the columns' middles.
+    let inward = select(-0.22, 0.22, (u32(unrolled.clip_position.x) & 1u) == 0u);
+    in.normal += dpdx(unrolled.normal) * inward;
+    in.world_pos += dpdx(unrolled.world_pos) * inward;
+    in.curr_clip += dpdx(unrolled.curr_clip) * inward;
     // Where the sample is on screen: the light clusters and the shadow dither go by it.
     let w = max(in.curr_clip.w, 1e-4);
     let ndc = in.curr_clip.xyz / w;
@@ -261,16 +248,16 @@ fn strand_color(in: VertexOutputScene, front: bool) -> vec4<f32> {
     let last = max(floor(in.strand.z * strand_place.y - 0.51), 0.0);
     let at = clamp(in.strand.y * strand_place.y - 0.5, 0.0, last);
     let low = floor(at);
-    // The two samples across lie at a quarter and three quarters of the ribbon.
+    // The samples lie at 0.36 and 0.64 across; a pixel beyond them goes on as they change.
     let column = i32(strand_place.x + 4.0 * round(in.strand.x)) + select(2, 0, front);
-    let side = clamp(in.uv.x * 2.0 - 0.5, 0.0, 1.0);
+    let side = (in.uv.x - 0.36) / 0.28;
     let here = i32(strand_place.z + low);
     let next = i32(strand_place.z + min(low + 1.0, last));
     let a = mix(textureLoad(strand_map, vec2<i32>(column, here), 0).rgb,
                 textureLoad(strand_map, vec2<i32>(column + 1, here), 0).rgb, side);
     let b = mix(textureLoad(strand_map, vec2<i32>(column, next), 0).rgb,
                 textureLoad(strand_map, vec2<i32>(column + 1, next), 0).rgb, side);
-    return vec4<f32>(mix(a, b, at - low), alpha);
+    return vec4<f32>(max(mix(a, b, at - low), vec3<f32>(0.0)), alpha);
 }
 
 struct StrandOut {
