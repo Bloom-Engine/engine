@@ -1350,3 +1350,21 @@ fn a_material_that_names_a_fabric_keeps_texcoord_1_and_the_fabric() {
     let model = load_gltf(&bare).expect("no TEXCOORD_1");
     assert!(model.meshes[0].fabric.is_none());
 }
+
+#[test]
+fn a_fabric_material_that_is_a_metal_is_kept_and_warned_about() {
+    use super::layered_pbr_import::fabric_from_extras;
+    let extras: serde_json::Value =
+        serde_json::from_str(r#"{"cloth":{"fabric":"wool_tabby","tile_m":0.04}}"#).unwrap();
+    let (fabric, warning) = fabric_from_extras(&extras, 0.0);
+    assert!(fabric.is_some() && warning.is_none(), "{warning:?}");
+    // (1 is also what a material without a metallicFactor has)
+    let (fabric, warning) = fabric_from_extras(&extras, 1.0);
+    assert!(fabric.is_some(), "the fabric is kept");
+    assert!(warning.is_some_and(|w| w.contains("metallicFactor 1")));
+    let bad: serde_json::Value = serde_json::from_str(r#"{"cloth":{"tile_m":0.04}}"#).unwrap();
+    let (fabric, warning) = fabric_from_extras(&bad, 0.0);
+    assert!(fabric.is_none() && warning.is_some_and(|w| w.contains("tile_m")));
+    let none: serde_json::Value = serde_json::from_str(r#"{"note":1}"#).unwrap();
+    assert_eq!(fabric_from_extras(&none, 1.0), (None, None));
+}

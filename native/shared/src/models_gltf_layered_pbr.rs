@@ -462,12 +462,31 @@ fn validate_layered_material(
 pub(super) fn fabric_from_material(
     mat: &gltf::Material<'_>,
 ) -> Option<crate::models::MaterialFabric> {
-    let cloth = mat
+    let extras = mat
         .extras()
         .as_ref()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
-        .and_then(|extras| extras.get("cloth").cloned())?;
-    let label = mat.name().unwrap_or("(unnamed)");
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())?;
+    let (fabric, warning) =
+        fabric_from_extras(&extras, mat.pbr_metallic_roughness().metallic_factor());
+    if let Some(warning) = warning {
+        log::warn!(
+            "bloom glTF: material {}: {warning}",
+            mat.name().unwrap_or("(unnamed)")
+        );
+    }
+    fabric
+}
+
+/// The fabric in a material's extras, and what is wrong with the entry or
+/// the material, if anything. `metallic` is the material's `metallicFactor`
+/// (1 where the file does not give one).
+pub(super) fn fabric_from_extras(
+    extras: &serde_json::Value,
+    metallic: f32,
+) -> (Option<crate::models::MaterialFabric>, Option<String>) {
+    let Some(cloth) = extras.get("cloth") else {
+        return (None, None);
+    };
     let name = cloth
         .get("fabric")
         .and_then(|v| v.as_str())
@@ -478,22 +497,27 @@ pub(super) fn fabric_from_material(
         .map(|v| v as f32)
         .filter(|v| v.is_finite() && *v > 0.0);
     let (Some(name), Some(tile_m)) = (name, tile_m) else {
-        log::warn!(
-            "bloom glTF: material {label}: extras.cloth needs \"fabric\" (a name) and \"tile_m\" \
-             (metres, over 0); drawn without a fabric"
+        return (
+            None,
+            Some(
+                "extras.cloth needs \"fabric\" (a name) and \"tile_m\" (metres, over 0); drawn \
+                 without a fabric"
+                    .to_owned(),
+            ),
         );
-        return None;
     };
     // (the fabric variant reads wear from the metallic channel of the material's own map)
-    let metallic = mat.pbr_metallic_roughness().metallic_factor();
-    if metallic != 0.0 {
-        log::warn!(
-            "bloom glTF: material {label} names fabric {name} but has metallicFactor {metallic}; \
-             a fabric material is not a metal (its map's blue channel is wear): set it to 0"
-        );
-    }
-    Some(crate::models::MaterialFabric {
-        name: name.into(),
-        tile_m,
-    })
+    let warning = (metallic != 0.0).then(|| {
+        format!(
+            "names fabric {name} but has metallicFactor {metallic}; a fabric material is not a \
+             metal (its map's blue channel is wear): set metallicFactor to 0"
+        )
+    });
+    (
+        Some(crate::models::MaterialFabric {
+            name: name.into(),
+            tile_m,
+        }),
+        warning,
+    )
 }

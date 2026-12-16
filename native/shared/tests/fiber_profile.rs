@@ -70,6 +70,7 @@ fn cache_cloth(eng: &mut EngineState) {
         material_name: Some("test_cloth_weave".into()),
         vertices: vertices.into(),
         secondary_tex_coords: None,
+        fabric: None,
         indices: vec![0, 1, 2, 0, 2, 3],
         texture_idx: None,
         normal_texture_idx: None,
