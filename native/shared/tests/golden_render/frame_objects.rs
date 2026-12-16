@@ -26,6 +26,7 @@ fn skinned_box(half: [f32; 3]) -> MeshData {
         material_name: None,
         vertices: vertices.into(),
         secondary_tex_coords: None,
+        fabric: None,
         indices,
         texture_idx: None,
         normal_texture_idx: None,

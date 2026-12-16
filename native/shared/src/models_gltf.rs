@@ -12,8 +12,8 @@ use std::borrow::Cow;
 #[path = "models_gltf_layered_pbr.rs"]
 mod layered_pbr_import;
 use layered_pbr_import::{
-    layered_pbr_from_material, retain_layered_normal_image_indices, retain_material_tex_coords_1,
-    texture_binding_from_info,
+    fabric_from_material, layered_pbr_from_material, retain_layered_normal_image_indices,
+    retain_material_tex_coords_1, texture_binding_from_info,
 };
 #[path = "models_gltf_material.rs"]
 mod material_import;
@@ -565,9 +565,11 @@ fn import_gltf_with_textures(
                         return None;
                     }
                 };
+                let fabric = fabric_from_material(&mat);
                 let secondary_tex_coords = retain_material_tex_coords_1(
                     transmission,
                     layered_pbr,
+                    fabric.is_some(),
                     positions.len(),
                     || {
                         reader
@@ -575,6 +577,8 @@ fn import_gltf_with_textures(
                             .map(|iter| iter.into_f32().collect())
                     },
                 );
+                // (a fabric without its coordinates cannot be drawn as one)
+                let fabric = fabric.filter(|_| secondary_tex_coords.is_some());
 
                 let tex_idx_of =
                     |img_idx: usize| -> Option<u32> { texture_indices.get(img_idx).copied() };
@@ -724,6 +728,7 @@ fn import_gltf_with_textures(
                     material_name: mat.name().map(std::sync::Arc::from),
                     vertices: vertices.into(),
                     secondary_tex_coords,
+                    fabric,
                     indices,
                     texture_idx: tex_idx,
                     normal_texture_idx: normal_tex_idx,
@@ -1079,12 +1084,20 @@ fn load_gltf_staged_impl(
                         return None;
                     }
                 };
-            let secondary_tex_coords =
-                retain_material_tex_coords_1(transmission, layered_pbr, positions.len(), || {
+            let fabric = fabric_from_material(&mat);
+            let secondary_tex_coords = retain_material_tex_coords_1(
+                transmission,
+                layered_pbr,
+                fabric.is_some(),
+                positions.len(),
+                || {
                     reader
                         .read_tex_coords(1)
                         .map(|iter| iter.into_f32().collect())
-                });
+                },
+            );
+            // (a fabric without its coordinates cannot be drawn as one)
+            let fabric = fabric.filter(|_| secondary_tex_coords.is_some());
 
             let tex_idx_of =
                 |img_idx: usize| -> Option<u32> { texture_indices.get(img_idx).copied() };
@@ -1234,6 +1247,7 @@ fn load_gltf_staged_impl(
                     material_name: mat.name().map(std::sync::Arc::from),
                     vertices: vertices.into(),
                     secondary_tex_coords,
+                    fabric,
                     indices,
                     texture_idx: tex_idx,
                     normal_texture_idx: normal_tex_idx,
@@ -1383,12 +1397,20 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
                     return None;
                 }
             };
-            let secondary_tex_coords =
-                retain_material_tex_coords_1(transmission, layered_pbr, positions.len(), || {
+            let fabric = fabric_from_material(&mat);
+            let secondary_tex_coords = retain_material_tex_coords_1(
+                transmission,
+                layered_pbr,
+                fabric.is_some(),
+                positions.len(),
+                || {
                     reader
                         .read_tex_coords(1)
                         .map(|iter| iter.into_f32().collect())
-                });
+                },
+            );
+            // (a fabric without its coordinates cannot be drawn as one)
+            let fabric = fabric.filter(|_| secondary_tex_coords.is_some());
             let color = [base_color[0], base_color[1], base_color[2], base_color[3]];
 
             let mut vertices = Vec::with_capacity(positions.len());
@@ -1433,6 +1455,7 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
                     material_name: mat.name().map(std::sync::Arc::from),
                     vertices: vertices.into(),
                     secondary_tex_coords,
+                    fabric,
                     indices,
                     texture_idx: None,
                     normal_texture_idx: None,

@@ -1272,3 +1272,99 @@ fn mask_image_with_cooked_coverage_mips_is_not_a_coverage_image() {
     let other = gltf::Gltf::from_slice(other.as_bytes()).unwrap();
     assert_eq!(mask_texture_coverage_references(&other).len(), 1);
 }
+
+/// A GLB with one piece of its JSON replaced (chunk lengths rebuilt).
+fn glb_with_json_edit(glb: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+    assert_eq!(json.matches(from).count(), 1, "{from}");
+    let mut json = json.replacen(from, to, 1).into_bytes();
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    let rest = &glb[20 + json_len..];
+    let total = 12 + 8 + json.len() + rest.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2_u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534A_u32.to_le_bytes());
+    out.extend_from_slice(&json);
+    out.extend_from_slice(rest);
+    out
+}
+
+#[test]
+fn a_material_that_names_a_fabric_keeps_texcoord_1_and_the_fabric() {
+    // (the physical textures of this file ask for TEXCOORD_0 only)
+    let named = |extras: &str, with_uv1: bool| {
+        glb_with_json_edit(
+            &physical_uv_triangle_glb(0, with_uv1),
+            r#""materials":[{"#,
+            &format!(r#""materials":[{{"extras":{extras},"#),
+        )
+    };
+    let good = named(r#"{"cloth":{"fabric":"wool_tabby","tile_m":0.04}}"#, true);
+    for (label, model) in [
+        ("plain", load_gltf(&good).expect("plain load")),
+        (
+            "staged",
+            load_gltf_staged(&good).expect("staged load").model,
+        ),
+    ] {
+        let mesh = &model.meshes[0];
+        assert_eq!(
+            mesh.fabric,
+            Some(crate::models::MaterialFabric {
+                name: "wool_tabby".into(),
+                tile_m: 0.04,
+            }),
+            "{label}"
+        );
+        assert_eq!(
+            mesh.secondary_tex_coords.as_deref(),
+            Some(&[[0.2, 0.3], [0.8, 0.3], [0.2, 0.9]][..]),
+            "{label}: a fabric's TEXCOORD_1 is kept exactly"
+        );
+    }
+    // an entry that cannot be used, and a fabric with no TEXCOORD_1 to lie in: no fabric, and
+    // nothing kept for it
+    for (what, glb) in [
+        (
+            "no tile size",
+            named(r#"{"cloth":{"fabric":"wool_tabby"}}"#, true),
+        ),
+        (
+            "tile of zero",
+            named(r#"{"cloth":{"fabric":"wool_tabby","tile_m":0}}"#, true),
+        ),
+        ("no name", named(r#"{"cloth":{"tile_m":0.04}}"#, true)),
+        ("other extras", named(r#"{"note":"plain"}"#, true)),
+    ] {
+        let model = load_gltf(&glb).expect(what);
+        assert!(model.meshes[0].fabric.is_none(), "{what}");
+        assert!(model.meshes[0].secondary_tex_coords.is_none(), "{what}");
+    }
+    let bare = named(r#"{"cloth":{"fabric":"wool_tabby","tile_m":0.04}}"#, false);
+    let model = load_gltf(&bare).expect("no TEXCOORD_1");
+    assert!(model.meshes[0].fabric.is_none());
+}
+
+#[test]
+fn a_fabric_material_that_is_a_metal_is_kept_and_warned_about() {
+    use super::layered_pbr_import::fabric_from_extras;
+    let extras: serde_json::Value =
+        serde_json::from_str(r#"{"cloth":{"fabric":"wool_tabby","tile_m":0.04}}"#).unwrap();
+    let (fabric, warning) = fabric_from_extras(&extras, 0.0);
+    assert!(fabric.is_some() && warning.is_none(), "{warning:?}");
+    // (1 is also what a material without a metallicFactor has)
+    let (fabric, warning) = fabric_from_extras(&extras, 1.0);
+    assert!(fabric.is_some(), "the fabric is kept");
+    assert!(warning.is_some_and(|w| w.contains("metallicFactor 1")));
+    let bad: serde_json::Value = serde_json::from_str(r#"{"cloth":{"tile_m":0.04}}"#).unwrap();
+    let (fabric, warning) = fabric_from_extras(&bad, 0.0);
+    assert!(fabric.is_none() && warning.is_some_and(|w| w.contains("tile_m")));
+    let none: serde_json::Value = serde_json::from_str(r#"{"note":1}"#).unwrap();
+    assert_eq!(fabric_from_extras(&none, 1.0), (None, None));
+}

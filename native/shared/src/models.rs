@@ -445,6 +445,19 @@ pub(crate) fn exclusive_texture_indices(meshes: &[Arc<MeshData>]) -> Vec<u32> {
     out
 }
 
+/// A material's tiling fabric: glTF material `extras.cloth = {"fabric": name,
+/// "tile_m": metres}`. TEXCOORD_1 of such a material is metres of cloth, U
+/// across the warps and V along the warp; one tile of the fabric's maps covers
+/// `tile_m` of it. The material's metallic-roughness texture then carries wear
+/// in its blue channel, so the material cannot be a metal: `metallicFactor`
+/// must be 0, and metal thread or sequins are a material of their own, cut out
+/// as geometry, without a fabric.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialFabric {
+    pub name: Arc<str>,
+    pub tile_m: f32,
+}
+
 #[derive(Clone)]
 pub struct MeshData {
     /// Original glTF material name, shared across primitive placements.
@@ -456,6 +469,9 @@ pub struct MeshData {
     /// transmission/thickness texture requests it. Keeping it out of
     /// `Vertex3D` preserves every ordinary vertex ABI and fetch footprint.
     pub secondary_tex_coords: Option<Vec<[f32; 2]>>,
+    /// The tiling fabric this material names (glTF material `extras.cloth`).
+    /// With one, TEXCOORD_1 is kept and is metres of cloth.
+    pub fabric: Option<MaterialFabric>,
     pub indices: Vec<u32>,
     pub texture_idx: Option<u32>,
     pub normal_texture_idx: Option<u32>,
@@ -938,6 +954,7 @@ impl ModelManager {
                 material_name: None,
                 vertices: vertices.into(),
                 secondary_tex_coords: None,
+                fabric: None,
                 indices,
                 texture_idx: None,
                 normal_texture_idx: None,
@@ -1063,6 +1080,7 @@ impl ModelManager {
                 material_name: None,
                 vertices: vertices.into(),
                 secondary_tex_coords: None,
+                fabric: None,
                 indices,
                 texture_idx: None,
                 normal_texture_idx: None,
@@ -1137,6 +1155,7 @@ impl ModelManager {
                 material_name: None,
                 vertices: vertices.into(),
                 secondary_tex_coords: None,
+                fabric: None,
                 indices,
                 texture_idx: None,
                 normal_texture_idx: None,
@@ -1273,6 +1292,7 @@ impl ModelManager {
                 material_name: None,
                 vertices: vertices.into(),
                 secondary_tex_coords: None,
+                fabric: None,
                 indices,
                 texture_idx: None,
                 normal_texture_idx: None,

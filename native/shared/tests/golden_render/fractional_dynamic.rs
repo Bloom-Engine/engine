@@ -335,6 +335,7 @@ fn fractional_skinned_motion_tracks_native_and_fresh_recovery() {
             material_name: None,
             vertices: vertices.into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices,
             texture_idx: Some(texture),
             normal_texture_idx: None,
@@ -468,6 +469,7 @@ fn fractional_alpha_tested_motion_tracks_native_and_fresh_recovery() {
             ]
             .into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices: vec![0, 1, 2, 0, 2, 3],
             texture_idx: Some(texture),
             normal_texture_idx: None,
@@ -807,6 +809,7 @@ fn fractional_procedural_foliage_tracks_native_at_fixed_time() {
             ]
             .into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices: vec![0, 1, 2, 0, 2, 3],
             texture_idx: Some(texture),
             normal_texture_idx: None,

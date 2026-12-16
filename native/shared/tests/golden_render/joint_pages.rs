@@ -125,6 +125,7 @@ fn cache_square(eng: &mut EngineState, handle: u64, joints: usize, half_size: f3
             ]
             .into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices: vec![0, 1, 2, 0, 2, 3],
             texture_idx: None,
             normal_texture_idx: None,

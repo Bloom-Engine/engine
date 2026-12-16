@@ -41,6 +41,7 @@ fn cloth_mesh(n: u32, color: [f32; 4], at: impl Fn(f32, f32) -> [f32; 3]) -> Mes
         material_name: None,
         vertices: vertices.into(),
         secondary_tex_coords: None,
+        fabric: None,
         indices,
         texture_idx: None,
         normal_texture_idx: None,

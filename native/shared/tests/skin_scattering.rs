@@ -98,6 +98,7 @@ fn mesh(name: Option<&str>, vertices: Vec<Vertex3D>, indices: Vec<u32>) -> MeshD
         material_name: name.map(Into::into),
         vertices: vertices.into(),
         secondary_tex_coords: None,
+        fabric: None,
         indices,
         texture_idx: None,
         normal_texture_idx: None,

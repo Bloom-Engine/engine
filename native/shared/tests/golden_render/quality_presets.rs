@@ -157,6 +157,7 @@ fn install_glossy_detail_fixture(eng: &mut EngineState) {
             material_name: None,
             vertices: vertices.into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices,
             texture_idx: Some(base_color),
             normal_texture_idx: Some(normal),

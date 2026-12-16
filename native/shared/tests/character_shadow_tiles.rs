@@ -159,6 +159,7 @@ fn cache_boxes(eng: &mut EngineState, handle: u64, vertices: Vec<Vertex3D>, indi
             material_name: None,
             vertices: vertices.into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices,
             texture_idx: None,
             normal_texture_idx: None,

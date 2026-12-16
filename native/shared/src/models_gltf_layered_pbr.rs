@@ -30,18 +30,19 @@ pub(super) fn retain_layered_normal_image_indices(
 pub(super) fn retain_material_tex_coords_1(
     transmission: crate::models::MaterialTransmission,
     layered_pbr: MaterialLayeredPbr,
+    fabric: bool,
     position_count: usize,
     read_values: impl FnOnce() -> Option<Vec<[f32; 2]>>,
 ) -> Option<Vec<[f32; 2]>> {
-    if !transmission.requests_tex_coord(1) && !layered_pbr.requests_tex_coord(1) {
+    if !fabric && !transmission.requests_tex_coord(1) && !layered_pbr.requests_tex_coord(1) {
         return None;
     }
     match read_values() {
         Some(values) if values.len() == position_count => Some(values),
         Some(values) => {
             log::warn!(
-                "bloom glTF: physical TEXCOORD_1 count {} does not match POSITION count {}; \
-                 preserving the material but using its scalar physical factor",
+                "bloom glTF: TEXCOORD_1 count {} does not match POSITION count {}; \
+                 preserving the material without it (scalar physical factor, no fabric)",
                 values.len(),
                 position_count,
             );
@@ -49,8 +50,8 @@ pub(super) fn retain_material_tex_coords_1(
         }
         None => {
             log::warn!(
-                "bloom glTF: physical texture requests TEXCOORD_1 but the primitive has no \
-                 TEXCOORD_1 accessor; preserving the material but using its scalar physical factor"
+                "bloom glTF: a physical texture or a fabric requests TEXCOORD_1 but the primitive \
+                 has no TEXCOORD_1 accessor; preserving the material without it"
             );
             None
         }
@@ -454,4 +455,69 @@ fn validate_layered_material(
     } else {
         Ok(out)
     }
+}
+
+/// The fabric a material names: `extras.cloth = {"fabric": name, "tile_m": metres}`.
+/// None, with a warning, when the entry is there but unusable.
+pub(super) fn fabric_from_material(
+    mat: &gltf::Material<'_>,
+) -> Option<crate::models::MaterialFabric> {
+    let extras = mat
+        .extras()
+        .as_ref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())?;
+    let (fabric, warning) =
+        fabric_from_extras(&extras, mat.pbr_metallic_roughness().metallic_factor());
+    if let Some(warning) = warning {
+        log::warn!(
+            "bloom glTF: material {}: {warning}",
+            mat.name().unwrap_or("(unnamed)")
+        );
+    }
+    fabric
+}
+
+/// The fabric in a material's extras, and what is wrong with the entry or
+/// the material, if anything. `metallic` is the material's `metallicFactor`
+/// (1 where the file does not give one).
+pub(super) fn fabric_from_extras(
+    extras: &serde_json::Value,
+    metallic: f32,
+) -> (Option<crate::models::MaterialFabric>, Option<String>) {
+    let Some(cloth) = extras.get("cloth") else {
+        return (None, None);
+    };
+    let name = cloth
+        .get("fabric")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let tile_m = cloth
+        .get("tile_m")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let (Some(name), Some(tile_m)) = (name, tile_m) else {
+        return (
+            None,
+            Some(
+                "extras.cloth needs \"fabric\" (a name) and \"tile_m\" (metres, over 0); drawn \
+                 without a fabric"
+                    .to_owned(),
+            ),
+        );
+    };
+    // (the fabric variant reads wear from the metallic channel of the material's own map)
+    let warning = (metallic != 0.0).then(|| {
+        format!(
+            "names fabric {name} but has metallicFactor {metallic}; a fabric material is not a \
+             metal (its map's blue channel is wear): set metallicFactor to 0"
+        )
+    });
+    (
+        Some(crate::models::MaterialFabric {
+            name: name.into(),
+            tile_m,
+        }),
+        warning,
+    )
 }
