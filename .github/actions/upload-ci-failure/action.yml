@@ -13,7 +13,6 @@ runs:
         path: |
           target/ci
           native/shared/tests/golden/**/*.actual.png
-          native/bgpu/tests/golden/*.actual.png
           tools/quality/out
         if-no-files-found: warn
         retention-days: 14

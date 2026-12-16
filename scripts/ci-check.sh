@@ -80,7 +80,7 @@ done
 
 lane_components() {
   case "$1" in
-    quick) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory bgpu-alone" ;;
+    quick) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory" ;;
     full) printf '%s\n' "contracts file-ratchet gpu-facade fmt clippy shared-tests wasm-check quality-contract example-inventory host-build wasm-build shared-tests-backend package-check" ;;
     web) printf '%s\n' "wasm-check wasm-build browser-smoke" ;;
     cross) printf '%s\n' "target-check" ;;
@@ -256,7 +256,7 @@ run_component() {
       node tools/validate-ffi.js
       hr "documentation and package contracts"
       node tools/validate-docs.js
-      hr "render backend layer: no direct wgpu use outside native/bgpu/src/gpu"
+      hr "render backend layer: no direct wgpu use in the engine (bgpu is the only place for a graphics API)"
       python3 tools/gpu_facade.py --check
       ;;
     file-ratchet)
@@ -265,61 +265,27 @@ run_component() {
       hr "file-size ratchet"
       known_red file-ratchet node tools/check-file-lines.js
       ;;
-    bgpu-alone)
-      # bgpu without the engine, as an outside program gets it (docs/rfc/0004-bgpu.md): its own
-      # lock, no engine crate in the build, its tests, examples and docs; and the browser's backend.
-      hr "bgpu alone: cargo build --locked --all-targets (library, tests, examples), no engine crate"
-      (
-        cd native/bgpu
-        cargo build --release --locked --all-targets
-        if cargo tree --locked -e normal,build --prefix none | grep -qE '^bloom-'; then
-          echo "bgpu's dependency tree has an engine crate in it" >&2
-          exit 1
-        fi
-      )
-      hr "bgpu alone for the browser: cargo check --locked --target wasm32-unknown-unknown --features web"
-      ( cd native/bgpu && cargo check --release --locked --target wasm32-unknown-unknown --features web )
-      ;;
     package-check)
       hr "the npm package as installed: every platform crate's manifest resolves from it"
       tools/ci/package_check.sh
+      hr "the pinned bgpu is a commit of Bloom-Engine/bgpu's main"
+      tools/ci/bgpu_rev.sh
       ;;
     gpu-facade)
       # Its own job too, so a red contracts job cannot hide it.
       # No Cargo here: the checks that read bgpu where Cargo has it run in shared-tests on Linux.
-      hr "render backend layer: no direct wgpu use outside native/bgpu/src/gpu"
+      hr "render backend layer: no direct wgpu use in the engine (bgpu is the only place for a graphics API)"
       python3 tools/gpu_facade.py --check
-      # bgpu's own two checks, on native/bgpu (bgpu.yml runs them too; they leave with bgpu, RFC 0004 step 6d).
-      hr "bgpu: no backend names wgpu (native/bgpu/ci/facade_check.py)"
-      python3 native/bgpu/ci/facade_check.py
-      hr "bgpu: api.rs against the backends and the external template (native/bgpu/ci/api_check.py)"
-      python3 native/bgpu/ci/api_check.py --check
-      python3 native/bgpu/ci/api_check.py --self-test
       ;;
     fmt)
       hr "bloom-shared: cargo fmt --check"
       ( cd native/shared && known_red fmt cargo fmt --check )
-      hr "bgpu: cargo fmt --check"
-      ( cd native/bgpu && cargo fmt --check )
       ;;
     clippy)
       # Apart from fmt, so that formatting cannot keep it from running.
       hr "bloom-shared: strict clippy correctness/performance policy"
       (
         cd native/shared
-        cargo clippy --release --no-deps -- \
-          -A warnings \
-          -D clippy::correctness \
-          -D clippy::suspicious \
-          -D clippy::perf \
-          -A clippy::empty-line-after-doc-comments \
-          -A clippy::manual-memcpy \
-          -A clippy::not-unsafe-ptr-arg-deref \
-          -A clippy::cloned-ref-to-slice-refs
-      )
-      hr "bgpu: strict clippy correctness/performance policy"
-      (
-        cd native/bgpu
         cargo clippy --release --no-deps -- \
           -A warnings \
           -D clippy::correctness \
@@ -337,8 +303,6 @@ run_component() {
         # Bloom's Direct3D 12, Windows' default (issue 329, A5), on the runner's software adapter
         # (WARP): green, every suite.
         ( cd native/shared && cargo test --release )
-        hr "bgpu: cargo test --release (its own tests: the backends, the vocabulary, the checks)"
-        ( cd native/bgpu && cargo test --release )
         # The external-backend seam over the Direct3D 12 base: the stub re-exports the base's names,
         # so this proves the seam compiles here (the run is the Vulkan base's, on lavapipe). The
         # folder must be an absolute Windows path: cygpath gives one under Git Bash.
@@ -352,8 +316,6 @@ run_component() {
         )
       else
         ( cd native/shared && cargo test --release )
-        hr "bgpu: cargo test --release (its own tests: the backends, the vocabulary, the checks)"
-        ( cd native/bgpu && cargo test --release )
         if [ "$host_crate" = linux ]; then
           # The checks that read bgpu where Cargo has it for the engine (tools/bgpu_source.py), so the engine
           # is held to the bgpu it builds with: here, where Cargo has the crates already.
@@ -373,9 +335,6 @@ run_component() {
       else
         hr "bloom-shared: cargo test --release --features $BLOOM_BACKEND_FEATURE"
         ( cd native/shared && cargo test --release --features "$BLOOM_BACKEND_FEATURE" )
-        # bgpu's integration tests (native/bgpu/tests) on that backend too: they were bloom-shared's.
-        hr "bgpu: cargo test --release --features $BLOOM_BACKEND_FEATURE --tests"
-        ( cd native/bgpu && cargo test --release --features "$BLOOM_BACKEND_FEATURE" --tests )
       fi
       ;;
     wasm-check)
@@ -476,14 +435,14 @@ run_component() {
       ;;
     external-backend)
       # The seam for a backend whose source is outside this repository (docs/gpu-interface.md, "An
-      # external backend"): the stub in native/bgpu/tests/external_backend_stub, over the Vulkan
+      # external backend"): the stub in bgpu's tests/external_backend_stub, over the Vulkan
       # base, built through the seam, and the golden suite on lavapipe through it, held to the
       # list the Vulkan run is held to. The seam cannot rot without this going red.
-      # The template of an external backend with no base (native/bgpu/tests/external_backend_template,
+      # The template of an external backend with no base (bgpu's tests/external_backend_template,
       # every body todo!()): the library and its tests must compile through it, so the shape the
       # first private backends have is built, and the template cannot fall behind the engine.
-      # bgpu's folder from Cargo (tools/bgpu_source.py): native/bgpu now, a git checkout once bgpu is
-      # its own repository. It must have every file the engine's tools read there.
+      # bgpu's folder from Cargo (tools/bgpu_source.py): Cargo's checkout of the pinned commit of
+      # Bloom-Engine/bgpu. It must have every file the engine's tools read there.
       hr "bgpu's folder as Cargo gives it (tools/bgpu_source.py) has what the engine's tools read there"
       bgpu="$(python3 tools/bgpu_source.py)" || return 1
       echo "bgpu: $bgpu"
@@ -514,8 +473,8 @@ run_component() {
       # synchronization checks (vulkan-results/validation-native-validation.txt counts the messages).
       hr "Bloom's Vulkan on lavapipe: tools/vulkan_run.py --quick"
       BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan python3 tools/vulkan_run.py --quick
-      # bgpu's own tests on lavapipe are not run here: its conformance kit runs them in bgpu.yml's
-      # lavapipe-linux job (native/bgpu/ci/kit.sh). Row 1 there is the whole library with the Vulkan
+      # bgpu's own tests on lavapipe are not run here: its conformance kit runs them in its workflow's
+      # lavapipe-linux job (ci/kit.sh, in Bloom-Engine/bgpu). Row 1 there is the whole library with the Vulkan
       # rig required and every test's "ok" line; row 2 the API tests (golden pictures, ray queries,
       # refits, negotiation); row 3 the window on Xvfb. What stays here is the engine on Bloom's Vulkan.
       # The library's other GPU tests (transient pool, virtual geometry, occlusion, ...): they return
@@ -765,7 +724,7 @@ run_component() {
       # BLOOM_VULKAN_INFO for the engine's tests (gpu_env.rs), BGPU_INFO for bgpu's own.
       export BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan BLOOM_VULKAN_INFO=1 BGPU_INFO=1
       # bgpu's own tests (the unit tests with the rig, the ray against a known triangle, the refit
-      # ordering, device negotiation) run in bgpu.yml's lavapipe-windows job (native/bgpu/ci/kit.sh).
+      # ordering, device negotiation) run in bgpu's lavapipe-windows job (ci/kit.sh, in Bloom-Engine/bgpu).
       hr "the visibility raster on Bloom's Vulkan (Windows lavapipe), draws counted by the GPU"
       (
         cd native/shared
@@ -945,14 +904,19 @@ run_component() {
         --out "$vg_stress_out"
       ;;
     bgpu-metal-tests)
-      # bgpu's conformance kit on this Mac's Metal (native/bgpu/ci/kit.sh metal), ray queries
-      # required: bgpu.yml's metal job runs the same kit on GitHub's virtual Mac, which cannot trace
+      # bgpu's conformance kit on this Mac's Metal (ci/kit.sh metal of the bgpu Cargo has for the
+      # engine, tools/bgpu_source.py), ray queries required: bgpu's own metal job (its repository's
+      # workflow) runs the same kit on GitHub's virtual Mac, which cannot trace
       # rays, has no MetalFX temporal scaler and no MULTI_DRAW_INDIRECT_COUNT, so its ray tests skip.
       # Here a skipped ray test is "KIT PROVED NOTHING". The kit runs the whole library (the eight
       # groups this row ran by name before, with their "ok" lines required) and the API tests.
       hr "bgpu's conformance kit on Bloom's Metal, ray queries required"
+      bgpu="$(python3 tools/bgpu_source.py)" || return 1
+      echo "bgpu: $bgpu"
       kit=0
-      BGPU_REQUIRE_RAY_QUERY=1 native/bgpu/ci/kit.sh metal "$ROOT/metal-results/kit" || kit=$?
+      # Built outside Cargo's checkout of bgpu, which is not a place for build output.
+      BGPU_REQUIRE_RAY_QUERY=1 CARGO_TARGET_DIR="$ROOT/target/bgpu-kit" \
+        bash "$bgpu/ci/kit.sh" metal "$ROOT/metal-results/kit" || kit=$?
       if [ "$kit" -ne 0 ]; then
         return "$kit"
       fi
