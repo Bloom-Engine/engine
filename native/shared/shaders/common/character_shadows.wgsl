@@ -113,15 +113,20 @@ fn sample_character_shadow(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2
         if (dist > 0.0 && bayer4(u32(frag_xy.x), u32(frag_xy.y)) > 1.0 - dist / t.hi.w) {
             continue;
         }
-        // The receiver's normal offset and depth bias, in this tile's texel and
-        // growing with the slope to the light. A surface the sun grazes (the
-        // side of a neck under a chin, a cheek by the hood) crosses many depths
-        // within one texel, so the flat one-texel bias read it as shadowing
-        // itself: texel-sized blocks of acne.
-        let ndl = clamp(dot(geo_n, normalize(lighting.light_dir.xyz)), 0.0, 1.0);
+        // The receiver's offset and depth bias, in this tile's texel and growing
+        // with the slope to the light. A surface the sun grazes (the side of a
+        // neck under a chin, a cheek by the hood) crosses many depths within one
+        // texel, so the flat one-texel bias read it as shadowing itself:
+        // texel-sized blocks of acne. The offset goes toward the light, not
+        // along the normal: the normal's sideways part moved every shadow edge
+        // by the offset times the tangent of the sun's angle (3.5 mm instead of
+        // Cycles' 1.0 at a 45-degree sun, 5.9 instead of 1.7 at 60;
+        // tools/skin_reference), and along the light it moves none.
+        let to_light = normalize(lighting.light_dir.xyz);
+        let ndl = clamp(dot(geo_n, to_light), 0.0, 1.0);
         let sin_l = sqrt(1.0 - ndl * ndl);
         let slope = min(sin_l / max(ndl, 0.05), 8.0);
-        let recv_pos = world_pos + geo_n * t.lo.w * (1.5 + 2.0 * sin_l);
+        let recv_pos = world_pos + to_light * t.lo.w * (1.5 + 2.0 * sin_l);
         let clip = t.vp * vec4<f32>(recv_pos, 1.0);
         let ndc = clip.xyz / clip.w;
         if (any(abs(ndc.xy) > vec2<f32>(1.0)) || ndc.z < 0.0 || ndc.z > 1.0) {
