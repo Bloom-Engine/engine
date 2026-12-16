@@ -5,10 +5,9 @@
 Any linear EXR of the same size and camera can be measured the same way, so the engine's render of a case
 (written as EXR) and Cycles' are compared number for number:
 - slab_shadow_edge: per channel, where the light falls to 50 %, 10 % and 1 % of the lit level, in mm from
-  the geometric shadow edge (positive into the shadow). Note: Cycles' own 50 % point is not at 0 and
-  drifts with the sun's angle (-0.55, -1.02, -1.72 mm at 30, 45, 60 degrees from vertical): either the
-  computed edge is off by about that much or it is Cycles' scattering; it is not settled. It does not
-  affect an engine-to-Cycles comparison, which runs the same code on both;
+  the geometric shadow edge (positive into the shadow), which the bar's lower face casts. (Taken from
+  the bar's middle, as at first, the edge was 1 mm times the sun's tangent off: Cycles' 50 % point read
+  -0.55, -1.02, -1.72 mm at 30, 45, 60 degrees from vertical.)
 - thin_gaps: on the slab in a thin wall's shadow, at distances along the light from the wall, RGB as a
   fraction of the lit slab: whether a receiver's bias lifts points near their caster out of its shadow;
 - fins_backlit: mean RGB at each fin's centre, as a fraction of the sun's irradiance;
@@ -85,7 +84,8 @@ for case in spec["cases"]:
         # the shadow of the bar spans x in [x0, x1]: the bar's footprint moved along the sun by its height
         bar = case["geometry"][1]
         d = case["sun"]["direction"]
-        shift = -bar["center"][2] * d[0] / d[2]
+        # (the edge on the light's side is cast by the bar's lower face)
+        shift = -(bar["center"][2] - bar["size"][2] / 2) * d[0] / d[2]
         edge = bar["center"][0] - bar["size"][0] / 2 + shift
         y = h // 2
         mm_per_px = case["camera"]["plane_width"] / w * 1000.0

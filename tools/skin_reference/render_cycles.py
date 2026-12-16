@@ -1,9 +1,12 @@
 """Render the subsurface-scattering reference scenes of spec.json with Cycles' random walk.
 
-    blender --background --factory-startup --python render_cycles.py -- spec.json <outdir> [--case name] [--samples N]
+    blender --background --factory-startup --python render_cycles.py -- spec.json <outdir> [--case name] [--samples N] [--calibrated]
 
 Writes <outdir>/<case>.exr (linear, 32-bit float RGBA) and <case>.png (the spec's exposure and view
 transform, for looking at). Blender 4.x and 5.x.
+
+--calibrated: the skin's base colour is calibration.json's (calibrate_cycles.py), at which Cycles reflects
+the spec's albedo; without it the base colour is the albedo itself.
 """
 
 import json
@@ -22,6 +25,11 @@ only = argv[argv.index("--case") + 1] if "--case" in argv else None
 samples_override = int(argv[argv.index("--samples") + 1]) if "--samples" in argv else None
 spec = json.load(open(spec_path))
 os.makedirs(outdir, exist_ok=True)
+skin_base_colour = spec["skin"]["albedo_linear"]
+if "--calibrated" in argv:
+    calibration = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibration.json")))
+    assert calibration["albedo_linear"] == spec["skin"]["albedo_linear"], "calibration.json is for another albedo"
+    skin_base_colour = calibration["calibrated_base_colour"]
 
 
 def principled(name, albedo, roughness, sss=None):
@@ -102,7 +110,7 @@ def render_case(case):
     world.node_tree.nodes["Background"].inputs["Strength"].default_value = 1.0
     scene.world = world
 
-    materials = {"skin": principled("skin", spec["skin"]["albedo_linear"], spec["skin"]["roughness"], spec["skin"])}
+    materials = {"skin": principled("skin", skin_base_colour, spec["skin"]["roughness"], spec["skin"])}
     for name, m in spec["materials"].items():
         materials[name] = principled(name, m["albedo_linear"], m["roughness"])
     for g in case["geometry"]:

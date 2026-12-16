@@ -25,11 +25,20 @@ pub(super) fn candidate(
 pub(super) struct SkinProfiles {
     widths: HashMap<String, [f32; 3]>,
     pipelines: Option<[MeshPipelines; 2]>,
+    /// The same, writing the light entering the skin to the main pass's fifth
+    /// target (skin_scattering.rs); built with the first profile where that
+    /// target exists.
+    scattering_pipelines: Option<[MeshPipelines; 2]>,
 }
 
 impl SkinProfiles {
-    pub(super) fn pipeline(&self, prepassed: bool) -> &MeshPipelines {
-        &self.pipelines.as_ref().expect("registered skin profile")[prepassed as usize]
+    pub(super) fn pipeline(&self, prepassed: bool, scattering: bool) -> &MeshPipelines {
+        let pipelines = if scattering {
+            self.scattering_pipelines.as_ref()
+        } else {
+            self.pipelines.as_ref()
+        };
+        &pipelines.expect("registered skin profile")[prepassed as usize]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -37,6 +46,7 @@ impl SkinProfiles {
         &self,
         device: &gpu::Device,
         queue: &gpu::Queue,
+        scattering_scale: f32,
         name: Option<&str>,
         uniform: &gpu::Buffer,
         vertices: &[Vertex3D],
@@ -53,7 +63,9 @@ impl SkinProfiles {
         queue.write_buffer(
             uniform,
             std::mem::offset_of!(SceneMaterialUniforms, spec_gloss) as u64,
-            bytemuck::bytes_of(width),
+            // (the fourth lane: the mean scattering distance in metres the scattering
+            // variant fades the wrap by; 0 without scattering)
+            bytemuck::bytes_of(&[width[0], width[1], width[2], scattering_scale]),
         );
         Some(previous.unwrap_or_else(|| {
             let weights = skin_boundary::weights(vertices, indices);
@@ -80,14 +92,27 @@ impl Renderer {
                 return true;
             }
             if self.skin_profiles.pipelines.is_none() {
-                self.skin_profiles.pipelines = Some(self.create_skin_pipelines());
+                self.skin_profiles.pipelines = Some(self.create_skin_pipelines(false));
+                if super::skin_scattering::decided() {
+                    self.skin_profiles.scattering_pipelines =
+                        Some(self.create_skin_pipelines(true));
+                }
             }
             self.skin_profiles.widths.insert(suffix.to_owned(), width);
         }
+        self.rebind_skin_profiles();
+        true
+    }
+
+    /// Match every cached mesh against the profiles again and write its widths
+    /// (after a profile or the scattering's scale changed).
+    pub(super) fn rebind_skin_profiles(&mut self) {
+        let scattering_scale = self.skin_scattering.shader_scale();
         for mesh in self.model_gpu_cache.values_mut().flatten().flatten() {
             mesh.skin_mask = self.skin_profiles.bind(
                 &self.device,
                 &self.queue,
+                scattering_scale,
                 mesh.skin_candidate.as_deref(),
                 &mesh._material_uniform,
                 mesh.cpu_vertices.as_deref().unwrap_or_default(),
@@ -95,10 +120,9 @@ impl Renderer {
                 mesh.skin_mask.take(),
             );
         }
-        true
     }
 
-    fn create_skin_pipelines(&self) -> [MeshPipelines; 2] {
+    fn create_skin_pipelines(&self, scattering: bool) -> [MeshPipelines; 2] {
         let base = specialized_scene_shader_source_from(
             mobile_shading::scene_shader(SCENE_SHADER),
             self.froxel.is_some(),
@@ -111,6 +135,11 @@ impl Renderer {
             base
         };
         let source = skin_shader_source(&base);
+        let source = if scattering {
+            skin_scattering_shader_source(&source)
+        } else {
+            source
+        };
         let layout = self
             .device
             .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
@@ -151,7 +180,12 @@ impl Renderer {
                 } else {
                     Some(gpu::Face::Back)
                 },
-                "skin_material",
+                scattering,
+                if scattering {
+                    "skin_scattering_material"
+                } else {
+                    "skin_material"
+                },
             )
         })
     }
@@ -206,6 +240,7 @@ impl Renderer {
                 } else {
                     Some(gpu::Face::Back)
                 },
+                false,
                 "character_tile_material",
             )
         }));
@@ -247,6 +282,29 @@ fn skin_shader_source(base: &str) -> String {
         source,
         include_str!("../../shaders/common/skin_profile.wgsl")
     )
+}
+
+/// The scattering variant of a skin shader (skin_scattering.rs): the light
+/// entering the skin, without its albedo, and the view depth go to a fifth
+/// colour target. Direct light adds itself in `shade_pbr_f0` (the sun's shadow
+/// is handed to it); the indirect diffuse light is what `lit` holds before the
+/// direct lights, and the diffuse environment.
+fn skin_scattering_shader_source(skin: &str) -> String {
+    const EDITS: [(&str, &str); 5] = [
+        ("    @location(3) albedo: vec4<f32>,\n};",
+         "    @location(3) albedo: vec4<f32>,\n    @location(4) skin_light: vec4<f32>,\n};"),
+        ("skin_weight = in.skin_weight.x; skin_curvature = in.skin_weight.y;",
+         "skin_weight = in.skin_weight.x; skin_curvature = in.skin_weight.y; skin_wrap_scale = skin_wrap_fade(in.world_pos);"),
+        ("    let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);",
+         "    let skin_indirect = lit;\n    let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);"),
+        ("        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,",
+         "        skin_light_scale = direct_shadow;\n        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,"),
+        ("            1.0 - shadow_factor,\n        ),\n    );",
+         "            1.0 - shadow_factor,\n        ),\n        skin_light_out(skin_indirect + ibl_diffuse * indirect_shadow, base_color, in.curr_clip.w),\n    );"),
+    ];
+    EDITS.iter().fold(skin.to_owned(), |source, (from, to)| {
+        replace_once(&source, from, to)
+    })
 }
 
 #[cfg(test)]

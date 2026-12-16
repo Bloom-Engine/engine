@@ -462,9 +462,14 @@ impl Renderer {
                     gpu::StoreOp::Store,
                 )),
             ];
+            let color_attachments = skin_scattering::main_attachments(
+                color_attachments,
+                self.skin_scattering.target(),
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+            );
             let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_hdr_pass"),
-                color: color_attachments,
+                color: &color_attachments,
                 depth: Some(gpu::DepthTarget::new(
                     &self.depth_view,
                     // EN-044 — LOAD, not Clear: the depth prepass just primed this
@@ -590,6 +595,7 @@ impl Renderer {
                 } else {
                     &self.scene_pipeline
                 };
+                let skin_scattering = self.skin_scattering.active();
                 // (layered, uv1, vertex format); each picked per draw.
                 let mut current_cached_pipeline = None;
                 pass.set_bind_group(1, &self.lighting_bind_group, &[]);
@@ -719,9 +725,12 @@ impl Renderer {
                                             draw.layout,
                                         ));
                                     } else if mesh.skin_mask.is_some() {
+                                        if skin_scattering {
+                                            self.skin_scattering.mark_drawn();
+                                        }
                                         pass.set_pipeline(
                                             self.skin_profiles
-                                                .pipeline(cached_prepassed)
+                                                .pipeline(cached_prepassed, skin_scattering)
                                                 .get(draw.layout),
                                         );
                                     } else if let (true, Some(tiles)) = (tiled, character_tiles) {
@@ -797,6 +806,9 @@ impl Renderer {
             }
         }
 
+        // The skin's light is spread before anything is drawn over the skin.
+        self.record_skin_scattering(encoder, profiler);
+
         // Camera-space 3D overlay (viewmodels, cockpit geometry, held tools).
         // It shares the native PBR pipeline and HDR targets with the world but
         // uses an independent freshly-cleared depth buffer. The world depth is
@@ -840,9 +852,14 @@ impl Renderer {
                     gpu::StoreOp::Store,
                 )),
             ];
+            let overlay_color_attachments = skin_scattering::main_attachments(
+                overlay_color_attachments,
+                self.skin_scattering.target(),
+                gpu::LoadOp::Load,
+            );
             let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_hdr_overlay_pass"),
-                color: overlay_color_attachments,
+                color: &overlay_color_attachments,
                 depth: Some(gpu::DepthTarget::new(
                     &self.overlay_depth_view,
                     gpu::LoadOp::Clear(1.0),

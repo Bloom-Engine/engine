@@ -26,6 +26,8 @@ fn engine(w: u32, h: u32) -> Option<EngineState> {
     // (SKIN_REF_TILES=0: the cascades alone, for comparison)
     let tiles = std::env::var("SKIN_REF_TILES").map_or(1, |t| t.parse().expect("SKIN_REF_TILES"));
     bloom_shared::character_shadows::store_capacity(tiles);
+    // SKIN_REF_SCATTER=0: the profile's wrap alone, without the scattering passes
+    bloom_shared::renderer::skin_scattering::store_requested(scatter());
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         backend_options: gpu::BackendOptions::from_env_or_default(),
@@ -61,6 +63,10 @@ fn engine(w: u32, h: u32) -> Option<EngineState> {
     // (vertex occlusion marks the surfaces as rooms', whose floor is 0)
     r.set_vertex_occlusion(true);
     Some(eng)
+}
+
+fn scatter() -> bool {
+    std::env::var("SKIN_REF_SCATTER").map_or(true, |s| s != "0")
 }
 
 fn vec3(v: &Value) -> [f32; 3] {
@@ -191,9 +197,15 @@ fn render_skin_reference_scenes() {
         eprintln!("no GPU adapter; nothing rendered");
         return;
     };
-    // the engine's skin widths today are wrap fractions; the new scattering reads the radii
+    // the profile's widths are wrap fractions (what stands in for scattering at a distance);
+    // the scattering passes read the spec's radii
     eng.renderer
         .set_skin_material_profile(SKIN_SUFFIX, [0.5, 0.2, 0.1]);
+    if scatter() {
+        assert!(eng
+            .renderer
+            .set_skin_scattering(vec3(&skin["radius_mm"]), albedo));
+    }
 
     for (case_index, case) in spec["cases"].as_array().unwrap().iter().enumerate() {
         let name = case["name"].as_str().unwrap();

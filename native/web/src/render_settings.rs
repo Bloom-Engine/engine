@@ -199,9 +199,27 @@ pub fn bloom_set_room_patch(
 }
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
-pub fn bloom_set_room_occluder(index: f64, slot: f64, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, radius: f64) -> f64 {
-    if !(index >= 0.0) || !(slot >= 0.0) { return 0.0; }
-    engine().renderer.set_room_occluder(index as usize, slot as usize, [ax, ay, az], [bx, by, bz], radius) as u8 as f64
+pub fn bloom_set_room_occluder(
+    index: f64,
+    slot: f64,
+    ax: f64,
+    ay: f64,
+    az: f64,
+    bx: f64,
+    by: f64,
+    bz: f64,
+    radius: f64,
+) -> f64 {
+    if !(index >= 0.0) || !(slot >= 0.0) {
+        return 0.0;
+    }
+    engine().renderer.set_room_occluder(
+        index as usize,
+        slot as usize,
+        [ax, ay, az],
+        [bx, by, bz],
+        radius,
+    ) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_set_model_sheet_transmission(model: f64, amount: f64) -> f64 {
@@ -249,6 +267,17 @@ pub fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
 #[wasm_bindgen]
 pub fn bloom_set_character_shadow_capacity(tiles: f64) -> f64 {
     bloom_shared::character_shadows::store_capacity(tiles.max(0.0) as u32) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_set_skin_scattering_capacity(on: f64) -> f64 {
+    bloom_shared::renderer::skin_scattering::store_requested(on != 0.0) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_set_skin_scattering(rr: f64, rg: f64, rb: f64, ar: f64, ag: f64, ab: f64) -> f64 {
+    engine().renderer.set_skin_scattering(
+        [rr as f32, rg as f32, rb as f32],
+        [ar as f32, ag as f32, ab as f32],
+    ) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_set_character_shadows(count: f64, range: f64) -> f64 {

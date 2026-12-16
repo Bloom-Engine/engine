@@ -55,9 +55,14 @@ impl Renderer {
                     gpu::StoreOp::Store,
                 )),
             ];
+            let attachments = super::skin_scattering::main_attachments(
+                attachments,
+                self.skin_scattering.target(),
+                gpu::LoadOp::Load,
+            );
             let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("bloom_material_pass"),
-                color: attachments,
+                color: &attachments,
                 depth: Some(gpu::DepthTarget::new(
                     &self.depth_view,
                     gpu::LoadOp::Load,

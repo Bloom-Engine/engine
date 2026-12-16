@@ -917,6 +917,8 @@ pub fn compile_material(
         blend: Some(translucent_blend),
         write_mask: gpu::ColorWrites::ALL,
     })];
+    // (opaque materials are drawn in the main pass: its fifth target, where it has one)
+    let opaque_targets = super::skin_scattering::main_targets(&opaque_targets, false);
     let targets: &[Option<gpu::ColorTargetState>] = match desc.profile {
         FragmentProfile::Opaque => &opaque_targets,
         FragmentProfile::Translucent => &translucent_targets,

@@ -186,6 +186,22 @@ declare function bloom_set_skin_material_profile(nameSuffix: string, red: number
 export function setSkinMaterialProfile(nameSuffix: string, red: number, green: number, blue: number): boolean {
   return bloom_set_skin_material_profile(nameSuffix, red, green, blue) !== 0;
 }
+declare function bloom_set_skin_scattering_capacity(on: number): number;
+/** Reserve the skin's colour target in the main pass (one RGBA16F target and one more of the same size, 16 bytes a pixel
+ * together). Call before initWindow. Not available with the reduced scene shader (low tier, mobile) or under five colour
+ * attachments: setSkinScattering then returns false. False after the window exists. */
+export function setSkinScatteringCapacity(on: boolean): boolean {
+  return bloom_set_skin_scattering_capacity(on ? 1 : 0) !== 0;
+}
+declare function bloom_set_skin_scattering(radiusRed: number, radiusGreen: number, radiusBlue: number, albedoRed: number, albedoGreen: number, albedoBlue: number): number;
+/** Subsurface scattering on the materials of setSkinMaterialProfile: light entering the skin leaves it up to a few millimetres
+ * away. Radii are the per-channel scattering radius in millimetres (Cycles' random-walk subsurface radius; skin is about
+ * 3.67, 1.37, 0.68), albedo the skin's mean linear albedo, which shapes the profile. Close up the passes replace the profile's
+ * wrap; at a distance, where the radius is under a pixel, the wrap stays. Three zero radii turn it off.
+ * False without setSkinScatteringCapacity or for values out of range. */
+export function setSkinScattering(radiusRed: number, radiusGreen: number, radiusBlue: number, albedoRed: number, albedoGreen: number, albedoBlue: number): boolean {
+  return bloom_set_skin_scattering(radiusRed, radiusGreen, radiusBlue, albedoRed, albedoGreen, albedoBlue) !== 0;
+}
 declare function bloom_set_shadow_filter_4tap(on: number): number;
 declare function bloom_set_shadow_map_size(texels: number): number;
 declare function bloom_set_ssao_downscale(divisor: number): number;

@@ -919,6 +919,7 @@ fn create_layered_opaque_pipeline(
         secondary_uv.then(secondary_uv_desc),
         prepassed,
         Some(gpu::Face::Back),
+        false,
         label,
     )
 }
@@ -932,11 +933,12 @@ pub(super) fn opaque_material_pipeline(
     sidecar: Option<gpu::VertexBufferLayout<'_>>,
     prepassed: bool,
     cull_mode: Option<gpu::Face>,
+    writes_skin_light: bool,
     label: &'static str,
 ) -> MeshPipelines {
     let mut buffers = vec![Vertex3D::desc()];
     buffers.extend(sidecar);
-    let targets = scene_main_targets();
+    let targets = super::skin_scattering::main_targets(&scene_main_targets(), writes_skin_light);
     MeshPipelines::lazy(
         device,
         &gpu::RenderPipelineDescriptor {

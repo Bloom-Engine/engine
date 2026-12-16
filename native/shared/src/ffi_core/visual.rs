@@ -451,10 +451,28 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
-        pub extern "C" fn bloom_set_room_occluder(index: f64, slot: f64, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, radius: f64) -> f64 {
+        pub extern "C" fn bloom_set_room_occluder(
+            index: f64,
+            slot: f64,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            bx: f64,
+            by: f64,
+            bz: f64,
+            radius: f64,
+        ) -> f64 {
             $crate::ffi::guard("bloom_set_room_occluder", move || {
-                if !(index >= 0.0) || !(slot >= 0.0) { return 0.0; }
-                engine().renderer.set_room_occluder(index as usize, slot as usize, [ax, ay, az], [bx, by, bz], radius) as u8 as f64
+                if !(index >= 0.0) || !(slot >= 0.0) {
+                    return 0.0;
+                }
+                engine().renderer.set_room_occluder(
+                    index as usize,
+                    slot as usize,
+                    [ax, ay, az],
+                    [bx, by, bz],
+                    radius,
+                ) as u8 as f64
             })
         }
 
@@ -517,6 +535,33 @@ macro_rules! __bloom_ffi_visual {
             } else {
                 0.0
             }
+        }
+
+        // bloom_set_skin_scattering_capacity — before initWindow only; needs no engine.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_skin_scattering_capacity(on: f64) -> f64 {
+            if $crate::renderer::skin_scattering::store_requested(on != 0.0) {
+                1.0
+            } else {
+                0.0
+            }
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_skin_scattering(
+            radius_r: f64,
+            radius_g: f64,
+            radius_b: f64,
+            albedo_r: f64,
+            albedo_g: f64,
+            albedo_b: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_set_skin_scattering", move || {
+                engine().renderer.set_skin_scattering(
+                    [radius_r as f32, radius_g as f32, radius_b as f32],
+                    [albedo_r as f32, albedo_g as f32, albedo_b as f32],
+                ) as u8 as f64
+            })
         }
 
         #[no_mangle]
