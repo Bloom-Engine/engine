@@ -29,12 +29,12 @@ pub mod cooked_texture_store;
 pub mod device_verdict;
 pub mod display;
 // The engine's BLOOM_* variables as bgpu's options.
-pub mod gpu_env;
 pub mod emoji;
 pub mod ffi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffi_core;
 pub mod file_map;
+pub mod gpu_env;
 // Bloom's GPU layer, its own crate since RFC 0004 step 1 (native/bgpu): the same `crate::gpu` paths.
 pub use bgpu::gpu;
 pub use bgpu::vertex_attr_array;
@@ -64,6 +64,7 @@ pub mod world_stream;
 pub mod anim_mixer;
 pub mod anim_morph;
 pub mod anim_rig;
+pub mod character_shadows;
 pub mod custom_shaders;
 pub mod decals;
 pub mod far_shadow;
@@ -83,7 +84,6 @@ pub mod scene;
 mod scene_gi_soup;
 pub mod sdf_cache;
 pub mod shadows;
-pub mod character_shadows;
 pub mod staging;
 pub(crate) mod virtual_shadows;
 // Jolt C ABI + Rust wrapper live on native only. On wasm32 the web crate
