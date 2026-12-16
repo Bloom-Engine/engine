@@ -898,7 +898,7 @@ jobs:
   # The Android golden kit on an x86_64 emulator (KVM), Bloom's Vulkan against the stored pictures
   # (tools/ci/android_emulator_kit.sh), held to native/shared/tests/golden_android_emulator_expected.txt
   # (issue 443): a test joining or leaving the list fails the job. Its line goes to the job summary. On pushes to
-  # main and on pull requests that touch Android, Bloom's Vulkan or the list.
+  # main and on pull requests that touch Android, Bloom's Vulkan, the golden tests or the list.
   android-emulator:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -918,7 +918,7 @@ jobs:
             echo "Android emulator kit: no changed file found against origin/${{ github.base_ref }}; running."
             echo "run=true" >> "$GITHUB_OUTPUT"
           elif echo "$files" \
-              | grep -qE '^(native/android/|native/shared/Cargo\.toml|tools/android_goldens\.py|tools/ci/android_emulator_kit\.sh|native/shared/tests/golden_android_emulator_expected\.txt)'; then
+              | grep -qE '^(native/android/|native/shared/Cargo\.toml|tools/android_goldens\.py|tools/ci/android_emulator_kit\.sh|native/shared/tests/golden_(render|android_emulator_expected\.txt))'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
