@@ -23,7 +23,9 @@ const IDENTITY: [[f32; 4]; 4] = [
 
 fn engine(w: u32, h: u32) -> Option<EngineState> {
     // a character shadow tile, as on a character close up: millimetre shadows
-    bloom_shared::character_shadows::store_capacity(1);
+    // (SKIN_REF_TILES=0: the cascades alone, for comparison)
+    let tiles = std::env::var("SKIN_REF_TILES").map_or(1, |t| t.parse().expect("SKIN_REF_TILES"));
+    bloom_shared::character_shadows::store_capacity(tiles);
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         backend_options: gpu::BackendOptions::from_env_or_default(),
@@ -166,12 +168,16 @@ fn mesh(
 fn render_skin_reference_scenes() {
     let out = std::env::var("SKIN_REF_OUT").expect("set SKIN_REF_OUT to an output directory");
     std::fs::create_dir_all(&out).expect("output directory");
-    let spec_path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tools/skin_reference/spec.json"
-    );
+    // SKIN_REF_SPEC: another spec file (a sweep's variant of the scenes)
+    let spec_path = std::env::var("SKIN_REF_SPEC").unwrap_or_else(|_| {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/skin_reference/spec.json"
+        )
+        .to_owned()
+    });
     let spec: Value =
-        serde_json::from_str(&std::fs::read_to_string(spec_path).expect("spec")).expect("json");
+        serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("spec")).expect("json");
     let (w, h) = (
         spec["image"]["width"].as_u64().unwrap() as u32,
         spec["image"]["height"].as_u64().unwrap() as u32,
@@ -180,6 +186,7 @@ fn render_skin_reference_scenes() {
     let skin = &spec["skin"];
     let albedo = vec3(&skin["albedo_linear"]);
     let roughness = skin["roughness"].as_f64().unwrap() as f32;
+    let tiles = std::env::var("SKIN_REF_TILES").map_or(1, |t| t.parse().expect("SKIN_REF_TILES"));
     let Some(mut eng) = engine(w, h) else {
         eprintln!("no GPU adapter; nothing rendered");
         return;
@@ -258,7 +265,7 @@ fn render_skin_reference_scenes() {
                 irradiance,
             );
             r.set_ambient_light(0.0, 0.0, 0.0, 0.0);
-            r.set_character_shadows(1, 20.0);
+            r.set_character_shadows(tiles, 20.0);
             r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
             r.draw_model_cached_skinned(
                 handle,
