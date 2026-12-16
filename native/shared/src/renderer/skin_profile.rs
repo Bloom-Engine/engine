@@ -305,10 +305,11 @@ fn skin_shader_source(base: &str) -> String {
 /// is handed to it); the indirect diffuse light is what `lit` holds before the
 /// direct lights, and the diffuse environment.
 ///
-/// Where the contact term (skin_contact.wgsl) found what lies over the skin,
-/// screen-space ambient occlusion would darken the same sky a second time: the
-/// occlusion weight in the albedo target's alpha is scaled by the term's
-/// keep-the-guess weight, 1 where it found nothing, 0 from half the sky filled.
+/// Screen-space ambient occlusion is not told what the contact term
+/// (skin_contact.wgsl) found: where both see the same cloth the sky is taken
+/// twice. The albedo target's alpha, which weights that occlusion, is also the
+/// sun's visibility to the transmitted-shadow resolve and an input of the
+/// traced and screen-space bounce passes, so it stays what it is.
 fn skin_scattering_shader_source(
     skin: &str,
     transmission: Option<super::skin_scattering::Transmission>,
@@ -326,7 +327,7 @@ fn skin_scattering_shader_source(
         ("        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,",
          "        skin_light_scale = direct_shadow;\n        lit += skin_transmission(in.world_pos, normalize(in.normal)) * lighting.light_color.rgb * lighting.light_dir.w;\n        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,"),
         ("            1.0 - shadow_factor,\n        ),\n    );",
-         "            (1.0 - shadow_factor) * skin_near.y,\n        ),\n        skin_light_out(skin_indirect + ibl_diffuse * indirect_shadow, base_color, in.curr_clip.w),\n    );"),
+         "            1.0 - shadow_factor,\n        ),\n        skin_light_out(skin_indirect + ibl_diffuse * indirect_shadow, base_color, in.curr_clip.w),\n    );"),
     ];
     let source = EDITS.iter().fold(skin.to_owned(), |source, (from, to)| {
         replace_once(&source, from, to)
