@@ -219,9 +219,22 @@ jobs:
           $asset = "dxc_2026_11_26.zip"
           $sha256 = "c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113"
           $zip = Join-Path $env:RUNNER_TEMP $asset
-          Invoke-WebRequest -Uri "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$version/$asset" -OutFile $zip
-          $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          if ($got -ne $sha256) { Write-Error "DXC: sha256 $got, expected $sha256"; exit 1 }
+          # Up to five tries: the download has come back as an error page from the host (16 December
+          # 2026, main). The checksum is the judge of every try, so a retry cannot let a wrong file in.
+          $got = ""
+          foreach ($attempt in 1..5) {
+            try {
+              Invoke-WebRequest -Uri "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$version/$asset" -OutFile $zip
+              $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+            } catch {
+              $why = "$($_.Exception.Message)"
+              $got = "no file: " + $why.Substring(0, [Math]::Min(200, $why.Length))
+            }
+            if ($got -eq $sha256) { break }
+            Write-Host "DXC: try ${attempt} of 5: $got"
+            if ($attempt -lt 5) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if ($got -ne $sha256) { Write-Error "DXC: sha256 $got, expected $sha256, after 5 tries"; exit 1 }
           $dxc = Join-Path $env:RUNNER_TEMP "dxc"
           Expand-Archive -Path $zip -DestinationPath $dxc -Force
           $dll = Get-ChildItem -Path $dxc -Recurse -Filter dxcompiler.dll | Where-Object { $_.DirectoryName -match "x64$" } | Select-Object -First 1
