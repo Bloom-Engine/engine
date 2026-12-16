@@ -23,6 +23,14 @@ const PLANK_DISTANCE: f32 = 4.0;
 // left, this far toward the sun
 const WALL: u64 = 0xC4A2_0003;
 const WALL_DISTANCE: f32 = 0.4;
+// a static plate 1 cm in front of the slab's lower left (a hood's edge or a door
+// frame at a cheek): over x PLATE_X0..PLATE_X1, y PLATE_Y0..PLATE_Y1
+const PLATE: u64 = 0xC4A2_0004;
+const PLATE_GAP: f32 = 0.01;
+const PLATE_X0: f32 = -0.24;
+const PLATE_X1: f32 = -0.06;
+const PLATE_Y0: f32 = 1.05;
+const PLATE_Y1: f32 = 1.2;
 const IDENTITY: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
@@ -137,6 +145,20 @@ fn cache_wall(eng: &mut EngineState) {
     cache_boxes(eng, WALL, vertices, indices);
 }
 
+fn cache_plate(eng: &mut EngineState) {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [PLATE_X0, PLATE_Y0, SLAB_MAX[2] + PLATE_GAP],
+        [PLATE_X1, PLATE_Y1, SLAB_MAX[2] + PLATE_GAP + 0.002],
+    );
+    for v in vertices.iter_mut() {
+        v.weights = [0.0; 4];
+    }
+    cache_boxes(eng, PLATE, vertices, indices);
+}
+
 fn cache_plank(eng: &mut EngineState) {
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     let c = plank_centre();
@@ -181,10 +203,27 @@ fn cache_boxes(eng: &mut EngineState, handle: u64, vertices: Vec<Vertex3D>, indi
 }
 
 fn render(eng: &mut EngineState, frames: u32, plank: bool) -> Vec<u8> {
-    render_with(eng, frames, plank, false)
+    render_with(eng, frames, plank, false, false)
 }
 
-fn render_with(eng: &mut EngineState, frames: u32, plank: bool, wall: bool) -> Vec<u8> {
+fn render_with(
+    eng: &mut EngineState,
+    frames: u32,
+    plank: bool,
+    wall: bool,
+    plate: bool,
+) -> Vec<u8> {
+    render_lit(eng, frames, plank, wall, plate, SUN)
+}
+
+fn render_lit(
+    eng: &mut EngineState,
+    frames: u32,
+    plank: bool,
+    wall: bool,
+    plate: bool,
+    sun: [f64; 3],
+) -> Vec<u8> {
     let mut shot = None;
     for i in 0..frames {
         eng.begin_frame();
@@ -203,7 +242,7 @@ fn render_with(eng: &mut EngineState, frames: u32, plank: bool, wall: bool) -> V
             FOV_DEGREES,
             0.0,
         );
-        r.set_directional_light(SUN[0], SUN[1], SUN[2], 255.0, 245.0, 230.0, 3.0);
+        r.set_directional_light(sun[0], sun[1], sun[2], 255.0, 245.0, 230.0, 3.0);
         r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
         r.draw_plane(0.0, 0.0, 0.0, 12.0, 12.0, 0.6, 0.55, 0.5, 1.0);
         r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
@@ -213,6 +252,9 @@ fn render_with(eng: &mut EngineState, frames: u32, plank: bool, wall: bool) -> V
         }
         if wall {
             r.draw_model_cached(WALL, [0.0; 3], 1.0, [0.5, 0.5, 0.5, 1.0]);
+        }
+        if plate {
+            r.draw_model_cached(PLATE, [0.0; 3], 1.0, [0.5, 0.5, 0.5, 1.0]);
         }
         if i + 1 == frames {
             r.screenshot_requested = true;
@@ -280,6 +322,7 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     cache_character(&mut eng);
     cache_plank(&mut eng);
     cache_wall(&mut eng);
+    cache_plate(&mut eng);
     eng.renderer.set_shadows_enabled(true);
     eng.renderer.set_sun_angular_diameter(0.53);
     assert!(
@@ -384,8 +427,8 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
         );
     }
 
-    // A static wall 0.4 m from the slab (a doorway's jamb) shades its upper left
-    // through the tile's seed, and where its shadow meets the rod's nothing is
+    // A static wall 0.4 m from the slab (a doorway's jamb, within the tile's
+    // reach for static casters) shades its upper left, and where its shadow meets the rod's nothing is
     // darker than the rod's full shadow alone (no strip shadowed twice).
     let slab_darkest = |rgba: &[u8]| {
         let (left, top) = project([SLAB_MIN[0], SLAB_MAX[1], SLAB_MAX[2]]);
@@ -401,7 +444,7 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     for (name, tiles) in [("cascades", 0), ("tiles", 2)] {
         assert!(eng.renderer.set_character_shadows(tiles, 10.0));
         let alone = slab_darkest(&render(&mut eng, 4, false));
-        let rgba = render_with(&mut eng, 4, false, true);
+        let rgba = render_with(&mut eng, 4, false, true, false);
         let (x, y) = project([-0.17, 1.5, SLAB_MAX[2]]);
         let (open_x, open_y) = project([0.15, 1.15, SLAB_MAX[2]]);
         let (shaded, open) = (
@@ -420,5 +463,50 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
             with_wall >= alone.min(shaded) - 6.0,
             "{name}: a strip darker than full shadow ({with_wall} vs {alone})"
         );
+    }
+
+    // A static plate 1 cm in front of the slab: the seed alone (cascade texels,
+    // pushed back two of them) loses a contact that close or blocks its edge;
+    // drawn into the tile, its shadow is there and its edge sharp. A low sun
+    // from the left, so that the shadow of the plate's right edge falls 2 cm to
+    // the right of it, where the camera sees the slab; measured along a row.
+    const LOW_SUN: [f64; 3] = [-0.9, 0.1, 0.42];
+    let shift = |c: usize| (LOW_SUN[c] / LOW_SUN[2]) as f32 * PLATE_GAP;
+    let edge_x = PLATE_X1 - shift(0);
+    let row_y = 0.5 * (PLATE_Y0 + PLATE_Y1) - shift(1);
+    for (name, tiles) in [("cascades", 0), ("tiles", 2)] {
+        assert!(eng.renderer.set_character_shadows(tiles, 10.0));
+        let rgba = render_lit(&mut eng, 4, false, false, true, LOW_SUN);
+        let at = |x: f32| project([x, row_y, SLAB_MAX[2]]);
+        let py = at(edge_x).1 as u32;
+        let shade = luma(&rgba, at(0.5 * (PLATE_X1 + edge_x)).0 as u32, py);
+        let lit = luma(&rgba, at(edge_x + 0.04).0 as u32, py);
+        // the 10-90 % width of the edge, in pixels (about 3 mm each)
+        let (ex0, ex1) = (at(PLATE_X1 + 0.003).0 as u32, at(edge_x + 0.03).0 as u32);
+        let level = |x: u32| (luma(&rgba, x, py) - shade) / (lit - shade).max(1.0);
+        let first = (ex0..ex1).find(|&x| level(x) > 0.1);
+        let last = (ex0..ex1).rev().find(|&x| level(x) < 0.9);
+        let width = match (first, last) {
+            (Some(a), Some(b)) => b as f32 - a as f32 + 1.0,
+            _ => f32::NAN,
+        };
+        eprintln!(
+            "plate 1 cm off, {name}: shadow {shade:.0}, lit {lit:.0}, edge 10-90 % {width} px"
+        );
+        if let Some(directory) = std::env::var_os("BLOOM_KEEP_CHARACTER_TILES") {
+            let path =
+                std::path::Path::new(&directory).join(format!("character-tiles-plate-{name}.png"));
+            image::save_buffer(&path, &rgba, W, H, image::ColorType::Rgba8).unwrap();
+        }
+        if tiles > 0 {
+            assert!(
+                shade < 0.7 * lit,
+                "{name}: the shadow of a static plate 1 cm off the face is missing ({shade} vs {lit})"
+            );
+            assert!(
+                width <= 3.0,
+                "{name}: the plate's shadow edge is {width} px wide"
+            );
+        }
     }
 }

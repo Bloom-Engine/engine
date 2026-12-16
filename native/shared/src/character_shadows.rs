@@ -12,7 +12,10 @@
 //! skinned draws: a pixel of one inside a tile's bounds samples the tile, with
 //! the sun's penumbra measured in the tile's texels; outside, the cascades as
 //! before, with an ordered-dither handover across a margin so no seam shows.
-//! Everything else (the street, the walls, a held jar) keeps the cascades.
+//! Everything else (the street, the walls, a held jar) keeps the cascades. A
+//! rigid prop in a hand (a staff, a jar) is a scene node, not a skinned draw, so
+//! it shows the cascades' shadow next to a hand that shows the tile's; the
+//! margin's dither hides most of the step.
 //!
 //! Two calls:
 //! - [`store_capacity`] (`setCharacterShadowCapacity`), before the window: how
@@ -59,6 +62,9 @@ const FIT_PAD: f32 = 0.15;
 /// after a drop of two steps: the texel size, and with it the shadow's edge,
 /// stays fixed while a character idles.
 const FIT_STEP: f32 = 0.125;
+/// Static casters whose bounds come this near a character's (metres) draw into its
+/// tile at full resolution over the seed; the rest reach it through the seed only.
+pub const STATIC_NEAR: f32 = 0.5;
 /// Receivers this far outside a character's bounds still take the tile, fading to
 /// the cascades over the distance (metres).
 const RECEIVER_MARGIN: f32 = 0.12;
@@ -267,7 +273,11 @@ pub const SEED_STRIDE: u64 = 256;
 /// A tile's pass starts from the static casters' depth as the cascade that
 /// covers it cached it (`ShadowMap::static_depth_textures`): walls, eaves and
 /// houses at the cascades' resolution, at any distance, at the cost of one
-/// full-tile triangle. The moving casters are then drawn over it at the tile's.
+/// full-tile triangle. The moving casters are then drawn over it at the tile's,
+/// and so are the static ones whose bounds come within [`STATIC_NEAR`] of the
+/// character's: a door frame's or a hood's edge across a face, a bench under a
+/// seated figure, a wall it leans on keep a sharp edge and their contact,
+/// which the seed's texels and push-back would cost them.
 /// The static depth is pushed back two cascade texels, so that a static
 /// receiver in the tile (the ground at a character's feet) does not read its
 /// own coarse depth as a caster.
@@ -474,9 +484,21 @@ impl CharacterShadows {
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| {
-                    c.dynamic
-                        && (c.wmin[0] > c.wmax[0]
-                            || !crate::scene::aabb_outside_frustum(&planes, c.wmin, c.wmax))
+                    let bounded = c.wmin[0] <= c.wmax[0];
+                    if c.dynamic {
+                        !bounded || !crate::scene::aabb_outside_frustum(&planes, c.wmin, c.wmax)
+                    } else {
+                        // a static caster at the character (a door frame or a hood's
+                        // edge over a face, a bench under a seated figure, a wall it
+                        // leans on) draws at the tile's resolution over the seed,
+                        // whose cascade texels and two-texel push-back would block
+                        // its edge and lose its contact
+                        bounded
+                            && (0..3).all(|a| {
+                                c.wmin[a] <= hi[a] + STATIC_NEAR && c.wmax[a] >= lo[a] - STATIC_NEAR
+                            })
+                            && !crate::scene::aabb_outside_frustum(&planes, c.wmin, c.wmax)
+                    }
                 })
                 .map(|(i, _)| i)
                 .collect();
