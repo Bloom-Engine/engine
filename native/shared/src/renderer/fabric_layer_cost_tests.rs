@@ -20,12 +20,27 @@ const IDENTITY: [[f32; 4]; 4] = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
-/// The levels of `set_fabric_detail`, highest first.
-const PARTS: [(&str, u32); 3] = [
-    ("level 2, the sun over five facets", 2),
-    ("level 1, the sun's light at three points", 1),
-    ("level 0, the layer's reads alone", 0),
+/// The levels of `set_fabric_detail`, highest first, each with the lamps on their own copy of
+/// the light function (as shipped) and with the lamps told apart by a flag inside the one
+/// function (the form the copy replaced).
+const PARTS: [(&str, u32, bool); 6] = [
+    ("level 2, the sun over five facets", 2, false),
+    ("level 2, lamps by a flag", 2, true),
+    ("level 1, the sun's light at three points", 1, false),
+    ("level 1, lamps by a flag", 1, true),
+    ("level 0, the layer's reads alone", 0, false),
+    ("level 0, lamps by a flag", 0, true),
 ];
+
+/// The variant of one part: the pipelines are rebuilt when the level or the lamps' form changes.
+fn choose(eng: &mut EngineState, level: u32, by_flag: bool) {
+    let was = LAMPS_BY_FLAG.swap(by_flag, std::sync::atomic::Ordering::Relaxed);
+    if was != by_flag {
+        // (a level it is not at, so that the next call rebuilds)
+        eng.renderer.set_fabric_detail((level + 1) % 3);
+    }
+    eng.renderer.set_fabric_detail(level);
+}
 
 fn engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
@@ -204,7 +219,7 @@ fn what_the_layer_costs_part_by_part() {
             times[which] = if which == PARTS.len() {
                 block(&mut eng, 2, lights, frames)
             } else {
-                eng.renderer.set_fabric_detail(PARTS[which].1);
+                choose(&mut eng, PARTS[which].1, PARTS[which].2);
                 block(&mut eng, 1, lights, frames)
             };
         }
@@ -226,9 +241,9 @@ fn what_the_layer_costs_part_by_part() {
         (SIZE * SIZE / 10000) as f64 / 100.0,
         median(&mut plain_times)
     );
-    // (the share of the plain patch's time is steadier than the milliseconds: other work on the
-    // GPU stretches both)
-    for (((name, _), part), share) in PARTS.iter().zip(over.iter_mut()).zip(share.iter_mut()) {
+    // (the share of the plain patch's time moves with the machine as the milliseconds do: compare
+    // parts of one run with each other)
+    for (((name, _, _), part), share) in PARTS.iter().zip(over.iter_mut()).zip(share.iter_mut()) {
         let m = median(part);
         println!(
             "  {name}: {m:.2} ms over the plain patch ({:.2} to {:.2}), {:.2} of its time",
