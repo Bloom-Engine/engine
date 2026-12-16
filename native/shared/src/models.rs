@@ -495,7 +495,8 @@ impl MeshData {
     /// and the ten of the layered-material extensions (clearcoat, specular, sheen, anisotropy,
     /// iridescence). A staged import's indices are 1-based into its own texture list until
     /// the importer maps them to the renderer's slots; each importer passes its rule as `f`.
-    pub(crate) fn for_each_texture_index(&mut self, mut f: impl FnMut(&mut Option<u32>)) {
+    /// (`pub`: `define_core_ffi` expands a call to it in the platform crates.)
+    pub fn for_each_texture_index(&mut self, mut f: impl FnMut(&mut Option<u32>)) {
         f(&mut self.texture_idx);
         f(&mut self.normal_texture_idx);
         f(&mut self.metallic_roughness_texture_idx);
