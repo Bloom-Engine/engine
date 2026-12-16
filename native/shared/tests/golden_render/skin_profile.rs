@@ -28,7 +28,10 @@ fn skin_profile_switch_restores_cached_material_pixels() {
         render(eng, 2, |eng| {
             let r = &mut eng.renderer;
             r.begin_mode_3d(0.063, 0.025, 0.19, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 6.5, 0.0);
-            // (from behind the faces in view: what reaches them is the wrapped light)
+            // One light, from behind the faces in view: they are black but for what the profile wraps.
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_env_intensity(0.0);
+            r.set_directional_light(0.5, 1.0, 0.3, 255.0, 255.0, 255.0, 0.0);
             r.add_directional_light(-1.0, -0.5, -0.4, 1.0, 0.85, 0.70, 2.0);
             r.set_joint_matrices_scaled(
                 7,
@@ -51,16 +54,16 @@ fn skin_profile_switch_restores_cached_material_pixels() {
         .renderer
         .set_skin_material_profile("_face", [0.5, 0.2, 0.1]));
     let matched = capture(&mut eng);
-    // (red, which the profile wraps farthest)
+    // Red, which wraps farthest: one face goes from 0 to about 63 of 255, over 13600 pixels.
     let redder = original
         .chunks_exact(4)
         .zip(matched.chunks_exact(4))
-        .filter(|(before, after)| after[0] >= before[0].saturating_add(8))
+        .filter(|(before, after)| after[0] >= before[0].saturating_add(20))
         .count();
-    println!("skin profile: {redder} pixels redder by 8 steps or more");
+    println!("skin profile: {redder} pixels redder by 20 steps or more");
     assert!(
-        redder > 1000,
-        "matched mesh did not change: {redder} pixels redder by 8 steps or more"
+        redder > 5000,
+        "matched mesh did not change enough: {redder} pixels redder by 20 steps or more"
     );
     assert!(eng.renderer.set_skin_material_profile("_face", [0.0; 3]));
     assert!(
