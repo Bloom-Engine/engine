@@ -175,6 +175,38 @@ fn cache_patch(
 /// cosines of three numbers each as `Vector3f(a, b, r)` entries (not in this repository); the
 /// fabric's lobe is read from it at its roughness.
 fn sheen_fit(roughness: f32) -> Option<[[f32; 3]; 8]> {
+    // (FABRIC_REF_SHEEN_FIT: the output of tools/fabric_reference/fit_fuzz.py --json, the lobe
+    // fitted to measurements; read at the fabric's roughness between its two neighbours)
+    if let Ok(path) = std::env::var("FABRIC_REF_SHEEN_FIT") {
+        let fits: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut rows: Vec<(f32, [[f32; 3]; 8])> = fits
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(at, fit)| {
+                let mut row = [[0.0; 3]; 8];
+                for (i, entry) in row.iter_mut().enumerate() {
+                    *entry = [0, 1, 2].map(|k| fit[i][k].as_f64().unwrap() as f32);
+                }
+                (at.parse().unwrap(), row)
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let above = rows
+            .iter()
+            .position(|r| r.0 >= roughness)
+            .unwrap_or(rows.len() - 1)
+            .max(1);
+        let (lo, hi) = (&rows[above - 1], &rows[above]);
+        let t = ((roughness - lo.0) / (hi.0 - lo.0)).clamp(0.0, 1.0);
+        let mut fit = [[0.0; 3]; 8];
+        for i in 0..8 {
+            for k in 0..3 {
+                fit[i][k] = lo.1[i][k] + (hi.1[i][k] - lo.1[i][k]) * t;
+            }
+        }
+        return Some(fit);
+    }
     let text = std::fs::read_to_string(std::env::var("FABRIC_REF_SHEEN_TABLE").ok()?).unwrap();
     let table: Vec<[f32; 3]> = text
         .split("Vector3f(")

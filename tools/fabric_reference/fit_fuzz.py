@@ -1,4 +1,4 @@
-"""Fit the engine's fuzz lobe to the measurements of render_fuzz.py.
+"""Fit the engine's fuzz lobe to measurements such as render_fibres.py makes.
 
     python3 fit_fuzz.py <measured.json> [--rust]
 
