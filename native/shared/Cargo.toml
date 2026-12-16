@@ -166,3 +166,4 @@ bloom-web-test-macro = { path = "web-test-macro" }
 bgpu = { git = "https://github.com/Bloom-Engine/bgpu", rev = "968d3a90b37f4b072ae86084c8efbd31b228d382", features = ["test-support"] }
 log = "0.4"
 pollster = "0.4"
+serde_json = "1"

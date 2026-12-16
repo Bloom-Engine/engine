@@ -1,0 +1,436 @@
+{
+  "about": "Procedural subsurface-scattering reference scenes. Rendered by render_cycles.py with Cycles' random walk; the engine renders the same scenes from the same file. Units: metres, except radius_mm. Light directions point from the surface toward the light. Cameras are long lenses 4 m away (the engine's shadow cascades fit a perspective frustum); plane_width is the width the picture spans at the look-at point, where every measurement is taken. Each scene's black parts make it at least 0.8 m long, the size the engine gives a character shadow tile; none of them is in the picture or shades the subject.",
+  "image": {
+    "width": 768,
+    "height": 768,
+    "samples": 2048,
+    "exposure_ev": 0.0,
+    "view_transform": "Standard"
+  },
+  "skin": {
+    "albedo_linear": [
+      0.8,
+      0.52,
+      0.42
+    ],
+    "radius_mm": [
+      3.67,
+      1.37,
+      0.68
+    ],
+    "ior": 1.4,
+    "roughness": 0.45,
+    "anisotropy": 0.0,
+    "note": "radius_mm: Cycles' per-channel scattering radius (mean free path scale); Jensen et al. skin, red/green/blue."
+  },
+  "cases": [
+    {
+      "name": "slab_shadow_edge",
+      "about": "A flat skin slab; a thin opaque bar 5 cm above it, out of the frame, casts a shadow with a hard sun at 45 degrees: light scatters into the shadow edge, red farthest.",
+      "geometry": [
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            -0.01
+          ],
+          "size": [
+            0.2,
+            0.2,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            -0.05,
+            0.0,
+            0.05
+          ],
+          "size": [
+            0.02,
+            0.8,
+            0.002
+          ]
+        }
+      ],
+      "sun": {
+        "direction": [
+          -0.70710678,
+          0.0,
+          0.70710678
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 3.0
+      },
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 0.859421,
+        "plane_width": 0.06
+      },
+      "measure": {
+        "profile_row": 0.5,
+        "note": "luma and RGB along the middle row, across the shadow edge"
+      }
+    },
+    {
+      "name": "fins_backlit",
+      "about": "Skin fins 2, 4 and 8 mm thick, lit from straight behind and seen from the front: only transmitted light reaches the camera.",
+      "geometry": [
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            -0.03,
+            0,
+            0
+          ],
+          "size": [
+            0.02,
+            0.04,
+            0.002
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0.0,
+            0,
+            0
+          ],
+          "size": [
+            0.02,
+            0.04,
+            0.004
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0.03,
+            0,
+            0
+          ],
+          "size": [
+            0.02,
+            0.04,
+            0.008
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            0.0,
+            -0.6,
+            0.0
+          ],
+          "size": [
+            0.01,
+            0.8,
+            0.01
+          ],
+          "about": "out of the frame and of the light's path to the subject: makes the engine's model character-sized (0.8 m), so that it gets a character shadow tile"
+        }
+      ],
+      "sun": {
+        "direction": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 3.0
+      },
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 1.289101,
+        "plane_width": 0.09
+      },
+      "measure": {
+        "regions": [
+          [
+            -0.03,
+            0.0
+          ],
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.03,
+            0.0
+          ]
+        ],
+        "region_half_m": 0.005,
+        "note": "mean RGB at each fin's centre"
+      }
+    },
+    {
+      "name": "sphere_nose",
+      "about": "A skin sphere of 1 cm radius (a nose tip), side lit: light carried across the terminator.",
+      "geometry": [
+        {
+          "kind": "sphere",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            0
+          ],
+          "radius": 0.01
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            0.0,
+            -0.6,
+            0.0
+          ],
+          "size": [
+            0.01,
+            0.8,
+            0.01
+          ],
+          "about": "out of the frame and of the light's path to the subject: makes the engine's model character-sized (0.8 m), so that it gets a character shadow tile"
+        }
+      ],
+      "sun": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 3.0
+      },
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 0.372421,
+        "plane_width": 0.026
+      },
+      "measure": {
+        "note": "per channel, the arc angle from the terminator (positive on the lit side) where the light falls to 10 % and 1 % of its level 30 degrees into the lit side, along the equator"
+      }
+    },
+    {
+      "name": "sphere_cheek",
+      "about": "A skin sphere of 8 cm radius (a cheek), side lit: little light carried across the terminator.",
+      "geometry": [
+        {
+          "kind": "sphere",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            0
+          ],
+          "radius": 0.08
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            0.0,
+            -0.6,
+            0.0
+          ],
+          "size": [
+            0.01,
+            0.8,
+            0.01
+          ],
+          "about": "out of the frame and of the light's path to the subject: makes the engine's model character-sized (0.8 m), so that it gets a character shadow tile"
+        }
+      ],
+      "sun": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 3.0
+      },
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 2.864192,
+        "plane_width": 0.2
+      },
+      "measure": {
+        "note": "per channel, the arc angle from the terminator (positive on the lit side) where the light falls to 10 % and 1 % of its level 30 degrees into the lit side, along the equator"
+      }
+    },
+    {
+      "name": "thin_gaps",
+      "about": "A skin wall 1 mm thick and 2 cm tall stands on a skin slab, sun at 45 degrees from beside it: on the slab in its shadow, a point d mm from the wall along the light must stay dark however small d is (an ear's fold, a nose wing): the receiver's bias must not lift it out of the shadow.",
+      "geometry": [
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            -0.01
+          ],
+          "size": [
+            0.12,
+            0.04,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            0.01
+          ],
+          "size": [
+            0.001,
+            0.04,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "size": [
+            0.01,
+            1.8,
+            0.01
+          ],
+          "about": "out of the frame and of the light's path: makes the engine's model person-sized (1.8 m), so its tile has a person's texel"
+        }
+      ],
+      "sun": {
+        "direction": [
+          -0.70710678,
+          0.0,
+          0.70710678
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 3.0
+      },
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 0.859421,
+        "plane_width": 0.06
+      },
+      "measure": {
+        "gaps_mm": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "note": "mean RGB on the slab at distance d along the light from the wall (horizontally d / sqrt 2 beyond its face), as a fraction of the lit slab beyond the shadow"
+      }
+    }
+  ],
+  "materials": {
+    "black": {
+      "albedo_linear": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "roughness": 1.0
+    }
+  },
+  "world": {
+    "background_linear": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "note": "no ambient: direct and scattered light only"
+  }
+}

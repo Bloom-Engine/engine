@@ -1,0 +1,61 @@
+{
+  "about": "calibrate_cycles.py: the base colour at which Cycles' random-walk skin reflects spec.skin.albedo_linear (a lit slab under the 45 degree sun, read from a grey ladder by linear interpolation).",
+  "samples": 1024,
+  "ladder_base_colour_to_reflectance": [
+    [
+      0.3,
+      0.25638
+    ],
+    [
+      0.4,
+      0.34708
+    ],
+    [
+      0.5,
+      0.44295
+    ],
+    [
+      0.6,
+      0.54337
+    ],
+    [
+      0.7,
+      0.64937
+    ],
+    [
+      0.8,
+      0.76277
+    ],
+    [
+      0.85,
+      0.81986
+    ],
+    [
+      0.9,
+      0.87093
+    ],
+    [
+      0.95,
+      0.88655
+    ],
+    [
+      1.0,
+      0.88656
+    ]
+  ],
+  "albedo_linear": [
+    0.8,
+    0.52,
+    0.42
+  ],
+  "uncalibrated_reflectance": [
+    0.76277,
+    0.46304,
+    0.36625
+  ],
+  "calibrated_base_colour": [
+    0.83261,
+    0.57672,
+    0.47606
+  ]
+}

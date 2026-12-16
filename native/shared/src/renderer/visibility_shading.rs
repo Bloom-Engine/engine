@@ -154,7 +154,7 @@ fn create_pipeline_for_entry(
         fragment: Some(gpu::FragmentState {
             module: shader,
             entry_point: Some(fragment_entry),
-            targets,
+            targets: &super::skin_scattering::main_targets(targets, false),
             compilation_options: Default::default(),
         }),
         primitive: Default::default(),

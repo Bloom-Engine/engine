@@ -537,6 +537,33 @@ macro_rules! __bloom_ffi_visual {
             }
         }
 
+        // bloom_set_skin_scattering_capacity — before initWindow only; needs no engine.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_skin_scattering_capacity(on: f64) -> f64 {
+            if $crate::renderer::skin_scattering::store_requested(on != 0.0) {
+                1.0
+            } else {
+                0.0
+            }
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_skin_scattering(
+            radius_r: f64,
+            radius_g: f64,
+            radius_b: f64,
+            albedo_r: f64,
+            albedo_g: f64,
+            albedo_b: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_set_skin_scattering", move || {
+                engine().renderer.set_skin_scattering(
+                    [radius_r as f32, radius_g as f32, radius_b as f32],
+                    [albedo_r as f32, albedo_g as f32, albedo_b as f32],
+                ) as u8 as f64
+            })
+        }
+
         #[no_mangle]
         pub extern "C" fn bloom_set_character_shadows(count: f64, range: f64) -> f64 {
             $crate::ffi::guard("bloom_set_character_shadows", move || {

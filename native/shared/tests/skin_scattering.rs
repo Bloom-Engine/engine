@@ -1,0 +1,268 @@
+//! Skin scattering against the engine itself: where the light on skin does not change over
+//! millimetres the two passes add exactly nothing, and across a shadow edge they carry red
+//! farther than green and green farther than blue. (The comparison with a path tracer is
+//! tests/skin_reference.rs and tools/skin_reference.)
+
+use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
+use bloom_shared::models::{MaterialAlphaMode, MeshData};
+use bloom_shared::renderer::{Renderer, Vertex3D};
+
+const SIZE: u32 = 256;
+const IDENTITY: [[f32; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+fn engine() -> Option<EngineState> {
+    assert!(bloom_shared::character_shadows::store_capacity(1));
+    assert!(bloom_shared::renderer::skin_scattering::store_requested(
+        true
+    ));
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
+        backend_options: gpu::BackendOptions::from_env_or_default(),
+        ..bloom_shared::gpu_env::descriptor()
+    });
+    let adapter =
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
+            .ok()?;
+    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
+        return None;
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .ok()?;
+    let mut eng = EngineState::new(Renderer::new_headless(device, queue, SIZE, SIZE));
+    let r = &mut eng.renderer;
+    r.set_taa_enabled(false);
+    r.set_render_scale(1.0);
+    r.set_ssao_enabled(false);
+    r.set_ssgi_enabled(false);
+    r.set_ssr_enabled(false);
+    r.set_bloom_enabled(false);
+    r.set_auto_exposure(false);
+    r.set_env_intensity(0.0);
+    r.set_aerial_perspective_strength(0.0);
+    r.set_shadows_enabled(true);
+    r.set_shadow_distance(6.0);
+    r.set_vertex_occlusion(true);
+    r.set_sun_angular_diameter(0.0);
+    Some(eng)
+}
+
+fn push_box(v: &mut Vec<Vertex3D>, idx: &mut Vec<u32>, c: [f32; 3], s: [f32; 3], colour: f32) {
+    let lo: [f32; 3] = std::array::from_fn(|i| c[i] - s[i] / 2.0);
+    let hi: [f32; 3] = std::array::from_fn(|i| c[i] + s[i] / 2.0);
+    for (axis, sign) in [
+        (0, -1.0f32),
+        (0, 1.0),
+        (1, -1.0),
+        (1, 1.0),
+        (2, -1.0),
+        (2, 1.0),
+    ] {
+        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+        let base = v.len() as u32;
+        let mut n = [0.0f32; 3];
+        n[axis] = sign;
+        for (i, j) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+            let mut p = [0.0f32; 3];
+            p[axis] = if sign > 0.0 { hi[axis] } else { lo[axis] };
+            p[a] = if i == 0 { lo[a] } else { hi[a] };
+            p[b] = if j == 0 { lo[b] } else { hi[b] };
+            v.push(Vertex3D {
+                position: p,
+                normal: n,
+                color: [colour, colour, colour, 0.998],
+                uv: [0.0; 2],
+                joints: [0.0; 4],
+                weights: [1.0, 0.0, 0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            });
+        }
+        if sign > 0.0 {
+            idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        } else {
+            idx.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+        }
+    }
+}
+
+fn mesh(name: Option<&str>, vertices: Vec<Vertex3D>, indices: Vec<u32>) -> MeshData {
+    MeshData {
+        material_name: name.map(Into::into),
+        vertices: vertices.into(),
+        secondary_tex_coords: None,
+        indices,
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 0.0,
+        roughness_factor: 0.45,
+        emissive_factor: [0.0; 3],
+        alpha_mode: MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: false,
+        transmission: Default::default(),
+        layered_pbr: Default::default(),
+        morph: None,
+    }
+}
+
+/// A skin slab 20 cm square under a 45 degree sun, seen through a long lens 4 m away (6 cm
+/// across the picture); with `bar`, a thin black bar 5 cm over it casts a shadow across it.
+fn cache_scene(eng: &mut EngineState, handle: u64, bar: bool) {
+    let (mut sv, mut si) = (Vec::new(), Vec::new());
+    push_box(&mut sv, &mut si, [0.0, 0.0, -0.01], [0.2, 0.2, 0.02], 1.0);
+    let mut meshes = vec![mesh(Some("flat_test_skin"), sv, si)];
+    if bar {
+        let (mut bv, mut bi) = (Vec::new(), Vec::new());
+        push_box(
+            &mut bv,
+            &mut bi,
+            [-0.05, 0.0, 0.05],
+            [0.02, 0.8, 0.002],
+            0.0,
+        );
+        meshes.push(mesh(None, bv, bi));
+    }
+    assert!(eng.renderer.cache_model_if_static(handle, &meshes));
+}
+
+/// The HDR scene as linear floats, rows from the bottom.
+fn render(eng: &mut EngineState, handle: u64, tag: &str) -> Vec<f32> {
+    let dir = std::env::temp_dir().join(format!(
+        "bloom-skin-scattering-{}-{tag}",
+        std::process::id()
+    ));
+    let frames = 6;
+    for f in 0..frames {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.859421, 0.0);
+        r.set_directional_light(-0.70710678, 0.0, 0.70710678, 255.0, 255.0, 255.0, 3.0);
+        r.set_ambient_light(0.0, 0.0, 0.0, 0.0);
+        r.set_character_shadows(1, 20.0);
+        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(handle, [0.0; 3], 1.0, [0.8, 0.52, 0.42, 1.0]);
+        if f + 1 == frames {
+            r.screenshot_requested = true;
+            r.pending_quality_capture_dir = Some(dir.to_string_lossy().into_owned());
+        }
+        eng.end_frame();
+    }
+    let data = std::fs::read(dir.join("hdr-scene.pfm")).expect("HDR capture");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut parts = data.splitn(4, |b| *b == b'\n');
+    assert_eq!(parts.next(), Some(&b"PF"[..]));
+    assert_eq!(
+        parts.next(),
+        Some(format!("{SIZE} {SIZE}").as_bytes()),
+        "capture size"
+    );
+    parts.next();
+    parts
+        .next()
+        .unwrap()
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect()
+}
+
+#[test]
+fn the_passes_add_nothing_to_evenly_lit_skin_and_spread_a_shadow_edge_by_colour() {
+    let Some(mut eng) = engine() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    assert!(eng
+        .renderer
+        .set_skin_material_profile("flat_test_skin", [0.5, 0.2, 0.1]));
+    assert!(eng
+        .renderer
+        .set_skin_scattering([3.67, 1.37, 0.68], [0.8, 0.52, 0.42]));
+    assert_eq!(
+        eng.renderer.skin_scattering_target_bytes(),
+        2 * 8 * (SIZE * SIZE) as u64
+    );
+    cache_scene(&mut eng, 0x5CA7_0001, false);
+    cache_scene(&mut eng, 0x5CA7_0002, true);
+
+    // evenly lit: bit for bit what the skin's own shading wrote
+    eng.renderer.set_skin_scattering_spread(false);
+    let plain = render(&mut eng, 0x5CA7_0001, "flat-unspread");
+    eng.renderer.set_skin_scattering_spread(true);
+    let spread = render(&mut eng, 0x5CA7_0001, "flat-spread");
+    assert!(
+        plain.iter().all(|v| *v > 0.1),
+        "the slab fills the picture, lit"
+    );
+    let differing = plain
+        .iter()
+        .zip(&spread)
+        .filter(|(a, b)| a.to_bits() != b.to_bits())
+        .count();
+    let worst = plain
+        .iter()
+        .zip(&spread)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    eprintln!(
+        "evenly lit: {differing} of {} values differ, by at most {worst:e}; centre {:?} / {:?}",
+        plain.len(),
+        &plain[(SIZE / 2 * SIZE + SIZE / 2) as usize * 3..][..3],
+        &spread[(SIZE / 2 * SIZE + SIZE / 2) as usize * 3..][..3],
+    );
+    assert_eq!(differing, 0, "the passes changed evenly lit skin");
+
+    // a shadow edge: light in the shadow beside it, red farthest; none of it without the passes
+    eng.renderer.set_skin_scattering_spread(false);
+    let hard = render(&mut eng, 0x5CA7_0002, "edge-unspread");
+    eng.renderer.set_skin_scattering_spread(true);
+    let soft = render(&mut eng, 0x5CA7_0002, "edge-spread");
+    // the middle row; the shadow spans x = -11..+11 mm of the 60 mm across, lit to its left
+    let row = |image: &[f32], x: u32| -> [f32; 3] {
+        let i = ((SIZE / 2 * SIZE + x) * 3) as usize;
+        [image[i], image[i + 1], image[i + 2]]
+    };
+    let px = |mm: f32| ((mm + 30.0) / 60.0 * SIZE as f32) as u32;
+    let lit = row(&soft, px(-25.0));
+    if std::env::var_os("BLOOM_SKIN_SCATTERING_ROW").is_some() {
+        for x in (0..SIZE).step_by(4) {
+            eprintln!("{x:4} {:?} {:?}", row(&hard, x), row(&soft, x));
+        }
+    }
+    // in the shadow's left half, how many pixels (0.23 mm each) hold over 0.1 % of the lit level
+    let reach = |image: &[f32], c: usize| -> usize {
+        (px(-10.5)..px(0.0))
+            .filter(|x| row(image, *x)[c] > 0.001 * lit[c])
+            .count()
+    };
+    let (r, g, b) = (reach(&soft, 0), reach(&soft, 1), reach(&soft, 2));
+    assert!(
+        r > g && g >= b,
+        "reach into the shadow, pixels: {r} {g} {b}"
+    );
+    assert!(
+        reach(&hard, 0) < r,
+        "without the passes red reaches as far: {} {r}",
+        reach(&hard, 0)
+    );
+    // and the light is moved, not made: summed over the row the passes change red by under 1 %
+    let total = |image: &[f32]| -> f32 { (0..SIZE).map(|x| row(image, x)[0]).sum() };
+    let (before, after) = (total(&hard), total(&soft));
+    assert!(
+        (after / before - 1.0).abs() < 0.01,
+        "red along the row: {before} without, {after} with"
+    );
+}
