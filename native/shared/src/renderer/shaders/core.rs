@@ -535,7 +535,7 @@ var<private> mr_sheet_thickness: f32;
 fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f32) {
     strand_strength = select(0.0, strength, BLOOM_DETAILED_SURFACE);
     // Woven surfaces set a grazing response after sampling the garment mask.
-    if (strand_strength == -2.0) { strand_strength = 0.0; }
+    if (strand_strength <= -2.0) { strand_strength = 0.0; }
     if (strand_strength <= 0.0) { return; }
     // Card V follows the strands, including when a skinned head turns.
     let orientation = sign(dpdx(uv.x)*dpdy(uv.y) - dpdx(uv.y)*dpdy(uv.x));
@@ -546,10 +546,13 @@ fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f
 // A plain weave alternates which yarn crosses above its neighbour. Integrate
 // each direction over the pixel footprint before applying its tangent slope.
 fn costume_weave(uv: vec2<f32>, tangent: vec4<f32>, n: vec3<f32>, mask: f32, profile: f32) -> vec4<f32> {
-    if (!BLOOM_DETAILED_SURFACE || profile != -2.0) { return vec4<f32>(n, 0.0); }
+    if (!BLOOM_DETAILED_SURFACE || (profile != -2.0 && profile != -3.0)) { return vec4<f32>(n, 0.0); }
     let coverage = smoothstep(0.03, 0.40, mask);
     let wool = smoothstep(0.55, 0.92, mask);
     strand_strength = -coverage * mix(0.23, 0.71, wool);
+    // (-3: the cloth's grazing sheen and wool's roughness without the yarn relief, for cloth whose
+    // yarns are in its own maps)
+    if (profile == -3.0) { return vec4<f32>(n, coverage * 0.04 * wool); }
     let thread = uv * mix(vec2<f32>(900.0, 770.0), vec2<f32>(490.0, 560.0), wool);
     let visible = vec2<f32>(1.0) - smoothstep(vec2<f32>(0.12), vec2<f32>(0.53), fwidth(thread));
     let phase = thread * 6.2831853;

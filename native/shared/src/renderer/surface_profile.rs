@@ -41,7 +41,7 @@ impl Renderer {
 
     fn set_surface_profile(&mut self, row: usize, suffix: &str, strength: f32) -> bool {
         let profiles = &mut self.surface_profiles[row];
-        let fiber_mode = row == 0 && (strength == 2.0 || strength == -2.0);
+        let fiber_mode = row == 0 && (strength == 2.0 || strength == -2.0 || strength == -3.0);
         if suffix.is_empty() || (!fiber_mode && !(-1.0..=1.0).contains(&strength)) {
             return false;
         }

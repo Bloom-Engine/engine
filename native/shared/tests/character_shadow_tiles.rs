@@ -269,6 +269,74 @@ fn row_profile(rgba: &[u8], y: u32, x0: u32, x1: u32) -> (f32, f32) {
     (min, row[row.len() / 2])
 }
 
+/// The lower edge of the shadow of a static eave 6 m toward the sun, down the
+/// slab's left side: its 10-90 % width in pixels and its largest step from one
+/// pixel to the next, as a share of the whole. The sun's penumbra there is 56 mm
+/// across, about 20 pixels.
+fn eave_edge(eng: &mut EngineState) -> (u32, f32) {
+    const EAVE: u64 = 0xC4A2_0007;
+    const X: f32 = -0.15;
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    let c = toward_sun([X, 1.5, 0.0], 6.0);
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [c[0] - 0.3, c[1] - 0.2, c[2] - 0.005],
+        [c[0] + 0.3, c[1] + 0.2, c[2] + 0.005],
+    );
+    for v in vertices.iter_mut() {
+        v.weights = [0.0; 4];
+    }
+    cache_boxes(eng, EAVE, vertices, indices);
+    let mut shot = None;
+    for i in 0..4 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.begin_mode_3d(
+            EYE[0],
+            EYE[1],
+            EYE[2],
+            TARGET[0],
+            TARGET[1],
+            TARGET[2],
+            0.0,
+            1.0,
+            0.0,
+            FOV_DEGREES,
+            0.0,
+        );
+        r.set_directional_light(SUN[0], SUN[1], SUN[2], 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
+        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(HANDLE, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
+        r.draw_model_cached(EAVE, [0.0; 3], 1.0, [0.5, 0.5, 0.5, 1.0]);
+        r.screenshot_requested = i == 3;
+        eng.end_frame();
+        shot = eng.renderer.screenshot_data.take();
+    }
+    let (_, _, rgba) = shot.expect("no screenshot");
+    // a column's mean over 9 pixels: the filter's noise is not the edge
+    let (x, y0) = project([X, 1.4, SLAB_MAX[2]]);
+    let (_, y1) = project([X, 1.2, SLAB_MAX[2]]);
+    let column: Vec<f32> = (y0 as u32..y1 as u32)
+        .map(|y| {
+            (0..9)
+                .map(|d| luma(&rgba, x as u32 + d - 4, y))
+                .sum::<f32>()
+                / 9.0
+        })
+        .collect();
+    let (dark, lit) = (column[0], column[column.len() - 1]);
+    assert!(
+        dark < 0.8 * lit,
+        "the eave's shadow is missing ({dark} vs {lit})"
+    );
+    let level: Vec<f32> = column.iter().map(|l| (l - dark) / (lit - dark)).collect();
+    let width = level.iter().filter(|l| (0.1..0.9).contains(*l)).count() as u32;
+    let step = level.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
+    (width, step)
+}
+
 #[test]
 fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     assert!(bloom_shared::character_shadows::store_capacity(2));
@@ -422,4 +490,14 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
             "{name}: a strip darker than full shadow ({with_wall} vs {alone})"
         );
     }
+
+    // A far static caster (an eave, foliage) keeps its whole soft edge: a search
+    // that ends inside the penumbra cuts it off, and the seed's texels show.
+    let (width, step) = eave_edge(&mut eng);
+    eprintln!("eave 6 m off: edge 10-90 % {width} px, largest step {step:.2}");
+    // (Metal: 23 px and 0.06; with a search that ended 15 cm off, 15 px and 0.12)
+    assert!(
+        width >= 19 && step < 0.09,
+        "the eave's soft edge is cut off: {width} px, step {step:.2}"
+    );
 }
