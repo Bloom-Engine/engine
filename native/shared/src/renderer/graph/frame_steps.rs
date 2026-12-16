@@ -9,10 +9,7 @@
 //! Nodes not listed are not described yet.
 
 // A default build plans no steps (`compiler.rs`), so most of this is unused there.
-#![cfg_attr(
-    not(any(test, bloom_vulkan)),
-    allow(dead_code, unused_imports)
-)]
+#![cfg_attr(not(any(test, bloom_vulkan)), allow(dead_code, unused_imports))]
 
 use super::{
     AliasClass, Extent, FramePlanKey, GraphBuilder, Ownership, ResourceId, ResourceOrigin, Stages,

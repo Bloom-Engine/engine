@@ -27,10 +27,7 @@
 //! allocations do not depend on steps.
 
 // A default build plans no steps (`compiler.rs`), so most of this is unused there.
-#![cfg_attr(
-    not(any(test, bloom_vulkan)),
-    allow(dead_code, unused_imports)
-)]
+#![cfg_attr(not(any(test, bloom_vulkan)), allow(dead_code, unused_imports))]
 
 use super::model::{GraphBuilder, PassId, ResourceDesc, ResourceId, Usage};
 
