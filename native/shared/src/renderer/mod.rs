@@ -129,6 +129,7 @@ mod shadow_pass;
 pub(crate) mod shared_textures;
 mod skin_boundary;
 mod skin_profile;
+pub mod skin_scattering;
 mod sorted_transparency;
 pub mod split_views;
 mod ssgi_pass;
@@ -1791,6 +1792,7 @@ pub struct Renderer {
     alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
     skin_profiles: skin_profile::SkinProfiles,
+    skin_scattering: skin_scattering::SkinScattering,
     /// The cached-model pipelines (plain, prepassed) for skinned draws while
     /// character shadow tiles are in use: the scene shader with the tile
     /// lookup, which only characters pay for (`crate::character_shadows`).
@@ -2095,6 +2097,7 @@ impl Renderer {
         let renderer_capabilities =
             capabilities::RendererCapabilities::detect(device.features(), &device.limits());
         vertex_formats::configure_for_backend(device.adapter_info().backend);
+        skin_scattering::decide(&device);
         crate::virtual_shadows::configure_capability_tier(renderer_capabilities.selected_tier);
 
         // EN-063 — the format frames are RENDERED in, as opposed to the
@@ -2610,6 +2613,8 @@ impl Renderer {
             create_depth_texture(&device, surface_config.width, surface_config.height);
         let (hdr_rt_texture, hdr_rt_view) =
             create_hdr_rt(&device, surface_config.width, surface_config.height);
+        let mut skin_scattering = skin_scattering::SkinScattering::default();
+        skin_scattering.resize(&device, surface_config.width, surface_config.height);
         let (material_rt_texture, material_rt_view) =
             create_material_rt(&device, surface_config.width, surface_config.height);
         let (albedo_rt_texture, albedo_rt_view) =
@@ -2839,28 +2844,9 @@ impl Renderer {
                         None,
                     ],
                     #[cfg(not(lean_mrt))]
-                    targets: &[
-                        Some(gpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: Some(gpu::BlendState::ALPHA_BLENDING),
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: MATERIAL_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: VELOCITY_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: gpu::TextureFormat::Rgba8Unorm,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                    ],
+                    targets: &skin_scattering::main_pass_targets(Some(
+                        gpu::BlendState::ALPHA_BLENDING,
+                    )),
                     compilation_options: Default::default(),
                 }),
                 primitive: gpu::PrimitiveState {
@@ -2995,28 +2981,7 @@ impl Renderer {
                         None,
                     ],
                     #[cfg(not(lean_mrt))]
-                    targets: &[
-                        Some(gpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: MATERIAL_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: VELOCITY_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: gpu::TextureFormat::Rgba8Unorm,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                    ],
+                    targets: &skin_scattering::main_pass_targets(None),
                     compilation_options: Default::default(),
                 }),
                 primitive: gpu::PrimitiveState {
@@ -3275,28 +3240,7 @@ impl Renderer {
                         None,
                     ],
                     #[cfg(not(lean_mrt))]
-                    targets: &[
-                        Some(gpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: MATERIAL_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: VELOCITY_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: gpu::TextureFormat::Rgba8Unorm,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                    ],
+                    targets: &skin_scattering::main_pass_targets(None),
                     compilation_options: Default::default(),
                 }),
                 primitive: gpu::PrimitiveState {
@@ -3942,30 +3886,9 @@ impl Renderer {
                         None,
                     ],
                     #[cfg(not(lean_mrt))]
-                    targets: &[
-                        Some(gpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: Some(gpu::BlendState::ALPHA_BLENDING),
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: MATERIAL_FORMAT,
-                            // Replace blend so the material slot reflects
-                            // the topmost-fragment material, not blended.
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: VELOCITY_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: gpu::TextureFormat::Rgba8Unorm,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                    ],
+                    targets: &skin_scattering::main_pass_targets(Some(
+                        gpu::BlendState::ALPHA_BLENDING,
+                    )),
                     compilation_options: Default::default(),
                 }),
                 primitive: gpu::PrimitiveState {
@@ -4124,30 +4047,9 @@ impl Renderer {
                                 None,
                             ],
                             #[cfg(not(lean_mrt))]
-                            targets: &[
-                                Some(gpu::ColorTargetState {
-                                    format: HDR_FORMAT,
-                                    blend: Some(gpu::BlendState::ALPHA_BLENDING),
-                                    write_mask: gpu::ColorWrites::ALL,
-                                }),
-                                Some(gpu::ColorTargetState {
-                                    format: MATERIAL_FORMAT,
-                                    // Replace blend so the material slot reflects
-                                    // the topmost-fragment material, not blended.
-                                    blend: None,
-                                    write_mask: gpu::ColorWrites::ALL,
-                                }),
-                                Some(gpu::ColorTargetState {
-                                    format: VELOCITY_FORMAT,
-                                    blend: None,
-                                    write_mask: gpu::ColorWrites::ALL,
-                                }),
-                                Some(gpu::ColorTargetState {
-                                    format: gpu::TextureFormat::Rgba8Unorm,
-                                    blend: None,
-                                    write_mask: gpu::ColorWrites::ALL,
-                                }),
-                            ],
+                            targets: &skin_scattering::main_pass_targets(Some(
+                                gpu::BlendState::ALPHA_BLENDING,
+                            )),
                             compilation_options: Default::default(),
                         }),
                         primitive: gpu::PrimitiveState {
@@ -8790,6 +8692,7 @@ impl Renderer {
             },
             surface_profiles: Default::default(),
             skin_profiles: Default::default(),
+            skin_scattering,
             character_tile_pipelines: None,
             character_shadows: Default::default(),
             scene_pipeline_prepassed,
@@ -9075,6 +8978,7 @@ impl Renderer {
             self.exposure_bind_group_cache = std::array::from_fn(|_| None);
             self.scene_compose_bind_group_cache = std::array::from_fn(|_| None);
             self.volumetric_fog.drop_target_bindings();
+            self.skin_scattering.drop_target_bindings();
             self.ssr_temporal_bind_group_cache = [None, None];
             self.taa_bind_group_cache = [None, None];
             self.taa_reactive_bind_group_cache = [None, None];
@@ -9097,6 +9001,7 @@ impl Renderer {
             let (hdr_t, hdr_v) = create_hdr_rt(&self.device, rw, rh);
             self.hdr_rt_texture = hdr_t;
             self.hdr_rt_view = hdr_v;
+            self.skin_scattering.resize(&self.device, rw, rh);
             let (mat_t, mat_v) = create_material_rt(&self.device, rw, rh);
             self.material_rt_texture = mat_t;
             self.material_rt_view = mat_v;
@@ -14618,6 +14523,7 @@ impl Renderer {
                 let skin_mask = self.skin_profiles.bind(
                     &self.device,
                     &self.queue,
+                    self.skin_scattering.shader_scale(),
                     skin_candidate.as_deref(),
                     &material_uniform,
                     &whole,

@@ -504,6 +504,8 @@
 #[no_mangle] pub extern "C" fn bloom_set_portrait_shadow_range(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_character_shadow_capacity(_tiles: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_character_shadows(_count: f64, _range: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_skin_scattering_capacity(_on: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_skin_scattering(_rr: f64, _rg: f64, _rb: f64, _ar: f64, _ag: f64, _ab: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_skin_material_profile(_name: *const u8, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_shadow_filter_4tap(_p0: f64) -> f64 {
     0.0

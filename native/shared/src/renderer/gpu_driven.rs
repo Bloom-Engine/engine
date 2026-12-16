@@ -1332,7 +1332,7 @@ fn create_main_pipeline(
             fragment: Some(gpu::FragmentState {
                 module: fragment_shader,
                 entry_point: Some("fs_main_scene"),
-                targets,
+                targets: &super::skin_scattering::main_targets(targets, false),
                 compilation_options: Default::default(),
             }),
             primitive: gpu::PrimitiveState {

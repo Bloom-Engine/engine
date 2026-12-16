@@ -74,6 +74,8 @@ pub struct PlanarReflectionProbe {
     pub aux_velocity_view: gpu::TextureView,
     pub aux_albedo_rt: gpu::Texture,
     pub aux_albedo_view: gpu::TextureView,
+    /// The fifth dummy, where the main pass has the skin's target (skin_scattering.rs).
+    pub aux_skin_light_view: Option<gpu::TextureView>,
 }
 
 impl PlanarReflectionProbe {
@@ -156,6 +158,13 @@ impl PlanarReflectionProbe {
             "planar_reflection_aux_albedo",
             gpu::TextureFormat::Rgba8Unorm,
         );
+        let aux_skin_light_view = super::skin_scattering::decided().then(|| {
+            make_aux(
+                "planar_reflection_aux_skin_light",
+                super::skin_scattering::SKIN_LIGHT_FORMAT,
+            )
+            .1
+        });
 
         // Normalise the supplied normal — caller may pass a non-unit
         // vector; downstream math (specifically the reflection
@@ -176,6 +185,7 @@ impl PlanarReflectionProbe {
             aux_velocity_view,
             aux_albedo_rt,
             aux_albedo_view,
+            aux_skin_light_view,
         }
     }
 }

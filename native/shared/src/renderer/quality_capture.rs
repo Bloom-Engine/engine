@@ -118,6 +118,25 @@ fn hdr_rgb(data: &[u8], width: u32, height: u32, padded_bytes_per_row: u32) -> V
     rgb
 }
 
+/// An RGBA16F readback as a portable float map: `PF`, the size, a negative
+/// scale (little-endian), then RGB f32 rows from the bottom up.
+fn hdr_pfm(data: &[u8], width: u32, height: u32, padded_bytes_per_row: u32) -> Vec<u8> {
+    let mut out = format!("PF\n{width} {height}\n-1.0\n").into_bytes();
+    out.reserve((width * height * 12) as usize);
+    for row in (0..height).rev() {
+        let row_start = (row * padded_bytes_per_row) as usize;
+        for column in 0..width {
+            let base = row_start + (column * 8) as usize;
+            for channel in 0..3 {
+                let offset = base + channel * 2;
+                let bits = u16::from_le_bytes([data[offset], data[offset + 1]]);
+                out.extend_from_slice(&half::f16::from_bits(bits).to_f32().to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
 fn hdr_luminance_at(data: &[u8], x: u32, y: u32, padded_bytes_per_row: u32) -> Option<f32> {
     let base = (y * padded_bytes_per_row + x * 8) as usize;
     let channel = |index: usize| {
@@ -796,6 +815,18 @@ impl Renderer {
                 let metrics_path = directory.join(format!("{}.metrics.json", readback.name));
                 if let Err(error) = crate::capture_files::write(&metrics_path, metrics) {
                     eprintln!("bloom: HDR metrics write '{metrics_path:?}' failed: {error}");
+                }
+                // the linear values themselves, for measuring against a reference
+                // renderer (tools/skin_reference): a portable float map
+                let pfm = hdr_pfm(
+                    &data,
+                    readback.width,
+                    readback.height,
+                    readback.padded_bytes_per_row,
+                );
+                let pfm_path = directory.join(format!("{}.pfm", readback.name));
+                if let Err(error) = crate::capture_files::write(&pfm_path, pfm) {
+                    eprintln!("bloom: HDR float write '{pfm_path:?}' failed: {error}");
                 }
             }
             let rgb = match readback.kind {
@@ -1927,5 +1958,26 @@ mod tests {
         assert!(metrics.contains("\"non_finite_pixels\": 0"));
         assert!(metrics.contains("\"max_luminance\": 10.000000000"));
         assert!(metrics.contains("\"isolated_local_outliers\": 1"));
+    }
+}
+
+#[cfg(test)]
+mod pfm_tests {
+    #[test]
+    fn a_pfm_holds_the_linear_values_bottom_row_first() {
+        // 2 x 2, padded rows of 32 bytes: top row (1, 2), bottom row (3, 4) in red
+        let mut data = vec![0u8; 64];
+        for (i, v) in [1.0f32, 2.0, 3.0, 4.0].iter().enumerate() {
+            let at = (i / 2) * 32 + (i % 2) * 8;
+            data[at..at + 2].copy_from_slice(&half::f16::from_f32(*v).to_bits().to_le_bytes());
+        }
+        let pfm = super::hdr_pfm(&data, 2, 2, 32);
+        let header = b"PF\n2 2\n-1.0\n";
+        assert_eq!(&pfm[..header.len()], header);
+        let reds: Vec<f32> = pfm[header.len()..]
+            .chunks_exact(12)
+            .map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]]))
+            .collect();
+        assert_eq!(reds, [3.0, 4.0, 1.0, 2.0]);
     }
 }

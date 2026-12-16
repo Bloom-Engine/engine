@@ -311,7 +311,15 @@ fn core_required_limits(
         DeviceRequestProfile::NativeFull => CORE_BIND_GROUPS,
         DeviceRequestProfile::FoldedMobile => FOLDED_MOBILE_BIND_GROUPS,
     };
-    limits.max_color_attachments = CORE_COLOR_ATTACHMENTS;
+    // (the skin's target, where it was asked for and the adapter has room: skin_scattering.rs
+    // decides on what the device then reports)
+    limits.max_color_attachments = if super::skin_scattering::requested()
+        && adapter_limits.max_color_attachments > CORE_COLOR_ATTACHMENTS
+    {
+        CORE_COLOR_ATTACHMENTS + 1
+    } else {
+        CORE_COLOR_ATTACHMENTS
+    };
     limits.max_sampled_textures_per_shader_stage = CORE_SAMPLED_TEXTURES;
     limits.max_samplers_per_shader_stage = CORE_SAMPLERS;
     limits.max_storage_buffers_per_shader_stage = match profile {

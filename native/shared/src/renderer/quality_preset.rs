@@ -20,6 +20,10 @@ struct QualityPresetConfig {
     ssgi: bool,
     motion_blur: bool,
     sss: bool,
+    /// Skin scattering passes (skin_scattering.rs), where the game reserved and set them.
+    skin_scattering: bool,
+    /// Reads of the character tile for the skin's contact term (skin_contact.wgsl).
+    skin_contact_taps: u32,
     chromatic_aberration: f32,
 }
 
@@ -38,6 +42,8 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             ssgi: false,
             motion_blur: false,
             sss: false,
+            skin_scattering: false,
+            skin_contact_taps: 24,
             chromatic_aberration: 0.0,
         },
         1 => QualityPresetConfig {
@@ -53,6 +59,8 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             ssgi: false,
             motion_blur: false,
             sss: false,
+            skin_scattering: false,
+            skin_contact_taps: 24,
             chromatic_aberration: 0.0,
         },
         2 => QualityPresetConfig {
@@ -68,6 +76,8 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             ssgi: false,
             motion_blur: false,
             sss: false,
+            skin_scattering: false,
+            skin_contact_taps: 24,
             chromatic_aberration: 0.0,
         },
         3 => QualityPresetConfig {
@@ -83,6 +93,8 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             ssgi: true,
             motion_blur: false,
             sss: false,
+            skin_scattering: true,
+            skin_contact_taps: 12,
             chromatic_aberration: 0.002,
         },
         _ => QualityPresetConfig {
@@ -103,6 +115,8 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             // explicit SSS API available for authored experiments, but do not
             // turn a material-specific effect into a full-frame Ultra blur.
             sss: false,
+            skin_scattering: true,
+            skin_contact_taps: 24,
             chromatic_aberration: 0.003,
         },
     }
@@ -423,6 +437,8 @@ impl Renderer {
         self.set_ssgi_enabled(config.ssgi);
         self.set_motion_blur_enabled(config.motion_blur);
         self.set_sss_enabled(config.sss);
+        self.set_skin_scattering_enabled(config.skin_scattering);
+        self.set_skin_contact_taps(config.skin_contact_taps);
         self.set_chromatic_aberration(config.chromatic_aberration);
     }
 }

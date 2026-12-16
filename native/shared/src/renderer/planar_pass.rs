@@ -426,6 +426,7 @@ impl Renderer {
                 aux_material_view,
                 aux_velocity_view,
                 aux_albedo_view,
+                aux_skin_light_view,
             ) = match &self.planar_probes[i] {
                 Some(p) => (
                     p.plane_y,
@@ -436,6 +437,7 @@ impl Renderer {
                     p.aux_material_view.clone(),
                     p.aux_velocity_view.clone(),
                     p.aux_albedo_view.clone(),
+                    p.aux_skin_light_view.clone(),
                 ),
                 None => continue,
             };
@@ -756,28 +758,33 @@ impl Renderer {
             {
                 let mut pass = encoder.begin_render(&gpu::RenderTargets {
                     label: Some("bloom_planar_reflection_materials"),
-                    color: &[
-                        Some(gpu::ColorTarget::new(
-                            &color_view,
-                            gpu::LoadOp::Clear(clear_color),
-                            gpu::StoreOp::Store,
-                        )),
-                        Some(gpu::ColorTarget::new(
-                            &aux_material_view,
-                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                            gpu::StoreOp::Discard,
-                        )),
-                        Some(gpu::ColorTarget::new(
-                            &aux_velocity_view,
-                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                            gpu::StoreOp::Discard,
-                        )),
-                        Some(gpu::ColorTarget::new(
-                            &aux_albedo_view,
-                            gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
-                            gpu::StoreOp::Discard,
-                        )),
-                    ],
+                    color: &super::skin_scattering::main_attachments(
+                        &[
+                            Some(gpu::ColorTarget::new(
+                                &color_view,
+                                gpu::LoadOp::Clear(clear_color),
+                                gpu::StoreOp::Store,
+                            )),
+                            Some(gpu::ColorTarget::new(
+                                &aux_material_view,
+                                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                                gpu::StoreOp::Discard,
+                            )),
+                            Some(gpu::ColorTarget::new(
+                                &aux_velocity_view,
+                                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                                gpu::StoreOp::Discard,
+                            )),
+                            Some(gpu::ColorTarget::new(
+                                &aux_albedo_view,
+                                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                                gpu::StoreOp::Discard,
+                            )),
+                        ],
+                        aux_skin_light_view.as_ref(),
+                        gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        gpu::StoreOp::Discard,
+                    ),
                     depth: Some(gpu::DepthTarget::new(
                         &depth_view,
                         gpu::LoadOp::Clear(1.0),

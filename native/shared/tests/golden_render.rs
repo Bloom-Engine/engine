@@ -1856,8 +1856,8 @@ fn create_rt_device_context() -> Result<Option<RtDeviceContext>, String> {
             .filter(|a| usable(a))
     };
     let Some(adapter) = adapter else {
-        // With a backend named, "not applicable" must not pass in silence: it is a failure there.
-        if named.is_some() {
+        // A named backend must not skip in silence, but Android has ray queries off (issue 443).
+        if named.is_some() && !cfg!(target_os = "android") {
             return Err("BGPU_BACKEND names a backend that has no ray queries here".into());
         }
         return Ok(None);
