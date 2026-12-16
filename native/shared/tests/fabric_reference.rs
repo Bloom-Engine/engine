@@ -284,8 +284,8 @@ fn render_the_reference_cases() {
             whole[2] as f32 / 255.0,
             whole[3] as f32 / 255.0
         );
-        for row in table {
-            println!("  far fuzz {row:.2?}");
+        for (row, turn) in table[0].iter().zip(&table[1]) {
+            println!("  far fuzz {row:.3?} turning {turn:.3?}");
         }
     }
     let mean_colour = three(&fabric["mean_linear"]);

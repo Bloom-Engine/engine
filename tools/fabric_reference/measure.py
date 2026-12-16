@@ -7,7 +7,8 @@
 Per case: the mean radiance of the measured region, per channel; the pattern contrast (standard deviation
 over mean of the region's luminance, for the cylinder after each column is divided by its own mean, which
 takes the shading across the cylinder out); the autocorrelation of the pattern at one tile's distance
-along u; and for the cylinder the width at half height of the profile across it, in metres.
+along u; and for the cylinder the width at half height of the profile across it, in metres, the outer
+twentieth of its diameter each side left out.
 """
 import json
 import math
@@ -53,7 +54,11 @@ def measure(case, a):
     pattern = lum
     if case["patch"] == "cylinder":
         profile = lum.mean(axis=0)
-        result["width_at_half_m"] = float((profile >= 0.5 * profile.max()).sum() / px_per_m)
+        # (without the outer twentieth of the diameter each side: the last columns hold the
+        # background and the limb's own spike, and one such column would set the height)
+        edge = max(1, nu // 20)
+        inner = profile[edge:nu - edge]
+        result["width_at_half_m"] = float((inner >= 0.5 * inner.max()).sum() / px_per_m)
         # (the middle half of the width: at the limbs a column is a few texels of grazing cloth)
         q = nu // 4
         pattern = (lum / np.maximum(profile, 1e-9))[:, q:nu - q]
