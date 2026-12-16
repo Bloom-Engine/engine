@@ -61,9 +61,15 @@ row() {
   shift 2
   echo "== $title"
   if ! "$@" > "$out/$log" 2>&1; then
-    grep -E "panicked|FAILED|failed|error(\[|:)|^golden|KIT PROVED|skip:|fatal runtime" "$out/$log" | head -40
-    # The last test begun: with one thread (Metal's library row), the one that aborted the run.
-    echo "last begun: $(grep -E "^test " "$out/$log" | tail -1 | cut -c1-200)"
+    # "process didn't exit successfully": cargo's line for a test program that died (its exit code
+    # or signal, as an access violation on Windows), which no test line reports.
+    grep -E "panicked|FAILED|failed|error(\[|:)|^golden|KIT PROVED|skip:|fatal runtime|process didn't exit successfully" \
+      "$out/$log" | cut -c1-400 | head -40
+    # The last test line of the last test program cargo started: with one thread (Metal's library
+    # row), the test that aborted the run. "test result:" is not one, and an earlier program's
+    # tests are not this one's (cargo's "Running" line, coloured or not, starts a program).
+    echo "last begun: $(awk '/(^|m) +Running/{last=""} /^test /&&!/^test result/{last=$0} END{print (last==""?"no test line in the last test program":last)}' \
+      "$out/$log" | cut -c1-200)"
     failed "$title (log: $log)"
   fi
   grep -E "^test result" "$out/$log" | tail -3
@@ -171,6 +177,28 @@ esac
 case "$target" in
   lavapipe-*) need library.log "bloom vulkan: validation layer on" "the library tests ran without the validation layer" ;;
 esac
+
+# Not judged, and to go when the cause is known: on WARP the refit ordering's test program dies of
+# an access violation in most runs of row 2, before either of its two tests prints a line. Here it
+# runs three more times, before that row: its two tests one at a time, then each alone with the
+# debug layer asked for (BGPU_VALIDATION=1). Each run's exit status and telling lines go to the
+# results; none of them fails the kit.
+look() {
+  local log="$1" title="$2" status=0
+  shift 2
+  "$@" > "$out/$log" 2>&1 || status=$?
+  say "not judged: $title: exit status $status (log: $log)"
+  grep -E "^refit ordering|^skip:|^bloom d3d12:|gpu validation:|panicked|process didn't exit successfully" "$out/$log" |
+    sort | uniq -c | cut -c1-400 | head -20 | tee -a "$out/results.txt"
+}
+if [ "$target" = warp ]; then
+  refit=(cargo test --release --locked ${features[@]+"${features[@]}"} --test refit_ordering -- --nocapture)
+  look refit-one-thread.log "the refit ordering, one test at a time" "${refit[@]}" --test-threads=1
+  look refit-residency-layer.log "the refit ordering with residency sets, alone, debug layer asked for" \
+    env BGPU_VALIDATION=1 "${refit[@]}" --exact a_refit_is_ordered_after_the_previous_trace
+  look refit-no-residency-layer.log "the refit ordering without residency sets, alone, debug layer asked for" \
+    env BGPU_VALIDATION=1 "${refit[@]}" --exact a_refit_is_ordered_after_the_previous_trace_without_residency_sets
+fi
 
 # 2. The tests of bgpu's API (native/bgpu/tests): the golden pictures, device negotiation, ray
 # queries and refits, a second device, indirect draws, the platform upscaler.
