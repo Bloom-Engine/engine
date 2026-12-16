@@ -16,7 +16,7 @@ struct CharacterShadows {
 };
 @group(1) @binding(7) var<uniform> character_shadows: CharacterShadows;
 // The least depth bias of a tile receiver, in metres.
-const TILE_MIN_BIAS: f32 = 0.003;
+const TILE_MIN_BIAS: f32 = 0.001;
 
 // Interleaved gradient noise (Jimenez 2014) on the screen pixel. With temporal
 // AA it moves on each frame, so that the AA averages the rotations of the discs
@@ -113,20 +113,21 @@ fn sample_character_shadow(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2
         if (dist > 0.0 && bayer4(u32(frag_xy.x), u32(frag_xy.y)) > 1.0 - dist / t.hi.w) {
             continue;
         }
-        // The receiver's offset and depth bias, in this tile's texel and growing
-        // with the slope to the light. A surface the sun grazes (the side of a
-        // neck under a chin, a cheek by the hood) crosses many depths within one
-        // texel, so the flat one-texel bias read it as shadowing itself:
-        // texel-sized blocks of acne. The offset goes toward the light, not
-        // along the normal: the normal's sideways part moved every shadow edge
-        // by the offset times the tangent of the sun's angle (3.5 mm instead of
-        // Cycles' 1.0 at a 45-degree sun, 5.9 instead of 1.7 at 60;
-        // tools/skin_reference), and along the light it moves none.
+        // The receiver's depth bias, in this tile's texel and growing with the
+        // slope to the light. A surface the sun grazes (the side of a neck under
+        // a chin, a cheek by the hood) crosses many depths within one texel, so a
+        // flat one-texel bias read it as shadowing itself: texel-sized blocks of
+        // acne. No receiver offset: along the normal it moved every shadow edge by
+        // the offset times the tangent of the sun's angle (3.5 mm instead of
+        // Cycles' 1.0 at a 45-degree sun), and toward the light it lifted points
+        // up to 8 mm from their caster out of its shadow (an ear's fold, a nose
+        // wing; tools/skin_reference, thin_gaps). Bias alone keeps the edge and
+        // leaks only within the filter's width.
         let to_light = normalize(lighting.light_dir.xyz);
         let ndl = clamp(dot(geo_n, to_light), 0.0, 1.0);
         let sin_l = sqrt(1.0 - ndl * ndl);
         let slope = min(sin_l / max(ndl, 0.05), 8.0);
-        let recv_pos = world_pos + to_light * t.lo.w * (1.5 + 2.0 * sin_l);
+        let recv_pos = world_pos;
         let clip = t.vp * vec4<f32>(recv_pos, 1.0);
         let ndc = clip.xyz / clip.w;
         if (any(abs(ndc.xy) > vec2<f32>(1.0)) || ndc.z < 0.0 || ndc.z > 1.0) {
@@ -134,9 +135,11 @@ fn sample_character_shadow(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2
         }
         let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 1.0 - (ndc.y * 0.5 + 0.5));
         let ndc_per_m = length(vec3<f32>(t.vp[0][2], t.vp[1][2], t.vp[2][2]));
-        // (at least TILE_MIN_BIAS: skin is often a separate shell laid on a
-        // body shell a millimetre or two away, and each must not shadow the other)
-        let depth_ref = ndc.z - max(t.lo.w * (1.0 + slope), TILE_MIN_BIAS) * ndc_per_m;
+        // (at least TILE_MIN_BIAS, a millimetre: skin is often a separate shell on
+        // a body shell a millimetre or two below it; the body lies behind the lit
+        // skin and the slope term covers where the sun grazes both. 3 mm leaked
+        // light within 4 mm of a caster; game close-ups show no acne at 1 mm)
+        let depth_ref = ndc.z - max(t.lo.w * (0.5 + slope), TILE_MIN_BIAS) * ndc_per_m;
         let layer = i32(character_shadows.count.y + i);
         if (lighting.light_color.w > 0.0) {
             return vec2<f32>(sample_character_tile_penumbra(layer, t.vp, uv, depth_ref, frag_xy), 1.0);
