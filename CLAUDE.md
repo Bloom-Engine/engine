@@ -105,7 +105,9 @@ bgpu, the GPU layer, is its own repository:
 depends on one commit of its main (`native/shared/Cargo.toml`, both
 `bgpu = { git = …, rev = … }` entries; `tools/ci/bgpu_rev.sh` checks the
 commit is on bgpu's main). The first build fetches it, so it needs the
-network once.
+network once. A path written `bgpu/…` in this repository's comments and
+docs (`bgpu/src/gpu/mod.rs`, `bgpu/build.rs`) is a path in that
+repository; `python3 tools/bgpu_source.py` prints where Cargo put it.
 
 - A change to bgpu is a pull request there; the engine then moves its
   `rev` (both entries, and every `Cargo.lock` that names bgpu:
