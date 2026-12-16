@@ -482,6 +482,10 @@ impl Renderer {
             if let Some(Some(cached)) = self.model_gpu_cache.get_mut(&handle) {
                 if let Some(c) = cached.get_mut(i) {
                     targets.grow_bounds(&mut c.local_min, &mut c.local_max);
+                    for (lo, hi) in c.joint_bounds.iter_mut() {
+                        targets.grow_bounds(lo, hi);
+                    }
+                    targets.grow_bounds(&mut c.rigid_bounds.0, &mut c.rigid_bounds.1);
                 }
             }
             let upload = |label, contents: &[u8]| {

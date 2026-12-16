@@ -105,6 +105,9 @@ pub(super) struct SurfacePasses {
 
 impl Renderer {
     pub(super) fn select_surface_passes(&mut self) {
+        if self.character_shadows.active > 0 {
+            self.ensure_character_tile_pipelines();
+        }
         let detailed = self.weather_params[2] > 0.
             || self.weather_params[3] > 0.
             || self.lighting_uniforms.probe_step[3] > 0.

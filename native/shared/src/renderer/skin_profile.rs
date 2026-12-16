@@ -104,6 +104,12 @@ impl Renderer {
             self.froxel.is_some(),
             self.shadow_map.virtual_map.requested(),
         );
+        // (skin is always a character's: with tiles reserved, its shader has the lookup)
+        let base: std::borrow::Cow<'static, str> = if crate::character_shadows::decided() > 0 {
+            crate::character_shadows::scene_shader(&base).into()
+        } else {
+            base
+        };
         let source = skin_shader_source(&base);
         let layout = self
             .device
@@ -148,6 +154,61 @@ impl Renderer {
                 "skin_material",
             )
         })
+    }
+}
+
+impl Renderer {
+    /// The skinned cached-model pipelines with the character shadow tiles' lookup
+    /// (`character_tile_pipelines`), built on first use.
+    pub(super) fn ensure_character_tile_pipelines(&mut self) {
+        if self.character_tile_pipelines.is_some() || crate::character_shadows::decided() == 0 {
+            return;
+        }
+        let base = specialized_scene_shader_source_from(
+            mobile_shading::scene_shader(SCENE_SHADER),
+            self.froxel.is_some(),
+            self.shadow_map.virtual_map.requested(),
+        );
+        let source = crate::character_shadows::scene_shader(&base);
+        let layout = self
+            .device
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+                label: Some("character_tile_layout"),
+                bind_group_layouts: &[
+                    Some(&self.uniform_3d_layout),
+                    Some(&self.lighting_layout),
+                    Some(&self.scene_material_layout),
+                    Some(&self.joint_layout),
+                ],
+                immediate_size: 0,
+            });
+        self.character_tile_pipelines = Some([false, true].map(|prepassed| {
+            let code = if prepassed {
+                layered_pbr_scene::strip_prepassed_discard(&source)
+            } else {
+                source.clone()
+            };
+            let shader = self
+                .device
+                .create_shader_module(gpu::ShaderModuleDescriptor {
+                    label: Some("character_tile_shader"),
+                    source: gpu::ShaderSource::Wgsl(code.into()),
+                });
+            layered_pbr_scene::opaque_material_pipeline(
+                &self.device,
+                &layout,
+                &shader,
+                &shader,
+                None,
+                prepassed,
+                if prepassed {
+                    None
+                } else {
+                    Some(gpu::Face::Back)
+                },
+                "character_tile_material",
+            )
+        }));
     }
 }
 
@@ -227,7 +288,12 @@ mod tests {
                 );
                 let tiles = crate::character_shadows::scene_shader(&base);
                 for source in [tiles.clone(), skin_shader_source(&tiles)] {
-                    assert_eq!(source.matches("sample_character_shadow(world_pos, geo_n, frag_xy)").count(), 1);
+                    assert_eq!(
+                        source
+                            .matches("sample_character_shadow(world_pos, geo_n, frag_xy)")
+                            .count(),
+                        1
+                    );
                     let module = gpu::naga::front::wgsl::parse_str(&source)
                         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
                     gpu::naga::valid::Validator::new(

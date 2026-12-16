@@ -16,6 +16,13 @@ use bloom_shared::renderer::{Renderer, Vertex3D};
 const W: u32 = 512;
 const H: u32 = 512;
 const HANDLE: u64 = 0xC4A2_0001;
+// a plank far toward the sun (beyond the tile's reach): static, not skinned
+const PLANK: u64 = 0xC4A2_0002;
+const PLANK_DISTANCE: f32 = 4.0;
+// a static wall close to the character (a doorway's jamb): over the slab's upper
+// left, this far toward the sun
+const WALL: u64 = 0xC4A2_0003;
+const WALL_DISTANCE: f32 = 0.4;
 const IDENTITY: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
@@ -99,8 +106,55 @@ fn cache_character(eng: &mut EngineState) {
         [-ROD_HALF_WIDTH, 1.0, ROD_Z - ROD_HALF_WIDTH],
         [ROD_HALF_WIDTH, 1.75, ROD_Z + ROD_HALF_WIDTH],
     );
+    cache_boxes(eng, HANDLE, vertices, indices);
+    assert!(eng.renderer.is_model_skinned(HANDLE));
+}
+
+/// The plank: over the slab's right half, `PLANK_DISTANCE` toward the sun.
+fn plank_centre() -> [f32; 3] {
+    let l = (SUN[0] * SUN[0] + SUN[1] * SUN[1] + SUN[2] * SUN[2]).sqrt();
+    let at = [0.15, 1.3, 0.0];
+    std::array::from_fn(|c| at[c] + SUN[c] as f32 / l as f32 * PLANK_DISTANCE)
+}
+
+fn toward_sun(at: [f32; 3], distance: f32) -> [f32; 3] {
+    let l = (SUN[0] * SUN[0] + SUN[1] * SUN[1] + SUN[2] * SUN[2]).sqrt();
+    std::array::from_fn(|c| at[c] + SUN[c] as f32 / l as f32 * distance)
+}
+
+fn cache_wall(eng: &mut EngineState) {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    let c = toward_sun([-0.17, 1.5, 0.0], WALL_DISTANCE);
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [c[0] - 0.08, c[1] - 0.1, c[2] - 0.02],
+        [c[0] + 0.08, c[1] + 0.1, c[2] + 0.02],
+    );
+    for v in vertices.iter_mut() {
+        v.weights = [0.0; 4];
+    }
+    cache_boxes(eng, WALL, vertices, indices);
+}
+
+fn cache_plank(eng: &mut EngineState) {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    let c = plank_centre();
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [c[0] - 0.1, c[1] - 0.3, c[2] - 0.1],
+        [c[0] + 0.1, c[1] + 0.3, c[2] + 0.1],
+    );
+    for v in vertices.iter_mut() {
+        v.weights = [0.0; 4];
+    }
+    cache_boxes(eng, PLANK, vertices, indices);
+}
+
+fn cache_boxes(eng: &mut EngineState, handle: u64, vertices: Vec<Vertex3D>, indices: Vec<u32>) {
     assert!(eng.renderer.cache_model_if_static(
-        HANDLE,
+        handle,
         &[MeshData {
             material_name: None,
             vertices: vertices.into(),
@@ -124,10 +178,13 @@ fn cache_character(eng: &mut EngineState) {
             morph: None,
         }]
     ));
-    assert!(eng.renderer.is_model_skinned(HANDLE));
 }
 
-fn render(eng: &mut EngineState, frames: u32) -> Vec<u8> {
+fn render(eng: &mut EngineState, frames: u32, plank: bool) -> Vec<u8> {
+    render_with(eng, frames, plank, false)
+}
+
+fn render_with(eng: &mut EngineState, frames: u32, plank: bool, wall: bool) -> Vec<u8> {
     let mut shot = None;
     for i in 0..frames {
         eng.begin_frame();
@@ -151,6 +208,12 @@ fn render(eng: &mut EngineState, frames: u32) -> Vec<u8> {
         r.draw_plane(0.0, 0.0, 0.0, 12.0, 12.0, 0.6, 0.55, 0.5, 1.0);
         r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
         r.draw_model_cached_skinned(HANDLE, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
+        if plank {
+            r.draw_model_cached(PLANK, [0.0; 3], 1.0, [0.5, 0.5, 0.5, 1.0]);
+        }
+        if wall {
+            r.draw_model_cached(WALL, [0.0; 3], 1.0, [0.5, 0.5, 0.5, 1.0]);
+        }
         if i + 1 == frames {
             r.screenshot_requested = true;
         }
@@ -215,6 +278,8 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     // a late reservation is refused
     assert!(!bloom_shared::character_shadows::store_capacity(3));
     cache_character(&mut eng);
+    cache_plank(&mut eng);
+    cache_wall(&mut eng);
     eng.renderer.set_shadows_enabled(true);
     eng.renderer.set_sun_angular_diameter(0.53);
     assert!(
@@ -223,9 +288,9 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     );
 
     assert!(eng.renderer.set_character_shadows(0, 10.0));
-    let off = render(&mut eng, 4);
+    let off = render(&mut eng, 4, false);
     assert!(eng.renderer.set_character_shadows(2, 10.0));
-    let on = render(&mut eng, 4);
+    let on = render(&mut eng, 4, false);
     if let Some(directory) = std::env::var_os("BLOOM_KEEP_CHARACTER_TILES") {
         for (name, rgba) in [("off", &off), ("on", &on)] {
             let path = std::path::Path::new(&directory).join(format!("character-tiles-{name}.png"));
@@ -295,4 +360,65 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
         changed, 0,
         "{changed} of {total} pixels away from the character changed"
     );
+
+    // A plank 4 m toward the sun, beyond the tile's reach, still shades the
+    // slab's right half with the tiles on: the cascades answer for it.
+    let half_luma = |rgba: &[u8], right: bool| {
+        let (lx, ty) = project([if right { 0.15 } else { -0.15 }, 1.3, SLAB_MAX[2]]);
+        let mut sum = 0.0;
+        for dy in -4..=4 {
+            for dx in -4..=4 {
+                sum += luma(rgba, (lx as i32 + dx) as u32, (ty as i32 + dy) as u32);
+            }
+        }
+        sum / 81.0
+    };
+    for (name, tiles) in [("cascades", 0), ("tiles", 2)] {
+        assert!(eng.renderer.set_character_shadows(tiles, 10.0));
+        let rgba = render(&mut eng, 4, true);
+        let (left, right) = (half_luma(&rgba, false), half_luma(&rgba, true));
+        eprintln!("plank, {name}: slab left {left:.0}, right {right:.0}");
+        assert!(
+            right < 0.7 * left,
+            "{name}: the far plank's shadow is missing ({right} vs {left})"
+        );
+    }
+
+    // A static wall 0.4 m from the slab (a doorway's jamb) shades its upper left
+    // through the tile's seed, and where its shadow meets the rod's nothing is
+    // darker than the rod's full shadow alone (no strip shadowed twice).
+    let slab_darkest = |rgba: &[u8]| {
+        let (left, top) = project([SLAB_MIN[0], SLAB_MAX[1], SLAB_MAX[2]]);
+        let (right, bottom) = project([SLAB_MAX[0], SLAB_MIN[1], SLAB_MAX[2]]);
+        let mut min = f32::MAX;
+        for py in top as u32 + 4..bottom as u32 - 4 {
+            for px in left as u32 + 6..right as u32 - 6 {
+                min = min.min(luma(rgba, px, py));
+            }
+        }
+        min
+    };
+    for (name, tiles) in [("cascades", 0), ("tiles", 2)] {
+        assert!(eng.renderer.set_character_shadows(tiles, 10.0));
+        let alone = slab_darkest(&render(&mut eng, 4, false));
+        let rgba = render_with(&mut eng, 4, false, true);
+        let (x, y) = project([-0.17, 1.5, SLAB_MAX[2]]);
+        let (open_x, open_y) = project([0.15, 1.15, SLAB_MAX[2]]);
+        let (shaded, open) = (
+            luma(&rgba, x as u32, y as u32),
+            luma(&rgba, open_x as u32, open_y as u32),
+        );
+        let with_wall = slab_darkest(&rgba);
+        eprintln!(
+            "wall, {name}: shaded {shaded:.0}, open {open:.0}; darkest {with_wall:.0} (without the wall {alone:.0})"
+        );
+        assert!(
+            shaded < 0.7 * open,
+            "{name}: the near wall's shadow is missing ({shaded} vs {open})"
+        );
+        assert!(
+            with_wall >= alone.min(shaded) - 6.0,
+            "{name}: a strip darker than full shadow ({with_wall} vs {alone})"
+        );
+    }
 }

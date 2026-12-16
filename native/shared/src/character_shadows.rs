@@ -8,9 +8,11 @@
 //! more layer of the cascade array, fitted to one character's bounds (about a
 //! millimetre a texel at 2048 over two metres) and drawn each frame with every
 //! caster over that character, its own body, a hood, a held prop, a neighbour,
-//! the eaves above. A receiver inside a tile's bounds samples the tile, with the
-//! sun's penumbra measured in the tile's texels; outside, the cascades as
+//! the eaves above. The receivers are the characters' own surfaces, their
+//! skinned draws: a pixel of one inside a tile's bounds samples the tile, with
+//! the sun's penumbra measured in the tile's texels; outside, the cascades as
 //! before, with an ordered-dither handover across a margin so no seam shows.
+//! Everything else (the street, the walls, a held jar) keeps the cascades.
 //!
 //! Two calls:
 //! - [`store_capacity`] (`setCharacterShadowCapacity`), before the window: how
@@ -24,11 +26,13 @@
 //! The tiles shadow the sun (the primary directional light) only. Local lights
 //! (lamps, fires) keep their own shadows.
 //!
-//! Where the tiles exist, the scene shader is specialised once at startup
-//! ([`scene_shader`]): binding 7 of the lighting group (the tiles' projections
-//! and bounds) and a branch at the head of `sample_shadow`, gated on
-//! `BLOOM_DETAILED_SURFACE` and on the active count. With the count at 0 it is
-//! never taken; the default (non-detailed) pipelines compile it out.
+//! Where the tiles exist, the skinned draws' pipelines and the skin profile's
+//! take a variant of the scene shader ([`scene_shader`]): binding 7 of the
+//! lighting group (the tiles' projections and bounds) and a branch at the head of `sample_shadow`. The rest of the
+//! scene's pipelines never hold the lookup. Measured in a town street at night
+//! (M1 Max, each pass timed alone): with the lookup in every pipeline, merely
+//! present and never taken, the scene pass ran 0.8 ms slower, every pixel of it
+//! paying for the registers the lookup holds.
 
 use crate::gpu;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -40,9 +44,14 @@ pub const MAX_TILES: u32 = 8;
 pub const TILE_MAX_CASTERS: usize = 512;
 /// The lighting group's binding of the tiles' parameters.
 pub const PARAMS_BINDING: u32 = 7;
-/// How far toward the sun from a character's bounds a caster still lands in its
-/// tile, in metres (eaves, a tree, an awning).
-const CASTER_REACH: f32 = 40.0;
+/// How far toward the sun from a character's bounds a moving caster still lands
+/// in its tile, in metres (a neighbour, a cart, a swinging sign). Static casters
+/// are never drawn into a tile: its pass starts from the cascades' static depth
+/// (see [`SEED_SHADER`]). Measured in a town street with 8 tiles, drawing the
+/// static houses into every tile cost 17 M triangles by day and 28 M by night.
+pub const TILE_REACH: f32 = 40.0;
+/// The least largest extent of a skinned draw's bounds that gets a tile, in metres.
+pub const MIN_CHARACTER: f32 = 0.7;
 /// Extra half-width around a character's light-space extent, in metres: room for
 /// a gesture between refits.
 const FIT_PAD: f32 = 0.15;
@@ -116,7 +125,8 @@ pub struct TileParams {
     pub hi: [f32; 4],
 }
 
-/// Binding 7: x the active count, y the array layer of the first tile.
+/// Binding 7: x the active count, y the array layer of the first tile, z 1
+/// under temporal AA.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Params {
@@ -200,7 +210,7 @@ pub fn fit_tile(
     let dy = (ls_y / texel).floor() * texel - ls_y;
     let snapped: [f32; 3] = std::array::from_fn(|c| center[c] + dx * right[c] + dy * ortho_up[c]);
     let depth_half = extent(d);
-    let back = depth_half + CASTER_REACH;
+    let back = depth_half + TILE_REACH;
     let far = depth_half + 1.0;
     let eye: [f32; 3] = std::array::from_fn(|c| snapped[c] + d[c] * back);
     let view = crate::renderer::mat4_look_at(eye, snapped, up_hint);
@@ -232,6 +242,140 @@ pub(crate) struct CharacterShadowGpu {
     /// Per-caster shadow uniforms, one region of `TILE_MAX_CASTERS` per tile.
     pub(crate) caster_uniforms: gpu::Buffer,
     pub(crate) caster_bind_group: gpu::BindGroup,
+    /// The seed pass: the cascades' static depth, reprojected into a tile.
+    pub(crate) seed_pipeline: gpu::RenderPipeline,
+    /// One [`SeedParams`] per tile, `SEED_STRIDE` apart.
+    pub(crate) seed_uniforms: gpu::Buffer,
+    /// Per cascade: its static depth and the seed uniforms (dynamic offset).
+    pub(crate) seed_bind_groups: Vec<gpu::BindGroup>,
+}
+
+/// What a tile's seed pass needs: `tile_to_cascade` maps the tile's NDC to the
+/// cascade's (both orthographic along one light direction, so a texel's
+/// cascade x and y do not depend on its depth); `misc` x the tile's size in
+/// texels, y the cascade's, z the push away from the light in tile depth.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SeedParams {
+    pub tile_to_cascade: [[f32; 4]; 4],
+    pub misc: [f32; 4],
+}
+
+/// Bytes between two tiles' [`SeedParams`] (the dynamic-offset alignment).
+pub const SEED_STRIDE: u64 = 256;
+
+/// A tile's pass starts from the static casters' depth as the cascade that
+/// covers it cached it (`ShadowMap::static_depth_textures`): walls, eaves and
+/// houses at the cascades' resolution, at any distance, at the cost of one
+/// full-tile triangle. The moving casters are then drawn over it at the tile's.
+/// The static depth is pushed back two cascade texels, so that a static
+/// receiver in the tile (the ground at a character's feet) does not read its
+/// own coarse depth as a caster.
+pub const SEED_SHADER: &str = "
+struct Seed {
+    tile_to_cascade: mat4x4<f32>,
+    misc: vec4<f32>,
+};
+@group(0) @binding(0) var static_depth: texture_depth_2d;
+@group(0) @binding(1) var<uniform> seed: Seed;
+
+@vertex
+fn vs_seed(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_seed(@builtin(position) position: vec4<f32>) -> @builtin(frag_depth) f32 {
+    let ndc = vec2<f32>(position.x / seed.misc.x * 2.0 - 1.0, 1.0 - position.y / seed.misc.x * 2.0);
+    let at = seed.tile_to_cascade * vec4<f32>(ndc, 0.0, 1.0);
+    let uv = vec2<f32>(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+        return 1.0;
+    }
+    let d = textureLoad(static_depth, vec2<i32>(uv * seed.misc.y), 0);
+    if (d >= 1.0) {
+        return 1.0;
+    }
+    // cascade depth = at.z + tile depth * (d cascade depth / d tile depth)
+    return clamp((d - at.z) / seed.tile_to_cascade[2][2] + seed.misc.z, 0.0, 1.0);
+}
+";
+
+/// A column-major 4x4 inverse (`m[column][row]`), or None for a singular one.
+fn invert(m: &[[f32; 4]; 4]) -> Option<[[f32; 4]; 4]> {
+    // rows of the augmented [M | I], M[r][c] = m[c][r]
+    let mut a = [[0.0f64; 8]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            a[r][c] = m[c][r] as f64;
+        }
+        a[r][4 + r] = 1.0;
+    }
+    for col in 0..4 {
+        let pivot = (col..4).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
+        if a[pivot][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, pivot);
+        let p = a[col][col];
+        for v in a[col].iter_mut() {
+            *v /= p;
+        }
+        for r in 0..4 {
+            if r != col {
+                let f = a[r][col];
+                let pivot_row = a[col];
+                for (v, pv) in a[r].iter_mut().zip(pivot_row) {
+                    *v -= f * pv;
+                }
+            }
+        }
+    }
+    let mut out = [[0.0f32; 4]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[c][r] = a[r][4 + c] as f32;
+        }
+    }
+    Some(out)
+}
+
+/// The direction toward the light of an orthographic light projection (its
+/// depth grows away from the light).
+pub fn light_dir_of(vp: &[[f32; 4]; 4]) -> [f32; 3] {
+    normalize3([-vp[0][2], -vp[1][2], -vp[2][2]])
+}
+
+/// The seed of a tile from the cascade `cascade_vp` (of `cascade_size`
+/// texels), or None when the tile is not wholly inside it.
+pub fn seed_params(
+    tile_vp: &[[f32; 4]; 4],
+    tile_size: u32,
+    cascade_vp: &[[f32; 4]; 4],
+    cascade_size: u32,
+) -> Option<SeedParams> {
+    let m = crate::renderer::mat4_multiply(*cascade_vp, invert(tile_vp)?);
+    for (x, y) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let cx = m[0][0] * x + m[1][0] * y + m[3][0];
+        let cy = m[0][1] * x + m[1][1] * y + m[3][1];
+        if cx.abs() > 0.98 || cy.abs() > 0.98 {
+            return None;
+        }
+    }
+    let row_len = |v: [f32; 3]| dot3(v, v).sqrt();
+    let cascade_texel =
+        2.0 / row_len([cascade_vp[0][0], cascade_vp[1][0], cascade_vp[2][0]]) / cascade_size as f32;
+    let tile_ndc_per_m = row_len([tile_vp[0][2], tile_vp[1][2], tile_vp[2][2]]);
+    Some(SeedParams {
+        tile_to_cascade: m,
+        misc: [
+            tile_size as f32,
+            cascade_size as f32,
+            2.0 * cascade_texel * tile_ndc_per_m,
+            0.0,
+        ],
+    })
 }
 
 /// Renderer-side state.
@@ -258,6 +402,9 @@ pub(crate) struct Caster {
     pub(crate) wmax: [f32; 3],
     /// The character it belongs to (a skinned draw's pose offset), if any.
     pub(crate) character: Option<u32>,
+    /// Drawn again every frame (characters, moving props). The rest is in the
+    /// cascades' static cache, which seeds the tiles.
+    pub(crate) dynamic: bool,
 }
 
 /// One tile to draw this frame: its parameters and its casters (indices into
@@ -309,7 +456,12 @@ impl CharacterShadows {
                 .sum::<f32>()
         };
         let range2 = self.range * self.range;
-        characters.retain(|(_, lo, hi)| distance2(lo, hi) <= range2);
+        // people, not hens and doves: a skinned thing smaller than this keeps the
+        // cascades' shadow and leaves the tile to a person
+        characters.retain(|(_, lo, hi)| {
+            distance2(lo, hi) <= range2
+                && (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max) >= MIN_CHARACTER
+        });
         characters.sort_by(|a, b| distance2(&a.1, &a.2).total_cmp(&distance2(&b.1, &b.2)));
         characters.truncate(self.active as usize);
         let mut fits = Vec::with_capacity(characters.len());
@@ -322,8 +474,9 @@ impl CharacterShadows {
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| {
-                    c.wmin[0] > c.wmax[0]
-                        || !crate::scene::aabb_outside_frustum(&planes, c.wmin, c.wmax)
+                    c.dynamic
+                        && (c.wmin[0] > c.wmax[0]
+                            || !crate::scene::aabb_outside_frustum(&planes, c.wmin, c.wmax))
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -373,6 +526,7 @@ impl CharacterShadowGpu {
         depth_texture: &gpu::Texture,
         tiles: u32,
         uniform_layout: &gpu::BindGroupLayout,
+        static_depth_views: &[gpu::TextureView],
     ) -> Self {
         let tile_views = (0..tiles)
             .map(|i| {
@@ -415,11 +569,108 @@ impl CharacterShadowGpu {
                 }),
             }],
         });
+        let seed_uniforms = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("character_shadow_seed_uniforms"),
+            size: SEED_STRIDE * tiles.max(1) as u64,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let seed_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("character_shadow_seed_layout"),
+            entries: &[
+                gpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Depth,
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<SeedParams>() as u64,
+                        ),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let seed_bind_groups = static_depth_views
+            .iter()
+            .map(|view| {
+                device.create_bind_group(&gpu::BindGroupDescriptor {
+                    label: Some("character_shadow_seed_bg"),
+                    layout: &seed_layout,
+                    entries: &[
+                        gpu::BindGroupEntry {
+                            binding: 0,
+                            resource: gpu::BindingResource::TextureView(view),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 1,
+                            resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
+                                buffer: &seed_uniforms,
+                                offset: 0,
+                                size: std::num::NonZeroU64::new(
+                                    std::mem::size_of::<SeedParams>() as u64
+                                ),
+                            }),
+                        },
+                    ],
+                })
+            })
+            .collect();
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
+            label: Some("character_shadow_seed_shader"),
+            source: gpu::ShaderSource::Wgsl(SEED_SHADER.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            label: Some("character_shadow_seed_pipeline_layout"),
+            bind_group_layouts: &[Some(&seed_layout)],
+            immediate_size: 0,
+        });
+        let seed_pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+            label: Some("character_shadow_seed_pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: gpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_seed"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(gpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_seed"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: gpu::PrimitiveState::default(),
+            depth_stencil: Some(gpu::DepthStencilState {
+                format: gpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(gpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: gpu::DepthBiasState::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
             tile_views,
             params_buffer,
             caster_uniforms,
             caster_bind_group,
+            seed_pipeline,
+            seed_uniforms,
+            seed_bind_groups,
         }
     }
 }
@@ -442,8 +693,9 @@ const SCENE_HELPER: &str = include_str!("../shaders/common/character_shadows.wgs
 const SAMPLE_SHADOW_HEAD: &str =
     "fn sample_shadow(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> f32 {";
 
-/// The scene shader with the tiles: the helper (binding 7 and the tile lookup)
-/// just before `sample_shadow`, and the lookup at its head.
+/// The scene shader with the tiles, for characters' pipelines: the helper
+/// (binding 7 and the tile lookup) just before `sample_shadow`, and the
+/// lookup at its head.
 pub(crate) fn scene_shader(source: &str) -> String {
     let count = source.matches(SAMPLE_SHADOW_HEAD).count();
     assert_eq!(
@@ -501,10 +753,55 @@ mod tests {
                 }
             }
         }
-        // a caster 30 m toward the sun is still inside the depth range
+        // a moving caster 30 m toward the sun is still inside the depth range
         let up: [f32; 3] =
             std::array::from_fn(|c| 0.5 * (lo[c] + hi[c]) + normalize3(sun)[c] * 30.0);
         assert!((0.0..=1.0).contains(&apply(&fit.vp, up)[2]));
+    }
+
+    #[test]
+    fn a_seed_maps_tile_texels_to_the_cascade_and_depths_through_it() {
+        // a cascade 40 m across and a tile 1.3 m across, both from the same light
+        let sun = [0.4f32, 0.8, 0.3];
+        let cascade = fit_tile(sun, [-20.0, -2.0, -20.0], [20.0, 6.0, 20.0], 2048, None);
+        let tile = fit_tile(
+            light_dir_of(&cascade.vp),
+            [-0.3, 0.0, -0.2],
+            [0.3, 1.75, 0.2],
+            2048,
+            None,
+        );
+        let seed = seed_params(&tile.vp, 2048, &cascade.vp, 2048).expect("inside");
+        let m = seed.tile_to_cascade;
+        // no depth-to-xy coupling: one light direction
+        assert!(m[2][0].abs() < 1e-4 && m[2][1].abs() < 1e-4, "{m:?}");
+        // a world point lands where both projections put it, depth included
+        for p in [[0.1f32, 1.2, 0.05], [-0.2, 0.3, 0.1], [0.0, 2.5, 0.0]] {
+            let t = apply(&tile.vp, p);
+            let c = apply(&cascade.vp, p);
+            let via = apply(&m, t);
+            for k in 0..3 {
+                assert!((via[k] - c[k]).abs() < 1e-4, "{p:?}: {via:?} vs {c:?}");
+            }
+            // the seed's inverse: tile depth from cascade depth
+            let at = apply(&m, [t[0], t[1], 0.0]);
+            assert!(((c[2] - at[2]) / m[2][2] - t[2]).abs() < 1e-4);
+        }
+        // the push is two cascade texels, in tile depth
+        let tile_ndc_per_m = (0..3)
+            .map(|k| tile.vp[k][2] * tile.vp[k][2])
+            .sum::<f32>()
+            .sqrt();
+        assert!((seed.misc[2] / tile_ndc_per_m - 2.0 * cascade.texel).abs() < 1e-5);
+        // a tile outside the cascade has no seed
+        let far = fit_tile(
+            light_dir_of(&cascade.vp),
+            [60.0, 0.0, 60.0],
+            [60.6, 1.75, 60.4],
+            2048,
+            None,
+        );
+        assert!(seed_params(&far.vp, 2048, &cascade.vp, 2048).is_none());
     }
 
     #[test]

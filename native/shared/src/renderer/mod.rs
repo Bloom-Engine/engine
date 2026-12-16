@@ -292,6 +292,15 @@ struct GpuMesh {
     /// "no bounds" (empty mesh) → never culled.
     local_min: [f32; 3],
     local_max: [f32; 3],
+    /// A skinned mesh's bounds per joint: the rest-space AABB of the vertices
+    /// that joint moves (empty, min > max, where it moves none); and of the
+    /// weightless vertices, which the model matrix places. A posed vertex is a
+    /// convex blend of its joints' transforms of one rest position, which lies in
+    /// each of those joints' boxes, so the union of every joint's posed box holds
+    /// the posed mesh, and far tighter than the whole rest box under every joint
+    /// (`skinned_bounds`). Empty for a static mesh.
+    joint_bounds: Vec<([f32; 3], [f32; 3])>,
+    rigid_bounds: ([f32; 3], [f32; 3]),
     alpha_mode: MaterialAlphaMode,
     double_sided: bool,
     /// Preserved physical contract and optional dedicated bind group. Ordinary
@@ -1811,6 +1820,10 @@ pub struct Renderer {
     alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
     skin_profiles: skin_profile::SkinProfiles,
+    /// The cached-model pipelines (plain, prepassed) for skinned draws while
+    /// character shadow tiles are in use: the scene shader with the tile
+    /// lookup, which only characters pay for (`crate::character_shadows`).
+    character_tile_pipelines: Option<[MeshPipelines; 2]>,
     /// Character shadow tiles in use (crate::character_shadows).
     character_shadows: crate::character_shadows::CharacterShadows,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
@@ -2012,13 +2025,6 @@ fn specialized_scene_shader_source_from(
         crate::virtual_shadows::directional_scene_shader(&source).into()
     } else if local_light_shadows::scene_receivers() {
         local_light_shadows::scene_shader(&source).into()
-    } else {
-        source
-    };
-    // Character shadow tiles, where they exist: decided once, before any
-    // pipeline (crate::character_shadows).
-    let source: std::borrow::Cow<'static, str> = if crate::character_shadows::decided() > 0 {
-        crate::character_shadows::scene_shader(&source).into()
     } else {
         source
     };
@@ -8812,6 +8818,7 @@ impl Renderer {
             },
             surface_profiles: Default::default(),
             skin_profiles: Default::default(),
+            character_tile_pipelines: None,
             character_shadows: Default::default(),
             scene_pipeline_prepassed,
             scene_node_depth_pipeline,
@@ -14377,6 +14384,11 @@ impl Renderer {
                         }
                     }
                 }
+                let (joint_bounds, rigid_bounds) = if is_skinned {
+                    skinned_joint_bounds(&mesh.vertices)
+                } else {
+                    (Vec::new(), ([1.0; 3], [-1.0; 3]))
+                };
                 // whole vertices for the upload (the mesh keeps them compact)
                 let whole = mesh.vertices.to_vertices();
                 if mesh.vertices.is_empty() {
@@ -14659,6 +14671,8 @@ impl Renderer {
                     source_transform,
                     local_min,
                     local_max,
+                    joint_bounds,
+                    rigid_bounds,
                     alpha_mode: mesh.alpha_mode,
                     double_sided: mesh.double_sided,
                     transmission,
@@ -14799,5 +14813,126 @@ impl Renderer {
 
     pub fn set_texture_3d(&mut self, texture_idx: u32) {
         self.current_texture_3d = texture_idx;
+    }
+}
+
+/// Per-joint rest bounds of a skinned mesh, and the bounds of its weightless
+/// vertices (see `GpuMesh::joint_bounds`).
+fn skinned_joint_bounds(
+    vertices: &crate::models::VertexStore,
+) -> (Vec<([f32; 3], [f32; 3])>, ([f32; 3], [f32; 3])) {
+    let empty = ([f32::MAX; 3], [f32::MIN; 3]);
+    let grow = |b: &mut ([f32; 3], [f32; 3]), p: [f32; 3]| {
+        for a in 0..3 {
+            b.0[a] = b.0[a].min(p[a]);
+            b.1[a] = b.1[a].max(p[a]);
+        }
+    };
+    let mut joints: Vec<([f32; 3], [f32; 3])> = Vec::new();
+    let mut rigid = empty;
+    for (i, &p) in vertices.positions().iter().enumerate() {
+        let (js, ws) = (vertices.joint(i), vertices.weight(i));
+        let mut weighted = false;
+        for k in 0..4 {
+            if ws[k] > 0.0 {
+                weighted = true;
+                let j = js[k].max(0.0) as usize;
+                if joints.len() <= j {
+                    joints.resize(j + 1, empty);
+                }
+                grow(&mut joints[j], p);
+            }
+        }
+        if !weighted {
+            grow(&mut rigid, p);
+        }
+    }
+    let sentinel = |b: ([f32; 3], [f32; 3])| {
+        if b.0[0] > b.1[0] {
+            ([1.0; 3], [-1.0; 3])
+        } else {
+            b
+        }
+    };
+    (joints.into_iter().map(sentinel).collect(), sentinel(rigid))
+}
+
+#[cfg(test)]
+mod skinned_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn every_posed_vertex_lies_in_the_union_of_its_joints_posed_boxes() {
+        // a deterministic scatter of vertices over 6 joints, up to 4 weights each
+        let mut seed = 12345u32;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut vertices = Vec::new();
+        for _ in 0..400 {
+            let mut weights = [rnd(), rnd(), rnd(), rnd()];
+            if rnd() < 0.5 {
+                weights[2] = 0.0;
+                weights[3] = 0.0;
+            }
+            let sum: f32 = weights.iter().sum();
+            vertices.push(Vertex3D {
+                position: [rnd() - 0.5, rnd() * 1.8, rnd() * 0.4 - 0.2],
+                normal: [0.0, 1.0, 0.0],
+                color: [1.0; 4],
+                uv: [0.0; 2],
+                joints: std::array::from_fn(|_| (rnd() * 6.0).floor()),
+                weights: weights.map(|w| w / sum),
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            });
+        }
+        let store = crate::models::VertexStore::from_vertices(&vertices);
+        let (joint_bounds, _) = skinned_joint_bounds(&store);
+        // a pose: each joint a rotation about y and z with a translation
+        let palette: Vec<[[f32; 4]; 4]> = (0..6)
+            .map(|j| {
+                let (a, b) = (j as f32 * 0.7, j as f32 * 0.4 - 1.0);
+                let (ca, sa, cb, sb) = (a.cos(), a.sin(), b.cos(), b.sin());
+                // column-major: R = Ry(a) * Rz(b), then translate
+                [
+                    [ca * cb, sb, -sa * cb, 0.0],
+                    [-ca * sb, cb, sa * sb, 0.0],
+                    [sa, 0.0, ca, 0.0],
+                    [j as f32 * 0.3, 0.5, -0.2 * j as f32, 1.0],
+                ]
+            })
+            .collect();
+        let apply = |m: &[[f32; 4]; 4], p: [f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|r| m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r])
+        };
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        for (j, &(b0, b1)) in joint_bounds.iter().enumerate() {
+            if b0[0] <= b1[0] {
+                let (m0, m1) = transform_aabb(&palette[j], b0, b1);
+                for a in 0..3 {
+                    lo[a] = lo[a].min(m0[a]);
+                    hi[a] = hi[a].max(m1[a]);
+                }
+            }
+        }
+        for v in &vertices {
+            let mut posed = [0.0f32; 3];
+            for k in 0..4 {
+                if v.weights[k] > 0.0 {
+                    let p = apply(&palette[v.joints[k] as usize], v.position);
+                    for a in 0..3 {
+                        posed[a] += v.weights[k] * p[a];
+                    }
+                }
+            }
+            for a in 0..3 {
+                assert!(
+                    posed[a] >= lo[a] - 1e-4 && posed[a] <= hi[a] + 1e-4,
+                    "{posed:?} outside {lo:?}..{hi:?}"
+                );
+            }
+        }
     }
 }

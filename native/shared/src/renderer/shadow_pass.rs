@@ -1749,28 +1749,60 @@ impl Renderer {
                 profiler.begin("character_shadow_tiles");
                 let mut casters = std::mem::take(&mut self.character_shadows.casters);
                 casters.clear();
-                casters.extend(shadow_nodes.iter().map(|e| {
-                    crate::character_shadows::Caster {
-                        wmin: e.wmin,
-                        wmax: e.wmax,
-                        character: (e.skinned && e.wmin[0] <= e.wmax[0])
-                            .then(|| e.joint_offset.to_bits()),
-                    }
-                }));
-                let true_dir = [
-                    self.lighting_uniforms.light_dir[0],
-                    self.lighting_uniforms.light_dir[1],
-                    self.lighting_uniforms.light_dir[2],
-                ];
+                casters.extend(
+                    shadow_nodes
+                        .iter()
+                        .map(|e| crate::character_shadows::Caster {
+                            wmin: e.wmin,
+                            wmax: e.wmax,
+                            character: (e.skinned && e.wmin[0] <= e.wmax[0])
+                                .then(|| e.joint_offset.to_bits()),
+                            dynamic: e.dynamic,
+                        }),
+                );
+                // The cascades' light direction (it may hold still while the sun
+                // turns a little): the tiles' seed reprojects their static depth,
+                // which needs the same direction.
+                let cascade_dir =
+                    crate::character_shadows::light_dir_of(&self.shadow_map.light_vps[0]);
                 let plans = self.character_shadows.plan(
                     &casters,
-                    true_dir,
+                    cascade_dir,
                     self.current_camera_pos,
                     crate::shadows::cascade_map_size(),
                 );
                 let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
                 let region = stride * crate::character_shadows::TILE_MAX_CASTERS;
                 self.character_shadows.casters = casters;
+                // Each tile's seed: the finest cascade that holds the whole tile,
+                // not the far layer (drawn with an older projection), not one
+                // whose static cache holds only the clear.
+                let tile_size = crate::shadows::cascade_map_size();
+                let seeds: Vec<Option<usize>> = plans
+                    .iter()
+                    .enumerate()
+                    .map(|(tile, plan)| {
+                        (0..crate::shadows::NUM_CASCADES).find_map(|c| {
+                            if (far_on && c == crate::shadows::NUM_CASCADES - 1)
+                                || self.shadow_map.static_cache_clear[c]
+                            {
+                                return None;
+                            }
+                            let seed = crate::character_shadows::seed_params(
+                                &plan.params.vp,
+                                tile_size,
+                                &self.shadow_map.light_vps[c],
+                                tile_size,
+                            )?;
+                            self.queue.write_buffer(
+                                &tiles.seed_uniforms,
+                                tile as u64 * crate::character_shadows::SEED_STRIDE,
+                                bytemuck::bytes_of(&seed),
+                            );
+                            Some(c)
+                        })
+                    })
+                    .collect();
                 let mut uniform_data = std::mem::take(&mut self.character_shadows.uniform_data);
                 for (tile, plan) in plans.iter().enumerate() {
                     uniform_data.clear();
@@ -1812,6 +1844,15 @@ impl Renderer {
                         )),
                         timestamps: tile_ts,
                     });
+                    if let Some(cascade) = seeds[tile] {
+                        tile_pass.set_pipeline(&tiles.seed_pipeline);
+                        tile_pass.set_bind_group(
+                            0,
+                            &tiles.seed_bind_groups[cascade],
+                            &[(tile as u64 * crate::character_shadows::SEED_STRIDE) as u32],
+                        );
+                        tile_pass.draw(0..3, 0..1);
+                    }
                     let mut current_kind: Option<(u8, VertexLayout)> = None;
                     for (slot, &ei) in plan.casters.iter().enumerate() {
                         let entry = &shadow_nodes[ei];

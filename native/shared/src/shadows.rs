@@ -784,6 +784,7 @@ impl ShadowMap {
                 &depth_texture,
                 character_tiles,
                 &uniform_layout,
+                &static_depth_views,
             )
         });
 
