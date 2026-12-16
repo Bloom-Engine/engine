@@ -24,6 +24,8 @@ struct QualityPresetConfig {
     skin_scattering: bool,
     /// Reads of the character tile for the skin's contact term (skin_contact.wgsl).
     skin_contact_taps: u32,
+    /// How much of the light on a fabric's yarns is worked out (`set_fabric_detail`).
+    fabric_detail: u32,
     chromatic_aberration: f32,
 }
 
@@ -44,6 +46,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             sss: false,
             skin_scattering: false,
             skin_contact_taps: 24,
+            fabric_detail: 0,
             chromatic_aberration: 0.0,
         },
         1 => QualityPresetConfig {
@@ -61,6 +64,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             sss: false,
             skin_scattering: false,
             skin_contact_taps: 24,
+            fabric_detail: 0,
             chromatic_aberration: 0.0,
         },
         2 => QualityPresetConfig {
@@ -78,6 +82,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             sss: false,
             skin_scattering: false,
             skin_contact_taps: 24,
+            fabric_detail: 0,
             chromatic_aberration: 0.0,
         },
         3 => QualityPresetConfig {
@@ -95,6 +100,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             sss: false,
             skin_scattering: true,
             skin_contact_taps: 12,
+            fabric_detail: 1,
             chromatic_aberration: 0.002,
         },
         _ => QualityPresetConfig {
@@ -117,6 +123,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             sss: false,
             skin_scattering: true,
             skin_contact_taps: 24,
+            fabric_detail: 2,
             chromatic_aberration: 0.003,
         },
     }
@@ -439,6 +446,7 @@ impl Renderer {
         self.set_sss_enabled(config.sss);
         self.set_skin_scattering_enabled(config.skin_scattering);
         self.set_skin_contact_taps(config.skin_contact_taps);
+        self.set_fabric_detail(config.fabric_detail);
         self.set_chromatic_aberration(config.chromatic_aberration);
     }
 }

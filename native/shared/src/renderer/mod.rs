@@ -128,6 +128,7 @@ mod shaders;
 mod shadow_pass;
 pub(crate) mod shared_textures;
 mod skin_boundary;
+pub mod fabric_layer;
 mod skin_profile;
 pub mod skin_scattering;
 mod sorted_transparency;
@@ -284,6 +285,7 @@ struct GpuMesh {
     profile_name: Option<std::sync::Arc<str>>,
     skin_candidate: Option<std::sync::Arc<str>>,
     skin_mask: Option<gpu::Buffer>,
+    fabric: Option<fabric_layer::MeshFabric>,
     geometry: gpu_driven::MeshGeometry,
     index_count: u32,
     /// Primitive-local → model placement imported from glTF. Draw-call object
@@ -1792,6 +1794,7 @@ pub struct Renderer {
     alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
     skin_profiles: skin_profile::SkinProfiles,
+    fabric_layer: fabric_layer::FabricLayer,
     skin_scattering: skin_scattering::SkinScattering,
     /// The cached-model pipelines (plain, prepassed) for skinned draws while
     /// character shadow tiles are in use: the scene shader with the tile
@@ -8692,6 +8695,7 @@ impl Renderer {
             },
             surface_profiles: Default::default(),
             skin_profiles: Default::default(),
+            fabric_layer: Default::default(),
             skin_scattering,
             character_tile_pipelines: None,
             character_shadows: Default::default(),
@@ -14544,6 +14548,12 @@ impl Renderer {
                     profile_name,
                     skin_candidate,
                     skin_mask,
+                    fabric: self.mesh_fabric(
+                        mesh,
+                        is_skinned,
+                        [base_color_idx, normal_idx, mr_idx, em_idx, occ_idx],
+                        &material_uniform,
+                    ),
                     geometry,
                     index_count: mesh.indices.len() as u32,
                     source_transform,

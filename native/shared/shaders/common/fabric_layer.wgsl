@@ -1,0 +1,403 @@
+// Tiling fabric layer (renderer/fabric_layer.rs): a registered fabric's yarns, tiled over a
+// garment's second texture coordinates (metres of cloth, u across the warps, v along the warp).
+// The garment's own maps keep the dye, the folds and the dirt; the fabric multiplies its yarn
+// pattern in. Appended to the fabric variant of the scene shader, never to the ordinary one.
+
+struct FabricUniforms {
+    // x = tiles per metre, y and z = weave repeats per tile along u and v, w = 1 when each
+    // tile-sized cell is moved by a hashed whole number of repeats
+    tile: vec4<f32>,
+    // rgb = the colour multiplier's range (the texture stores multiplier / range), w = the
+    // fabric's mean roughness
+    range: vec4<f32>,
+    // rgb = the sheen's colour, w = its roughness
+    sheen: vec4<f32>,
+    // the sheen lobe's directional albedo at 1 - n.v = 0, 1/7 .. 1
+    sheen_albedo_lo: vec4<f32>,
+    sheen_albedo_hi: vec4<f32>,
+    // xy = the spread of the whole tile's normals along u and v (standard deviations),
+    // z = 1 with a fitted fuzz lobe
+    relief: vec4<f32>,
+    // A fitted fuzz lobe (relief.z = 1): a clamped cosine linearly transformed, its two matrix
+    // terms at the same eight angles; the albedo table is then its reflectance.
+    sheen_a_lo: vec4<f32>,
+    sheen_a_hi: vec4<f32>,
+    sheen_b_lo: vec4<f32>,
+    sheen_b_hi: vec4<f32>,
+    // What the fuzz of the whole tile's yarns has over the fuzz of their mean normal
+    // (fabric_layer.rs, far_fuzz): rows by the view's cosine to the cloth at the tables' eight
+    // angles, columns by the light's at 1/8, 3/8, 5/8, 7/8.
+    sheen_far: array<vec4<f32>, 8>,
+};
+
+@group(2) @binding(11) var fabric_colour_tex: texture_2d<f32>;
+@group(2) @binding(12) var fabric_packed_tex: texture_2d<f32>;
+@group(2) @binding(13) var fabric_normal_tex: texture_2d<f32>;
+@group(2) @binding(14) var fabric_samp: sampler;
+@group(2) @binding(15) var<uniform> fabric: FabricUniforms;
+
+// Whether the fabric's normal map is read (the full shader), or colour and packed only.
+const FABRIC_NORMAL: bool = true;
+// How much of the light on the yarns is worked out (`set_fabric_detail`). 0: the fabric's maps
+// alone, lit as any surface. 1: the sun's light summed at three points of the yarns' normals,
+// its fuzz as the fitted lobe. 2: the sun's specular and fuzz summed over five facets as well.
+// Lamps take the mean normal's lobes at every level: there are many of them.
+const FABRIC_DETAIL: i32 = 2;
+// Whether a facet that faces the light more than the cloth does is dimmed (`fabric_facet`).
+const FABRIC_FACET_SHADE: bool = true;
+
+// The garment's own metal-rough texel, read once for the variant and the scene shader.
+var<private> fabric_mr: vec4<f32>;
+var<private> fabric_colour: vec3<f32>;
+var<private> fabric_occlusion: f32;
+var<private> fabric_roughness_scale: f32;
+var<private> fabric_variance: f32;
+var<private> fabric_thread: f32;
+var<private> fabric_sheen_weight: f32;
+var<private> fabric_tangent_normal: vec3<f32>;
+// The mean normal of the pixel's yarns as the mip holds it (not of length one), the spread of
+// their normals along u and v, and after `fabric_yarn` the same in the world.
+var<private> fabric_mean: vec3<f32>;
+var<private> fabric_spread: vec2<f32>;
+var<private> fabric_world_mean: vec3<f32>;
+var<private> fabric_world_u: vec3<f32>;
+var<private> fabric_world_v: vec3<f32>;
+var<private> fabric_under: vec3<f32>;
+var<private> fabric_framed: bool;
+// Five facets of the pixel's yarns, the mean and one deviation each way along u and v, and what
+// of each does not depend on the light: its normal, the tangent that lies toward the view, and
+// (n.v, the fitted fuzz lobe's two terms, the fuzz's reflectance). Set by `fabric_yarn`.
+var<private> fabric_facets: bool;
+var<private> fabric_facet_n: array<vec3<f32>, 5>;
+var<private> fabric_facet_x: array<vec3<f32>, 5>;
+var<private> fabric_facet_view: array<vec4<f32>, 5>;
+var<private> fabric_view: vec3<f32>;
+// The same three of the mean normal alone, for where the facets are not used.
+var<private> fabric_mean_n: vec3<f32>;
+var<private> fabric_mean_x: vec3<f32>;
+var<private> fabric_mean_view: vec4<f32>;
+// Whether the light being shaded is summed over the facets (the sun and the other directional
+// lights) or takes the mean normal's lobes (lamps: there are many, and the sum is five times
+// the work of each).
+var<private> fabric_summed: bool;
+// The fuzz of a light that is not summed: a cosine lobe of the mean normal's reflectance.
+var<private> fabric_plain_fuzz: vec3<f32>;
+// The garment's roughness with the fabric's, before the normals' spread widens it (alpha^2).
+var<private> fabric_alpha2: f32;
+var<private> fabric_dp1: vec3<f32>;
+var<private> fabric_dp2: vec3<f32>;
+var<private> fabric_duv1: vec2<f32>;
+var<private> fabric_duv2: vec2<f32>;
+
+// The move of a cell, in tiles: a whole number of weave repeats, so no yarn is cut at a cell's
+// border (tools/fabric_reference/spec.json gives the same hash to the reference).
+fn fabric_cell_shift(cell: vec2<f32>) -> vec2<f32> {
+    let c = vec2<u32>(vec2<i32>(cell));
+    var h = (c.x * 0x9E3779B1u) ^ (c.y * 0x85EBCA77u);
+    h ^= h >> 15u;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12u;
+    h *= 0x297A2D39u;
+    h ^= h >> 15u;
+    let repeats = vec2<u32>(max(fabric.tile.yz, vec2<f32>(1.0)));
+    return vec2<f32>(vec2<u32>(h % repeats.x, (h >> 16u) % repeats.y)) / vec2<f32>(repeats);
+}
+
+// One of the uniform's tables of eight, at 1 - n.v = 0, 1/7 .. 1.
+fn fabric_table(lo: vec4<f32>, hi: vec4<f32>, n_dot_v: f32) -> f32 {
+    // (each entry weighted by its nearness: the same line between two neighbours, without
+    // choosing them)
+    let x = clamp(1.0 - n_dot_v, 0.0, 1.0) * 7.0;
+    let near = max(vec4<f32>(1.0) - abs(vec4<f32>(x) - vec4<f32>(0.0, 1.0, 2.0, 3.0)), vec4<f32>(0.0));
+    let far = max(vec4<f32>(1.0) - abs(vec4<f32>(x) - vec4<f32>(4.0, 5.0, 6.0, 7.0)), vec4<f32>(0.0));
+    return dot(lo, near) + dot(hi, far);
+}
+
+fn fabric_sheen_albedo(n_dot_v: f32) -> f32 {
+    return fabric_table(fabric.sheen_albedo_lo, fabric.sheen_albedo_hi, n_dot_v);
+}
+
+// What of the fuzz on a facet depends on the view alone: (n.v, the fitted lobe's two terms, its
+// reflectance), the three tables read with one set of weights.
+fn fabric_view_of(cosine: f32) -> vec4<f32> {
+    let n_dot_v = max(cosine, 1e-4);
+    let x = clamp(1.0 - n_dot_v, 0.0, 1.0) * 7.0;
+    let near = max(vec4<f32>(1.0) - abs(vec4<f32>(x) - vec4<f32>(0.0, 1.0, 2.0, 3.0)), vec4<f32>(0.0));
+    let far = max(vec4<f32>(1.0) - abs(vec4<f32>(x) - vec4<f32>(4.0, 5.0, 6.0, 7.0)), vec4<f32>(0.0));
+    return vec4<f32>(
+        n_dot_v,
+        dot(fabric.sheen_a_lo, near) + dot(fabric.sheen_a_hi, far),
+        dot(fabric.sheen_b_lo, near) + dot(fabric.sheen_b_hi, far),
+        dot(fabric.sheen_albedo_lo, near) + dot(fabric.sheen_albedo_hi, far));
+}
+
+// The unit tangent of the facet `n` that lies toward the view.
+fn fabric_toward_view(n: vec3<f32>, cosine: f32) -> vec3<f32> {
+    let x = fabric_view - n * cosine;
+    let x2 = dot(x, x);
+    if (x2 > 1e-8) { return x * inverseSqrt(x2); }
+    return safe_scene_tangent(vec3<f32>(1.0, 0.0, 0.0) - n * n.x);
+}
+
+// The mean normal's part of the fuzz, kept for the lights. `shortening` is the length of the
+// yarns' mean normal: the mean of their cosines to the view is the mean normal's cosine times
+// it, and the tables are read there. Yarn sides turned from the view reflect more fuzz than
+// the cloth's own normal does, and at a distance they are all that is left of the yarns.
+fn fabric_set_mean(n: vec3<f32>, shortening: f32) {
+    let cosine = dot(n, fabric_view);
+    fabric_mean_n = n;
+    fabric_mean_x = fabric_toward_view(n, cosine);
+    fabric_mean_view = fabric_view_of(cosine * shortening);
+    fabric_plain_fuzz = fabric.sheen.rgb * (fabric_sheen_weight * fabric_mean_view.w / PI);
+}
+
+// The fuzz's reflectance over five facets of the normals' distribution: the mean and one
+// deviation each way along u and v (`du`, `dv`: those steps in the world).
+fn fabric_facets_albedo(mean: vec3<f32>, du: vec3<f32>, dv: vec3<f32>, v: vec3<f32>) -> f32 {
+    return 0.33333334 * fabric_sheen_albedo(abs(dot(normalize(mean), v)))
+        + 0.16666667 * (fabric_sheen_albedo(abs(dot(normalize(mean + du), v)))
+            + fabric_sheen_albedo(abs(dot(normalize(mean - du), v)))
+            + fabric_sheen_albedo(abs(dot(normalize(mean + dv), v)))
+            + fabric_sheen_albedo(abs(dot(normalize(mean - dv), v))));
+}
+
+// Read the fabric at the head of the fragment shader (uniform control flow: derivatives).
+// `mr` is the garment's own metal-rough texel: blue is wear (cloth is not a metal), which takes
+// the yarn relief out and lets the garment's own colour show, in the hollows first. A garment
+// without that map (`own_map`: the binding is then a white texture) is not worn.
+fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr: vec4<f32>, own_map: bool, lod_bias: f32) {
+    fabric_mr = mr;
+    let wear = select(0.0, clamp(mr.b, 0.0, 1.0), own_map);
+    let tiles = uv1 * fabric.tile.x;
+    // (the mip level from the coordinates as they are: a cell's move must leave no mip seam)
+    let scale = exp2(lod_bias);
+    let gx = dpdx(tiles) * scale;
+    let gy = dpdy(tiles) * scale;
+    var at = tiles;
+    if (fabric.tile.w > 0.5) {
+        at = tiles + fabric_cell_shift(floor(tiles));
+    }
+    // (the colour one level sharper than the footprint's: a texel of that level under bilinear
+    // filtering covers the pixel, where the footprint's own level blends two pixels' worth and
+    // loses a third of the cloth's grain at a distance; its mean is the same at every level)
+    let colour = textureSampleGrad(fabric_colour_tex, fabric_samp, at, gx * 0.5, gy * 0.5);
+    let packed = textureSampleGrad(fabric_packed_tex, fabric_samp, at, gx, gy);
+    let height = packed.g;
+    // (worn cloth: at full wear the garment's colour alone; before that the hollows first)
+    let shown = wear * (1.0 - height * (1.0 - wear));
+    fabric_colour = mix(colour.rgb * fabric.range.rgb, vec3<f32>(1.0), shown);
+    fabric_occlusion = mix(colour.a, 1.0, wear);
+    fabric_roughness_scale = mix(packed.r / max(fabric.range.w, 0.01), 1.0, wear);
+    fabric_thread = height;
+    fabric_sheen_weight = packed.b;
+    let relief = 1.0 - wear;
+    // (without the normal map the yarns' slopes are still there, unseen: the whole tile's)
+    fabric_spread = fabric.relief.xy * relief;
+    fabric_mean = vec3<f32>(0.0, 0.0, sqrt(max(1.0 - dot(fabric_spread, fabric_spread), 0.05)));
+    if (FABRIC_NORMAL) {
+        // xy: the mean normal's, as the mip averaged them; zw: the spread about it
+        // Read twice. The level of the pixel's footprint has the yarns' whole spread under the
+        // pixel; the level above it has a mean that differs from pixel to pixel, as the yarns
+        // do. Shading goes by the sharper mean, with the spread about it that keeps the
+        // footprint's second moment: so the light is right on average and the cloth's grain
+        // is not blended away before it is shaded, which at a low sun is half its contrast.
+        let wide = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx, gy);
+        let nm = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx * 0.5, gy * 0.5);
+        let wide_mean = wide.xy * 2.0 - 1.0;
+        let sharp_mean = nm.xy * 2.0 - 1.0;
+        let second = wide_mean * wide_mean + wide.zw * wide.zw;
+        let mean = sharp_mean * relief;
+        fabric_spread = sqrt(max(second - sharp_mean * sharp_mean, nm.zw * nm.zw)) * relief;
+        fabric_mean = vec3<f32>(mean, sqrt(max(1.0 - dot(mean, mean) - dot(fabric_spread, fabric_spread), 0.0025)));
+    }
+    fabric_tangent_normal = normalize(fabric_mean);
+    // (what the mip's average lost of the normals' spread widens the lobe as well)
+    fabric_variance = dot(fabric_spread, fabric_spread);
+    fabric_framed = false;
+    fabric_facets = false;
+    fabric_summed = FABRIC_DETAIL >= 1;
+    // (until `fabric_yarn` has the shading normal; a shading that never calls it keeps these)
+    fabric_under = normalize(geo_normal);
+    fabric_world_mean = fabric_under * fabric_mean.z;
+    // The fabric normal's frame comes from these: TANGENT belongs to the first coordinates.
+    fabric_dp1 = dpdx(world_pos);
+    fabric_dp2 = dpdy(world_pos);
+    fabric_duv1 = dpdx(uv1);
+    fabric_duv2 = dpdy(uv1);
+    // The fuzz's light is not also the base's: the base gives up what the fuzz reflects, over
+    // the same facets (in the frame of the garment's own normal: its folds' normal map comes
+    // later, and moves this little).
+    let v = normalize(lighting.camera_pos.xyz - world_pos);
+    fabric_view = v;
+    let under = normalize(geo_normal);
+    fabric_set_mean(under, length(fabric_mean));
+    var albedo = fabric_mean_view.w;
+    let det = fabric_duv1.x * fabric_duv2.y - fabric_duv1.y * fabric_duv2.x;
+    let size = dot(fabric_duv1, fabric_duv1) + dot(fabric_duv2, fabric_duv2);
+    if (FABRIC_NORMAL && FABRIC_DETAIL >= 2 && fabric_variance > 1e-5 && abs(det) > 1e-6 * size * size) {
+        let tbn = compute_tbn(fabric_dp1, fabric_dp2, fabric_duv1, fabric_duv2, under);
+        albedo = fabric_facets_albedo(tbn * fabric_mean, 1.7320508 * fabric_spread.x * tbn[0], 1.7320508 * fabric_spread.y * tbn[1], v);
+    }
+    let sheen_max = max(fabric.sheen.r, max(fabric.sheen.g, fabric.sheen.b));
+    fabric_colour *= 1.0 - fabric_sheen_weight * sheen_max * albedo;
+}
+
+// The shading normal with the fabric's yarns on it, in place of the scene shader's own weave
+// (xyz; w is that weave's roughness term, none here). `n` already has the garment's folds.
+fn fabric_yarn(n: vec3<f32>) -> vec4<f32> {
+    fabric_under = n;
+    fabric_world_mean = n * fabric_mean.z;
+    if (!FABRIC_NORMAL) { return vec4<f32>(n, 0.0); }
+    // (a triangle without area in the second coordinates has no frame: the normal as it was)
+    let det = fabric_duv1.x * fabric_duv2.y - fabric_duv1.y * fabric_duv2.x;
+    let size = dot(fabric_duv1, fabric_duv1) + dot(fabric_duv2, fabric_duv2);
+    if (abs(det) <= 1e-6 * size * size || size <= 0.0) { return vec4<f32>(n, 0.0); }
+    // (compute_tbn follows the coordinates as they run on screen, mirrored or not)
+    let tbn = compute_tbn(fabric_dp1, fabric_dp2, fabric_duv1, fabric_duv2, n);
+    let mapped = tbn * fabric_tangent_normal;
+    if (dot(mapped, mapped) <= 1e-12) { return vec4<f32>(n, 0.0); }
+    fabric_world_mean = tbn * fabric_mean;
+    fabric_world_u = tbn[0] * fabric_spread.x;
+    fabric_world_v = tbn[1] * fabric_spread.y;
+    fabric_framed = true;
+    let yarn = normalize(mapped);
+    if (FABRIC_DETAIL >= 2 && fabric_variance > 1e-5) {
+        let du = 1.7320508 * fabric_world_u;
+        let dv = 1.7320508 * fabric_world_v;
+        fabric_facet_n[0] = normalize(fabric_world_mean);
+        fabric_facet_n[1] = normalize(fabric_world_mean + du);
+        fabric_facet_n[2] = normalize(fabric_world_mean - du);
+        fabric_facet_n[3] = normalize(fabric_world_mean + dv);
+        fabric_facet_n[4] = normalize(fabric_world_mean - dv);
+        for (var i = 0; i < 5; i++) {
+            let facet = fabric_facet_n[i];
+            let cosine = dot(facet, fabric_view);
+            fabric_facet_x[i] = fabric_toward_view(facet, cosine);
+            fabric_facet_view[i] = fabric_view_of(cosine);
+        }
+        fabric_mean_n = fabric_facet_n[0];
+        fabric_mean_x = fabric_facet_x[0];
+        fabric_mean_view = fabric_facet_view[0];
+        fabric_plain_fuzz = fabric.sheen.rgb * (fabric_sheen_weight * fabric_mean_view.w / PI);
+        fabric_facets = true;
+    } else {
+        fabric_set_mean(yarn, length(fabric_mean));
+    }
+    return vec4<f32>(yarn, 0.0);
+}
+
+// One yarn facet's share of a light: its cosine, and the dimming of facets that face the light
+// more than the cloth itself does (they stand in their neighbours' shade), in the form the
+// reference renderer gives a tilted shading normal.
+fn fabric_facet(cosine: f32, facing: f32, cloth_cosine: f32) -> f32 {
+    if (cosine <= 0.0) { return 0.0; }
+    if (!FABRIC_FACET_SHADE) { return cosine; }
+    let g = clamp(cloth_cosine / max(cosine * facing, 1e-6), 0.0, 1.0);
+    return cosine * (g + g * g - g * g * g);
+}
+
+// What a light gives a pixel's worth of yarns: the mean of each facet's share, not the share of
+// their mean normal. A mip holds the mean normal and the spread about it along u and v; the
+// facets' cosines are taken as normally distributed and summed at three points. With steep
+// yarns the difference is a fifth of the light at a high sun and more at a low one, and it
+// would change with distance.
+fn fabric_n_dot_l(n: vec3<f32>, l: vec3<f32>) -> f32 {
+    if (fabric_variance <= 1e-5) { return max(dot(n, l), 0.0); }
+    let cloth = dot(fabric_under, l);
+    if (cloth <= 0.0) { return 0.0; }
+    let mean = dot(fabric_world_mean, l);
+    var spread: f32;
+    if (fabric_framed) {
+        let u = dot(fabric_world_u, l);
+        let v = dot(fabric_world_v, l);
+        spread = sqrt(u * u + v * v);
+    } else {
+        // (no frame: the spread as if the same all round)
+        spread = sqrt(0.5 * fabric_variance * max(1.0 - cloth * cloth, 0.0));
+    }
+    let step = 1.7320508 * spread;
+    return 0.66666667 * fabric_facet(mean, fabric_mean.z, cloth)
+        + 0.16666667 * (fabric_facet(mean - step, fabric_mean.z, cloth) + fabric_facet(mean + step, fabric_mean.z, cloth));
+}
+
+// The garment's roughness with the fabric's variation about its own mean, and the normal map's
+// lost spread.
+fn fabric_roughness(roughness: f32) -> f32 {
+    let r = clamp(roughness * fabric_roughness_scale, 0.045, 1.0);
+    let alpha = r * r;
+    fabric_alpha2 = alpha * alpha;
+    return sqrt(sqrt(clamp(alpha * alpha + fabric_variance, 0.0, 1.0)));
+}
+
+// The fuzz's lobe for one light on a facet `n` whose tangent toward the view is `x`, and
+// `view` = (n.v, the fitted lobe's two terms, its reflectance). Built in: an inverted-Gaussian
+// distribution and the visibility that keeps it finite at grazing angles. Fitted (registered
+// with the fabric): a clamped cosine transformed by a matrix that depends on the view's angle,
+// the form multiple scattering in a layer of fibres is fitted with.
+fn fabric_sheen_lobe(n: vec3<f32>, x: vec3<f32>, view: vec4<f32>, l: vec3<f32>, h: vec3<f32>) -> f32 {
+    let n_dot_l = dot(n, l);
+    if (n_dot_l <= 0.0) { return 0.0; }
+    if (fabric.relief.z > 0.5) {
+        let w = vec3<f32>(view.y * dot(l, x) + view.z * n_dot_l, view.y * dot(l, cross(n, x)), n_dot_l);
+        let len2 = dot(w, w);
+        let len = sqrt(len2);
+        return view.w * w.z * view.y * view.y / (PI * len2 * len2 * max(n_dot_l, 1e-4));
+    }
+    let n_dot_h = clamp(dot(n, h), 0.0, 1.0);
+    let alpha = max(fabric.sheen.w * fabric.sheen.w, 0.07);
+    let sin2 = clamp(1.0 - n_dot_h * n_dot_h, 0.0, 1.0);
+    let d = (2.0 + 1.0 / alpha) * pow(sin2, 0.5 / alpha) / (2.0 * PI);
+    return d / (4.0 * max(n_dot_l + view.x - n_dot_l * view.x, 1e-4));
+}
+
+// The fuzz lobe below the highest level: `lobe`, the mean normal's, and what the yarn sides add
+// to it (`sheen_far`, the whole tile's figure), by how much of the tile's spread of normals the
+// pixel holds: none where it sees single yarns.
+fn fabric_far_fuzz(l: vec3<f32>, lobe: f32) -> f32 {
+    let tile = dot(fabric.relief.xy, fabric.relief.xy);
+    if (tile <= 1e-6) { return lobe; }
+    let x = clamp(1.0 - dot(fabric_under, fabric_view), 0.0, 1.0) * 7.0;
+    let near = max(vec4<f32>(1.0) - abs(vec4<f32>(x) - vec4<f32>(0.0, 1.0, 2.0, 3.0)), vec4<f32>(0.0));
+    let far = max(vec4<f32>(1.0) - abs(vec4<f32>(x) - vec4<f32>(4.0, 5.0, 6.0, 7.0)), vec4<f32>(0.0));
+    let row = fabric.sheen_far[0] * near.x + fabric.sheen_far[1] * near.y
+        + fabric.sheen_far[2] * near.z + fabric.sheen_far[3] * near.w
+        + fabric.sheen_far[4] * far.x + fabric.sheen_far[5] * far.y
+        + fabric.sheen_far[6] * far.z + fabric.sheen_far[7] * far.w;
+    let y = clamp(dot(fabric_under, l) * 4.0 - 0.5, 0.0, 3.0);
+    let by_light = max(vec4<f32>(1.0) - abs(vec4<f32>(y) - vec4<f32>(0.0, 1.0, 2.0, 3.0)), vec4<f32>(0.0));
+    return max(lobe + dot(row, by_light) * clamp(fabric_variance / tile, 0.0, 1.0), 0.0);
+}
+
+// The specular and fuzz lobes of a pixel's worth of yarns for one light, per unit of the light
+// they take together (`whole`, fabric_n_dot_l). The sun's are summed over the five facets, each
+// with its share of the light: the lobes of the mean normal alone lose the steep yarn sides,
+// which is most of what cloth reflects back at a distance. Below that level the sun's fuzz is
+// the mean normal's lobe. (A light that is not summed never comes here: `fabric_plain_fuzz`.)
+// `mean_normal_specular` is the scene shader's own.
+fn fabric_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> vec3<f32> {
+    if (!fabric_facets || whole <= 1e-5) {
+        return mean_normal_specular
+            + fabric.sheen.rgb * (fabric_sheen_weight * fabric_far_fuzz(l, fabric_sheen_lobe(fabric_mean_n, fabric_mean_x, fabric_mean_view, l, h)));
+    }
+    let cloth = dot(fabric_under, l);
+    var fuzz = 0.0;
+    for (var i = 0; i < 5; i++) {
+        let facet = fabric_facet_n[i];
+        let n_dot_l = dot(facet, l);
+        if (n_dot_l <= 0.0) { continue; }
+        let view = fabric_facet_view[i];
+        let share = select(0.16666667, 0.33333334, i == 0) * fabric_facet(n_dot_l, dot(facet, fabric_under), cloth);
+        fuzz += share * fabric_sheen_lobe(facet, fabric_facet_x[i], view, l, h);
+    }
+    return mean_normal_specular + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
+}
+
+// The fuzz under light from all around, over the same five facets.
+fn fabric_sheen_ambient(n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    var albedo = fabric_sheen_albedo(abs(dot(n, v)));
+    if (fabric_facets) {
+        albedo = 0.33333334 * fabric_facet_view[0].w
+            + 0.16666667 * (fabric_facet_view[1].w + fabric_facet_view[2].w + fabric_facet_view[3].w + fabric_facet_view[4].w);
+    }
+    return fabric.sheen.rgb * (fabric_sheen_weight * albedo);
+}

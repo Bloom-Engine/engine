@@ -1,0 +1,155 @@
+{
+ "about": "Tiling fabric layer: reference scenes. A patch of cloth carrying one fabric's maps over TEXCOORD_1 in metres (u across the warps, v along the warp), under one sun and a uniform sky, seen square on. Tolerances were fixed before any measurement and are not widened.",
+ "image": {
+  "width": 512,
+  "height": 512,
+  "samples": 1024
+ },
+ "camera": {
+  "fov_y_deg": 24.0,
+  "looks_along": [
+   0,
+   0,
+   -1
+  ],
+  "up": [
+   0,
+   1,
+   0
+  ]
+ },
+ "sun": {
+  "irradiance_linear": 3.0,
+  "angular_diameter_deg": 0.53,
+  "azimuth": "toward +x: direction to the sun is (sin a, 0, cos a)"
+ },
+ "sky": {
+  "radiance_linear": 0.2
+ },
+ "patch": {
+  "flat": {
+   "size_m": [
+    0.6,
+    0.6
+   ],
+   "plane": "z = 0, facing +z; u = x, v = y"
+  },
+  "cylinder": {
+   "radius_m": 0.05,
+   "length_m": 0.6,
+   "axis": "y; u = arc length from the line facing the camera, v = y"
+  }
+ },
+ "fabric": {
+  "tile_m": 0.04,
+  "maps": {
+   "colour": "albedo (absolute, sRGB)",
+   "normal": "tangent space, +Y up",
+   "roughness": "linear",
+   "height": "16 bit, range in height_mm",
+   "occlusion": "linear",
+   "sheen": "linear: the part of the texel that is fibre; the sheen's colour and roughness are the fabric's own numbers"
+  },
+  "files": "given on the command line: the fabric's files stay outside this repository",
+  "weave_repeats_per_tile": [
+   14,
+   26
+  ]
+ },
+ "tolerances": {
+  "mean_radiance": "mean over the measured region within 5 % of the reference at every distance, per channel",
+  "highlight_width": "width at half height of the highlight across the cylinder (sun 30) within 25 %",
+  "pattern_contrast_near": "standard deviation over mean of the region at 0.3 m within 20 %",
+  "pattern_contrast_far": "standard deviation over mean at 4 m within 20 % of the reference's, both ways. (Corrected before the engine was measured: the first limit, under 2 %, is not met by the reference itself, 4.7 and 6.9 % on the flat patch and 4.1 and 5.5 % on the cylinder, the same to four digits on a second seed. Judged per column: shift off against shift off, shift on against shift on.)",
+  "flicker_far": "frame to frame change of the region's mean at 4 m under a slow pan: under 1 % of the mean",
+  "repeat": "autocorrelation peak at one tile's distance across a 40 cm patch under 0.2 with the shift on (reported with it off)",
+  "resolution": "1024 per tile against the source resolution at 0.3 m: pattern contrast differs by under 2 % (also at a 24 degree lens at 0.25 m)",
+  "low_tier": "the two-sample path is judged for mean radiance and flicker; highlight width and near contrast are reported with the size of the miss"
+ },
+ "measured_region": {
+  "flat": "the middle 0.3 m square",
+  "cylinder": "the band 0.3 m long, full width"
+ },
+ "columns": [
+  "cycles, the same maps without displacement, shift off and shift on (judged against)",
+  "cycles, the height map as true displacement (reported)",
+  "engine, three samples",
+  "engine, two samples (low tiers)",
+  "engine, unique 8K maps (the quality the layer replaces)"
+ ],
+ "cases": [
+  {
+   "name": "flat_sun30_0p3m",
+   "patch": "flat",
+   "sun_from_normal_deg": 30,
+   "camera_distance_m": 0.3
+  },
+  {
+   "name": "flat_sun30_1p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 30,
+   "camera_distance_m": 1.0
+  },
+  {
+   "name": "flat_sun30_4p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 30,
+   "camera_distance_m": 4.0
+  },
+  {
+   "name": "flat_sun75_0p3m",
+   "patch": "flat",
+   "sun_from_normal_deg": 75,
+   "camera_distance_m": 0.3
+  },
+  {
+   "name": "flat_sun75_1p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 75,
+   "camera_distance_m": 1.0
+  },
+  {
+   "name": "flat_sun75_4p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 75,
+   "camera_distance_m": 4.0
+  },
+  {
+   "name": "cylinder_sun30_0p3m",
+   "patch": "cylinder",
+   "sun_from_normal_deg": 30,
+   "camera_distance_m": 0.3
+  },
+  {
+   "name": "cylinder_sun30_1p0m",
+   "patch": "cylinder",
+   "sun_from_normal_deg": 30,
+   "camera_distance_m": 1.0
+  },
+  {
+   "name": "cylinder_sun30_4p0m",
+   "patch": "cylinder",
+   "sun_from_normal_deg": 30,
+   "camera_distance_m": 4.0
+  },
+  {
+   "name": "cylinder_sun75_0p3m",
+   "patch": "cylinder",
+   "sun_from_normal_deg": 75,
+   "camera_distance_m": 0.3
+  },
+  {
+   "name": "cylinder_sun75_1p0m",
+   "patch": "cylinder",
+   "sun_from_normal_deg": 75,
+   "camera_distance_m": 1.0
+  },
+  {
+   "name": "cylinder_sun75_4p0m",
+   "patch": "cylinder",
+   "sun_from_normal_deg": 75,
+   "camera_distance_m": 4.0
+  }
+ ],
+ "shift": "each tile-sized cell of TEXCOORD_1 is moved by a whole number of weave repeats: h = cell_u * 0x9E3779B1 ^ cell_v * 0x85EBCA77 (cells as 32-bit two's complement, products wrapping); h ^= h >> 15; h *= 0x2C1B3C6D; h ^= h >> 12; h *= 0x297A2D39; h ^= h >> 15; the move is (h mod repeats_u, (h >> 16) mod repeats_v) repeats. The reference cuts the patch along the cells and moves each cell's coordinates the same way."
+}
