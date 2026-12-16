@@ -2,9 +2,10 @@
 //!
 //! A close head shows more than twenty layers of blended hair per pixel, and the scene shader
 //! lights every one of them. Here a hair mesh made of ribbons (`strand_rows.rs`) is lit once per
-//! strand and step along it: before the translucent pass it is drawn unrolled into a map, one
-//! column per ribbon and as many rows along it as its size on screen asks for, with the scene
-//! shader itself, so every light and shadow it knows is in it. The translucent pass then draws
+//! strand and step along it: before the translucent pass it is drawn unrolled into a map, two
+//! columns per ribbon (its normal turns from one side to the other) and as many rows along it as
+//! its size on screen asks for, with the scene shader itself, so every light and shadow it knows
+//! is in it. The translucent pass then draws
 //! the hair with the light read from the map, and only works out colour coverage per pixel.
 //!
 //! Only blended, skinned ribbon meshes with the groom profile (2.0) take this path; everything
@@ -23,6 +24,10 @@ const MAX_PLACED: usize = 32;
 const MIN_STEPS: f32 = 24.0;
 const MAX_STEPS: f32 = 1024.0;
 const GROOM_PROFILE: f32 = 2.0;
+/// Samples across a ribbon (`strand_color` reads between the two).
+const ACROSS: u32 = 2;
+/// Columns of the map; heads past them go below.
+const WIDEST: u32 = 8192;
 
 /// What a cached hair mesh keeps: the second vertex stream (column, place along it from 0 to 1 of
 /// the longest strand, its own length on that scale, columns).
@@ -81,6 +86,8 @@ fn stream_desc() -> gpu::VertexBufferLayout<'static> {
 pub(super) struct Placed {
     column: u32,
     columns: u32,
+    /// Its first row, and how many the longest strand takes.
+    top: u32,
     steps: u32,
     slot: u32,
 }
@@ -176,8 +183,15 @@ fn with_stream(source: &str) -> String {
 
 /// The mesh unrolled into the map, lit as the scene lights it.
 pub(super) fn light_shader(scene: &str) -> String {
+    // Highlights widen by how far the normal turns in a pixel; a step in the map is more or less.
     let source = replace_once(
         with_stream(scene),
+        "    let nm_dx = dpdx(geometric_n);\n    let nm_dy = dpdy(geometric_n);",
+        "    let nm_dx = dpdx(geometric_n) / strand_pixels.x;\n    \
+             let nm_dy = dpdy(geometric_n) / strand_pixels.y;",
+    );
+    let source = replace_once(
+        source,
         "        o.clip_position = c;",
         "        o.clip_position = vec4<f32>(\n            \
              (in.strand.x + select(0.0, 1.0, in.uv.x > 0.5)) / in.strand.w * 2.0 - 1.0,\n            \
@@ -185,6 +199,9 @@ pub(super) fn light_shader(scene: &str) -> String {
     );
     source
         + r#"
+// Pixels on screen between two samples, across the ribbon and along it.
+var<private> strand_pixels: vec2<f32>;
+
 @fragment
 fn fs_strand_light(
     unrolled: VertexOutputScene,
@@ -200,6 +217,8 @@ fn fs_strand_light(
     in.clip_position = vec4<f32>(
         (vec2<f32>(0.5, 0.5) + vec2<f32>(0.5, -0.5) * ndc.xy) * lighting.room_count.yz,
         ndc.z, 1.0 / w);
+    strand_pixels = max(vec2<f32>(
+        length(dpdx(in.clip_position.xy)), length(dpdy(in.clip_position.xy))), vec2<f32>(0.25));
     // Nothing near the screen reads it.
     if (in.curr_clip.w <= 0.0 || max(abs(ndc.x), abs(ndc.y)) > 1.25) { discard; }
     return vec4<f32>(shade_main_scene(in, front).color.rgb, 1.0);
@@ -212,7 +231,7 @@ pub(super) fn hair_shader(scene: &str) -> String {
     with_stream(scene)
         + r#"
 @group(1) @binding(40) var strand_map: texture_2d<f32>;
-// x = first column, y = rows of the map the longest strand takes
+// x = first column, y = rows of the map the longest strand takes, z = first row
 @group(1) @binding(41) var<uniform> strand_place: vec4<f32>;
 
 fn strand_color(in: VertexOutputScene) -> vec4<f32> {
@@ -220,12 +239,18 @@ fn strand_color(in: VertexOutputScene) -> vec4<f32> {
     let base_alpha = textureSampleBias(
         base_color_tex, base_color_samp, base_uv, lighting.shadow_cascade_splits.w).a * in.color.a;
     let alpha = base_alpha * ribbon_coverage(in.uv, fwidth(in.uv.x));
-    let column = i32(strand_place.x + round(in.strand.x));
     let last = max(floor(in.strand.z * strand_place.y - 0.51), 0.0);
     let at = clamp(in.strand.y * strand_place.y - 0.5, 0.0, last);
     let low = floor(at);
-    let a = textureLoad(strand_map, vec2<i32>(column, i32(low)), 0).rgb;
-    let b = textureLoad(strand_map, vec2<i32>(column, i32(min(low + 1.0, last))), 0).rgb;
+    // The two samples across lie at a quarter and three quarters of the ribbon.
+    let column = i32(strand_place.x + 2.0 * round(in.strand.x));
+    let side = clamp(in.uv.x * 2.0 - 0.5, 0.0, 1.0);
+    let here = i32(strand_place.z + low);
+    let next = i32(strand_place.z + min(low + 1.0, last));
+    let a = mix(textureLoad(strand_map, vec2<i32>(column, here), 0).rgb,
+                textureLoad(strand_map, vec2<i32>(column + 1, here), 0).rgb, side);
+    let b = mix(textureLoad(strand_map, vec2<i32>(column, next), 0).rgb,
+                textureLoad(strand_map, vec2<i32>(column + 1, next), 0).rgb, side);
     return vec4<f32>(mix(a, b, at - low), alpha);
 }
 
@@ -262,8 +287,11 @@ impl Renderer {
     /// This frame's hair, placed in the map; what does not fit is lit per pixel.
     fn place_strands(&self) -> (HashMap<usize, Placed>, (u32, u32)) {
         let mut placed = HashMap::new();
-        let (mut column, mut rows) = (0, 0);
-        let widest = self.device.limits().max_texture_dimension_2d;
+        // Side by side, and in a new band below where the width is used up.
+        let (mut column, mut top, mut band) = (0, 0, 0);
+        let mut size = (0, 0);
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let widest = limit.min(WIDEST);
         let vp = mat4_multiply(
             self.current_proj_matrix_unjittered,
             self.current_view_matrix,
@@ -312,22 +340,28 @@ impl Renderer {
             let per_metre = 0.5 * height as f32 * self.current_proj_matrix_unjittered[1][1].abs()
                 / near.max(0.05);
             let steps = steps(strands.longest, per_metre, self.strand_light.spacing);
-            if placed.len() == MAX_PLACED || column + strands.rows > widest {
+            let columns = strands.rows * ACROSS;
+            if column + columns > widest {
+                (column, top, band) = (0, top + band, 0);
+            }
+            if placed.len() == MAX_PLACED || columns > widest || top + steps > limit {
                 break;
             }
             placed.insert(
                 id,
                 Placed {
                     column,
-                    columns: strands.rows,
+                    columns,
+                    top,
                     steps,
                     slot: placed.len() as u32,
                 },
             );
-            column += strands.rows;
-            rows = rows.max(steps);
+            column += columns;
+            band = band.max(steps);
+            size = (size.0.max(column), size.1.max(top + steps));
         }
-        (placed, (column, rows))
+        (placed, size)
     }
 
     /// Light this frame's hair into the map, ahead of the translucent pass.
@@ -358,7 +392,7 @@ impl Renderer {
         let pipelines = state.pipelines.as_ref().expect("made above");
         let map = state.map.as_ref().expect("made above");
         for place in placed.values() {
-            let words = [place.column as f32, place.steps as f32, 0.0, 0.0];
+            let words = [place.column, place.steps, place.top, 0].map(|v| v as f32);
             self.queue.write_buffer(
                 &pipelines.places,
                 u64::from(place.slot) * PLACE_STRIDE,
@@ -384,7 +418,7 @@ impl Renderer {
             for (&id, place) in &placed {
                 pass.set_viewport(
                     place.column as f32,
-                    0.0,
+                    place.top as f32,
                     place.columns as f32,
                     place.steps as f32,
                     0.0,

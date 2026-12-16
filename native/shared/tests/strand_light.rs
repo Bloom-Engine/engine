@@ -69,7 +69,8 @@ fn cache_hair(eng: &mut EngineState) {
                         0.05 - 0.1 * v,
                         0.02 * (1.0 - bend * bend),
                     ],
-                    normal: [0.0, -0.6 * bend, 0.8],
+                    // 17 degrees either way across, as a ribbon standing for a round lock has
+                    normal: [(side as f32 - 0.5) * 0.6, -0.6 * bend, 0.8],
                     color: [
                         0.4 + 0.35 * hue.sin() * (1.0 - v),
                         0.4 + 0.35 * (hue + 2.1).sin() * v,
