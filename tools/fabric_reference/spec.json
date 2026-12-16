@@ -68,7 +68,7 @@
  },
  "measured_region": {
   "flat": "the middle 0.3 m square",
-  "cylinder": "the band 0.3 m long, full width"
+  "cylinder": "the band 0.3 m long, full width; the width at half height is taken without the outer twentieth of the diameter each side (the background and the limb's own spike)"
  },
  "columns": [
   "cycles, the same maps without displacement, shift off and shift on (judged against)",
