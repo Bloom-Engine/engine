@@ -165,15 +165,12 @@ fn free_model(renderer: &mut Renderer, models: &mut ModelManager, handle: f64) {
 /// Point the meshes of a staged model at their renderer texture slots
 /// (`slots[i]` for the 1-based staged index `i + 1`), as `commitModel` does.
 fn remap_textures(model: &mut crate::models::ModelData, slots: &[u32]) {
-    let remap = |index: &mut Option<u32>| {
+    model.map_texture_indices(|index| {
         if let Some(i) = *index {
             let s = i as usize;
             *index = (s > 0 && s <= slots.len() && slots[s - 1] != 0).then(|| slots[s - 1]);
         }
-    };
-    for mesh in &mut model.meshes {
-        Arc::make_mut(mesh).for_each_texture_index(&remap);
-    }
+    });
 }
 
 impl WorldStream {

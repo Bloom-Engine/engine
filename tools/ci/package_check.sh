@@ -20,6 +20,12 @@ fi
 tar -xzf "$tarball" -C "$work"
 pkg="$work/package"
 echo "package: $(basename "$tarball"), $(find "$pkg" -type f | wc -l | tr -d ' ') files"
+# bgpu is not in the package: every platform crate gets it from its repository, at the commit
+# native/shared/Cargo.toml pins (Cargo fetches it; `cargo metadata --locked` below does too).
+if [ -e "$pkg/native/bgpu" ]; then
+  echo "FAILED: the package ships native/bgpu, which the platform crates no longer read"
+  exit 1
+fi
 
 checked=0
 failed=()

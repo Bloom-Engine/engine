@@ -1716,7 +1716,8 @@ impl SceneGraph {
         cutoff: f32,
         double_sided: bool,
     ) {
-        self.set_watch.note(handle, late_attach::ALPHA | late_attach::DOUBLE_SIDED);
+        self.set_watch
+            .note(handle, late_attach::ALPHA | late_attach::DOUBLE_SIDED);
         if let Some(node) = self.nodes.get_mut(handle) {
             node.material.alpha_mode = alpha_mode;
             node.material.alpha_cutoff = cutoff;

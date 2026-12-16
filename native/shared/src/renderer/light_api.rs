@@ -189,7 +189,14 @@ impl Renderer {
     /// surface inside the capsule is not shaded by it (the thing itself).
     /// Occluders in use are 0 .. the highest slot set this frame. False past
     /// the limits, for a value that is not finite or a radius not above 0.
-    pub fn set_room_occluder(&mut self, index: usize, slot: usize, a: [f64; 3], b: [f64; 3], radius: f64) -> bool {
+    pub fn set_room_occluder(
+        &mut self,
+        index: usize,
+        slot: usize,
+        a: [f64; 3],
+        b: [f64; 3],
+        radius: f64,
+    ) -> bool {
         use super::types::{MAX_ROOM_LIGHTS, MAX_ROOM_OCCLUDERS};
         let finite = a.iter().chain(b.iter()).all(|v| v.is_finite()) && radius.is_finite();
         if index >= MAX_ROOM_LIGHTS || slot >= MAX_ROOM_OCCLUDERS || !finite || radius <= 0.0 {

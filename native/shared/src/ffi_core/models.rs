@@ -1203,9 +1203,8 @@ macro_rules! __bloom_ffi_models {
                 };
                 // (the layered-material ones too: clearcoat, sheen, ... kept
                 // their staged index and drew some other texture)
-                for mesh in &mut model.meshes {
-                    std::sync::Arc::make_mut(mesh).for_each_texture_index(&remap);
-                }
+                // (a primitive placed many times stays one shared mesh)
+                model.map_texture_indices(remap);
                 eng.models.models.alloc(model)
         })
         }

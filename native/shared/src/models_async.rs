@@ -977,63 +977,16 @@ fn commit(
 }
 
 /// Point a staged model's texture references (1-based staged indices; 0 is the
-/// white texture, as the importer writes it) at the renderer slots made for
-/// them, every one: the base, normal, metal-roughness, emissive, occlusion,
-/// transmission and layered-material textures.
+/// white texture, as the importer writes it) at the renderer slots made for them.
 pub(crate) fn remap_textures(model: &mut ModelData, slots: &[u32]) {
-    let remap = |index: &mut Option<u32>| {
+    model.map_texture_indices(|index| {
         if let Some(i) = *index {
             *index = Some(match i as usize {
                 0 => 0,
                 s => slots.get(s - 1).copied().unwrap_or(0),
             });
         }
-    };
-    let binding = |b: &mut Option<crate::models::MaterialTextureBinding>| {
-        if let Some(b) = b {
-            remap(&mut b.runtime_texture_idx);
-        }
-    };
-    // a primitive placed many times is one `Arc` in every placement: it is mapped
-    // once, and stays one
-    let mut first: HashMap<*const crate::models::MeshData, usize> = HashMap::new();
-    let mut unique = Vec::new();
-    let placed: Vec<usize> = model
-        .meshes
-        .drain(..)
-        .map(|mesh| {
-            *first.entry(Arc::as_ptr(&mesh)).or_insert_with(|| {
-                unique.push(mesh);
-                unique.len() - 1
-            })
-        })
-        .collect();
-    for mesh in &mut unique {
-        let mesh = Arc::make_mut(mesh);
-        remap(&mut mesh.texture_idx);
-        remap(&mut mesh.normal_texture_idx);
-        remap(&mut mesh.metallic_roughness_texture_idx);
-        remap(&mut mesh.emissive_texture_idx);
-        remap(&mut mesh.occlusion_texture_idx);
-        binding(&mut mesh.transmission.texture);
-        binding(&mut mesh.transmission.thickness_texture);
-        let l = &mut mesh.layered_pbr;
-        for b in [
-            &mut l.clearcoat_texture,
-            &mut l.clearcoat_roughness_texture,
-            &mut l.clearcoat_normal_texture,
-            &mut l.specular_texture,
-            &mut l.specular_color_texture,
-            &mut l.sheen_color_texture,
-            &mut l.sheen_roughness_texture,
-            &mut l.anisotropy_texture,
-            &mut l.iridescence_texture,
-            &mut l.iridescence_thickness_texture,
-        ] {
-            binding(b);
-        }
-    }
-    model.meshes = placed.into_iter().map(|i| unique[i].clone()).collect();
+    });
 }
 
 #[cfg(test)]

@@ -93,7 +93,10 @@ if grep -q "^skip: no GPU adapter" "$out/a-golden-vulkan.log"; then
 fi
 
 echo "== b. a ray against a known triangle on Bloom's Vulkan"
-( cd "$root/native/bgpu" && cargo test --release --features vulkan-backend --test ray_query_trace -- --nocapture ) \
+# bgpu where Cargo has it for the engine (tools/bgpu_source.py), built outside that checkout.
+bgpu="$(python3 "$root/tools/bgpu_source.py")" || nothing "bgpu's folder was not found through Cargo"
+( cd "$bgpu" && CARGO_TARGET_DIR="$root/target/bgpu-kit" \
+    cargo test --release --locked --features vulkan-backend --test ray_query_trace -- --nocapture ) \
   > "$out/b-ray-query-trace.log" 2>&1
 grep -q "^test result: " "$out/b-ray-query-trace.log" || { tail -40 "$out/b-ray-query-trace.log"; nothing "ray_query_trace printed no result"; }
 checked "$out/b-ray-query-trace.log" "ray_query_trace"

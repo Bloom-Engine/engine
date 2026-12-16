@@ -10,7 +10,7 @@ const read = (relative) =>
   fs.readFileSync(path.join(root, relative), "utf8").replace(/\r\n/g, "\n");
 
 const expectedLanes = new Map([
-  ["quick", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "bgpu-alone"]],
+  ["quick", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory"]],
   ["full", ["contracts", "file-ratchet", "gpu-facade", "fmt", "clippy", "shared-tests", "wasm-check", "quality-contract", "example-inventory", "host-build", "wasm-build", "shared-tests-backend", "package-check"]],
   ["web", ["wasm-check", "wasm-build", "browser-smoke"]],
   ["cross", ["target-check"]],
@@ -54,7 +54,6 @@ const workflowCommands = [
   "./scripts/ci-check.sh --quick --component file-ratchet",
   "./scripts/ci-check.sh --quick --component fmt",
   "./scripts/ci-check.sh --quick --component clippy",
-  "./scripts/ci-check.sh --quick --component bgpu-alone",
   "./scripts/ci-check.sh --full --component host-build",
   "./scripts/ci-check.sh --full --component shared-tests-backend",
   "./scripts/ci-check.sh --full --component package-check",
@@ -192,7 +191,7 @@ for (const evidencePath of [
     failures += 1;
   }
 }
-if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 20) {
+if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 19) {
   console.error("FAIL  every Tests job must upload failure evidence");
   failures += 1;
 }
@@ -216,48 +215,7 @@ if (releaseWorkflow.includes("bypassing test gate")) {
   failures += 1;
 }
 
-// bgpu's own workflow (RFC 0004 step 5): one kit.sh call per device, run in bash, never advisory,
-// its logs uploaded; Windows' lavapipe pinned as test.yml pins it; and the kit says when it proved
-// nothing, and on Metal what MTLCreateSystemDefaultDevice gave.
-{
-  const bgpuWorkflow = read(".github/workflows/bgpu.yml");
-  const kit = read("native/bgpu/ci/kit.sh");
-  if (!/^defaults:\n  run:\n    shell: bash\n/m.test(bgpuWorkflow)) {
-    console.error("FAIL  bgpu.yml must default every step to bash (defaults: run: shell: bash)");
-    failures += 1;
-  }
-  if (/continue-on-error\s*:\s*true/.test(bgpuWorkflow)) {
-    console.error("FAIL  bgpu.yml contains an advisory step");
-    failures += 1;
-  }
-  for (const target of ["lavapipe-linux", "lavapipe-windows", "warp", "metal"]) {
-    if (!new RegExp(`^  ${target}:$`, "m").test(bgpuWorkflow)) {
-      console.error(`FAIL  bgpu.yml has no ${target} job`);
-      failures += 1;
-    }
-    if (!bgpuWorkflow.includes(`        run: native/bgpu/ci/kit.sh ${target}\n`)) {
-      console.error(`FAIL  bgpu.yml does not run: native/bgpu/ci/kit.sh ${target}`);
-      failures += 1;
-    }
-    if (!bgpuWorkflow.includes(`native/bgpu/target/kit/${target}\n`)) {
-      console.error(`FAIL  bgpu.yml does not upload native/bgpu/target/kit/${target}`);
-      failures += 1;
-    }
-  }
-  for (const pin of ["MESA_VERSION", "MESA_SHA256", "VULKAN_SDK_VERSION", "VULKAN_SDK_SHA256"]) {
-    const value = (text) => (text.match(new RegExp(`^ +${pin}: (.+)$`, "m")) || [])[1];
-    if (!value(bgpuWorkflow) || value(bgpuWorkflow) !== value(testWorkflow)) {
-      console.error(`FAIL  bgpu.yml's ${pin} is not test.yml's`);
-      failures += 1;
-    }
-  }
-  for (const text of ["KIT PROVED NOTHING", "MTLCreateSystemDefaultDevice", "no Metal device on a macOS CI runner"]) {
-    if (!kit.includes(text)) {
-      console.error(`FAIL  native/bgpu/ci/kit.sh omits: ${text}`);
-      failures += 1;
-    }
-  }
-}
+// bgpu's own workflow and kit are held to their rules in Bloom-Engine/bgpu (ci/check_workflow.py there).
 
 const duplicatedTestCommands = [
   "node tools/validate-ffi.js",

@@ -154,6 +154,31 @@ pub(crate) fn decided() -> bool {
     DECIDED.get().copied().unwrap_or(false)
 }
 
+/// The main pass's colour targets as the scene's ordinary pipelines write them:
+/// the HDR colour (blended as given), the material ids (replaced, so the slot
+/// holds the topmost fragment's material and not a blend), the velocity and the
+/// albedo; and the skin's target, unwritten, where it exists.
+pub(super) fn main_pass_targets(
+    hdr_blend: Option<gpu::BlendState>,
+) -> Vec<Option<gpu::ColorTargetState>> {
+    let target = |format, blend| {
+        Some(gpu::ColorTargetState {
+            format,
+            blend,
+            write_mask: gpu::ColorWrites::ALL,
+        })
+    };
+    main_targets(
+        &[
+            target(super::HDR_FORMAT, hdr_blend),
+            target(super::MATERIAL_FORMAT, None),
+            target(super::VELOCITY_FORMAT, None),
+            target(gpu::TextureFormat::Rgba8Unorm, None),
+        ],
+        false,
+    )
+}
+
 /// The main pass's colour targets as a pipeline declares them: `base`, and the
 /// skin's target after them where it exists. Only the skin's pipelines write it.
 pub(crate) fn main_targets(
