@@ -144,8 +144,12 @@ fn sample_character_shadow(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2
         if (lighting.light_color.w > 0.0) {
             return vec2<f32>(sample_character_tile_penumbra(layer, t.vp, uv, depth_ref, frag_xy), 1.0);
         }
+        // A sun without a diameter has no penumbra: the tightest filter, the four-tap tent
+        // (two texels from lit to dark). The cascades' sixteen Poisson taps at a texel and a
+        // half made the edge a ramp four texels wide, 4 mm at a tile's millimetre texels,
+        // wider than green and blue light scatters under skin at all (tools/skin_reference).
         let texel = 1.0 / vec2<f32>(textureDimensions(shadow_tex));
-        return vec2<f32>(pcf_poisson16(layer, uv, texel * 1.5, depth_ref) / 16.0, 1.0);
+        return vec2<f32>(pcf_tent4(layer, uv, texel, depth_ref) * 0.25, 1.0);
     }
     return vec2<f32>(1.0, 0.0);
 }

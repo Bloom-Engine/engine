@@ -25,6 +25,12 @@ fn engine(w: u32, h: u32) -> Option<EngineState> {
     // a character shadow tile, as on a character close up: millimetre shadows
     // (SKIN_REF_TILES=0: the cascades alone, for comparison)
     let tiles = std::env::var("SKIN_REF_TILES").map_or(1, |t| t.parse().expect("SKIN_REF_TILES"));
+    // SKIN_REF_SHADOW_MAP: the cascade and tile map size (1024, 2048, 4096; the default otherwise)
+    if let Ok(size) = std::env::var("SKIN_REF_SHADOW_MAP") {
+        assert!(bloom_shared::shadows::store_cascade_map_size(
+            size.parse().expect("SKIN_REF_SHADOW_MAP")
+        ));
+    }
     bloom_shared::character_shadows::store_capacity(tiles);
     // SKIN_REF_SCATTER=0: the profile's wrap alone, without the scattering passes
     bloom_shared::renderer::skin_scattering::store_requested(scatter());
