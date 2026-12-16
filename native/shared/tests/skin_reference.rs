@@ -55,7 +55,8 @@ fn engine(w: u32, h: u32) -> Option<EngineState> {
     // direct light and what scatters under the skin, nothing else
     r.set_taa_enabled(false);
     r.set_render_scale(1.0);
-    r.set_ssao_enabled(false);
+    // (SKIN_REF_SSAO=1: with screen-space ambient occlusion, to see it with the contact term)
+    r.set_ssao_enabled(std::env::var("SKIN_REF_SSAO").is_ok_and(|s| s == "1"));
     r.set_ssgi_enabled(false);
     r.set_ssr_enabled(false);
     r.set_bloom_enabled(false);
@@ -211,6 +212,12 @@ fn render_skin_reference_scenes() {
         assert!(eng
             .renderer
             .set_skin_scattering(vec3(&skin["radius_mm"]), albedo));
+        if let Some(taps) = std::env::var("SKIN_REF_CONTACT_TAPS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+        {
+            eng.renderer.set_skin_contact_taps(taps);
+        }
     }
 
     for (case_index, case) in spec["cases"].as_array().unwrap().iter().enumerate() {
@@ -282,7 +289,16 @@ fn render_skin_reference_scenes() {
                 255.0,
                 irradiance,
             );
-            r.set_ambient_light(0.0, 0.0, 0.0, 0.0);
+            // (a uniform sky, where the case has one)
+            let sky = case
+                .get("world_background_linear")
+                .map_or([0.0; 3], |v| vec3(v));
+            r.set_ambient_light(
+                sky[0] as f64 * 255.0,
+                sky[1] as f64 * 255.0,
+                sky[2] as f64 * 255.0,
+                if sky == [0.0; 3] { 0.0 } else { 1.0 },
+            );
             r.set_character_shadows(tiles, 20.0);
             r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
             r.draw_model_cached_skinned(
@@ -296,6 +312,19 @@ fn render_skin_reference_scenes() {
                 r.pending_quality_capture_dir = Some(format!("{out}/{name}.capture"));
             }
             eng.end_frame();
+            if f + 1 == frames {
+                // the picture as composed (what ambient occlusion did is only there)
+                if let Some((w, h, rgba)) = eng.renderer.screenshot_data.take() {
+                    image::save_buffer(
+                        format!("{out}/{name}.final.png"),
+                        &rgba,
+                        w,
+                        h,
+                        image::ColorType::Rgba8,
+                    )
+                    .expect("final picture");
+                }
+            }
         }
         let from = format!("{out}/{name}.capture/hdr-scene.pfm");
         std::fs::copy(&from, format!("{out}/{name}.pfm")).unwrap_or_else(|e| panic!("{from}: {e}"));
