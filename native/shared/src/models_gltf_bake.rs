@@ -237,6 +237,7 @@ mod tests {
             }]
             .into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices: vec![0],
             texture_idx: None,
             normal_texture_idx: None,

@@ -91,6 +91,7 @@ fn fs_reactive(in: VsOut) -> ReactiveTranslucentOut {
             ]
             .into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices: vec![0, 1, 2, 0, 2, 3],
             texture_idx: None,
             normal_texture_idx: None,
@@ -342,6 +343,7 @@ fn cached_skinned_motion_sequence_bounds_animation_trails() {
             material_name: None,
             vertices: vertices.into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices,
             texture_idx: None,
             normal_texture_idx: None,
@@ -459,6 +461,7 @@ fn cached_alpha_tested_card_motion_writes_velocity_and_bounds_trails() {
             material_name: None,
             vertices: vertices.into(),
             secondary_tex_coords: None,
+            fabric: None,
             indices: vec![0, 1, 2, 0, 2, 3],
             texture_idx: Some(texture),
             normal_texture_idx: None,

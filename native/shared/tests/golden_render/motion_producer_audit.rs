@@ -25,6 +25,7 @@ fn untextured_mesh(vertices: Vec<Vertex3D>, alpha_mode: MaterialAlphaMode) -> Me
         material_name: None,
         vertices: vertices.into(),
         secondary_tex_coords: None,
+        fabric: None,
         indices: vec![0, 1, 2, 0, 2, 3],
         texture_idx: None,
         normal_texture_idx: None,

@@ -1193,6 +1193,7 @@ mod remap_tests {
             material_name: None,
             vertices: Default::default(),
             secondary_tex_coords: None,
+            fabric: None,
             indices: Vec::new(),
             texture_idx: Some(1),
             normal_texture_idx: Some(2),

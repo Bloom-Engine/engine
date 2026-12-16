@@ -23,6 +23,7 @@ fn mesh(vertices: Vec<Vertex3D>, indices: Vec<u32>, morph: Option<Arc<MorphTarge
         material_name: None,
         vertices: vertices.into(),
         secondary_tex_coords: None,
+        fabric: None,
         indices,
         texture_idx: None,
         normal_texture_idx: None,

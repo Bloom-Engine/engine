@@ -123,6 +123,7 @@ fn convert_primitive(
             .collect::<Vec<_>>()
             .into(),
         secondary_tex_coords: primitive.secondary_tex_coords,
+        fabric: None,
         indices: primitive.indices,
         texture_idx: remap_texture(material.base_color_texture, texture_handles)?,
         normal_texture_idx: remap_texture(material.normal_texture, texture_handles)?,
