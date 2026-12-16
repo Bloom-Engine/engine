@@ -540,7 +540,9 @@ fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f
     // Card V follows the strands, including when a skinned head turns.
     let orientation = sign(dpdx(uv.x)*dpdy(uv.y) - dpdx(uv.y)*dpdy(uv.x));
     let dv = orientation * (dpdy(pos)*dpdx(uv.x) - dpdx(pos)*dpdy(uv.x));
-    strand_flow = safe_scene_tangent(dv - normal*dot(normal,dv));
+    // Only its direction counts: near the eye a pixel's step is far below what counts as a tangent.
+    let way = dv - normal*dot(normal,dv);
+    strand_flow = safe_scene_tangent(way / max(max(abs(way.x), max(abs(way.y), abs(way.z))), 1e-12));
 }
 
 // A plain weave alternates which yarn crosses above its neighbour. Integrate

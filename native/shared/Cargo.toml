@@ -90,7 +90,7 @@ half = "2"
 # Bloom's GPU layer, its own repository (Bloom-Engine/bgpu): `crate::gpu` is its `gpu` module,
 # re-exported (src/lib.rs). Pinned to one commit of its main (tools/ci/bgpu_rev.sh holds it there);
 # to work on both at once, see CLAUDE.md, "Working on bgpu and the engine together".
-bgpu = { git = "https://github.com/Bloom-Engine/bgpu", rev = "374f0888b126db6ff8e28576f4029e68fc4dcaa9" }
+bgpu = { git = "https://github.com/Bloom-Engine/bgpu", rev = "00d4dcacce45fe2449822d765b6d5af5489b531a" }
 bloom-geometry-format = { path = "../../crates/bloom-geometry-format", optional = true }
 bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true }
 # Its WGSL front end is the renderer's own on every target (shader checks, mobile shading, shadows) and every
@@ -163,7 +163,7 @@ bloom-web-test-macro = { path = "web-test-macro" }
 
 [dev-dependencies]
 # The test-device helpers and one test at a time on WARP, in this crate's tests (bgpu's `test-support`).
-bgpu = { git = "https://github.com/Bloom-Engine/bgpu", rev = "374f0888b126db6ff8e28576f4029e68fc4dcaa9", features = ["test-support"] }
+bgpu = { git = "https://github.com/Bloom-Engine/bgpu", rev = "00d4dcacce45fe2449822d765b6d5af5489b531a", features = ["test-support"] }
 log = "0.4"
 pollster = "0.4"
 serde_json = "1"
