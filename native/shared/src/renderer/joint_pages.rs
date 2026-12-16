@@ -36,10 +36,27 @@ pub(super) const JOINTS_PER_PAGE: usize = 1024;
 pub(super) const MAX_JOINT_PAGES: usize = 16;
 
 /// One 1024-matrix block beyond the first.
-pub(super) struct JointPage {
+pub(crate) struct JointPage {
     buffer: gpu::Buffer,
     prev_buffer: gpu::Buffer,
     bind_group: gpu::BindGroup,
+}
+
+/// The bind groups of all pages (`Renderer::joint_page_bind_group`).
+#[derive(Clone, Copy)]
+pub(crate) struct JointPageBindGroups<'a> {
+    pub(super) first: &'a gpu::BindGroup,
+    pub(super) extra: &'a [JointPage],
+}
+
+impl<'a> JointPageBindGroups<'a> {
+    #[inline]
+    pub(super) fn get(self, page: usize) -> &'a gpu::BindGroup {
+        match page.checked_sub(1).and_then(|i| self.extra.get(i)) {
+            Some(extra) => &extra.bind_group,
+            None => self.first,
+        }
+    }
 }
 
 /// Where a model's joint group goes in the frame's palette.
@@ -157,12 +174,15 @@ impl Renderer {
     /// Bind group (of `joint_layout`) for a page; page 0 is the original.
     #[inline]
     pub(super) fn joint_page_bind_group(&self, page: usize) -> &gpu::BindGroup {
-        match page
-            .checked_sub(1)
-            .and_then(|i| self.joint_extra_pages.get(i))
-        {
-            Some(extra) => &extra.bind_group,
-            None => &self.joint_bind_group,
+        self.joint_page_bind_groups().get(page)
+    }
+
+    /// Every page's bind group, for a pass that cannot borrow the renderer.
+    #[inline]
+    pub(super) fn joint_page_bind_groups(&self) -> JointPageBindGroups<'_> {
+        JointPageBindGroups {
+            first: &self.joint_bind_group,
+            extra: &self.joint_extra_pages,
         }
     }
 

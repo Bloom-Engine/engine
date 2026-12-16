@@ -587,7 +587,8 @@ pub(crate) struct PassInputs<'a> {
     pub pipeline_skinned: &'a gpu::RenderPipeline,
     /// The zero joints/weights stream of 64-byte casters.
     pub skin_zero: &'a gpu::Buffer,
-    pub joint_bind_group: &'a gpu::BindGroup,
+    /// A skinned caster binds the page its joints are in.
+    pub joint_pages: joint_pages::JointPageBindGroups<'a>,
     pub camera_pos: [f32; 3],
     pub camera_planes: [[f32; 4]; 6],
     pub wind: [f32; 4],
@@ -966,7 +967,12 @@ impl LocalLightShadows {
                 let uniforms = crate::shadows::ShadowUniforms {
                     light_vp: face_vp,
                     model: entry.transform,
-                    misc: [entry.joint_offset, 0.0, entry.foliage, 0.0],
+                    misc: [
+                        joint_pages::joint_offset_in_page(entry.joint_offset),
+                        0.0,
+                        entry.foliage,
+                        0.0,
+                    ],
                     wind: inputs.wind,
                 };
                 let offset = slot * stride;
@@ -1016,7 +1022,8 @@ impl LocalLightShadows {
                 if kind == 1 {
                     pass.set_bind_group(1, inputs.cutout_bgs[entry.cutout_idx as usize], &[]);
                 } else if kind == 2 {
-                    pass.set_bind_group(1, inputs.joint_bind_group, &[]);
+                    let page = joint_pages::joint_page_of(entry.joint_offset);
+                    pass.set_bind_group(1, inputs.joint_pages.get(page), &[]);
                 }
                 pass.set_vertex_buffer(0, inputs.vbs[entry.vb_idx].slice(..));
                 super::vertex_formats::bind_skin_zero(&mut pass, entry.layout, 1, inputs.skin_zero);
