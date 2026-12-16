@@ -286,11 +286,15 @@ run_component() {
       ;;
     gpu-facade)
       # Its own job too, so a red contracts job cannot hide it.
-      hr "render backend layer: no direct wgpu use outside native/bgpu/src/gpu; no backend names wgpu"
+      # No Cargo here: the checks that read bgpu where Cargo has it run in shared-tests on Linux.
+      hr "render backend layer: no direct wgpu use outside native/bgpu/src/gpu"
       python3 tools/gpu_facade.py --check
-      hr "what a backend provides: bgpu's api.rs against the backends, the engine's gpu_interface.rs against its calls"
-      python3 tools/gpu_interface.py --check
-      python3 tools/gpu_interface.py --self-test
+      # bgpu's own two checks, on native/bgpu (bgpu.yml runs them too; they leave with bgpu, RFC 0004 step 6d).
+      hr "bgpu: no backend names wgpu (native/bgpu/ci/facade_check.py)"
+      python3 native/bgpu/ci/facade_check.py
+      hr "bgpu: api.rs against the backends and the external template (native/bgpu/ci/api_check.py)"
+      python3 native/bgpu/ci/api_check.py --check
+      python3 native/bgpu/ci/api_check.py --self-test
       ;;
     fmt)
       hr "bloom-shared: cargo fmt --check"
@@ -350,6 +354,15 @@ run_component() {
         ( cd native/shared && cargo test --release )
         hr "bgpu: cargo test --release (its own tests: the backends, the vocabulary, the checks)"
         ( cd native/bgpu && cargo test --release )
+        if [ "$host_crate" = linux ]; then
+          # The checks that read bgpu where Cargo has it for the engine (tools/bgpu_source.py), so the engine
+          # is held to the bgpu it builds with: here, where Cargo has the crates already.
+          hr "render backend layer: every gpu:: name the engine uses is one bgpu exports"
+          python3 tools/gpu_facade.py --check-names
+          hr "what a backend provides: bgpu's api.rs against the backends, the engine's gpu_interface.rs against its calls"
+          python3 tools/gpu_interface.py --check
+          python3 tools/gpu_interface.py --self-test
+        fi
       fi
       ;;
     shared-tests-backend)

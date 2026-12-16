@@ -672,7 +672,7 @@ static dispatch, inlined as they are, nothing virtual and no crate boundary.
   body `todo!()`. Copy the folder. CI compiles the library and its tests through it, so it is always complete.
 - **What it must provide.** bgpu's API list, `native/bgpu/src/gpu/api.rs`: one entry per public type and method of the
   backends, compiled in every build and never called. A missing or mismatched method is a compile error under the entry's
-  name: the work list. `tools/gpu_interface.py --check` (the gpu-facade job) holds it to the backends:
+  name: the work list. bgpu's `ci/api_check.py --check` (bgpu.yml, and the gpu-facade job until bgpu leaves) holds it to the backends:
   - the methods every native backend has, listed plainly;
   - those only some have, under the `#[cfg]` where they apply: `Adapter::is_surface_supported` (every backend but
     Metal's), `Device::same` (every backend but Direct3D 12's), `Device::report_validation_error` (the native ones),
