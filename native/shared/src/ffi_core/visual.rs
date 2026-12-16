@@ -616,7 +616,13 @@ macro_rules! __bloom_ffi_visual {
                 let name = $crate::string_header::str_from_header(name);
                 let prefix = $crate::string_header::str_from_header(prefix);
                 let prefix: &str = &bloom_resolve_asset_path(prefix);
-                let whole = |v: f64| if v.is_finite() && v >= 0.0 { v as u32 } else { 0 };
+                let whole = |v: f64| {
+                    if v.is_finite() && v >= 0.0 {
+                        v as u32
+                    } else {
+                        0
+                    }
+                };
                 let desc = $crate::renderer::fabric_layer::FabricDesc {
                     tile_m: tile_m as f32,
                     yarns: [whole(yarns_u), whole(yarns_v)],
@@ -626,7 +632,10 @@ macro_rules! __bloom_ffi_visual {
                     sheen_roughness: sheen_roughness as f32,
                     sheen_fit: None,
                 };
-                match engine().renderer.register_fabric_prefix(name, &desc, prefix) {
+                match engine()
+                    .renderer
+                    .register_fabric_prefix(name, &desc, prefix)
+                {
                     Ok(()) => 1.0,
                     Err(error) => {
                         eprintln!("[bloom] fabric {name:?} not registered: {error:?}");
@@ -649,7 +658,9 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_fabric_detail(level: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_fabric_detail", move || {
-                engine().renderer.set_fabric_detail(level.clamp(0.0, 2.0) as u32);
+                engine()
+                    .renderer
+                    .set_fabric_detail(level.clamp(0.0, 2.0) as u32);
             })
         }
 
