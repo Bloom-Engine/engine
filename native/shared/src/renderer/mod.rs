@@ -109,6 +109,7 @@ mod pt_dyn_still;
 pub use pt_dyn_still::{take_skins_cut, take_skins_kept};
 mod ray_scene_budget;
 pub use ray_scene_budget::blas_pending;
+pub mod fabric_layer;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -288,6 +289,7 @@ struct GpuMesh {
     skin_mask: Option<gpu::Buffer>,
     /// A hair mesh made of ribbons (`strand_light.rs`).
     strands: Option<strand_light::StrandMesh>,
+    fabric: Option<fabric_layer::MeshFabric>,
     geometry: gpu_driven::MeshGeometry,
     index_count: u32,
     /// Primitive-local → model placement imported from glTF. Draw-call object
@@ -1797,6 +1799,7 @@ pub struct Renderer {
     alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
     skin_profiles: skin_profile::SkinProfiles,
+    fabric_layer: fabric_layer::FabricLayer,
     skin_scattering: skin_scattering::SkinScattering,
     /// The cached-model pipelines (plain, prepassed) for skinned draws while
     /// character shadow tiles are in use: the scene shader with the tile
@@ -8698,6 +8701,7 @@ impl Renderer {
             },
             surface_profiles: Default::default(),
             skin_profiles: Default::default(),
+            fabric_layer: Default::default(),
             skin_scattering,
             character_tile_pipelines: None,
             character_shadows: Default::default(),
@@ -14561,6 +14565,12 @@ impl Renderer {
                     strands,
                     skin_candidate,
                     skin_mask,
+                    fabric: self.mesh_fabric(
+                        mesh,
+                        is_skinned,
+                        [base_color_idx, normal_idx, mr_idx, em_idx, occ_idx],
+                        &material_uniform,
+                    ),
                     geometry,
                     index_count: mesh.indices.len() as u32,
                     source_transform,

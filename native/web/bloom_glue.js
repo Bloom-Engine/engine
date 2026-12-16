@@ -324,6 +324,23 @@ function buildFfiImports() {
     return bloom.bloom_texture_array_files_commit(format, mipLevels);
   };
 
+  // A fabric for the tiling fabric layer: its six images are fetched by the prefix the
+  // native call reads them by, and go to the engine as bytes. 0 if one is missing.
+  imports.bloom_register_fabric = (name, prefix, ...numbers) => {
+    if (!bloom.bloom_register_fabric_bytes) return 0;
+    const files = [];
+    for (const what of ['albedo', 'ao', 'rough', 'height', 'sheen', 'normal']) {
+      const path = `${String(prefix)}_${what}.png`;
+      const data = syncFetchBytes(path);
+      if (!data) {
+        console.warn('[fabric] missing file:', path);
+        return 0;
+      }
+      files.push(data);
+    }
+    return bloom.bloom_register_fabric_bytes(String(name), ...files, ...numbers);
+  };
+
   // --- Window / title ---
   imports.bloom_init_window = (w, h, title, fullscreen) => {
     document.title = String(title) || 'Bloom Engine';

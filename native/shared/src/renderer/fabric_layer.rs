@@ -1,0 +1,1384 @@
+//! Tiling fabric layer, opt-in: a registered fabric's yarns tiled over a garment's second
+//! texture coordinates (`extras.cloth` on the glTF material; TEXCOORD_1 in metres of cloth,
+//! u across the warps, v along the warp). The garment's own maps keep what is unique to it,
+//! the dye, the folds, the dirt and the wear; the fabric brings the yarns at a texel density
+//! no unique map of a whole garment can hold.
+//!
+//! A fabric is three textures with full mip chains: a colour multiplier with mean 1 (stored
+//! over a per-channel range, in an sRGB format) with the occlusion between the yarns in
+//! alpha; roughness, height and fuzz coverage packed; and the normals: each level holds the
+//! mean normal of the yarns under a texel and their spread about it along u and v, built
+//! here from the fabric's ordinary normal map (`normal_moment_mips`), so that a light on a
+//! pixel's worth of yarns is the mean of what each takes, at every distance. The variant is the scene shader with a few
+//! edits (`fabric_shader_source`) and shaders/common/fabric_layer.wgsl appended: no pass, and
+//! nothing in the ordinary shader. Without a registered fabric nothing here is built.
+//!
+//! What the variant does with the garment's own material:
+//! - base colour: multiplied by the fabric's multiplier;
+//! - roughness: multiplied by the fabric's roughness over the fabric's mean;
+//! - the metal-rough map's blue channel is wear, 0 to 1 (cloth is no metal: the variant
+//!   shades it as a non-metal whatever the texel says). Wear takes the yarn relief, the
+//!   roughness variation and the occlusion out, and lets the garment's colour stand alone,
+//!   in the hollows first;
+//! - its red channel stays the thin sheet's thickness, times the yarn's height;
+//! - the scene shader's own weave (`set_fiber_material_profile` -2) never runs.
+//!
+//! Skinned cached models in this version. The reduced (mobile) shader reads colour and
+//! packed, not the normal; so does the low-tier shader, which takes the colour and the fuzz
+//! from them and leaves roughness, occlusion and wear, whose maps it does not read.
+
+use super::*;
+use crate::gpu;
+
+/// A fabric as registered. Sizes are of the cloth, not of the garment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FabricDesc {
+    /// The tile's edge in metres.
+    pub tile_m: f32,
+    /// Yarns in one tile, across u (the warps) and along v (the wefts).
+    pub yarns: [u32; 2],
+    /// Yarns in one repeat of the weave, the same way: 2 and 2 for a plain weave, 4 and 4
+    /// for a 2/2 twill. The tile must hold a whole number of repeats.
+    pub weave_repeat: [u32; 2],
+    /// The colour multiplier's range per channel: the colour texture stores multiplier /
+    /// range (`encode_colour` gives both).
+    pub range: [f32; 3],
+    /// The fuzz's sheen: its colour and roughness.
+    pub sheen: [f32; 3],
+    pub sheen_roughness: f32,
+    /// A fitted lobe for the fuzz in place of the built-in one: a clamped cosine under a linear
+    /// transform, as multiple scattering in a layer of fibres is fitted with. Per view angle,
+    /// at n.v = 1, 6/7 .. 0: the transform's two terms and the lobe's reflectance.
+    pub sheen_fit: Option<[[f32; 3]; 8]>,
+}
+
+/// The three maps, square, `size` texels a side, four bytes a texel.
+pub struct FabricMaps<'a> {
+    pub size: u32,
+    /// rgb: multiplier / range, sRGB encoded. a: occlusion between the yarns.
+    pub colour: &'a [u8],
+    /// r: roughness. g: height, 0 the deepest hollow. b: how much of the texel is fuzz.
+    pub packed: &'a [u8],
+    /// Tangent space, +Y up, as glTF's.
+    pub normal: &'a [u8],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FabricError {
+    /// An empty name.
+    Name,
+    /// The tile's size is not a positive length.
+    Tile,
+    /// The weave's repeat does not close the tile: a cell moved by a repeat would cut yarns.
+    Weave,
+    /// A range that is not positive, or a sheen outside 0 to 1.
+    Values,
+    /// A map whose length is not size x size x 4, or a size that is no power of two.
+    Maps,
+    /// A fabric's file that is missing, is no image, or is not the size of the others.
+    Files,
+}
+
+struct Fabric {
+    tile_m: f32,
+    repeats: [f32; 2],
+    range: [f32; 3],
+    mean_roughness: f32,
+    sheen: [f32; 4],
+    sheen_albedo: [f32; 8],
+    sheen_fit: Option<[[f32; 3]; 8]>,
+    /// The spread of the whole tile's normals along u and v.
+    relief: [f32; 2],
+    /// `far_fuzz` of the whole tile.
+    sheen_far: [[[f32; 4]; 8]; 2],
+    views: [gpu::TextureView; 3],
+}
+
+/// A cached mesh's part in the layer: what its material asked for, and what it is drawn
+/// with once that fabric is registered.
+pub(super) struct MeshFabric {
+    asked: crate::models::MaterialFabric,
+    textures: [u32; 5],
+    uv1: gpu::Buffer,
+    bound: Option<(gpu::Buffer, gpu::BindGroup)>,
+}
+
+impl MeshFabric {
+    /// The second coordinates' vertex buffer and the fabric's material group, when the
+    /// fabric is registered.
+    pub(super) fn drawn(&self) -> Option<(&gpu::Buffer, &gpu::BindGroup)> {
+        self.bound.as_ref().map(|(_, group)| (&self.uv1, group))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FabricLayer {
+    fabrics: HashMap<String, Fabric>,
+    /// Material name endings whose cells are not moved (`set_fabric_material_shift`).
+    unshifted: Vec<String>,
+    layout: Option<gpu::BindGroupLayout>,
+    pipelines: Option<[MeshPipelines; 2]>,
+    /// `set_fabric_facet_shading(false)`.
+    facets_unshaded: bool,
+    /// How far below the whole the light on the yarns is worked out (`set_fabric_detail`).
+    detail_below: u8,
+}
+
+impl FabricLayer {
+    pub(super) fn pipeline(&self, prepassed: bool) -> &MeshPipelines {
+        &self.pipelines.as_ref().expect("registered fabric")[prepassed as usize]
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FabricUniforms {
+    tile: [f32; 4],
+    range: [f32; 4],
+    sheen: [f32; 4],
+    sheen_albedo: [f32; 8],
+    relief: [f32; 4],
+    sheen_a: [f32; 8],
+    sheen_b: [f32; 8],
+    sheen_far: [[f32; 4]; 8],
+    sheen_far_turn: [[f32; 4]; 8],
+}
+
+fn srgb_to_linear(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// A fabric's colour map from its albedo: the multiplier about the albedo's own mean, over
+/// the range that holds its brightest texel, sRGB encoded, with `occlusion` (one byte a
+/// texel) in alpha. `albedo` is sRGB, four bytes a texel. Returns the range and the map.
+pub fn encode_colour(albedo: &[u8], occlusion: &[u8]) -> ([f32; 3], Vec<u8>) {
+    let texels = albedo.len() / 4;
+    let mut mean = [0.0f64; 3];
+    for texel in albedo.chunks_exact(4) {
+        for c in 0..3 {
+            mean[c] += srgb_to_linear(texel[c] as f32 / 255.0) as f64;
+        }
+    }
+    let mean = mean.map(|m| (m / texels.max(1) as f64).max(1e-6) as f32);
+    let mut range = [1.0f32; 3];
+    for texel in albedo.chunks_exact(4) {
+        for c in 0..3 {
+            range[c] = range[c].max(srgb_to_linear(texel[c] as f32 / 255.0) / mean[c]);
+        }
+    }
+    let mut map = Vec::with_capacity(albedo.len());
+    for (i, texel) in albedo.chunks_exact(4).enumerate() {
+        for c in 0..3 {
+            let multiplier = srgb_to_linear(texel[c] as f32 / 255.0) / mean[c];
+            map.push((linear_to_srgb(multiplier / range[c]) * 255.0).round() as u8);
+        }
+        map.push(occlusion.get(i).copied().unwrap_or(255));
+    }
+    (range, map)
+}
+
+/// The colour map's mip chain, largest first: rgb averaged as light (the stored values are
+/// sRGB), alpha as it is. A plain average of the bytes would darken every level a little
+/// more, and far cloth would lose the dye its near cloth has.
+pub fn colour_mips(size: u32, level0: &[u8]) -> Vec<Vec<u8>> {
+    let mut levels = vec![level0.to_vec()];
+    let mut linear: Vec<[f32; 4]> = level0
+        .chunks_exact(4)
+        .map(|t| {
+            [
+                srgb_to_linear(t[0] as f32 / 255.0),
+                srgb_to_linear(t[1] as f32 / 255.0),
+                srgb_to_linear(t[2] as f32 / 255.0),
+                t[3] as f32 / 255.0,
+            ]
+        })
+        .collect();
+    let mut edge = size as usize;
+    while edge > 1 {
+        let half = edge / 2;
+        let mut next = Vec::with_capacity(half * half);
+        for y in 0..half {
+            for x in 0..half {
+                let mut sum = [0.0f32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let t = linear[(2 * y + dy) * edge + 2 * x + dx];
+                    for c in 0..4 {
+                        sum[c] += t[c] * 0.25;
+                    }
+                }
+                next.push(sum);
+            }
+        }
+        levels.push(
+            next.iter()
+                .flat_map(|t| {
+                    [
+                        (linear_to_srgb(t[0]) * 255.0).round() as u8,
+                        (linear_to_srgb(t[1]) * 255.0).round() as u8,
+                        (linear_to_srgb(t[2]) * 255.0).round() as u8,
+                        (t[3] * 255.0).round() as u8,
+                    ]
+                })
+                .collect(),
+        );
+        linear = next;
+        edge = half;
+    }
+    levels
+}
+
+/// The sheen lobe's directional albedo (the share of the light it reflects) at
+/// 1 - n.v = 0, 1/7 .. 1, for its roughness: the lobe of fabric_layer.wgsl, integrated.
+pub fn sheen_albedo(roughness: f32) -> [f32; 8] {
+    let alpha = (roughness * roughness).max(0.07);
+    let (steps_t, steps_p) = (96usize, 192usize);
+    let mut out = [0.0f32; 8];
+    for (i, e) in out.iter_mut().enumerate() {
+        let mu = (1.0 - i as f32 / 7.0).max(1e-3);
+        let v = [(1.0 - mu * mu).sqrt(), 0.0, mu];
+        let mut sum = 0.0f64;
+        for t in 0..steps_t {
+            let theta = (t as f32 + 0.5) / steps_t as f32 * std::f32::consts::FRAC_PI_2;
+            let (st, ct) = theta.sin_cos();
+            for p in 0..steps_p {
+                let phi = (p as f32 + 0.5) / steps_p as f32 * std::f32::consts::TAU;
+                let l = [st * phi.cos(), st * phi.sin(), ct];
+                let h = [l[0] + v[0], l[1] + v[1], l[2] + v[2]];
+                let len = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
+                let n_dot_h = (h[2] / len).clamp(0.0, 1.0);
+                let sin2 = (1.0 - n_dot_h * n_dot_h).clamp(0.0, 1.0);
+                let d = (2.0 + 1.0 / alpha) * sin2.powf(0.5 / alpha) / std::f32::consts::TAU;
+                let vis = 1.0 / (4.0 * (ct + mu - ct * mu).max(1e-4));
+                sum += (d * vis * ct * st) as f64;
+            }
+        }
+        let solid =
+            std::f64::consts::FRAC_PI_2 / steps_t as f64 * std::f64::consts::TAU / steps_p as f64;
+        *e = ((sum * solid) as f32).min(1.0);
+    }
+    out
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn unit(a: [f32; 3]) -> [f32; 3] {
+    let length = dot3(a, a).sqrt().max(1e-12);
+    a.map(|c| c / length)
+}
+
+/// What the fuzz of a whole tile's yarns has over the fuzz of their mean normal: the sum over
+/// five facets of the tile's normals (the mean and one deviation each way along u and v), each
+/// with its share of the light, less the one lobe the shader takes below its highest level of
+/// detail, both per unit of the light the tile takes. By the view's cosine to the cloth (rows,
+/// at 1 - n.v = 0, 1/7 .. 1) and the light's (at 1/8, 3/8, 5/8, 7/8), averaged over their
+/// directions round the normal: the first table is that average, the second how it turns with
+/// the cosine of the angle between the view and the light round the normal (the fuzz throws
+/// its light forward: a light behind the viewer gets less than the average, one ahead more).
+/// The shader adds it to its one lobe by how much of the tile's
+/// spread of normals a pixel holds, so that cloth at a distance keeps what its yarn sides
+/// reflect. `mean` and `spread` are the last level of `normal_moment_mips`; `fit` is the
+/// fitted lobe if the fabric has one, `albedo` the lobe's reflectance by view angle. The
+/// arithmetic is the shader's (fabric_layer.wgsl: fabric_facet, fabric_n_dot_l,
+/// fabric_sheen_lobe), with the dimming of facets on.
+pub fn far_fuzz(
+    mean: [f32; 2],
+    spread: [f32; 2],
+    sheen_roughness: f32,
+    albedo: &[f32; 8],
+    fit: Option<&[[f32; 3]; 8]>,
+) -> [[[f32; 4]; 8]; 2] {
+    use std::f32::consts::{PI, TAU};
+    let table = |entries: [f32; 8], n_dot_v: f32| {
+        let x = (1.0 - n_dot_v).clamp(0.0, 1.0) * 7.0;
+        let i = (x as usize).min(6);
+        entries[i] + (entries[i + 1] - entries[i]) * (x - i as f32)
+    };
+    // (n.v, a, b, reflectance) as the shader's fabric_view_of
+    let view_of = |cosine: f32| -> [f32; 4] {
+        let n_dot_v = cosine.max(1e-4);
+        match fit {
+            Some(fit) => [
+                n_dot_v,
+                table(fit.map(|at| at[0]), n_dot_v),
+                table(fit.map(|at| at[1]), n_dot_v),
+                table(*albedo, n_dot_v),
+            ],
+            None => [n_dot_v, 0.0, 0.0, table(*albedo, n_dot_v)],
+        }
+    };
+    let lobe = |n: [f32; 3], view: [f32; 4], v: [f32; 3], l: [f32; 3]| -> f32 {
+        let n_dot_l = dot3(n, l);
+        if n_dot_l <= 0.0 {
+            return 0.0;
+        }
+        if fit.is_some() {
+            let cosine = dot3(n, v);
+            let toward = [0, 1, 2].map(|c| v[c] - n[c] * cosine);
+            let x = if dot3(toward, toward) > 1e-8 {
+                unit(toward)
+            } else {
+                unit([1.0 - n[0] * n[0], -n[1] * n[0], -n[2] * n[0]])
+            };
+            let y = [
+                n[1] * x[2] - n[2] * x[1],
+                n[2] * x[0] - n[0] * x[2],
+                n[0] * x[1] - n[1] * x[0],
+            ];
+            let w = [
+                view[1] * dot3(l, x) + view[2] * n_dot_l,
+                view[1] * dot3(l, y),
+                n_dot_l,
+            ];
+            let len2 = dot3(w, w);
+            return view[3] * w[2] * view[1] * view[1] / (PI * len2 * len2 * n_dot_l.max(1e-4));
+        }
+        let h = unit([l[0] + v[0], l[1] + v[1], l[2] + v[2]]);
+        let n_dot_h = dot3(n, h).clamp(0.0, 1.0);
+        let alpha = (sheen_roughness * sheen_roughness).max(0.07);
+        let d =
+            (2.0 + 1.0 / alpha) * (1.0 - n_dot_h * n_dot_h).clamp(0.0, 1.0).powf(0.5 / alpha) / TAU;
+        d / (4.0 * (n_dot_l + view[0] - n_dot_l * view[0]).max(1e-4))
+    };
+    let facet = |cosine: f32, facing: f32, cloth: f32| -> f32 {
+        if cosine <= 0.0 {
+            return 0.0;
+        }
+        let g = (cloth / (cosine * facing).max(1e-6)).clamp(0.0, 1.0);
+        cosine * (g + g * g - g * g * g)
+    };
+    let z = (1.0
+        - mean[0] * mean[0]
+        - mean[1] * mean[1]
+        - spread[0] * spread[0]
+        - spread[1] * spread[1])
+        .max(0.0025)
+        .sqrt();
+    let m = [mean[0], mean[1], z];
+    let length = dot3(m, m).sqrt();
+    let step = [3f32.sqrt() * spread[0], 3f32.sqrt() * spread[1]];
+    let facets = [
+        (unit(m), 1.0 / 3.0),
+        (unit([m[0] + step[0], m[1], m[2]]), 1.0 / 6.0),
+        (unit([m[0] - step[0], m[1], m[2]]), 1.0 / 6.0),
+        (unit([m[0], m[1] + step[1], m[2]]), 1.0 / 6.0),
+        (unit([m[0], m[1] - step[1], m[2]]), 1.0 / 6.0),
+    ];
+    let around = 16;
+    let direction = |cosine: f32, turn: usize| {
+        let sine = (1.0 - cosine * cosine).max(0.0).sqrt();
+        let angle = (turn as f32 + 0.5) / around as f32 * TAU;
+        [sine * angle.cos(), sine * angle.sin(), cosine]
+    };
+    let mut out = [[[0.0f32; 4]; 8]; 2];
+    for i in 0..8 {
+        for j in 0..4 {
+            let (view_cosine, light_cosine) =
+                ((1.0 - i as f32 / 7.0).max(0.02), j as f32 / 4.0 + 0.125);
+            let (mut summed, mut turned, mut one) = (0.0f64, 0.0f64, 0.0f64);
+            for turn_v in 0..around {
+                let v = direction(view_cosine, turn_v);
+                let views = facets.map(|(n, _)| view_of(dot3(n, v)));
+                // (the shader's one lobe: the mean normal, its tables read at the yarns' mean
+                // cosine to the view)
+                let mean_view = view_of(dot3(facets[0].0, v) * length);
+                for turn_l in 0..around {
+                    let l = direction(light_cosine, turn_l);
+                    let spread_l = ((spread[0] * l[0]).powi(2) + (spread[1] * l[1]).powi(2)).sqrt();
+                    let (cosine, by) = (dot3(m, l), 3f32.sqrt() * spread_l);
+                    let whole = 2.0 / 3.0 * facet(cosine, z, l[2])
+                        + (facet(cosine - by, z, l[2]) + facet(cosine + by, z, l[2])) / 6.0;
+                    if whole <= 1e-5 {
+                        continue;
+                    }
+                    let sum: f32 = facets
+                        .iter()
+                        .zip(&views)
+                        .map(|((n, weight), view)| {
+                            weight * facet(dot3(*n, l), n[2], l[2]) * lobe(*n, *view, v, l)
+                        })
+                        .sum();
+                    // (the shader multiplies by `whole`)
+                    let over = (sum - lobe(facets[0].0, mean_view, v, l) * whole) as f64;
+                    let between =
+                        (turn_l as f64 - turn_v as f64) / around as f64 * std::f64::consts::TAU;
+                    summed += over;
+                    turned += over * between.cos();
+                    one += whole as f64;
+                }
+            }
+            if one > 1e-9 {
+                out[0][i][j] = ((summed / one) as f32).clamp(-64.0, 64.0);
+                // (the first harmonic's weight is twice its mean product)
+                out[1][i][j] = ((2.0 * turned / one) as f32).clamp(-64.0, 64.0);
+            }
+        }
+    }
+    out
+}
+
+/// The normal map's mip chain, largest first, as the variant reads it: xy the mean normal's
+/// (the mean of the unit normals under the texel, so shorter than one where they disagree),
+/// zw the standard deviation of their x and y about it. A light on a pixel's worth of yarns
+/// is the mean of what each takes, which the mean normal alone does not give.
+pub fn normal_moment_mips(size: u32, normal: &[u8]) -> Vec<Vec<u8>> {
+    // per texel: the sums' means of x, y, x^2, y^2
+    let mut moments: Vec<[f32; 4]> = normal
+        .chunks_exact(4)
+        .map(|t| {
+            let n = [0, 1, 2].map(|c| t[c] as f32 / 127.5 - 1.0);
+            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+            let (x, y) = (n[0] / length, n[1] / length);
+            [x, y, x * x, y * y]
+        })
+        .collect();
+    let encode = |moments: &[[f32; 4]]| -> Vec<u8> {
+        moments
+            .iter()
+            .flat_map(|m| {
+                let spread = |second: f32, mean: f32| (second - mean * mean).max(0.0).sqrt();
+                [
+                    ((m[0] * 0.5 + 0.5) * 255.0).round() as u8,
+                    ((m[1] * 0.5 + 0.5) * 255.0).round() as u8,
+                    (spread(m[2], m[0]) * 255.0).round().min(255.0) as u8,
+                    (spread(m[3], m[1]) * 255.0).round().min(255.0) as u8,
+                ]
+            })
+            .collect()
+    };
+    let mut levels = vec![encode(&moments)];
+    let mut edge = size as usize;
+    while edge > 1 {
+        let half = edge / 2;
+        let mut next = Vec::with_capacity(half * half);
+        for y in 0..half {
+            for x in 0..half {
+                let mut sum = [0.0f32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let m = moments[(2 * y + dy) * edge + 2 * x + dx];
+                    for c in 0..4 {
+                        sum[c] += m[c] * 0.25;
+                    }
+                }
+                next.push(sum);
+            }
+        }
+        levels.push(encode(&next));
+        moments = next;
+        edge = half;
+    }
+    levels
+}
+
+/// Whether a cached mesh takes the layer: a skinned, opaque, metal-rough primitive whose
+/// material names a fabric and whose second coordinates came with it.
+fn candidate(
+    mesh: &crate::models::MeshData,
+    skinned: bool,
+) -> Option<&crate::models::MaterialFabric> {
+    let coords = mesh.secondary_tex_coords.as_ref()?;
+    (skinned
+        && coords.len() == mesh.vertices.len()
+        && !mesh.vertices.is_empty()
+        && mesh.alpha_mode == MaterialAlphaMode::Opaque
+        && !mesh.transmission.is_active()
+        && !mesh.layered_pbr.is_active()
+        && mesh.specular_glossiness_factor.is_none())
+    .then_some(mesh.fabric.as_ref())
+    .flatten()
+}
+
+fn layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+    let texture = |binding| gpu::BindGroupLayoutEntry {
+        binding,
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: true },
+            view_dimension: gpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let sampler = |binding| gpu::BindGroupLayoutEntry {
+        binding,
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+        count: None,
+    };
+    let uniform = |binding, visibility| gpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    // 0 to 10 as the scene's own material group, so the scene shader's bindings hold.
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+        label: Some("fabric_material_layout"),
+        entries: &[
+            texture(0),
+            sampler(1),
+            texture(2),
+            sampler(3),
+            texture(4),
+            sampler(5),
+            texture(6),
+            sampler(7),
+            uniform(8, gpu::ShaderStages::VERTEX_FRAGMENT),
+            texture(9),
+            sampler(10),
+            texture(11),
+            texture(12),
+            texture(13),
+            sampler(14),
+            uniform(15, gpu::ShaderStages::FRAGMENT),
+        ],
+    })
+}
+
+fn upload(
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    label: &'static str,
+    format: gpu::TextureFormat,
+    size: u32,
+    levels: &[&[u8]],
+) -> gpu::TextureView {
+    let texture = device.create_texture(&gpu::TextureDescriptor {
+        label: Some(label),
+        size: gpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        format,
+        usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (level, data) in levels.iter().enumerate() {
+        let edge = (size >> level).max(1);
+        queue.write_texture(
+            gpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level as u32,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
+            },
+            data,
+            gpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * edge),
+                rows_per_image: Some(edge),
+            },
+            gpu::Extent3d {
+                width: edge,
+                height: edge,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    texture.create_view(&gpu::TextureViewDescriptor::default())
+}
+
+/// The levels of a chain `build_rgba_mip_chain` built, largest first.
+fn chain_levels(chain: &super::texture_store::RgbaMipChain) -> Vec<&[u8]> {
+    (0..chain.mip_count as usize)
+        .map(|level| {
+            let edge = (chain.width >> level).max(1) as usize;
+            let start = chain.offsets[level];
+            &chain.data[start..start + edge * edge * 4]
+        })
+        .collect()
+}
+
+/// What `register_fabric` refuses, before anything is built; else the weave's repeats in a tile.
+fn checked(name: &str, desc: &FabricDesc, maps: &FabricMaps<'_>) -> Result<[f32; 2], FabricError> {
+    if name.is_empty() {
+        return Err(FabricError::Name);
+    }
+    if !(desc.tile_m.is_finite() && desc.tile_m > 0.0) {
+        return Err(FabricError::Tile);
+    }
+    if desc.weave_repeat.contains(&0)
+        || desc.yarns.contains(&0)
+        || desc.yarns[0] % desc.weave_repeat[0] != 0
+        || desc.yarns[1] % desc.weave_repeat[1] != 0
+    {
+        return Err(FabricError::Weave);
+    }
+    if desc.range.iter().any(|r| !(r.is_finite() && *r > 0.0))
+        || desc.sheen.iter().any(|s| !(0.0..=1.0).contains(s))
+        || !(0.0..=1.0).contains(&desc.sheen_roughness)
+    {
+        return Err(FabricError::Values);
+    }
+    let texels = (maps.size as usize).pow(2) * 4;
+    if !maps.size.is_power_of_two()
+        || [maps.colour, maps.packed, maps.normal]
+            .iter()
+            .any(|map| map.len() != texels)
+    {
+        return Err(FabricError::Maps);
+    }
+    Ok([
+        (desc.yarns[0] / desc.weave_repeat[0]) as f32,
+        (desc.yarns[1] / desc.weave_repeat[1]) as f32,
+    ])
+}
+
+impl Renderer {
+    /// Register a fabric under the name glTF materials ask for it by
+    /// (`extras.cloth.fabric`), or replace it. The tile's size is the fabric's: a material's
+    /// own `tile_m` that differs is warned about and not used.
+    pub fn register_fabric(
+        &mut self,
+        name: &str,
+        desc: &FabricDesc,
+        maps: &FabricMaps<'_>,
+    ) -> Result<(), FabricError> {
+        let repeats = checked(name, desc, maps)?;
+        let texels = (maps.size as usize).pow(2) * 4;
+        let colour = colour_mips(maps.size, maps.colour);
+        let colour: Vec<&[u8]> = colour.iter().map(Vec::as_slice).collect();
+        let packed = super::texture_store::build_rgba_mip_chain(
+            maps.size,
+            maps.size,
+            maps.packed,
+            false,
+            false,
+            None,
+        );
+        let normal = normal_moment_mips(maps.size, maps.normal);
+        let normal_levels: Vec<&[u8]> = normal.iter().map(Vec::as_slice).collect();
+        // (the last level is the whole tile's)
+        let whole = normal.last().expect("a level");
+        let mean_roughness = maps
+            .packed
+            .chunks_exact(4)
+            .map(|t| t[0] as f64)
+            .sum::<f64>()
+            / (texels / 4) as f64
+            / 255.0;
+        let views = [
+            upload(
+                &self.device,
+                &self.queue,
+                "fabric_colour",
+                gpu::TextureFormat::Rgba8UnormSrgb,
+                maps.size,
+                &colour,
+            ),
+            upload(
+                &self.device,
+                &self.queue,
+                "fabric_packed",
+                gpu::TextureFormat::Rgba8Unorm,
+                maps.size,
+                &chain_levels(&packed),
+            ),
+            upload(
+                &self.device,
+                &self.queue,
+                "fabric_normal",
+                gpu::TextureFormat::Rgba8Unorm,
+                maps.size,
+                &normal_levels,
+            ),
+        ];
+        let albedo = match desc.sheen_fit {
+            Some(fit) => fit.map(|at| at[2]),
+            None => sheen_albedo(desc.sheen_roughness),
+        };
+        self.fabric_layer.fabrics.insert(
+            name.to_owned(),
+            Fabric {
+                tile_m: desc.tile_m,
+                repeats,
+                range: desc.range,
+                mean_roughness: (mean_roughness as f32).max(0.01),
+                sheen: [
+                    desc.sheen[0],
+                    desc.sheen[1],
+                    desc.sheen[2],
+                    desc.sheen_roughness,
+                ],
+                sheen_albedo: albedo,
+                sheen_fit: desc.sheen_fit,
+                relief: [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
+                sheen_far: far_fuzz(
+                    [whole[0] as f32 / 127.5 - 1.0, whole[1] as f32 / 127.5 - 1.0],
+                    [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
+                    desc.sheen_roughness,
+                    &albedo,
+                    desc.sheen_fit.as_ref(),
+                ),
+                views,
+            },
+        );
+        if self.fabric_layer.pipelines.is_none() {
+            self.fabric_layer.layout = Some(layout(&self.device));
+            self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+        }
+        self.rebind_fabrics();
+        Ok(())
+    }
+
+    /// Whether materials whose name ends with `suffix` have their tile-sized cells moved by
+    /// a hashed whole number of weave repeats (the default), which breaks the tile's repeat
+    /// up. Off for cloth whose pattern must run on across cells: bands, stripes, checks.
+    pub fn set_fabric_material_shift(&mut self, suffix: &str, shifted: bool) -> bool {
+        if suffix.is_empty() {
+            return false;
+        }
+        let listed = self.fabric_layer.unshifted.iter().position(|s| s == suffix);
+        match (shifted, listed) {
+            (true, Some(at)) => {
+                self.fabric_layer.unshifted.remove(at);
+            }
+            (false, None) => self.fabric_layer.unshifted.push(suffix.to_owned()),
+            _ => return true,
+        }
+        self.rebind_fabrics();
+        true
+    }
+
+    /// Whether a yarn facet that faces a light more than the cloth itself does is dimmed, as
+    /// yarns standing in their neighbours' shade are (on by default). It stands in for the
+    /// yarns' shadows on each other at a low sun; off for comparison, and when a term that
+    /// computes those shadows from the height map takes its place.
+    pub fn set_fabric_facet_shading(&mut self, on: bool) {
+        if self.fabric_layer.facets_unshaded == on {
+            self.fabric_layer.facets_unshaded = !on;
+            if self.fabric_layer.pipelines.is_some() {
+                self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+            }
+        }
+    }
+
+    /// How much of the light on the yarns is worked out, for every fabric: 2 (the default)
+    /// sums the sun's light, specular and fuzz over the yarns' normals; 1 sums the sun's light
+    /// alone and takes the fuzz of the mean normal; 0 lights the fabric's maps as any surface.
+    /// Lamps take the mean normal's lobes at every level. The reduced shadings (mobile and low
+    /// tier) read no normals: above level 0 they take the whole tile's figures for every pixel.
+    pub fn set_fabric_detail(&mut self, level: u32) {
+        let below = 2 - level.min(2) as u8;
+        if self.fabric_layer.detail_below != below {
+            self.fabric_layer.detail_below = below;
+            if self.fabric_layer.pipelines.is_some() {
+                self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+            }
+        }
+    }
+
+    /// A newly cached mesh's part in the layer.
+    pub(super) fn mesh_fabric(
+        &self,
+        mesh: &crate::models::MeshData,
+        skinned: bool,
+        textures: [u32; 5],
+        material_uniform: &gpu::Buffer,
+    ) -> Option<MeshFabric> {
+        use crate::gpu::util::DeviceExt;
+        let asked = candidate(mesh, skinned)?.clone();
+        let uv1 = self
+            .device
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("fabric_uv1_vb"),
+                contents: bytemuck::cast_slice(mesh.secondary_tex_coords.as_deref()?),
+                usage: gpu::BufferUsages::VERTEX,
+            });
+        let mut fabric = MeshFabric {
+            asked,
+            textures,
+            uv1,
+            bound: None,
+        };
+        fabric.bound = self.bind_fabric(&fabric, mesh.material_name.as_deref(), material_uniform);
+        Some(fabric)
+    }
+
+    /// Match every cached mesh against the registered fabrics again.
+    fn rebind_fabrics(&mut self) {
+        let mut cache = std::mem::take(&mut self.model_gpu_cache);
+        for mesh in cache.values_mut().flatten().flatten() {
+            if let Some(mut fabric) = mesh.fabric.take() {
+                fabric.bound = self.bind_fabric(
+                    &fabric,
+                    mesh.profile_name.as_deref(),
+                    &mesh._material_uniform,
+                );
+                mesh.fabric = Some(fabric);
+            }
+        }
+        self.model_gpu_cache = cache;
+    }
+
+    fn bind_fabric(
+        &self,
+        mesh: &MeshFabric,
+        material_name: Option<&str>,
+        material_uniform: &gpu::Buffer,
+    ) -> Option<(gpu::Buffer, gpu::BindGroup)> {
+        use crate::gpu::util::DeviceExt;
+        let fabric = self.fabric_layer.fabrics.get(&*mesh.asked.name)?;
+        if (mesh.asked.tile_m - fabric.tile_m).abs() > 1e-4 * fabric.tile_m {
+            log::warn!(
+                "bloom fabric: a material asks for {:?} at a tile of {} m; the fabric is \
+                 registered at {} m, which is used",
+                mesh.asked.name,
+                mesh.asked.tile_m,
+                fabric.tile_m
+            );
+        }
+        let shifted = !material_name.is_some_and(|name| {
+            self.fabric_layer
+                .unshifted
+                .iter()
+                .any(|suffix| name.ends_with(suffix.as_str()))
+        });
+        let uniform = self
+            .device
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("fabric_uniforms"),
+                contents: bytemuck::bytes_of(&FabricUniforms {
+                    tile: [
+                        1.0 / fabric.tile_m,
+                        fabric.repeats[0],
+                        fabric.repeats[1],
+                        shifted as u8 as f32,
+                    ],
+                    range: [
+                        fabric.range[0],
+                        fabric.range[1],
+                        fabric.range[2],
+                        fabric.mean_roughness,
+                    ],
+                    sheen: fabric.sheen,
+                    sheen_albedo: fabric.sheen_albedo,
+                    relief: [
+                        fabric.relief[0],
+                        fabric.relief[1],
+                        fabric.sheen_fit.is_some() as u8 as f32,
+                        0.0,
+                    ],
+                    sheen_a: fabric.sheen_fit.map_or([0.0; 8], |fit| fit.map(|at| at[0])),
+                    sheen_b: fabric.sheen_fit.map_or([0.0; 8], |fit| fit.map(|at| at[1])),
+                    sheen_far: fabric.sheen_far[0],
+                    sheen_far_turn: fabric.sheen_far[1],
+                }),
+                usage: gpu::BufferUsages::UNIFORM,
+            });
+        // (the garment's own five maps as the scene's material group binds them)
+        let own = |slot: usize| -> Option<gpu::TextureView> {
+            let idx = mesh.textures[slot] as usize;
+            (idx != 0 && idx < self.textures.len())
+                .then(|| self.textures[idx].create_view(&gpu::TextureViewDescriptor::default()))
+        };
+        let white = self.textures[0].create_view(&gpu::TextureViewDescriptor::default());
+        let own = [own(0), own(1), own(2), own(3), own(4)];
+        let view = |slot: usize| -> &gpu::TextureView {
+            own[slot].as_ref().unwrap_or(if slot == 1 {
+                &self.default_normal_view
+            } else {
+                &white
+            })
+        };
+        fn texture(binding: u32, view: &gpu::TextureView) -> gpu::BindGroupEntry<'_> {
+            gpu::BindGroupEntry {
+                binding,
+                resource: gpu::BindingResource::TextureView(view),
+            }
+        }
+        let sampler = |binding| gpu::BindGroupEntry {
+            binding,
+            resource: gpu::BindingResource::Sampler(&self.sampler),
+        };
+        let group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("fabric_material_bg"),
+            layout: self.fabric_layer.layout.as_ref()?,
+            entries: &[
+                texture(0, view(0)),
+                sampler(1),
+                texture(2, view(1)),
+                sampler(3),
+                texture(4, view(2)),
+                sampler(5),
+                texture(6, view(3)),
+                sampler(7),
+                gpu::BindGroupEntry {
+                    binding: 8,
+                    resource: material_uniform.as_entire_binding(),
+                },
+                texture(9, view(4)),
+                sampler(10),
+                texture(11, &fabric.views[0]),
+                texture(12, &fabric.views[1]),
+                texture(13, &fabric.views[2]),
+                sampler(14),
+                gpu::BindGroupEntry {
+                    binding: 15,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        });
+        Some((uniform, group))
+    }
+
+    fn create_fabric_pipelines(&self) -> [MeshPipelines; 2] {
+        let base = specialized_scene_shader_source_from(
+            mobile_shading::scene_shader(SCENE_SHADER),
+            self.froxel.is_some(),
+            self.shadow_map.virtual_map.requested(),
+        );
+        // (cloth is a character's: with tiles reserved, its shader has their lookup)
+        let base: std::borrow::Cow<'static, str> = if crate::character_shadows::decided() > 0 {
+            crate::character_shadows::scene_shader(&base).into()
+        } else {
+            base
+        };
+        let source = fabric_shader_source(&base);
+        let source = if self.fabric_layer.facets_unshaded {
+            replace_once(
+                &source,
+                "const FABRIC_FACET_SHADE: bool = true;",
+                "const FABRIC_FACET_SHADE: bool = false;",
+            )
+        } else {
+            source
+        };
+        let source = if self.fabric_layer.detail_below > 0 {
+            replace_once(
+                &source,
+                "const FABRIC_DETAIL: i32 = 2;",
+                &format!(
+                    "const FABRIC_DETAIL: i32 = {};",
+                    2 - self.fabric_layer.detail_below
+                ),
+            )
+        } else {
+            source
+        };
+        let layout = self
+            .device
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+                label: Some("fabric_material_layout"),
+                bind_group_layouts: &[
+                    Some(&self.uniform_3d_layout),
+                    Some(&self.lighting_layout),
+                    self.fabric_layer.layout.as_ref(),
+                    Some(&self.joint_layout),
+                ],
+                immediate_size: 0,
+            });
+        [false, true].map(|prepassed| {
+            let code = if prepassed {
+                layered_pbr_scene::strip_prepassed_discard(&source)
+            } else {
+                source.clone()
+            };
+            let shader = self
+                .device
+                .create_shader_module(gpu::ShaderModuleDescriptor {
+                    label: Some("fabric_material_shader"),
+                    source: gpu::ShaderSource::Wgsl(code.into()),
+                });
+            layered_pbr_scene::opaque_material_pipeline(
+                &self.device,
+                &layout,
+                &shader,
+                &shader,
+                Some(gpu::VertexBufferLayout {
+                    array_stride: 8,
+                    step_mode: gpu::VertexStepMode::Vertex,
+                    attributes: &gpu::vertex_attr_array![7 => Float32x2],
+                }),
+                prepassed,
+                // (cloth is seen from both sides: a sleeve's inside, a hem turned up)
+                None,
+                false,
+                "fabric_material",
+            )
+        })
+    }
+}
+
+fn replace_once(source: &str, from: &str, to: &str) -> String {
+    let count = source.matches(from).count();
+    assert_eq!(
+        count, 1,
+        "fabric layer: shader anchor {from:?} found {count} times"
+    );
+    source.replacen(from, to, 1)
+}
+
+/// The cost test's switch: lamps told apart by a flag inside the one light function, the form
+/// the lamps' copy replaced, so that the two can alternate in one run.
+#[cfg(test)]
+pub(super) static LAMPS_BY_FLAG: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// `source` with a second copy of its light function for the lamps, `shade_pbr_f0_lamp`: the
+/// surface lit by its mean normal, the fuzz a cosine lobe (`fabric_plain_fuzz`). Made before
+/// the sun's copy takes the yarn sums, and marked so that their anchors stay single.
+fn with_lamp_copy(source: &str) -> String {
+    let start = source
+        .find("fn shade_pbr_f0(")
+        .expect("fabric layer: the light function");
+    let end = start
+        + source[start..]
+            .find("\n}\n")
+            .expect("fabric layer: the light function's end")
+        + 3;
+    let lamp = replace_once(
+        &source[start..end],
+        "fn shade_pbr_f0(",
+        "fn shade_pbr_f0_lamp(",
+    );
+    let lamp = replace_once(
+        &lamp,
+        "    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission",
+        "    let n_dot_l = max(dot(n, l_dir), 0.0); // (a lamp: not summed)\n    var transmission",
+    );
+    let lamp = replace_once(
+        &lamp,
+        "    } else if (strand_strength < 0.0) {\n        specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;\n    }",
+        "    }\n    specular += fabric_plain_fuzz;",
+    );
+    format!("{}{}\n{}", &source[..end], lamp, &source[end..])
+}
+
+const MR_SAMPLE: &str = "    let mr_tex_sample = textureSample(mr_tex, mr_samp, mr_uv);";
+const SHEET: &str = "    mr_sheet_thickness = mr_tex_sample.r;";
+
+/// The fabric variant of a specialised scene shader, whichever shading it has (full, mobile
+/// or low tier): the second coordinates at vertex location 7, the fabric read at the head of
+/// the fragment shader, and its parts put where the scene shader takes its own.
+pub(super) fn fabric_shader_source(base: &str) -> String {
+    // What every shading has.
+    const ALWAYS: [(&str, &str); 8] = [
+        ("    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission = vec3<f32>(0.0);",
+         "    let n_dot_l = fabric_n_dot_l(n, l_dir);\n    var transmission = vec3<f32>(0.0);"),
+        // (the fuzz under the ambient light)
+        ("    var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;",
+         "    var lit = lighting.ambient.rgb * lighting.ambient.a * (base_color + fabric_sheen_ambient(n, normalize(lighting.camera_pos.xyz - in.world_pos)));"),
+        ("struct VertexInputScene {", "struct VertexInputScene {\n    @location(7) fabric_uv: vec2<f32>,"),
+        ("struct VertexOutputScene {", "struct VertexOutputScene {\n    @location(7) fabric_uv: vec2<f32>,"),
+        ("o.uv = in.uv;", "o.uv = in.uv; o.fabric_uv = in.fabric_uv;"),
+        ("out.uv = in.uv;", "out.uv = in.uv; out.fabric_uv = in.fabric_uv;"),
+        ("srgb_to_linear_v(base_tex.rgb) * in.color.rgb * eye_tissue(optical_uv,eye_strength);",
+         "srgb_to_linear_v(base_tex.rgb) * in.color.rgb * eye_tissue(optical_uv,eye_strength) * fabric_colour;"),
+        // (the fuzz's lobe in place of the woven profiles' grazing term, which a fabric
+        // material never has: its weave does not run)
+        ("    } else if (strand_strength < 0.0) {\n        specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;\n    }",
+         "    }\n    specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular);"),
+    ];
+    // What the shadings that read the metal-rough map have (full and mobile).
+    const WITH_MR: [(&str, &str); 5] = [
+        (MR_SAMPLE, "    let mr_tex_sample = fabric_mr;"),
+        ("    let yarn = costume_weave(in.uv, in.tangent, n, mr_tex_sample.r, material.uv_transforms[0].w);",
+         "    let yarn = fabric_yarn(n);"),
+        ("clamp(mr_tex_sample.b * material.metal_rough.x, 0.0, 1.0),", "0.0,"),
+        ("max(roughness_raw + yarn.w,", "max(fabric_roughness(roughness_raw) + yarn.w,"),
+        ("    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion;",
+         "    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion * fabric_occlusion;"),
+    ];
+    // The fuzz under light from all around, as each of the two writes its diffuse term.
+    const AMBIENT: [(&str, &str); 2] = [
+        ("irradiance * base_color * kd * occlusion", "irradiance * (base_color * kd + fabric_sheen_ambient(n, v)) * occlusion"),
+        ("irradiance * light_diffuse * (vec3<f32>(1.0) - env_brdf) * occlusion",
+         "irradiance * (light_diffuse * (vec3<f32>(1.0) - env_brdf) + fabric_sheen_ambient(n, v)) * occlusion"),
+    ];
+    let with_mr = base.contains(MR_SAMPLE);
+    let full = base.contains(SHEET);
+    let mr = if with_mr {
+        "textureSample(mr_tex, mr_samp, material_uv(in.uv, material.uv_transforms[4], material.uv_transforms[5])), material.metal_rough.z > 0.5 && material.metal_rough.z < 1.5"
+    } else {
+        // (the low tier reads one texture a pixel and not this one: no wear)
+        "vec4<f32>(0.0), false"
+    };
+    let mut source = replace_once(
+        base,
+        "fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {",
+        &format!(
+            "fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {{\n    \
+             fabric_begin(in.fabric_uv, in.world_pos, in.normal, {mr}, lighting.shadow_cascade_splits.w);"
+        ),
+    );
+    #[cfg(test)]
+    let by_flag = LAMPS_BY_FLAG.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    let by_flag = false;
+    if !by_flag {
+        source = with_lamp_copy(&source);
+    }
+    for (from, to) in ALWAYS {
+        source = replace_once(&source, from, to);
+    }
+    if with_mr {
+        for (from, to) in WITH_MR {
+            source = replace_once(&source, from, to);
+        }
+        let ambient = AMBIENT
+            .iter()
+            .find(|(from, _)| source.contains(from))
+            .expect("fabric layer: the diffuse environment term");
+        source = replace_once(&source, ambient.0, ambient.1);
+    }
+    if full {
+        source = replace_once(
+            &source,
+            SHEET,
+            "    mr_sheet_thickness = mr_tex_sample.r * fabric_thread;",
+        );
+    }
+    // A lamp is not summed over the yarns (there are many, and the sum is the sun's): the point
+    // lights' loop or its clustered form and the spot lights' call the lamps' own copy of the
+    // light function. The sun and the directional lights keep the summed one.
+    for lamp in [
+        "lit += shade_pbr_f0(n, v, l, pl.color.rgb",
+        "sum += shade_pbr_f0(",
+    ] {
+        assert!(source.contains(lamp), "fabric layer: no lamp call {lamp:?}");
+        source = if by_flag {
+            source.replace(lamp, &format!("fabric_lamp = true;\n            {lamp}"))
+        } else {
+            source.replace(lamp, &lamp.replace("shade_pbr_f0(", "shade_pbr_f0_lamp("))
+        };
+    }
+    if by_flag {
+        // (the form this replaced, for the cost test alone: one light function, which asks
+        // per light whether it is a lamp)
+        source = replace_once(
+            &source,
+            "    let n_dot_l = fabric_n_dot_l(n, l_dir);\n",
+            "    var n_dot_l = max(dot(n, l_dir), 0.0);\n    if (!fabric_lamp) { n_dot_l = fabric_n_dot_l(n, l_dir); }\n",
+        );
+        source = replace_once(
+            &source,
+            "    specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular);",
+            "    if (!fabric_lamp) { specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular); } else { specular += fabric_plain_fuzz; }",
+        );
+        source = format!("var<private> fabric_lamp: bool = false;\n{source}");
+    }
+    let layer = include_str!("../../shaders/common/fabric_layer.wgsl");
+    let layer = if full {
+        layer.to_owned()
+    } else {
+        replace_once(
+            layer,
+            "const FABRIC_NORMAL: bool = true;",
+            "const FABRIC_NORMAL: bool = false;",
+        )
+    };
+    format!("{source}\n{layer}")
+}
+
+#[path = "fabric_files.rs"]
+mod files;
+pub use files::FabricFiles;
+
+#[cfg(test)]
+#[path = "fabric_layer_cost_tests.rs"]
+mod cost_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_variant_validates_on_every_scene_shader_with_and_without_the_prepass() {
+        // (textures, samplers) declared, without and with virtual shadows
+        let mut most = [[0usize; 2]; 2];
+        for shading in mobile_shading::every_scene_shader(SCENE_SHADER) {
+            for clustered in [false, true] {
+                for virtual_shadows in [false, true] {
+                    let base = specialized_scene_shader_source_from(
+                        shading.clone().into(),
+                        clustered,
+                        virtual_shadows,
+                    );
+                    let tiles = crate::character_shadows::scene_shader(&base);
+                    for source in [base.to_string(), tiles] {
+                        let fabric = fabric_shader_source(&source);
+                        // every lamp calls the lamps' copy, on every shading
+                        let lamps = fabric
+                            .matches("lit += shade_pbr_f0(n, v, l, pl.color.rgb")
+                            .count()
+                            + fabric.matches("sum += shade_pbr_f0(").count();
+                        assert_eq!(lamps, 0, "a lamp calls the summed light function");
+                        let lamps = fabric
+                            .matches("lit += shade_pbr_f0_lamp(n, v, l, pl.color.rgb")
+                            .count()
+                            + fabric.matches("sum += shade_pbr_f0_lamp(").count();
+                        assert!(lamps >= 2, "point and spot lights: {lamps}");
+                        assert_eq!(fabric.matches("fn shade_pbr_f0_lamp(").count(), 1);
+                        for code in [
+                            fabric.clone(),
+                            layered_pbr_scene::strip_prepassed_discard(&fabric),
+                        ] {
+                            let module = gpu::naga::front::wgsl::parse_str(&code)
+                                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+                            gpu::naga::valid::Validator::new(
+                                gpu::naga::valid::ValidationFlags::all(),
+                                gpu::naga::valid::Capabilities::all(),
+                            )
+                            .validate(&module)
+                            .expect("validates");
+                            // what a fragment stage may be given everywhere: 16 sampled
+                            // textures and 16 samplers (the web's limits, the lowest)
+                            let count = |sampler: bool| {
+                                module
+                                    .global_variables
+                                    .iter()
+                                    .filter(|(_, global)| match module.types[global.ty].inner {
+                                        gpu::naga::TypeInner::Image { class, .. } => {
+                                            !sampler
+                                                && !matches!(
+                                                    class,
+                                                    gpu::naga::ImageClass::Storage { .. }
+                                                )
+                                        }
+                                        gpu::naga::TypeInner::Sampler { .. } => sampler,
+                                        _ => false,
+                                    })
+                                    .count()
+                            };
+                            most[virtual_shadows as usize] = [
+                                most[virtual_shadows as usize][0].max(count(false)),
+                                most[virtual_shadows as usize][1].max(count(true)),
+                            ];
+                        }
+                    }
+                }
+            }
+        }
+        println!("fabric variant, most textures and samplers: {most:?}");
+        for [textures, samplers] in most {
+            assert!(textures <= 16 && samplers <= 16, "{most:?}");
+        }
+    }
+
+    /// The scene shader's own weave is not in the variant of a shading that had it, and the
+    /// variant takes wear from the texel as it is, before the material's metallic factor.
+    #[test]
+    fn the_variant_never_runs_the_built_in_weave_and_reads_wear_raw() {
+        let [full, mobile, low] = mobile_shading::every_scene_shader(SCENE_SHADER);
+        for (shading, had_weave) in [(full, true), (mobile, true), (low, false)] {
+            assert_eq!(shading.contains("= costume_weave("), had_weave);
+            let fabric = fabric_shader_source(&shading);
+            assert!(!fabric.contains("= costume_weave("));
+            assert!(!fabric.contains("mr_tex_sample.b * material.metal_rough.x"));
+            assert!(fabric.contains("let wear = select(0.0, clamp(mr.b, 0.0, 1.0), own_map);"));
+        }
+    }
+
+    #[test]
+    fn every_level_of_the_colour_map_keeps_the_mean_of_one() {
+        // a weave-like map: yarns twice the mean beside hollows a fifth of it
+        let size = 64u32;
+        let albedo: Vec<u8> = (0..size * size)
+            .flat_map(|i| {
+                let (x, y) = (i % size, i / size);
+                let yarn = (x / 2 + y / 3) % 3 == 0;
+                let v = if yarn {
+                    200
+                } else {
+                    70 + ((x * 7 + y * 13) % 23) as u8
+                };
+                [v, v / 2 + 20, v / 3 + 10, 255]
+            })
+            .collect();
+        let (range, map) = encode_colour(&albedo, &[]);
+        assert!(range.iter().all(|r| *r > 1.0 && *r < 8.0), "{range:?}");
+        let levels = colour_mips(size, &map);
+        assert_eq!(levels.len(), 7);
+        for (level, data) in levels.iter().enumerate() {
+            for c in 0..3 {
+                let mean = data
+                    .chunks_exact(4)
+                    .map(|t| srgb_to_linear(t[c] as f32 / 255.0) * range[c])
+                    .sum::<f32>()
+                    / (data.len() / 4) as f32;
+                // (8 bits: a level's texels each round by up to half a step)
+                assert!(
+                    (mean - 1.0).abs() < 0.02,
+                    "level {level} channel {c}: {mean}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_sheen_reflects_more_at_grazing_angles_and_never_more_than_it_receives() {
+        for roughness in [0.3, 0.55, 1.0] {
+            let albedo = sheen_albedo(roughness);
+            assert!(albedo.windows(2).all(|w| w[1] > w[0]), "{albedo:?}");
+            assert!(albedo[0] > 0.0 && albedo[7] <= 1.0, "{albedo:?}");
+        }
+        // (numerically integrated in double precision: 0.0430 facing, 0.8715 edge on, at 0.3)
+        let albedo = sheen_albedo(0.3f32.sqrt());
+        assert!((albedo[0] - 0.0430).abs() < 0.002, "{albedo:?}");
+        assert!((albedo[7] - 0.8715).abs() < 0.03, "{albedo:?}");
+    }
+
+    #[test]
+    fn a_fabric_whose_weave_does_not_close_the_tile_is_refused() {
+        let wool = FabricDesc {
+            tile_m: 0.04,
+            yarns: [28, 52],
+            weave_repeat: [2, 2],
+            range: [2.0; 3],
+            sheen: [0.5; 3],
+            sheen_roughness: 0.55,
+            sheen_fit: None,
+        };
+        let map = vec![128u8; 4 * 4 * 4];
+        let maps = FabricMaps {
+            size: 4,
+            colour: &map,
+            packed: &map,
+            normal: &map,
+        };
+        assert_eq!(checked("wool", &wool, &maps), Ok([14.0, 26.0]));
+        let twill = FabricDesc {
+            yarns: [40, 40],
+            weave_repeat: [4, 4],
+            ..wool.clone()
+        };
+        assert_eq!(checked("twill", &twill, &maps), Ok([10.0, 10.0]));
+        for yarns in [[27, 52], [28, 51]] {
+            let cut = FabricDesc {
+                yarns,
+                ..wool.clone()
+            };
+            assert_eq!(checked("wool", &cut, &maps), Err(FabricError::Weave));
+        }
+        assert_eq!(checked("", &wool, &maps), Err(FabricError::Name));
+        let flat = FabricDesc {
+            tile_m: 0.0,
+            ..wool.clone()
+        };
+        assert_eq!(checked("wool", &flat, &maps), Err(FabricError::Tile));
+        let short = FabricMaps { size: 8, ..maps };
+        assert_eq!(checked("wool", &wool, &short), Err(FabricError::Maps));
+    }
+}

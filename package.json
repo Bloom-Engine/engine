@@ -2436,6 +2436,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_strand_light",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_cutout_reconstruction",
           "params": ["f64"],
           "returns": "f64"
@@ -2473,6 +2478,26 @@
         {
           "name": "bloom_set_skin_material_profile",
           "params": ["string", "f64", "f64", "f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_register_fabric",
+          "params": ["string", "string", "f64", "f64", "f64", "f64", "f64", "f64", "f64", "f64", "f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_fabric_material_shift",
+          "params": ["string", "f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_fabric_detail",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_fabric_facet_shading",
+          "params": ["f64"],
           "returns": "f64"
         },
         {

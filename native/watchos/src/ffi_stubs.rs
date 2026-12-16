@@ -498,6 +498,7 @@
 #[no_mangle] pub extern "C" fn bloom_set_room_occluder(_i: f64, _k: f64, _ax: f64, _ay: f64, _az: f64, _bx: f64, _by: f64, _bz: f64, _r: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_scene_set_indirect_occlusion(_h: f64, _a: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_sheet_transmission(_m: f64, _a: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_strand_light(_pixels: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fiber_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_cutout_reconstruction(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_eye_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
@@ -507,6 +508,10 @@
 #[no_mangle] pub extern "C" fn bloom_set_skin_scattering_capacity(_on: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_skin_scattering(_rr: f64, _rg: f64, _rb: f64, _ar: f64, _ag: f64, _ab: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_skin_material_profile(_name: *const u8, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_register_fabric(_name: *const u8, _prefix: *const u8, _tile_m: f64, _yarns_u: f64, _yarns_v: f64, _repeat_u: f64, _repeat_v: f64, _sheen_r: f64, _sheen_g: f64, _sheen_b: f64, _sheen_roughness: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_fabric_material_shift(_name: *const u8, _moved: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_fabric_detail(_level: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_fabric_facet_shading(_on: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_shadow_filter_4tap(_p0: f64) -> f64 {
     0.0
 }

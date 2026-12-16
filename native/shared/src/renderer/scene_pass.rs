@@ -707,10 +707,17 @@ impl Renderer {
                                 // (a character's own surfaces take the tiles' lookup; the
                                 // rest of the scene keeps the cascades and never runs it)
                                 let tiled = cmd.skinned && character_tiles.is_some();
+                                // (a garment of a registered fabric: its own variant)
+                                let fabric = mesh
+                                    .fabric
+                                    .as_ref()
+                                    .and_then(|f| f.drawn())
+                                    .filter(|_| cmd.skinned && layered_material.is_none());
                                 let key = (
                                     layered_material.is_some(),
                                     layered_uv1,
                                     mesh.skin_mask.is_some(),
+                                    fabric.is_some(),
                                     tiled,
                                     draw.layout,
                                 );
@@ -725,6 +732,12 @@ impl Renderer {
                                             cached_prepassed,
                                             draw.layout,
                                         ));
+                                    } else if fabric.is_some() {
+                                        pass.set_pipeline(
+                                            self.fabric_layer
+                                                .pipeline(cached_prepassed)
+                                                .get(draw.layout),
+                                        );
                                     } else if mesh.skin_mask.is_some() {
                                         if skin_scattering {
                                             self.skin_scattering.mark_drawn();
@@ -756,18 +769,22 @@ impl Renderer {
                                 );
                                 pass.set_bind_group(
                                     2,
-                                    layered_material.unwrap_or(&mesh.material_bg),
+                                    layered_material
+                                        .or(fabric.map(|(_, group)| group))
+                                        .unwrap_or(&mesh.material_bg),
                                     &[],
                                 );
                                 pass.set_vertex_buffer(0, draw.vertex.slice(vertex_offset..));
-                                if let Some(mask) = &mesh.skin_mask {
+                                if let Some((uv1, _)) = fabric {
+                                    pass.set_vertex_buffer(1, uv1.slice(..));
+                                } else if let Some(mask) = &mesh.skin_mask {
                                     pass.set_vertex_buffer(1, mask.slice(..));
                                 }
                                 bind_skin_zero(
                                     &mut pass,
                                     draw.layout,
                                     vertex_formats::zero_slot(u32::from(
-                                        layered_uv1 || mesh.skin_mask.is_some(),
+                                        layered_uv1 || mesh.skin_mask.is_some() || fabric.is_some(),
                                     )),
                                     self.gpu_driven.skin_zero(),
                                 );
