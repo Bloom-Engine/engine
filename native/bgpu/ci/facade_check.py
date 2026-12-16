@@ -68,7 +68,7 @@ def backend_rule_fires():
 
 def backend_rule():
     """The rule on the tree. A backend's leftover file that only has comments (a list emptied out) is noted."""
-    files = [(p.relative_to(BGPU / GPU).as_posix(), p.read_text()) for p in sorted((BGPU / GPU).rglob("*.rs"))]
+    files = [(p.relative_to(BGPU / GPU).as_posix(), p.read_text(encoding="utf-8")) for p in sorted((BGPU / GPU).rglob("*.rs"))]
     for rel, text in files:
         if rel.startswith(tuple(n + "/" for n in NATIVE_BACKENDS)) and not code_of(text).strip():
             print(f"note: {GPU}{rel} has no code left; delete it")
