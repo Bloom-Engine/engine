@@ -139,7 +139,7 @@ Two more things met in the same build, both about building a game from a copy of
 
 ## 5. What a phone needs, and what it is told when it has less (13 December 2026)
 
-Bloom's own Vulkan backend is the backend of an Android build for 64-bit ARM (`native/bgpu/build.rs`,
+Bloom's own Vulkan backend is the backend of an Android build for 64-bit ARM (`bgpu/build.rs`,
 `default_backend`), and for x86_64, which is for the emulators only: CI's `android-emulator` job runs the golden
 kit there. A game for the store is built for arm64-v8a. 32-bit ARM and x86 are not Bloom's targets (14 December
 2026, issue 402): there is no OpenGL ES path on Android, and CI builds neither. It

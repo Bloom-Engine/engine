@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two packs of cooked shaders (native/bgpu/src/gpu/cooked.rs, `BLPACK02`).
+"""Compare two packs of cooked shaders (bgpu/src/gpu/cooked.rs, `BLPACK02`).
 
     python3 tools/pack_compare.py <a.pack> <b.pack>
 

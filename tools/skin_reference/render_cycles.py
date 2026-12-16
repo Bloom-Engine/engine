@@ -106,7 +106,7 @@ def render_case(case):
 
     world = bpy.data.worlds.new("world")
     world.use_nodes = True
-    world.node_tree.nodes["Background"].inputs["Color"].default_value = (*spec["world"]["background_linear"], 1.0)
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (*case.get("world_background_linear", spec["world"]["background_linear"]), 1.0)
     world.node_tree.nodes["Background"].inputs["Strength"].default_value = 1.0
     scene.world = world
 

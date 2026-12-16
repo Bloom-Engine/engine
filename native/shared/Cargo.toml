@@ -32,7 +32,7 @@ vulkan-check = ["vulkan-backend", "bgpu/vulkan-check"]
 # The offline WGSL to SPIR-V cooker, ../bgpu/src/gpu/vulkan/cook.rs.
 shader-cook = ["vulkan-native", "bgpu/shader-cook"]
 # Bloom's own Direct3D 12 backend (../bgpu/src/gpu/d3d12), Windows only. The default backend of every
-# Windows target without the feature (native/bgpu/build.rs, `default_backend`, and the target's dependencies
+# Windows target without the feature (bgpu/build.rs, `default_backend`, and the target's dependencies
 # below), so naming it changes nothing there; it is kept for builds that name their backend.
 d3d12-backend = ["d3d12-cook", "bgpu/d3d12-backend"]
 # WGSL to HLSL to DXIL, for the Direct3D 12 backend and its offline cooker (../bgpu/src/gpu/d3d12/cook.rs).
@@ -90,7 +90,7 @@ half = "2"
 # Bloom's GPU layer, its own repository (Bloom-Engine/bgpu): `crate::gpu` is its `gpu` module,
 # re-exported (src/lib.rs). Pinned to one commit of its main (tools/ci/bgpu_rev.sh holds it there);
 # to work on both at once, see CLAUDE.md, "Working on bgpu and the engine together".
-bgpu = { git = "https://github.com/Bloom-Engine/bgpu", rev = "968d3a90b37f4b072ae86084c8efbd31b228d382" }
+bgpu = { git = "https://github.com/Bloom-Engine/bgpu", rev = "22e600ba4573f04bb6a0704c18094442a2be25f9" }
 bloom-geometry-format = { path = "../../crates/bloom-geometry-format", optional = true }
 bloom-scene-format = { path = "../../crates/bloom-scene-format", optional = true }
 # Its WGSL front end is the renderer's own on every target (shader checks, mobile shading, shadows) and every
@@ -132,7 +132,7 @@ web-time = { version = "0.2", optional = true }
 objc2 = "0.6"
 
 # The device check before a game starts (src/device_verdict/vulkan_probe.rs, Android's only) asks
-# Vulkan itself, before any GPU work. The backends' own crates are bgpu's (native/bgpu/Cargo.toml).
+# Vulkan itself, before any GPU work. The backends' own crates are bgpu's (bgpu/Cargo.toml).
 [target.'cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
 ash = "0.38"
 
@@ -163,7 +163,7 @@ bloom-web-test-macro = { path = "web-test-macro" }
 
 [dev-dependencies]
 # The test-device helpers and one test at a time on WARP, in this crate's tests (bgpu's `test-support`).
-bgpu = { git = "https://github.com/Bloom-Engine/bgpu", rev = "968d3a90b37f4b072ae86084c8efbd31b228d382", features = ["test-support"] }
+bgpu = { git = "https://github.com/Bloom-Engine/bgpu", rev = "22e600ba4573f04bb6a0704c18094442a2be25f9", features = ["test-support"] }
 log = "0.4"
 pollster = "0.4"
 serde_json = "1"

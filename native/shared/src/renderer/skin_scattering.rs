@@ -301,6 +301,9 @@ impl Transmission {
     }
 }
 
+/// The most reads of the character tile for the skin's contact term.
+const CONTACT_TAPS_MOST: u32 = 24;
+
 /// A profile as the passes read it.
 #[derive(Clone, Debug, PartialEq)]
 struct Profile {
@@ -390,6 +393,8 @@ pub(super) struct SkinScattering {
     targets: Option<Targets>,
     /// Diagnostic (`set_skin_scattering_spread`): the two passes are left out.
     unspread: bool,
+    /// Reads of the character tile for the skin's contact term; 0: the most.
+    contact_taps: u32,
     /// A skin pipeline wrote the target in this frame's main pass.
     drawn: std::cell::Cell<bool>,
 }
@@ -405,6 +410,15 @@ impl SkinScattering {
         match &self.profile {
             Some(profile) if self.active() => profile.mean,
             _ => 0.0,
+        }
+    }
+
+    /// Reads of the character tile for the skin's contact term.
+    pub(super) fn contact_taps(&self) -> u32 {
+        if self.contact_taps == 0 {
+            CONTACT_TAPS_MOST
+        } else {
+            self.contact_taps
         }
     }
 
@@ -693,6 +707,17 @@ impl Renderer {
         if self.skin_scattering.disabled == on {
             self.skin_scattering.disabled = !on;
             self.rebind_skin_profiles();
+        }
+    }
+
+    /// How many reads of its character's shadow tile a skin fragment makes for
+    /// what lies close over it (shaders/common/skin_contact.wgsl): 4 to 24.
+    /// 24 by default and on the ultra preset, 12 on preset 3.
+    pub fn set_skin_contact_taps(&mut self, taps: u32) {
+        let taps = taps.clamp(4, CONTACT_TAPS_MOST);
+        if taps != self.skin_scattering.contact_taps() {
+            self.skin_scattering.contact_taps = taps;
+            self.rebuild_skin_scattering_pipelines();
         }
     }
 

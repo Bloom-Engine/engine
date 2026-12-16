@@ -12,7 +12,7 @@
 # What it runs, each with the validation layer on, which must say it is on and stay silent:
 #   a. the golden suite on Bloom's Vulkan, ray queries required (a ray test that would skip fails), frames
 #      written; every failure is listed, there is no list of expected ones on a real GPU
-#   b. native/bgpu/tests/ray_query_trace.rs: one ray against a known triangle, one past it
+#   b. bgpu/tests/ray_query_trace.rs: one ray against a known triangle, one past it
 #   c. the three visibility buffer binaries, without the lavapipe lists: each must reach its result and pass
 #
 # The golden tests compare with the stored pictures (native/shared/tests/golden/, the gate in
@@ -71,7 +71,7 @@ checked() {
     fail "$what: the validation layer spoke ($(printf '%s\n' "$spoke" | wc -l | tr -d ' ') lines, first: $(printf '%s\n' "$spoke" | head -1 | cut -c1-200))"
   fi
 }
-# native/bgpu/src/gpu/vulkan/native/core.rs, `impl Drop for Loaded`.
+# bgpu/src/gpu/vulkan/native/core.rs, `impl Drop for Loaded`.
 naga_summary='gpu validation: [0-9]+ messages of VUID-StandaloneSpirv-None-10684 were not shown \(naga, wgpu issue 7696\)$'
 
 echo "== a. the golden suite on Bloom's Vulkan, ray queries required"

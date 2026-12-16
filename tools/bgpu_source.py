@@ -4,10 +4,10 @@
     python3 tools/bgpu_source.py [--manifest <crate>/Cargo.toml]
 
 Prints the folder of the bgpu package the crate depends on (default: native/shared). Cargo says
-where it is (`cargo metadata`), so the answer holds for a path dependency (native/bgpu today), a git
-dependency (a checkout under Cargo's home) and a crates.io one alike. The tools that read bgpu's
+where it is (`cargo metadata`), so the answer holds for a git dependency (a checkout under Cargo's home, as the engine has it), a
+path dependency and a crates.io one alike. The tools that read bgpu's
 files (the external backend's template and stubs, bloom_gpu.js, the backends' sources) ask here,
-not for native/bgpu.
+not for a folder of this repository.
 
 BGPU_SOURCE, when set, is the answer, unasked: for a machine without Cargo, or to point the tools
 at a bgpu being worked on.

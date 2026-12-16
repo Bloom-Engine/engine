@@ -4,7 +4,7 @@
 //! that lacks a method or has it in another shape fails here, under the entry's name, before the
 //! renderer's own errors.
 //!
-//! It is the engine's subset of bgpu's API (native/bgpu/src/gpu/api.rs). That list, not this one,
+//! It is the engine's subset of bgpu's API (bgpu/src/gpu/api.rs). That list, not this one,
 //! is the work list of a backend written from scratch: one that fills in only this subset runs the
 //! engine, and is not yet a bgpu backend (docs/gpu-interface.md).
 //!

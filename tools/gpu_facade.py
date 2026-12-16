@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep the renderer behind Bloom's `gpu` module (native/bgpu/src/gpu).
+"""Keep the renderer behind Bloom's `gpu` module (bgpu/src/gpu).
 
     python3 tools/gpu_facade.py                 rewrite every `wgpu::` outside the backend module to `gpu::`
     python3 tools/gpu_facade.py --check         change nothing; exit 1 if `wgpu` is used directly anywhere (CI)
@@ -32,12 +32,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bgpu_source import NotFound, bgpu_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-BACKENDS = "native/bgpu/src/gpu/"        # the only place that may name a graphics API crate
 # The backends, all of them Bloom's own.
 NATIVE_BACKENDS = ("metal/native", "vulkan/native", "d3d12/native", "webgpu/native")
+# bgpu, the only place that may name a graphics API crate, is not in this repository (RFC 0004 step 6d).
 EXCLUDE = (
-    BACKENDS,
-    "native/bgpu/src/lib.rs",              # the bgpu crate's own root: part of the layer, re-exports gpu::*
     "native/third_party/",                 # vendored crates
     "tools/imposter-baker/",               # an offline tool of its own: does not link bloom-shared
 )

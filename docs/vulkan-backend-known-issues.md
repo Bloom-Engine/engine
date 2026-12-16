@@ -210,7 +210,7 @@ off for measurements; `BLOOM_GRAPH_CHECK_REPORT=<file>` writes the differences i
 - No pass outside the seven bloom steps runs natively yet: the composite and the depth prepass stop earlier, on
   textures wgpu never wrote (`exposure_a`, `morph_prev_displacement`). That is the next node's first problem.
 
-## The native backend (`vulkan-backend`, `native/bgpu/src/gpu/vulkan/native`), first whole frame, 10 December
+## The native backend (`vulkan-backend`, `bgpu/src/gpu/vulkan/native`), first whole frame, 10 December
 
 Vulkan with no wgpu device. Selected at compile time by the feature; the cfg `bloom_native` (build.rs) is what the
 shared files switch on, for this backend and for `metal-native`.
@@ -275,8 +275,8 @@ another wrote), but that is the tuning of the all-memory barrier that waits for 
 
 ### Shaders cooked before the run: a pack, 11 December
 
-`native/bgpu/src/gpu/cooked.rs` (for every backend of Bloom's own; the format was agreed with the Metal backend's session)
-and `native/bgpu/src/gpu/vulkan/cooked.rs` (Vulkan's part). How to make and use a pack:
+`bgpu/src/gpu/cooked.rs` (for every backend of Bloom's own; the format was agreed with the Metal backend's session)
+and `bgpu/src/gpu/vulkan/cooked.rs` (Vulkan's part). How to make and use a pack:
 
 1. Record: run anything on the native backend with `BLOOM_COOK_RECORD=<folder>`. Every shader a pipeline asks
    for is written there once, as a request: the WGSL, the stage, the entry point, the constants, the lengths of
@@ -347,11 +347,11 @@ would fit, and is a guess.
 
 ## The surface (`native/surface.rs`): read against a real driver's rules, then run on a Mac, 11 December
 
-`native/bgpu/tests/vulkan_surface.rs` opens a view without a window on a Mac and takes, draws and presents 40 frames at each
+`bgpu/tests/vulkan_surface.rs` opens a view without a window on a Mac and takes, draws and presents 40 frames at each
 of four sizes over MoltenVK with the validation layer: it passes and the layer is silent. Run it with the
 environment of "wgpu's Vulkan backend as the reference, on a Mac" above, `BGPU_VALIDATION=1` and
 `BGPU_WINDOW_TESTS=1` (without it the test opens no window, says it skipped, and passes):
-`cargo test --release --features vulkan-backend --test vulkan_surface` in `native/bgpu`. **No window of a real window system and
+`cargo test --release --features vulkan-backend --test vulkan_surface` in a checkout of bgpu. **No window of a real window system and
 no real driver has seen this code**; it compiles for Linux, Windows and Android.
 
 ### Found by reading and fixed

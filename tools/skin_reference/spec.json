@@ -413,6 +413,401 @@
         ],
         "note": "mean RGB on the slab at distance d along the light from the wall (horizontally d / sqrt 2 beyond its face), as a fraction of the lit slab beyond the shadow"
       }
+    },
+    {
+      "name": "cloth_over_skin_4mm",
+      "about": "A black sheet 4 mm over a skin slab, covering x < 0, under a uniform sky and next to no sun: how much of the sky the skin beside the sheet's edge still sees.",
+      "geometry": [
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            -0.01
+          ],
+          "size": [
+            0.2,
+            0.2,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            -0.2,
+            0.0,
+            0.00425
+          ],
+          "size": [
+            0.4,
+            0.8,
+            0.0005
+          ]
+        }
+      ],
+      "sun": {
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 0.0001
+      },
+      "world_background_linear": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 2.864192,
+        "plane_width": 0.2
+      },
+      "measure": {
+        "sheet_height_m": 0.004,
+        "at_heights": [
+          0.25,
+          0.5,
+          1.0,
+          2.0
+        ],
+        "far_x_m": 0.09,
+        "note": "per channel, the light at x = 0.25, 0.5, 1 and 2 sheet heights outside the sheet's edge, over the light at x = 90 mm. A half-plane at height h hides (1 - x / sqrt(x^2 + h^2)) / 2 of a uniform sky. Tolerance, fixed before measuring: the engine within 0.07 of Cycles with the sun overhead, within 0.15 with the sun at 45 degrees (the engine reads the sheet from the sun's side)."
+      }
+    },
+    {
+      "name": "cloth_over_skin_8mm",
+      "about": "The same with the sheet 8 mm over the skin.",
+      "geometry": [
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            -0.01
+          ],
+          "size": [
+            0.2,
+            0.2,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            -0.2,
+            0.0,
+            0.00825
+          ],
+          "size": [
+            0.4,
+            0.8,
+            0.0005
+          ]
+        }
+      ],
+      "sun": {
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 0.0001
+      },
+      "world_background_linear": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 2.864192,
+        "plane_width": 0.2
+      },
+      "measure": {
+        "sheet_height_m": 0.008,
+        "at_heights": [
+          0.25,
+          0.5,
+          1.0,
+          2.0
+        ],
+        "far_x_m": 0.09,
+        "note": "per channel, the light at x = 0.25, 0.5, 1 and 2 sheet heights outside the sheet's edge, over the light at x = 90 mm. A half-plane at height h hides (1 - x / sqrt(x^2 + h^2)) / 2 of a uniform sky. Tolerance, fixed before measuring: the engine within 0.07 of Cycles with the sun overhead, within 0.15 with the sun at 45 degrees (the engine reads the sheet from the sun's side)."
+      }
+    },
+    {
+      "name": "cloth_over_skin_16mm",
+      "about": "The same with the sheet 16 mm over the skin.",
+      "geometry": [
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            -0.01
+          ],
+          "size": [
+            0.2,
+            0.2,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            -0.2,
+            0.0,
+            0.01625
+          ],
+          "size": [
+            0.4,
+            0.8,
+            0.0005
+          ]
+        }
+      ],
+      "sun": {
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 0.0001
+      },
+      "world_background_linear": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 2.864192,
+        "plane_width": 0.2
+      },
+      "measure": {
+        "sheet_height_m": 0.016,
+        "at_heights": [
+          0.25,
+          0.5,
+          1.0,
+          2.0
+        ],
+        "far_x_m": 0.09,
+        "note": "per channel, the light at x = 0.25, 0.5, 1 and 2 sheet heights outside the sheet's edge, over the light at x = 90 mm. A half-plane at height h hides (1 - x / sqrt(x^2 + h^2)) / 2 of a uniform sky. Tolerance, fixed before measuring: the engine within 0.07 of Cycles with the sun overhead, within 0.15 with the sun at 45 degrees (the engine reads the sheet from the sun's side)."
+      }
+    },
+    {
+      "name": "cloth_over_skin_8mm_sun_over_sheet",
+      "about": "The sheet 8 mm over the skin, the sun (which the engine reads the sheet from) at 45 degrees from the sheet's side: the skin measured lies in the sheet's shadow.",
+      "geometry": [
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            -0.01
+          ],
+          "size": [
+            0.2,
+            0.2,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            -0.2,
+            0.0,
+            0.00825
+          ],
+          "size": [
+            0.4,
+            0.8,
+            0.0005
+          ]
+        }
+      ],
+      "sun": {
+        "direction": [
+          -0.70710678,
+          0.0,
+          0.70710678
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 0.0001
+      },
+      "world_background_linear": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 2.864192,
+        "plane_width": 0.2
+      },
+      "measure": {
+        "sheet_height_m": 0.008,
+        "at_heights": [
+          0.25,
+          0.5,
+          1.0,
+          2.0
+        ],
+        "far_x_m": 0.09,
+        "note": "per channel, the light at x = 0.25, 0.5, 1 and 2 sheet heights outside the sheet's edge, over the light at x = 90 mm. A half-plane at height h hides (1 - x / sqrt(x^2 + h^2)) / 2 of a uniform sky. Tolerance, fixed before measuring: the engine within 0.07 of Cycles with the sun overhead, within 0.15 with the sun at 45 degrees (the engine reads the sheet from the sun's side)."
+      }
+    },
+    {
+      "name": "cloth_over_skin_8mm_sun_under_sheet",
+      "about": "The sheet 8 mm over the skin, the sun at 45 degrees from the open side: it reaches under the sheet.",
+      "geometry": [
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            -0.01
+          ],
+          "size": [
+            0.2,
+            0.2,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            -0.2,
+            0.0,
+            0.00825
+          ],
+          "size": [
+            0.4,
+            0.8,
+            0.0005
+          ]
+        }
+      ],
+      "sun": {
+        "direction": [
+          0.70710678,
+          0.0,
+          0.70710678
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 0.0001
+      },
+      "world_background_linear": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 2.864192,
+        "plane_width": 0.2
+      },
+      "measure": {
+        "sheet_height_m": 0.008,
+        "at_heights": [
+          0.25,
+          0.5,
+          1.0,
+          2.0
+        ],
+        "far_x_m": 0.09,
+        "note": "per channel, the light at x = 0.25, 0.5, 1 and 2 sheet heights outside the sheet's edge, over the light at x = 90 mm. A half-plane at height h hides (1 - x / sqrt(x^2 + h^2)) / 2 of a uniform sky. Tolerance, fixed before measuring: the engine within 0.07 of Cycles with the sun overhead, within 0.15 with the sun at 45 degrees (the engine reads the sheet from the sun's side)."
+      }
     }
   ],
   "materials": {

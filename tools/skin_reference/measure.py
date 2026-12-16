@@ -101,6 +101,22 @@ for case in spec["cases"]:
                     x += 1
                 # signed, from the geometric shadow edge: positive into the shadow
                 r[name][f"reach_{f * 100:g}pct_mm"] = round((x - ex) * mm_per_px, 3)
+    elif case["name"].startswith("cloth_over_skin"):
+        m = case["measure"]
+        hm = m["sheet_height_m"]
+        def val(x):
+            px = world_to_px(case, w, h, x, 0.0)
+            return [sum(at(px[0] + dx, px[1] + i)[ch] for i in range(-8, 9) for dx in (-1, 0, 1)) / 51 for ch in range(3)]
+        far = val(m["far_x_m"])
+        half_plane = lambda x: 0.5 * (1.0 + x / math.hypot(x, hm))
+        r["seen"] = [
+            {
+                "heights": k,
+                "over_far_rgb": [round(v / max(f, 1e-9), 4) for v, f in zip(val(k * hm), far)],
+                "half_plane": round(half_plane(k * hm) / half_plane(m["far_x_m"]), 4),
+            }
+            for k in m["at_heights"]
+        ]
     elif case["name"] == "fins_backlit":
         half = case["measure"]["region_half_m"]
         irr = case["sun"]["irradiance_w_m2"]
