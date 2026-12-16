@@ -1,0 +1,240 @@
+//! What the fabric layer costs, part by part: the scene pass's GPU time with cloth filling a
+//! frame of 2048 x 2048, the variant at each level of detail, and the same patch
+//! without the layer, all in alternating blocks of one run, so that a busy machine weighs on
+//! all of them alike. Times from different runs do not compare. Ignored: it measures, it
+//! does not judge.
+//!
+//!     FABRIC_COST_LIGHTS=8 cargo test --release --lib fabric_layer::cost_tests -- --ignored --nocapture
+
+use super::*;
+use crate::engine::EngineState;
+use crate::models::{MaterialAlphaMode, MaterialFabric, MeshData};
+use crate::renderer::Vertex3D;
+
+const SIZE: u32 = 2048;
+const TEXELS: u32 = 256;
+const IDENTITY: [[f32; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// The levels of `set_fabric_detail`, highest first.
+const PARTS: [(&str, u32); 3] = [
+    ("level 2, the sun over five facets", 2),
+    ("level 1, the sun's light at three points", 1),
+    ("level 0, the layer's reads alone", 0),
+];
+
+fn engine() -> Option<EngineState> {
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::all(),
+        ..crate::gpu_env::descriptor()
+    });
+    let adapter =
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
+            .ok()?;
+    if !adapter.features().contains(gpu::Features::TIMESTAMP_QUERY) {
+        return None;
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+        required_limits: adapter.limits(),
+        required_features: gpu::Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    }))
+    .ok()?;
+    let mut eng = EngineState::new(Renderer::new_headless(device, queue, SIZE, SIZE));
+    let r = &mut eng.renderer;
+    r.set_taa_enabled(false);
+    r.set_render_scale(1.0);
+    r.set_ssao_enabled(false);
+    r.set_ssgi_enabled(false);
+    r.set_ssr_enabled(false);
+    r.set_bloom_enabled(false);
+    r.set_auto_exposure(false);
+    r.set_aerial_perspective_strength(0.0);
+    r.set_shadows_enabled(false);
+    r.load_env_from_hdr(16, 8, &[0.2; 16 * 8 * 3]);
+    r.set_env_intensity(1.0);
+    Some(eng)
+}
+
+/// A plain weave of rounded yarns, 32 by 32 on the tile, with fuzz and a fitted lobe of
+/// plausible numbers (the cost does not depend on them).
+fn register(eng: &mut EngineState) {
+    let (mut albedo, mut packed, mut normal) = (Vec::new(), Vec::new(), Vec::new());
+    for y in 0..TEXELS {
+        for x in 0..TEXELS {
+            let warp_over = (x / 8 + y / 8) % 2 == 0;
+            let across = if warp_over { x % 8 } else { y % 8 } as f32 / 3.5 - 1.0;
+            let shade = 120 + ((x / 8 * 7 + y / 8 * 13) % 5) as u8 * 20;
+            albedo.extend([shade, shade, shade, 255]);
+            packed.extend([200, ((1.0 - across * across) * 255.0) as u8, 200, 255]);
+            let slope = 0.6 * across;
+            let (nx, ny) = if warp_over {
+                (slope, 0.0)
+            } else {
+                (0.0, slope)
+            };
+            let nz = (1.0 - nx * nx - ny * ny).sqrt();
+            normal.extend([nx, ny, nz].map(|c| ((c * 0.5 + 0.5) * 255.0) as u8));
+            normal.push(255);
+        }
+    }
+    let (range, colour) = encode_colour(&albedo, &[]);
+    let mut fit = [[0.0f32; 3]; 8];
+    for (i, at) in fit.iter_mut().enumerate() {
+        let t = i as f32 / 7.0;
+        *at = [0.12 + 0.2 * t, -0.6 * t, 0.03 + 0.25 * t];
+    }
+    let desc = FabricDesc {
+        tile_m: 0.04,
+        yarns: [32, 32],
+        weave_repeat: [2, 2],
+        range,
+        sheen: [0.8, 0.7, 0.6],
+        sheen_roughness: 0.55,
+        sheen_fit: Some(fit),
+    };
+    let maps = FabricMaps {
+        size: TEXELS,
+        colour: &colour,
+        packed: &packed,
+        normal: &normal,
+    };
+    assert_eq!(
+        eng.renderer.register_fabric("cost_weave", &desc, &maps),
+        Ok(())
+    );
+}
+
+fn cache(eng: &mut EngineState, handle: u64, fabric: &str) {
+    let corner = |x: f32, y: f32| Vertex3D {
+        position: [x, y, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        color: [0.5, 0.4, 0.3, 0.998],
+        uv: [0.0, 0.0],
+        joints: [0.0; 4],
+        weights: [1.0, 0.0, 0.0, 0.0],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    let at = [(-0.3, -0.3), (0.3, -0.3), (0.3, 0.3), (-0.3, 0.3)];
+    let mesh = MeshData {
+        material_name: Some("cost_cloth".into()),
+        vertices: at.map(|(x, y)| corner(x, y)).to_vec().into(),
+        secondary_tex_coords: Some(at.map(|(x, y)| [x, y]).to_vec()),
+        fabric: Some(MaterialFabric {
+            name: fabric.into(),
+            tile_m: 0.04,
+        }),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 0.0,
+        roughness_factor: 0.8,
+        emissive_factor: [0.0; 3],
+        alpha_mode: MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: true,
+        transmission: Default::default(),
+        layered_pbr: Default::default(),
+        morph: None,
+    };
+    assert!(eng.renderer.cache_model_if_static(handle, &[mesh]));
+}
+
+/// The scene pass's mean GPU time over a block of frames, in milliseconds.
+fn block(eng: &mut EngineState, handle: u64, lights: usize, frames: usize) -> f64 {
+    eng.profiler.set_enabled(false);
+    eng.profiler.set_enabled(true);
+    for _ in 0..frames {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 24.0, 0.0);
+        r.set_directional_light(0.5, 0.0, 0.866, 255.0, 255.0, 255.0, 3.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+        for i in 0..lights {
+            let a = i as f32 / lights.max(1) as f32 * std::f32::consts::TAU;
+            r.add_point_light(0.3 * a.cos(), 0.3 * a.sin(), 0.25, 3.0, 1.0, 0.9, 0.8, 0.2);
+        }
+        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(handle, [0.0; 3], 1.0, [1.0, 1.0, 1.0, 1.0]);
+        eng.end_frame();
+    }
+    let rows = eng.profiler.snapshot();
+    rows.iter()
+        .find_map(|(label, _, gpu)| (*label == "main_hdr_pass").then_some((*gpu)?))
+        .expect("the scene pass's GPU time")
+        / 1000.0
+}
+
+#[test]
+#[ignore = "a measurement: FABRIC_COST_LIGHTS, FABRIC_COST_ROUNDS, FABRIC_COST_FRAMES"]
+fn what_the_layer_costs_part_by_part() {
+    let number = |name: &str, or: usize| {
+        std::env::var(name).map_or(or, |v| v.parse().expect("a whole number"))
+    };
+    let lights = number("FABRIC_COST_LIGHTS", 8);
+    let rounds = number("FABRIC_COST_ROUNDS", 8);
+    let frames = number("FABRIC_COST_FRAMES", 40);
+    let Some(mut eng) = engine() else {
+        println!("no GPU timestamps here: nothing measured");
+        return;
+    };
+    register(&mut eng);
+    cache(&mut eng, 1, "cost_weave");
+    cache(&mut eng, 2, "not registered");
+    block(&mut eng, 1, lights, frames);
+    block(&mut eng, 2, lights, frames);
+    // each round: every part and the plain patch once, starting one further on each time
+    let mut over: Vec<Vec<f64>> = vec![Vec::new(); PARTS.len()];
+    let mut share: Vec<Vec<f64>> = vec![Vec::new(); PARTS.len()];
+    let mut plain_times = Vec::new();
+    for round in 0..rounds {
+        let mut times = vec![0.0; PARTS.len() + 1];
+        for step in 0..=PARTS.len() {
+            let which = (step + round) % (PARTS.len() + 1);
+            times[which] = if which == PARTS.len() {
+                block(&mut eng, 2, lights, frames)
+            } else {
+                eng.renderer.set_fabric_detail(PARTS[which].1);
+                block(&mut eng, 1, lights, frames)
+            };
+        }
+        let plain = times[PARTS.len()];
+        plain_times.push(plain);
+        for (part, time) in over.iter_mut().zip(&times) {
+            part.push(time - plain);
+        }
+        for (part, time) in share.iter_mut().zip(&times) {
+            part.push((time - plain) / plain);
+        }
+    }
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0
+    };
+    println!(
+        "{lights} lamps and the sun, {} million pixels of cloth; the plain patch {:.2} ms",
+        (SIZE * SIZE / 10000) as f64 / 100.0,
+        median(&mut plain_times)
+    );
+    // (the share of the plain patch's time is steadier than the milliseconds: other work on the
+    // GPU stretches both)
+    for (((name, _), part), share) in PARTS.iter().zip(over.iter_mut()).zip(share.iter_mut()) {
+        let m = median(part);
+        println!(
+            "  {name}: {m:.2} ms over the plain patch ({:.2} to {:.2}), {:.2} of its time",
+            part[0],
+            part[part.len() - 1],
+            median(share)
+        );
+    }
+}

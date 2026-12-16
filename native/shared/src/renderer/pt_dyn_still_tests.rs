@@ -56,7 +56,7 @@ fn engine() -> Option<EngineState> {
 
 /// A square of half size 1 facing the camera, every vertex on joint 1.
 fn cache_square(eng: &mut EngineState) {
-    cache_square_with(eng, None, Default::default());
+    cache_square_with(eng, None, Default::default(), None);
 }
 
 /// As `cache_square`, with a second UV set and a layered material.
@@ -64,6 +64,7 @@ fn cache_square_with(
     eng: &mut EngineState,
     secondary_tex_coords: Option<Vec<[f32; 2]>>,
     layered_pbr: crate::models::MaterialLayeredPbr,
+    fabric: Option<crate::models::MaterialFabric>,
 ) {
     let vertex = |x: f32, y: f32| Vertex3D {
         position: [x, y, 0.0],
@@ -86,7 +87,7 @@ fn cache_square_with(
             ]
             .into(),
             secondary_tex_coords,
-            fabric: None,
+            fabric,
             indices: vec![0, 1, 2, 0, 2, 3],
             texture_idx: None,
             normal_texture_idx: None,
@@ -281,7 +282,7 @@ fn a_second_uv_set_takes_the_pool_away_only_from_a_layered_material() {
             Default::default()
         };
         assert_eq!(material.is_active(), layered);
-        cache_square_with(&mut eng, uv1.then(|| vec![[0.0; 2]; 4]), material);
+        cache_square_with(&mut eng, uv1.then(|| vec![[0.0; 2]; 4]), material, None);
         for _ in 0..3 {
             frame(&mut eng, 0.0);
         }
@@ -296,4 +297,57 @@ fn a_second_uv_set_takes_the_pool_away_only_from_a_layered_material() {
     );
     assert_eq!(windows(true, false), Some(1), "a second UV set alone");
     assert_eq!(windows(true, true), Some(0), "a layered material with one");
+}
+
+/// A garment drawn with a registered fabric (fabric_layer.rs) is such a mesh: it is drawn with
+/// the fabric's variant and the pool keeps its window, so the characters beside it keep theirs.
+#[test]
+fn a_garment_with_a_registered_fabric_keeps_the_pool() {
+    use crate::renderer::fabric_layer::{FabricDesc, FabricMaps};
+    let Some(mut eng) = engine() else {
+        return;
+    };
+    eng.renderer.set_path_tracing(0);
+    eng.renderer.set_ssgi_enabled(true);
+    eng.renderer.pt_texture_arrays_enabled = true;
+    eng.renderer.set_ray_scene_skin_pool(true);
+    let map = [128u8, 128, 255, 255].repeat(16);
+    eng.renderer
+        .register_fabric(
+            "a_wool_tabby",
+            &FabricDesc {
+                tile_m: 0.04,
+                yarns: [28, 52],
+                weave_repeat: [2, 2],
+                range: [1.0; 3],
+                sheen: [0.5; 3],
+                sheen_roughness: 0.55,
+                sheen_fit: None,
+            },
+            &FabricMaps {
+                size: 4,
+                colour: &map,
+                packed: &map,
+                normal: &map,
+            },
+        )
+        .expect("registers");
+    cache_square_with(
+        &mut eng,
+        Some(vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]),
+        Default::default(),
+        Some(crate::models::MaterialFabric {
+            name: "a_wool_tabby".into(),
+            tile_m: 0.04,
+        }),
+    );
+    for _ in 0..3 {
+        frame(&mut eng, 0.0);
+    }
+    let meshes = eng.renderer.model_gpu_cache[&HANDLE].as_ref().unwrap();
+    assert!(meshes[0]
+        .fabric
+        .as_ref()
+        .is_some_and(|f| f.drawn().is_some()));
+    assert_eq!(eng.renderer.pt_dyn_pool.wins.len(), 1);
 }

@@ -54,6 +54,16 @@ pub(super) fn scene_shader(source: &'static str) -> Cow<'static, str> {
     with_mobile_shading(source).into()
 }
 
+/// `source` with each shading: full, mobile, low tier. For tests that hold an edit to all three.
+#[cfg(test)]
+pub(super) fn every_scene_shader(source: &str) -> [String; 3] {
+    [
+        source.to_owned(),
+        with_mobile_shading(source),
+        with_shading(source, LOW_TIER_SHADE_MAIN_SCENE),
+    ]
+}
+
 fn with_mobile_shading(source: &str) -> String {
     with_shading(source, MOBILE_SHADE_MAIN_SCENE)
 }
