@@ -1,0 +1,665 @@
+//! Hair lit along its strands (`set_strand_light`).
+//!
+//! A close head shows more than twenty layers of blended hair per pixel, and the scene shader
+//! lights every one of them. Here a hair mesh made of ribbons (`strand_rows.rs`) is lit once per
+//! strand and step along it: before the translucent pass it is drawn unrolled into a map, one
+//! column per ribbon and as many rows along it as its size on screen asks for, with the scene
+//! shader itself, so every light and shadow it knows is in it. The translucent pass then draws
+//! the hair with the light read from the map, and only works out colour coverage per pixel.
+//!
+//! Only blended, skinned ribbon meshes with the groom profile (2.0) take this path; everything
+//! else, and all of it while the switch is off, draws as before.
+
+use super::strand_rows::StrandRows;
+use super::*;
+use crate::gpu;
+use crate::gpu::util::DeviceExt;
+
+/// Distances between dynamic uniforms.
+const PLACE_STRIDE: u64 = 256;
+/// Heads lit along their strands in one frame; more are lit per pixel.
+const MAX_PLACED: usize = 32;
+/// Rows of the map, so samples along the longest strand.
+const MIN_STEPS: f32 = 24.0;
+const MAX_STEPS: f32 = 1024.0;
+const GROOM_PROFILE: f32 = 2.0;
+
+/// What a cached hair mesh keeps: the second vertex stream (column, place along it from 0 to 1 of
+/// the longest strand, its own length on that scale, columns).
+pub(super) struct StrandMesh {
+    stream: gpu::Buffer,
+    rows: u32,
+    longest: f32,
+}
+
+impl StrandMesh {
+    pub(super) fn new(
+        device: &gpu::Device,
+        vertices: &[Vertex3D],
+        indices: &[u32],
+    ) -> Option<Self> {
+        let StrandRows {
+            rows,
+            coords,
+            lengths,
+            longest,
+        } = strand_rows::analyze(vertices, indices)?;
+        let stream: Vec<[f32; 4]> = coords
+            .iter()
+            .map(|&[row, at]| {
+                let length = lengths[row as usize];
+                [row, at / longest, length / longest, rows as f32]
+            })
+            .collect();
+        Some(Self {
+            stream: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("strand_rows"),
+                contents: bytemuck::cast_slice(&stream),
+                usage: gpu::BufferUsages::VERTEX,
+            }),
+            rows,
+            longest,
+        })
+    }
+}
+
+fn stream_desc() -> gpu::VertexBufferLayout<'static> {
+    const ATTRIBUTES: [gpu::VertexAttribute; 1] = [gpu::VertexAttribute {
+        offset: 0,
+        shader_location: 7,
+        format: gpu::VertexFormat::Float32x4,
+    }];
+    gpu::VertexBufferLayout {
+        array_stride: 16,
+        step_mode: gpu::VertexStepMode::Vertex,
+        attributes: &ATTRIBUTES,
+    }
+}
+
+/// Where in the map a draw's strands are lit.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Placed {
+    column: u32,
+    columns: u32,
+    steps: u32,
+    slot: u32,
+}
+
+struct Pipelines {
+    light: gpu::RenderPipeline,
+    /// Plain, and with the reactive target.
+    hair: [gpu::RenderPipeline; 2],
+    layout: gpu::BindGroupLayout,
+    places: gpu::Buffer,
+}
+
+struct Map {
+    view: gpu::TextureView,
+    size: (u32, u32),
+    group: gpu::BindGroup,
+}
+
+#[derive(Default)]
+pub(super) struct StrandLight {
+    /// Pixels between two samples along a strand; 0 is off.
+    spacing: f32,
+    pipelines: Option<Pipelines>,
+    map: Option<Map>,
+    /// This frame's draws, by their place in `model_draw_commands`.
+    placed: HashMap<usize, Placed>,
+}
+
+impl StrandLight {
+    pub(super) fn new() -> Self {
+        let spacing = std::env::var("BLOOM_STRAND_LIGHT")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .map_or(0.0, sane_spacing);
+        Self {
+            spacing,
+            ..Default::default()
+        }
+    }
+}
+
+fn sane_spacing(pixels: f32) -> f32 {
+    if pixels.is_finite() && pixels > 0.0 {
+        pixels.clamp(0.5, 64.0)
+    } else {
+        0.0
+    }
+}
+
+/// Samples along the longest strand: one every `spacing` pixels at `pixels_per_metre`.
+fn steps(longest: f32, pixels_per_metre: f32, spacing: f32) -> u32 {
+    (longest * pixels_per_metre / spacing)
+        .clamp(MIN_STEPS, MAX_STEPS)
+        .ceil() as u32
+}
+
+fn replace_once(source: String, from: &str, to: &str) -> String {
+    assert_eq!(source.matches(from).count(), 1, "strand light: `{from}`");
+    source.replacen(from, to, 1)
+}
+
+/// The scene shader with the strand stream through its vertex stage.
+fn with_stream(source: &str) -> String {
+    let source = replace_once(
+        source.to_owned(),
+        "    @location(6) tangent: vec4<f32>,\n};",
+        "    @location(6) tangent: vec4<f32>,\n    @location(7) strand: vec4<f32>,\n};",
+    );
+    let source = replace_once(
+        source,
+        "    @location(6) prev_clip: vec4<f32>,",
+        "    @location(6) prev_clip: vec4<f32>,\n    @location(7) strand: vec4<f32>,",
+    );
+    let source = replace_once(
+        source,
+        "        o.uv = in.uv;",
+        "        o.uv = in.uv;\n        o.strand = in.strand;",
+    );
+    replace_once(
+        source,
+        "    out.uv = in.uv;",
+        "    out.uv = in.uv;\n    out.strand = in.strand;",
+    )
+}
+
+/// The mesh unrolled into the map, lit as the scene lights it.
+pub(super) fn light_shader(scene: &str) -> String {
+    let source = replace_once(
+        with_stream(scene),
+        "        o.clip_position = c;",
+        "        o.clip_position = vec4<f32>(\n            \
+             (in.strand.x + select(0.0, 1.0, in.uv.x > 0.5)) / in.strand.w * 2.0 - 1.0,\n            \
+             1.0 - in.strand.y * 2.0, 0.0, 1.0);",
+    );
+    source
+        + r#"
+@fragment
+fn fs_strand_light(
+    unrolled: VertexOutputScene,
+    @builtin(front_facing) unrolled_front: bool,
+) -> @location(0) vec4<f32> {
+    var in = unrolled;
+    // The map's x runs across the ribbon and its y along it, as the ribbon's own sides do.
+    let normal = cross(dpdx(in.world_pos), dpdy(in.world_pos));
+    let front = (dot(normal, lighting.camera_pos.xyz - in.world_pos) < 0.0) == unrolled_front;
+    // Where the sample is on screen: the light clusters and the shadow dither go by it.
+    let w = max(in.curr_clip.w, 1e-4);
+    let ndc = in.curr_clip.xyz / w;
+    in.clip_position = vec4<f32>(
+        (vec2<f32>(0.5, 0.5) + vec2<f32>(0.5, -0.5) * ndc.xy) * lighting.room_count.yz,
+        ndc.z, 1.0 / w);
+    // Nothing near the screen reads it.
+    if (in.curr_clip.w <= 0.0 || max(abs(ndc.x), abs(ndc.y)) > 1.25) { discard; }
+    return vec4<f32>(shade_main_scene(in, front).color.rgb, 1.0);
+}
+"#
+}
+
+/// The hair on screen: its coverage as the scene shader has it, its light from the map.
+pub(super) fn hair_shader(scene: &str) -> String {
+    with_stream(scene)
+        + r#"
+@group(1) @binding(40) var strand_map: texture_2d<f32>;
+// x = first column, y = rows of the map the longest strand takes
+@group(1) @binding(41) var<uniform> strand_place: vec4<f32>;
+
+fn strand_color(in: VertexOutputScene) -> vec4<f32> {
+    let base_uv = material_uv(in.uv, material.uv_transforms[0], material.uv_transforms[1]);
+    let base_alpha = textureSampleBias(
+        base_color_tex, base_color_samp, base_uv, lighting.shadow_cascade_splits.w).a * in.color.a;
+    let alpha = base_alpha * ribbon_coverage(in.uv, fwidth(in.uv.x));
+    let column = i32(strand_place.x + round(in.strand.x));
+    let last = max(floor(in.strand.z * strand_place.y - 0.51), 0.0);
+    let at = clamp(in.strand.y * strand_place.y - 0.5, 0.0, last);
+    let low = floor(at);
+    let a = textureLoad(strand_map, vec2<i32>(column, i32(low)), 0).rgb;
+    let b = textureLoad(strand_map, vec2<i32>(column, i32(min(low + 1.0, last))), 0).rgb;
+    return vec4<f32>(mix(a, b, at - low), alpha);
+}
+
+struct StrandOut {
+    @location(0) color: vec4<f32>,
+    @location(1) reactive: f32,
+};
+
+@fragment
+fn fs_strand(in: VertexOutputScene) -> @location(0) vec4<f32> {
+    return strand_color(in);
+}
+
+@fragment
+fn fs_strand_reactive(in: VertexOutputScene) -> StrandOut {
+    let color = strand_color(in);
+    return StrandOut(color, clamp(color.a, 0.0, 1.0));
+}
+"#
+}
+
+impl Renderer {
+    /// Light groomed hair along its strands, one sample every `pixels` on screen, instead of at
+    /// every pixel of every layer. 0, the default, is off.
+    pub fn set_strand_light(&mut self, pixels: f32) {
+        self.strand_light.spacing = sane_spacing(pixels);
+    }
+
+    /// Draws lit along their strands in the last frame. For tests and stats.
+    pub fn strand_light_draws(&self) -> usize {
+        self.strand_light.placed.len()
+    }
+
+    /// This frame's hair, placed in the map; what does not fit is lit per pixel.
+    fn place_strands(&self) -> (HashMap<usize, Placed>, (u32, u32)) {
+        let mut placed = HashMap::new();
+        let (mut column, mut rows) = (0, 0);
+        let widest = self.device.limits().max_texture_dimension_2d;
+        let vp = mat4_multiply(
+            self.current_proj_matrix_unjittered,
+            self.current_view_matrix,
+        );
+        let planes = crate::scene::extract_frustum_planes(&vp);
+        let (_, height) = self.render_extent();
+        for (id, command) in self.model_draw_commands.iter().enumerate() {
+            let Some(Some(meshes)) = self.model_gpu_cache.get(&command.cache_handle) else {
+                continue;
+            };
+            let Some(mesh) = meshes.get(command.mesh_idx) else {
+                continue;
+            };
+            let Some(strands) = mesh.strands.as_ref().filter(|_| command.skinned) else {
+                continue;
+            };
+            let groom = mesh
+                .profile_name
+                .as_deref()
+                .is_some_and(|name| self.surface_profiles[0].matching(name) == Some(GROOM_PROFILE));
+            if !groom || mesh.layered_material_bg.is_some() || mesh.transmission.is_active() {
+                continue;
+            }
+            let (min, max) = command
+                .bounds_override
+                .unwrap_or_else(|| transform_aabb(&command.model, mesh.local_min, mesh.local_max));
+            if min[0] > max[0] || crate::scene::aabb_outside_frustum(&planes, min, max) {
+                continue;
+            }
+            // The nearest the box can be.
+            let eye = self.current_camera_pos;
+            let gap = [0, 1, 2].map(|k| (min[k] - eye[k]).max(eye[k] - max[k]).max(0.0));
+            let near = (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt();
+            let per_metre = 0.5 * height as f32 * self.current_proj_matrix_unjittered[1][1].abs()
+                / near.max(0.05);
+            let steps = steps(strands.longest, per_metre, self.strand_light.spacing);
+            if placed.len() == MAX_PLACED || column + strands.rows > widest {
+                break;
+            }
+            placed.insert(
+                id,
+                Placed {
+                    column,
+                    columns: strands.rows,
+                    steps,
+                    slot: placed.len() as u32,
+                },
+            );
+            column += strands.rows;
+            rows = rows.max(steps);
+        }
+        (placed, (column, rows))
+    }
+
+    /// Light this frame's hair into the map, ahead of the translucent pass.
+    pub(super) fn record_strand_light(
+        &mut self,
+        encoder: &mut gpu::CommandEncoder,
+        profiler: &mut crate::profiler::Profiler,
+    ) {
+        self.strand_light.placed.clear();
+        if self.strand_light.spacing <= 0.0
+            || !self.has_blend_model_draws
+            || self.weighted_transparency_active
+            || scene_shading_reduced()
+        {
+            return;
+        }
+        let (placed, size) = self.place_strands();
+        if placed.is_empty() {
+            return;
+        }
+        self.ensure_strand_light(size);
+        // The light pass works out where on screen a sample is.
+        let (width, height) = self.render_extent();
+        self.lighting_uniforms.room_count[1] = width as f32;
+        self.lighting_uniforms.room_count[2] = height as f32;
+        self.flush_lighting_uniforms();
+        let state = &self.strand_light;
+        let pipelines = state.pipelines.as_ref().expect("made above");
+        let map = state.map.as_ref().expect("made above");
+        for place in placed.values() {
+            let words = [place.column as f32, place.steps as f32, 0.0, 0.0];
+            self.queue.write_buffer(
+                &pipelines.places,
+                u64::from(place.slot) * PLACE_STRIDE,
+                bytemuck::cast_slice(&words),
+            );
+        }
+        profiler.begin("strand_light");
+        {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
+                label: Some("strand_light"),
+                color: &[Some(gpu::ColorTarget::new(
+                    &map.view,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("strand_light"),
+            });
+            pass.set_pipeline(&pipelines.light);
+            pass.set_bind_group(1, &self.lighting_bind_group, &[]);
+            pass.set_bind_group(3, &self.joint_bind_group, &[]);
+            let mut joint_page = 0;
+            for (&id, place) in &placed {
+                pass.set_viewport(
+                    place.column as f32,
+                    0.0,
+                    place.columns as f32,
+                    place.steps as f32,
+                    0.0,
+                    1.0,
+                );
+                self.bind_joint_page(
+                    &mut pass,
+                    3,
+                    self.model_draw_commands[id].joint_offset,
+                    &mut joint_page,
+                );
+                self.draw_strand_mesh(&mut pass, id);
+            }
+        }
+        profiler.end("strand_light");
+        self.strand_light.placed = placed;
+    }
+
+    /// The mesh, its material and its strand stream; the pipeline, the light and the joints are
+    /// the caller's.
+    fn draw_strand_mesh<'a>(&'a self, pass: &mut gpu::RenderPass<'a>, id: usize) {
+        let command = &self.model_draw_commands[id];
+        let mesh = &self.model_gpu_cache[&command.cache_handle]
+            .as_ref()
+            .expect("placed draws are cached")[command.mesh_idx];
+        let strands = mesh.strands.as_ref().expect("placed draws have strands");
+        let (draw, vertex_offset, index_offset) = self
+            .gpu_driven
+            .mesh_draw_localized(&mesh.geometry, mesh.index_count);
+        // A morphed draw's own vertices start at the start of their buffer.
+        let (vertex, vertex_offset) = match self
+            .morph
+            .vertex_buffer(command.joint_offset, command.mesh_idx)
+        {
+            Some(morphed) => (morphed, 0),
+            None => (draw.vertex, vertex_offset),
+        };
+        pass.set_bind_group(
+            0,
+            &self.model_uniform_bind_groups[command.uniform_slot],
+            &[],
+        );
+        pass.set_bind_group(2, &mesh.material_bg, &[]);
+        pass.set_vertex_buffer(0, vertex.slice(vertex_offset..));
+        pass.set_vertex_buffer(1, strands.stream.slice(..));
+        pass.set_index_buffer(draw.index.slice(index_offset..), gpu::IndexFormat::Uint32);
+        pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
+    }
+
+    /// Draw one imported blended draw with its light from the map. False, and nothing drawn, if
+    /// it has none there. Leaves another pipeline and light bound.
+    pub(super) fn draw_strand_lit<'a>(
+        &'a self,
+        pass: &mut gpu::RenderPass<'a>,
+        id: usize,
+        reactive: bool,
+    ) -> bool {
+        let state = &self.strand_light;
+        let (Some(place), Some(pipelines), Some(map)) =
+            (state.placed.get(&id), &state.pipelines, &state.map)
+        else {
+            return false;
+        };
+        pass.set_pipeline(&pipelines.hair[usize::from(reactive)]);
+        pass.set_bind_group(1, &map.group, &[place.slot * PLACE_STRIDE as u32]);
+        let page = joint_pages::joint_page_of(self.model_draw_commands[id].joint_offset);
+        pass.set_bind_group(3, self.joint_page_bind_group(page), &[]);
+        self.draw_strand_mesh(pass, id);
+        true
+    }
+
+    fn ensure_strand_light(&mut self, size: (u32, u32)) {
+        if self.strand_light.pipelines.is_none() {
+            self.strand_light.pipelines = Some(self.create_strand_pipelines());
+            self.created_pipelines(3);
+        }
+        let old = self
+            .strand_light
+            .map
+            .as_ref()
+            .map_or((0, 0), |map| map.size);
+        if old.0 >= size.0 && old.1 >= size.1 {
+            return;
+        }
+        // Grown in steps, so a head that comes nearer does not remake it every frame.
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let size = (
+            size.0.max(old.0),
+            size.1.max(old.1).next_multiple_of(128).min(limit),
+        );
+        let texture = self.device.create_texture(&gpu::TextureDescriptor {
+            label: Some("strand_light_map"),
+            size: gpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+        let pipelines = self.strand_light.pipelines.as_ref().expect("made above");
+        let group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("strand_light_map"),
+            layout: &pipelines.layout,
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.lighting_buffer.as_entire_binding(),
+                },
+                gpu::BindGroupEntry {
+                    binding: 40,
+                    resource: gpu::BindingResource::TextureView(&view),
+                },
+                gpu::BindGroupEntry {
+                    binding: 41,
+                    resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
+                        buffer: &pipelines.places,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(16),
+                    }),
+                },
+            ],
+        });
+        self.strand_light.map = Some(Map { view, size, group });
+    }
+
+    fn create_strand_pipelines(&self) -> Pipelines {
+        let device = &self.device;
+        let uniform = |binding, visibility, dynamic, size| gpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
+                has_dynamic_offset: dynamic,
+                min_binding_size: size,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("strand_light_map"),
+            entries: &[
+                uniform(0, gpu::ShaderStages::VERTEX_FRAGMENT, false, None),
+                gpu::BindGroupLayoutEntry {
+                    binding: 40,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                uniform(
+                    41,
+                    gpu::ShaderStages::FRAGMENT,
+                    true,
+                    std::num::NonZeroU64::new(16),
+                ),
+            ],
+        });
+        let scene = specialized_scene_shader_source(
+            self.froxel.is_some(),
+            self.shadow_map.virtual_map.requested(),
+        );
+        let module = |label, source: String| {
+            device.create_shader_module(gpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: gpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
+        let light = module("strand_light_shader", light_shader(&scene));
+        let hair = module("strand_hair_shader", hair_shader(SCENE_SHADER));
+        let pipeline_layout = |group_1| {
+            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+                label: Some("strand_light"),
+                bind_group_layouts: &[
+                    Some(&self.uniform_3d_layout),
+                    Some(group_1),
+                    Some(&self.scene_material_layout),
+                    Some(&self.joint_layout),
+                ],
+                immediate_size: 0,
+            })
+        };
+        let (light_layout, hair_layout) = (
+            pipeline_layout(&self.lighting_layout),
+            pipeline_layout(&layout),
+        );
+        let pipeline =
+            |label, layout, module, entry, targets: &[Option<gpu::ColorTargetState>], depth| {
+                device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: gpu::VertexState {
+                        module,
+                        entry_point: Some("vs_main_scene"),
+                        buffers: &[Vertex3D::desc(), stream_desc()],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(gpu::FragmentState {
+                        module,
+                        entry_point: Some(entry),
+                        targets,
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: gpu::PrimitiveState::default(),
+                    depth_stencil: depth,
+                    multisample: gpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let color = |blend| {
+            Some(gpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend,
+                write_mask: gpu::ColorWrites::ALL,
+            })
+        };
+        let blended = color(Some(gpu::BlendState::ALPHA_BLENDING));
+        let reactive = Some(gpu::ColorTargetState {
+            format: temporal_reactive::TEMPORAL_REACTIVE_FORMAT,
+            blend: Some(temporal_reactive::reactive_union_blend()),
+            write_mask: gpu::ColorWrites::RED,
+        });
+        // Tested against the opaque scene, not written: as the per-pixel hair.
+        let depth = gpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(gpu::CompareFunction::LessEqual),
+            stencil: gpu::StencilState::default(),
+            bias: gpu::DepthBiasState::default(),
+        };
+        Pipelines {
+            light: pipeline(
+                "strand_light",
+                &light_layout,
+                &light,
+                "fs_strand_light",
+                &[color(None)],
+                None,
+            ),
+            hair: [
+                pipeline(
+                    "strand_hair",
+                    &hair_layout,
+                    &hair,
+                    "fs_strand",
+                    &[blended.clone()],
+                    Some(depth.clone()),
+                ),
+                pipeline(
+                    "strand_hair_reactive",
+                    &hair_layout,
+                    &hair,
+                    "fs_strand_reactive",
+                    &[blended, reactive],
+                    Some(depth),
+                ),
+            ],
+            layout,
+            places: device.create_buffer(&gpu::BufferDescriptor {
+                label: Some("strand_light_places"),
+                size: PLACE_STRIDE * MAX_PLACED as u64,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_follow_the_size_on_screen_within_limits() {
+        // 0.19 m of strand at 6,500 pixels a metre, one sample every 4 pixels.
+        assert_eq!(steps(0.192, 6500.0, 4.0), 312);
+        assert_eq!(steps(0.192, 6500.0, 2.0), 624);
+        assert_eq!(steps(0.192, 100.0, 4.0), MIN_STEPS as u32);
+        assert_eq!(steps(0.192, 1e6, 4.0), MAX_STEPS as u32);
+    }
+
+    #[test]
+    fn a_spacing_that_is_none_is_off() {
+        assert_eq!(sane_spacing(0.0), 0.0);
+        assert_eq!(sane_spacing(-1.0), 0.0);
+        assert_eq!(sane_spacing(f32::NAN), 0.0);
+        assert_eq!(sane_spacing(4.0), 4.0);
+        assert_eq!(sane_spacing(0.1), 0.5);
+    }
+}

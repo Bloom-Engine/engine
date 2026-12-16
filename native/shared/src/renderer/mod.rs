@@ -138,6 +138,8 @@ mod ssgi_temporal_diagnostics;
 mod ssr_pass;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod ssr_temporal_diagnostics;
+mod strand_light;
+mod strand_rows;
 mod sun_rebake;
 mod surface_profile;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
@@ -284,6 +286,8 @@ struct GpuMesh {
     profile_name: Option<std::sync::Arc<str>>,
     skin_candidate: Option<std::sync::Arc<str>>,
     skin_mask: Option<gpu::Buffer>,
+    /// A hair mesh made of ribbons (`strand_light.rs`).
+    strands: Option<strand_light::StrandMesh>,
     geometry: gpu_driven::MeshGeometry,
     index_count: u32,
     /// Primitive-local → model placement imported from glTF. Draw-call object
@@ -1538,6 +1542,7 @@ pub struct Renderer {
     cached_model_motion: model_draw::CachedModelMotionHistory,
     /// Per-frame O(1) translucent-pass gate for cached-model draws.
     has_blend_model_draws: bool,
+    strand_light: strand_light::StrandLight,
     has_layered_blend_model_draws: bool,
     has_refractive_model_draws: bool,
     has_refractive_scene_nodes: bool,
@@ -8542,6 +8547,7 @@ impl Renderer {
             model_draw_commands: Vec::with_capacity(64),
             cached_model_motion: Default::default(),
             has_blend_model_draws: false,
+            strand_light: strand_light::StrandLight::new(),
             has_layered_blend_model_draws: false,
             has_refractive_model_draws: false,
             has_refractive_scene_nodes: false,
@@ -14540,8 +14546,14 @@ impl Renderer {
                         profile.write(&self.queue, &material_uniform, name, row, false);
                     }
                 }
+                let strands = (is_skinned
+                    && mesh.alpha_mode == MaterialAlphaMode::Blend
+                    && profile_name.is_some())
+                .then(|| strand_light::StrandMesh::new(&self.device, &whole, &mesh.indices))
+                .flatten();
                 GpuMesh {
                     profile_name,
+                    strands,
                     skin_candidate,
                     skin_mask,
                     geometry,

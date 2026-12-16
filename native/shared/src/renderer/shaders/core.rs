@@ -69,7 +69,7 @@ struct Lighting {
     bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid), z = 1: opaque vertex alpha occludes indirect light, w bits: 1 = traced room light carries the diffuse sky (set_traced_gi), 2 = no env specular (set_env_specular)
     bounce_origin: vec4<f32>, // x0, z0, 1/cell, cells a side (0 = no grid)
     bounce_cells: array<vec4<u32>, 128>, // two unorm8x4 words a cell: ground albedo rgb + sunlit share, walls rgb + view share
-    room_count: vec4<f32>, // x = room lights in use this frame (set_room_box; 0 = off)
+    room_count: vec4<f32>, // x = room lights in use this frame (set_room_box; 0 = off); yz = the size the scene is drawn at, in pixels
     room_lights: array<vec4<f32>, 60>, // five words a room: box centre + cos yaw, half extents + sin yaw, patch + r2, patch normal, flux + fill
     room_occ_count: array<vec4<f32>, 3>, // occluders a room (set_room_occluder): room i in word i / 4, lane i % 4
     room_occ: array<vec4<f32>, 384>, // 16 a room, two words each: capsule end + radius, other end
@@ -540,7 +540,9 @@ fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, strength: f
     // Card V follows the strands, including when a skinned head turns.
     let orientation = sign(dpdx(uv.x)*dpdy(uv.y) - dpdx(uv.y)*dpdy(uv.x));
     let dv = orientation * (dpdy(pos)*dpdx(uv.x) - dpdx(pos)*dpdy(uv.x));
-    strand_flow = safe_scene_tangent(dv - normal*dot(normal,dv));
+    // Only its direction counts: near the eye a pixel's step is far below what counts as a tangent.
+    let way = dv - normal*dot(normal,dv);
+    strand_flow = safe_scene_tangent(way / max(max(abs(way.x), max(abs(way.y), abs(way.z))), 1e-12));
 }
 
 // A plain weave alternates which yarn crosses above its neighbour. Integrate
