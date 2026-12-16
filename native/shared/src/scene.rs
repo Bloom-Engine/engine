@@ -370,8 +370,9 @@ pub struct SceneNode {
 /// What the frame's scene prepare was made of, for the profiler's hitch line
 /// (`BLOOM_HITCH_MS`): meshes given GPU buffers, their bytes, the
 /// microseconds that took, and the microseconds of the node pass and of the
-/// material pass. Zeroed when read.
-pub static PREPARE_DETAIL: [std::sync::atomic::AtomicU64; 5] = [
+/// material pass, then those of arena uploads. Zeroed when read.
+pub static PREPARE_DETAIL: [std::sync::atomic::AtomicU64; 6] = [
+    std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
@@ -1906,10 +1907,10 @@ impl SceneGraph {
                     lod.gpu_geometry = None;
                     lod.gpu_geometry_refused = false;
                     if let Some(mesh) = lod.shared.as_ref() {
-                        let (vertex, index, layout) = shared_mesh_cache.lod_buffers(device, mesh);
-                        lod.gpu_vb = Some(vertex);
-                        lod.gpu_vb_layout = layout;
-                        lod.gpu_ib = Some(index);
+                        let buffers = shared_mesh_cache.lod_buffers(device, mesh);
+                        lod.gpu_vb = Some(buffers.vertex);
+                        lod.gpu_vb_layout = buffers.layout;
+                        lod.gpu_ib = Some(buffers.index);
                         lod.gpu_index_count = mesh.indices.len() as u32;
                     } else {
                         let layout = VertexLayout::for_vertices(&lod.vertices);
@@ -1960,27 +1961,18 @@ impl SceneGraph {
                             Some(mesh) => shared_mesh_cache.key(mesh),
                             None => scene_geometry_key(&lod.vertices, indices),
                         };
-                        let slice = if let Some(cached) = shared_gpu_geometry.get_mut(&key) {
-                            cached.references = cached.references.saturating_add(1);
-                            Some(cached.slice)
-                        } else {
-                            // whole vertices only for the upload itself
-                            let vertices = match lod.shared.as_ref() {
+                        let slice = mesh_buffers::hold_arena_slice(
+                            shared_gpu_geometry,
+                            gpu_driven,
+                            device,
+                            queue,
+                            key,
+                            || match lod.shared.as_ref() {
                                 Some(mesh) => std::borrow::Cow::Owned(mesh.vertices.to_vertices()),
                                 None => std::borrow::Cow::Borrowed(&lod.vertices[..]),
-                            };
-                            let slice = gpu_driven.upload_static(device, queue, &vertices, indices);
-                            if let Some(slice) = slice {
-                                shared_gpu_geometry.insert(
-                                    key,
-                                    SharedSceneGeometry {
-                                        slice,
-                                        references: 1,
-                                    },
-                                );
-                            }
-                            slice
-                        };
+                            },
+                            indices,
+                        );
                         match slice {
                             Some(slice) => {
                                 lod.gpu_geometry = Some(slice);
@@ -2037,60 +2029,19 @@ impl SceneGraph {
                         reused_resources = true;
                     }
                 }
-                // Ticket 007b: widen buffer usage when HW RT is on so
-                // the same buffer can back both the raster draw and
-                // the BLAS build. Cheap — no measurable cost when RT
-                // is off.
-                // Ticket 014 V3 — STORAGE is unconditional now so the
-                // scene-wide SDF clipmap can be baked on SW-only
-                // adapters too (web, older Android, Intel iGPUs). The
-                // cost is a buffer-usage-flag bit — no runtime
-                // overhead on non-RT adapters that don't read it.
-                // BLAS_INPUT stays gated on `hw_rt` since it's wgpu-29
-                // ray-tracing-only.
-                let vb_usage = if hw_rt {
-                    gpu::BufferUsages::VERTEX
-                        | gpu::BufferUsages::BLAS_INPUT
-                        | gpu::BufferUsages::STORAGE
-                } else {
-                    gpu::BufferUsages::VERTEX | gpu::BufferUsages::STORAGE
-                };
-                let ib_usage = if hw_rt {
-                    gpu::BufferUsages::INDEX
-                        | gpu::BufferUsages::BLAS_INPUT
-                        | gpu::BufferUsages::STORAGE
-                } else {
-                    gpu::BufferUsages::INDEX | gpu::BufferUsages::STORAGE
-                };
                 if !reused_resources && resource_key.is_some() {
-                    let build_started = crate::Instant::now();
                     let layout = node.vertex_layout();
+                    let buffers = mesh_buffers::MeshBuffers::for_node(
+                        crate::Instant::now(),
+                        device,
+                        hw_rt,
+                        layout,
+                        &layout.encode(&node.vertices()),
+                        node.indices(),
+                    );
                     node.gpu_vb_layout = layout;
-                    let (vertex_buffer, vertex_bytes) = {
-                        let vertices = node.vertices();
-                        let encoded = layout.encode(&vertices);
-                        (
-                            device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                                label: Some("scene_shared_vb"),
-                                contents: &encoded,
-                                usage: vb_usage,
-                            }),
-                            encoded.len(),
-                        )
-                    };
-                    node.gpu_vb = Some(vertex_buffer);
-                    node.gpu_ib =
-                        Some(device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                            label: Some("scene_shared_ib"),
-                            contents: bytemuck::cast_slice(node.indices()),
-                            usage: ib_usage,
-                        }));
-                    use std::sync::atomic::Ordering::Relaxed;
-                    PREPARE_DETAIL[0].fetch_add(1, Relaxed);
-                    PREPARE_DETAIL[1]
-                        .fetch_add((vertex_bytes + node.indices().len() * 4) as u64, Relaxed);
-                    PREPARE_DETAIL[2]
-                        .fetch_add(build_started.elapsed().as_micros() as u64, Relaxed);
+                    node.gpu_vb = Some(buffers.vertex);
+                    node.gpu_ib = Some(buffers.index);
                 }
                 node.gpu_index_count = node.indices().len() as u32;
                 node.gpu_vertex_count = node.vertex_count() as u32;
@@ -2145,8 +2096,13 @@ impl SceneGraph {
                         }
                     }
 
-                    if node.render_layer == 0 && !node.no_ray_scene && hw_rt && !reused_resources {
-                        // BLAS creation only on HW-RT adapters.
+                    if node.render_layer == 0
+                        && !node.no_ray_scene
+                        && hw_rt
+                        && (!reused_resources || node.blas.is_none())
+                    {
+                        // BLAS creation only on HW-RT adapters; also for buffers a
+                        // loader made, or a node outside the ray scene, without one.
                         let size_desc = gpu::BlasTriangleGeometrySizeDescriptor {
                             vertex_format: gpu::VertexFormat::Float32x3,
                             vertex_count: node.gpu_vertex_count,
@@ -2166,6 +2122,12 @@ impl SceneGraph {
                         ));
                         node.blas_ready = false;
                         pending_blas.push(handle);
+                        if let Some(cached) =
+                            resource_key.and_then(|key| shared_gpu_resources.get_mut(&key))
+                        {
+                            cached.blas = node.blas.clone();
+                            cached.blas_ready = false;
+                        }
 
                         // Per-mesh SDF textures are not sampled by any
                         // shipping trace path. Keep the implementation for
@@ -2307,27 +2269,15 @@ impl SceneGraph {
                         release_scene_geometry(shared_gpu_geometry, retired_gpu_geometry, old_key);
                     }
                     node.gpu_geometry = None;
-                    let slice = if let Some(cached) = shared_gpu_geometry.get_mut(&key) {
-                        cached.references = cached.references.saturating_add(1);
-                        Some(cached.slice)
-                    } else {
-                        let slice = gpu_driven.upload_static(
-                            device,
-                            queue,
-                            &node.vertices(),
-                            node.indices(),
-                        );
-                        if let Some(slice) = slice {
-                            shared_gpu_geometry.insert(
-                                key,
-                                SharedSceneGeometry {
-                                    slice,
-                                    references: 1,
-                                },
-                            );
-                        }
-                        slice
-                    };
+                    let slice = mesh_buffers::hold_arena_slice(
+                        shared_gpu_geometry,
+                        gpu_driven,
+                        device,
+                        queue,
+                        key,
+                        || node.vertices(),
+                        node.indices(),
+                    );
                     match slice {
                         Some(slice) => {
                             node.gpu_geometry = Some(slice);
@@ -3102,6 +3052,7 @@ mod draw_lists;
 mod helpers;
 mod late_attach;
 mod materials;
+pub(crate) mod mesh_buffers;
 mod node_vertices;
 mod residency;
 mod shared_mesh;

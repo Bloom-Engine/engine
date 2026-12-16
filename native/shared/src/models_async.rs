@@ -7,8 +7,10 @@
 //! streamer's) and prepare every image (the KTX2 levels to upload, or decoded
 //! texels with their mips). The main thread then makes the textures at the
 //! start of each frame, no more than the upload budget a frame
-//! (`setModelUploadBudget`; one texture is always made, however large), and puts the model into its
-//! handle when the last one is in. The result is what `loadModel` makes of the
+//! (`setModelUploadBudget`; one is always made, however large), then, within the
+//! same budget, the vertex and index buffers of the meshes that scene nodes wait
+//! for (encoded on the loader threads), and puts the model into its handle when
+//! the last one is in. The result is what `loadModel` makes of the
 //! same file: the same meshes and materials, textures shared by content with
 //! other models, streamed textures where streaming is on, and the same source
 //! cache (a file already loaded is shared at once).
@@ -28,12 +30,13 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use crate::gpu;
-use crate::models::{ModelData, ModelManager, SourceId};
+use crate::models::{MeshData, ModelData, ModelManager, SourceId};
 use crate::renderer::shared_textures::{ModelShares, SharedTextureKey};
 use crate::renderer::texture_store::{block_format_supported, build_rgba_mip_chain, RgbaMipChain};
 use crate::renderer::texture_streaming::{prepare_compressed, PreparedCompressed, StreamSource};
 use crate::renderer::Renderer;
-use crate::scene::SceneGraph;
+use crate::scene::mesh_buffers::{EncodedMesh, MeshBuffers};
+use crate::scene::{SceneGeometryKey, SceneGraph};
 use crate::staging::StagedTexture;
 
 /// Upload bytes a frame by default (`setModelUploadBudget`).
@@ -224,9 +227,18 @@ struct Done {
     result: Loaded,
 }
 
+/// A model file read on a loader thread.
+struct Read {
+    source: SourceId,
+    model: ModelData,
+    textures: Vec<Tex>,
+    /// Of each of the model's meshes.
+    meshes: Vec<Arc<EncodedMesh>>,
+}
+
 enum Loaded {
     /// The file read (as identified when it was opened) and its images.
-    Model(Option<(SourceId, ModelData, Vec<Tex>)>),
+    Model(Option<Read>),
     Image {
         index: usize,
         tex: Box<Tex>,
@@ -264,7 +276,7 @@ fn load_model(
     features: gpu::Features,
     shared: &HashSet<SharedTextureKey>,
     progress: &Progress,
-) -> Option<(SourceId, ModelData, Vec<Tex>)> {
+) -> Option<Read> {
     if progress.cancelled.load(Ordering::Relaxed) {
         return None;
     }
@@ -290,7 +302,24 @@ fn load_model(
         ));
         progress.prepared.fetch_add(1, Ordering::Relaxed);
     }
-    Some((SourceId::of_file(&meta), staged.model, textures))
+    let mut meshes = Vec::with_capacity(staged.model.meshes.len());
+    // (a primitive placed many times is encoded once)
+    let mut encoded: HashMap<*const MeshData, Arc<EncodedMesh>> = HashMap::new();
+    for mesh in &staged.model.meshes {
+        if progress.cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let encoded = encoded
+            .entry(Arc::as_ptr(mesh))
+            .or_insert_with(|| Arc::new(EncodedMesh::of(mesh)));
+        meshes.push(encoded.clone());
+    }
+    Some(Read {
+        source: SourceId::of_file(&meta),
+        model: staged.model,
+        textures,
+        meshes,
+    })
 }
 
 struct Loader {
@@ -348,11 +377,34 @@ pub enum Deferred {
 /// or one of its reduced-detail levels.
 type Place = (u64, Option<usize>);
 
+/// A mesh of the model, and whether it is for a reduced-detail level (whose
+/// buffers are for drawing only).
+type BufferUse = (usize, bool);
+
+/// A loading model's meshes: encoded, and the buffers made of them so far.
+#[derive(Default)]
+struct Meshes {
+    encoded: Vec<Arc<EncodedMesh>>,
+    /// By geometry, and whether for a reduced-detail level.
+    made: HashMap<(SceneGeometryKey, bool), MeshBuffers>,
+}
+
 impl Deferred {
     fn place(&self) -> Place {
         match self {
             Deferred::Attach { node, .. } => (node.to_bits(), None),
             Deferred::AttachLod { node, lod, .. } => (node.to_bits(), Some(*lod)),
+        }
+    }
+
+    /// The buffers the attach needs.
+    fn buffers(&self) -> BufferUse {
+        (self.mesh(), matches!(self, Deferred::AttachLod { .. }))
+    }
+
+    fn node(&self) -> f64 {
+        match self {
+            Deferred::Attach { node, .. } | Deferred::AttachLod { node, .. } => *node,
         }
     }
 
@@ -375,6 +427,8 @@ enum State {
         textures: Vec<Tex>,
         slots: Vec<u32>,
         shares: ModelShares,
+        /// Made after the textures.
+        meshes: Meshes,
         total: usize,
         made: usize,
         /// The next texture is with a loader thread again (`Work::Image`).
@@ -570,6 +624,7 @@ impl AsyncModels {
         &mut self,
         handle: f64,
         deferred: Vec<(u64, Deferred)>,
+        meshes: &Meshes,
         models: &ModelManager,
         scene: &mut SceneGraph,
     ) {
@@ -593,25 +648,34 @@ impl AsyncModels {
             if last.get(&d.place()) != Some(&asked) {
                 continue;
             }
+            let (index, lod) = d.buffers();
+            let key = meshes.encoded[index].key;
+            let buffers = meshes.made.get(&(key, lod));
             match &d {
-                Deferred::Attach { node, mesh, set } => scene.attach_model_mesh_late(
-                    *node,
-                    Arc::clone(&model.meshes[*mesh]),
-                    model.mesh_transform(*mesh),
-                    model.mesh_cast_shadow(*mesh),
-                    set.load(Ordering::Relaxed),
-                ),
+                Deferred::Attach { node, mesh, set } => {
+                    scene.attach_model_mesh_late(
+                        *node,
+                        Arc::clone(&model.meshes[*mesh]),
+                        model.mesh_transform(*mesh),
+                        model.mesh_cast_shadow(*mesh),
+                        set.load(Ordering::Relaxed),
+                    );
+                    if let Some(buffers) = buffers {
+                        scene.give_mesh_buffers(*node, key, buffers);
+                    }
+                }
                 Deferred::AttachLod {
                     node,
                     mesh,
                     lod,
                     max_coverage,
-                } => scene.set_lod_model_mesh(
-                    *node,
-                    *lod,
-                    Arc::clone(&model.meshes[*mesh]),
-                    *max_coverage,
-                ),
+                } => {
+                    let shared = &model.meshes[*mesh];
+                    if let Some(buffers) = buffers {
+                        scene.note_lod_buffers(shared, buffers.clone());
+                    }
+                    scene.set_lod_model_mesh(*node, *lod, Arc::clone(shared), *max_coverage);
+                }
             }
             self.forget(d.place(), asked);
         }
@@ -791,15 +855,20 @@ impl AsyncModels {
                 continue; // cancelled: what was prepared is dropped
             };
             match done.result {
-                Loaded::Model(Some((source, model, textures))) => {
-                    pending.source = source;
+                Loaded::Model(Some(read)) => {
+                    pending.source = read.source;
+                    let textures = read.textures;
                     let count = textures.len();
                     pending.state = State::Committing {
-                        model: Box::new(model),
+                        model: Box::new(read.model),
                         total: textures.iter().map(Tex::upload_bytes).sum(),
                         textures,
                         slots: Vec::with_capacity(count),
                         shares: ModelShares::default(),
+                        meshes: Meshes {
+                            encoded: read.meshes,
+                            made: HashMap::new(),
+                        },
                         made: 0,
                         waiting: false,
                     };
@@ -873,9 +942,58 @@ impl AsyncModels {
                 spent += cost;
                 made_any |= cost > 0;
             }
+            for wanted in self.buffers_wanted(bits, scene) {
+                let Some(Pending {
+                    state: State::Committing { model, meshes, .. },
+                    ..
+                }) = self.pending.get_mut(&bits)
+                else {
+                    break;
+                };
+                let (index, lod) = wanted;
+                let (Some(mesh), Some(encoded)) =
+                    (model.meshes.get(index), meshes.encoded.get(index))
+                else {
+                    continue; // (an attach of a mesh the model does not have)
+                };
+                if mesh.vertices.is_empty()
+                    || mesh.indices.is_empty()
+                    || meshes.made.contains_key(&(encoded.key, lod))
+                    || (!lod && scene.holds_geometry(encoded.key))
+                {
+                    continue;
+                }
+                let cost = encoded.upload_bytes(mesh);
+                if made_any && spent.saturating_add(cost) > budget {
+                    break 'models;
+                }
+                let buffers = scene.make_mesh_buffers(&renderer.device, mesh, encoded, lod);
+                meshes.made.insert((encoded.key, lod), buffers);
+                spent += cost;
+                made_any = true;
+            }
             self.finish(bits, models, scene);
         }
         renderer.shared_import_end(true);
+    }
+
+    /// What the attaches waiting for `bits` (its own, and those of the loads
+    /// that follow it) need on the GPU when it is in: the meshes of the nodes the
+    /// next prepare would upload. A hidden node gets its buffers when it shows.
+    fn buffers_wanted(&self, bits: u64, scene: &SceneGraph) -> Vec<BufferUse> {
+        let mut wanted: Vec<BufferUse> = self
+            .pending
+            .iter()
+            .filter(|(&h, p)| {
+                h == bits || matches!(p.state, State::Following { leader } if leader == bits)
+            })
+            .flat_map(|(_, p)| &p.deferred)
+            .filter(|(_, d)| scene.prepares_node(d.node()))
+            .map(|(_, d)| d.buffers())
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted
     }
 
     fn finish(&mut self, bits: u64, models: &mut ModelManager, scene: &mut SceneGraph) {
@@ -883,15 +1001,24 @@ impl AsyncModels {
             return;
         };
         self.order.retain(|&h| h != bits);
-        let State::Committing { model, slots, .. } = pending.state else {
+        let State::Committing {
+            model,
+            slots,
+            meshes,
+            ..
+        } = pending.state
+        else {
             return;
         };
         let mut model = *model;
         remap_textures(&mut model, &slots);
+        for (mesh, encoded) in model.meshes.iter().zip(&meshes.encoded) {
+            scene.note_geometry_key(mesh, encoded.key);
+        }
         models.remember_source(&pending.path, pending.source, &model);
         let handle = f64::from_bits(bits);
         if models.models.fill(handle, model) {
-            self.attach_deferred(handle, pending.deferred, models, scene);
+            self.attach_deferred(handle, pending.deferred, &meshes, models, scene);
         }
         // the loads of the same file that waited: they share this import
         let followers: Vec<u64> = self
@@ -912,7 +1039,7 @@ impl AsyncModels {
             };
             self.order.retain(|&h| h != follower);
             if models.models.fill(follower_handle, shared) {
-                self.attach_deferred(follower_handle, waiting.deferred, models, scene);
+                self.attach_deferred(follower_handle, waiting.deferred, &meshes, models, scene);
             }
         }
     }

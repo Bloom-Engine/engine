@@ -764,3 +764,61 @@ fn a_primitive_placed_many_times_stays_one() {
     assert_eq!(model.meshes[0].texture_idx, Some(80), "mapped once");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The buffers of the meshes scene nodes wait for are made while the model loads,
+/// within the budget, and the nodes' first prepare takes them: the same ones, with
+/// an acceleration structure where the device traces rays. They go with the nodes.
+#[test]
+fn the_meshes_nodes_wait_for_get_their_buffers_within_the_budget() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("buffers");
+    // (every primitive of it is the same triangle)
+    let path = write_model(&dir, "model.glb", &[], &["{}", "{}", "{}"]);
+    let [shown, twin, hidden] = std::array::from_fn(|_| eng.scene.create_node());
+    eng.scene.set_visible(hidden, false);
+    // one upload a frame
+    eng.async_models.set_upload_budget(1);
+    let handle = request(&mut eng, &path);
+    defer_attach(&mut eng, handle, shown, 0);
+    defer_attach(&mut eng, handle, twin, 1);
+    defer_attach(&mut eng, handle, hidden, 2);
+    assert!(eng.async_models.defer_attach_lod(handle, shown, 2, 0, 0.2));
+    let made = |eng: &EngineState| match eng.async_models.pending.get(&handle.to_bits()) {
+        Some(Pending {
+            state: State::Committing { meshes, .. },
+            ..
+        }) => meshes.made.len(),
+        _ => 0,
+    };
+    let started = std::time::Instant::now();
+    while made(&eng) == 0 {
+        assert!(started.elapsed().as_secs() < 30, "the threads finish");
+        assert!(!eng.async_models.is_ready(&eng.models, handle));
+        pump(&mut eng);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(made(&eng), 1, "one a frame");
+    pump(&mut eng);
+    assert!(eng.async_models.is_ready(&eng.models, handle));
+    // (nodes that hold the geometry, whether it has an acceleration structure)
+    assert_eq!(eng.scene.geometry_held_for_test(shown), Some((2, false)));
+    assert_eq!(eng.scene.geometry_held_for_test(twin), Some((2, false)));
+    assert_eq!(eng.scene.geometry_held_for_test(hidden), None);
+    let before = eng.scene.vertex_buffer_for_test(shown).unwrap();
+    eng.begin_frame();
+    eng.end_frame();
+    let rays = eng.renderer.hw_rt_enabled;
+    for node in [shown, twin] {
+        assert!(eng.scene.node_gpu_ready(node));
+        assert_eq!(eng.scene.vertex_buffer_for_test(node).unwrap(), before);
+        assert_eq!(eng.scene.geometry_held_for_test(node), Some((2, rays)));
+    }
+    eng.scene.destroy_node(shown);
+    assert_eq!(eng.scene.geometry_held_for_test(twin), Some((1, rays)));
+    eng.scene.destroy_node(twin);
+    assert_eq!(eng.scene.shared_geometries_for_test(), 0, "nothing stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -16,7 +16,7 @@ struct SharedMeshEntry {
     /// even if a new mesh was allocated at the same address.
     mesh: Weak<MeshData>,
     key: Option<SceneGeometryKey>,
-    lod_buffers: Option<(gpu::Buffer, gpu::Buffer, VertexLayout)>,
+    lod_buffers: Option<mesh_buffers::MeshBuffers>,
 }
 
 #[derive(Default)]
@@ -67,6 +67,15 @@ impl SharedMeshCache {
         self.entry(mesh).key = Some(key);
     }
 
+    /// The buffers of a mesh as a reduced-detail level, made by its loader.
+    pub(super) fn note_lod_buffers(
+        &mut self,
+        mesh: &Arc<MeshData>,
+        buffers: mesh_buffers::MeshBuffers,
+    ) {
+        self.entry(mesh).lod_buffers.get_or_insert(buffers);
+    }
+
     /// Vertex and index buffers (and the vertex format) of a shared mesh used
     /// as a reduced-detail level, created on first use and shared by every
     /// node after that.
@@ -74,24 +83,18 @@ impl SharedMeshCache {
         &mut self,
         device: &gpu::Device,
         mesh: &Arc<MeshData>,
-    ) -> (gpu::Buffer, gpu::Buffer, VertexLayout) {
+    ) -> mesh_buffers::MeshBuffers {
         let entry = self.entry(mesh);
         entry
             .lod_buffers
             .get_or_insert_with(|| {
                 let layout = VertexLayout::for_store(&mesh.vertices);
-                (
-                    device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                        label: Some("scene_shared_lod_vb"),
-                        contents: &layout.encode(&mesh.vertices.to_vertices()),
-                        usage: gpu::BufferUsages::VERTEX,
-                    }),
-                    device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                        label: Some("scene_shared_lod_ib"),
-                        contents: bytemuck::cast_slice(&mesh.indices),
-                        usage: gpu::BufferUsages::INDEX,
-                    }),
+                let vertices = mesh.vertices.to_vertices();
+                mesh_buffers::MeshBuffers::for_lod(
+                    device,
                     layout,
+                    &layout.encode(&vertices),
+                    &mesh.indices,
                 )
             })
             .clone()

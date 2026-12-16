@@ -615,11 +615,13 @@ impl Profiler {
                     }
                 }
                 line.push_str(&format!(
-                    "; prepare: {} meshes {} bytes {:.1} ms, nodes {:.1} ms, materials {:.1} ms",
+                    "; prepare: {} meshes {} bytes {:.1} ms, nodes {:.1} ms (arena {:.1} ms), \
+                     materials {:.1} ms",
                     detail[0],
                     detail[1],
                     detail[2] as f64 / 1000.0,
                     detail[3] as f64 / 1000.0,
+                    detail[5] as f64 / 1000.0,
                     detail[4] as f64 / 1000.0
                 ));
                 line.push_str(&format!(
