@@ -326,6 +326,93 @@
       "measure": {
         "note": "per channel, the arc angle from the terminator (positive on the lit side) where the light falls to 10 % and 1 % of its level 30 degrees into the lit side, along the equator"
       }
+    },
+    {
+      "name": "thin_gaps",
+      "about": "A skin wall 1 mm thick and 2 cm tall stands on a skin slab, sun at 45 degrees from beside it: on the slab in its shadow, a point d mm from the wall along the light must stay dark however small d is (an ear's fold, a nose wing): the receiver's bias must not lift it out of the shadow.",
+      "geometry": [
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            -0.01
+          ],
+          "size": [
+            0.12,
+            0.04,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "skin",
+          "center": [
+            0,
+            0,
+            0.01
+          ],
+          "size": [
+            0.001,
+            0.04,
+            0.02
+          ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "size": [
+            0.01,
+            1.8,
+            0.01
+          ],
+          "about": "out of the frame and of the light's path: makes the engine's model person-sized (1.8 m), so its tile has a person's texel"
+        }
+      ],
+      "sun": {
+        "direction": [
+          -0.70710678,
+          0.0,
+          0.70710678
+        ],
+        "angular_diameter_deg": 0.0,
+        "irradiance_w_m2": 3.0
+      },
+      "camera": {
+        "kind": "perspective",
+        "position": [
+          0.0,
+          0.0,
+          4.0
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 0.859421,
+        "plane_width": 0.06
+      },
+      "measure": {
+        "gaps_mm": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "note": "mean RGB on the slab at distance d along the light from the wall (horizontally d / sqrt 2 beyond its face), as a fraction of the lit slab beyond the shadow"
+      }
     }
   ],
   "materials": {

@@ -5,7 +5,12 @@
 Any linear EXR of the same size and camera can be measured the same way, so the engine's render of a case
 (written as EXR) and Cycles' are compared number for number:
 - slab_shadow_edge: per channel, where the light falls to 50 %, 10 % and 1 % of the lit level, in mm from
-  the geometric shadow edge (positive into the shadow);
+  the geometric shadow edge (positive into the shadow). Note: Cycles' own 50 % point is not at 0 and
+  drifts with the sun's angle (-0.55, -1.02, -1.72 mm at 30, 45, 60 degrees from vertical): either the
+  computed edge is off by about that much or it is Cycles' scattering; it is not settled. It does not
+  affect an engine-to-Cycles comparison, which runs the same code on both;
+- thin_gaps: on the slab in a thin wall's shadow, at distances along the light from the wall, RGB as a
+  fraction of the lit slab: whether a receiver's bias lifts points near their caster out of its shadow;
 - fins_backlit: mean RGB at each fin's centre, as a fraction of the sun's irradiance;
 - sphere_nose, sphere_cheek: per channel, the arc angle from the terminator (positive on the lit side)
   where the light falls to 10 % and 1 % of its level 30 degrees into the lit side.
@@ -112,6 +117,16 @@ for case in spec["cases"]:
                     n += 1
             fins.append([round(a / n / irr * math.pi, 5) for a in acc])
         r["fins_rgb_over_irradiance"] = fins
+    elif case["name"] == "thin_gaps":
+        face = case["geometry"][1]["center"][0] + case["geometry"][1]["size"][0] / 2
+        lit_px = world_to_px(case, w, h, 0.026, 0.0)
+        lit = [sum(at(lit_px[0], lit_px[1] + i)[ch] for i in range(-5, 6)) / 11 for ch in range(3)]
+        gaps = []
+        for d in case["measure"]["gaps_mm"]:
+            px = world_to_px(case, w, h, face + d / 1000.0 / math.sqrt(2.0), 0.0)
+            vals = [sum(at(px[0], px[1] + i)[ch] for i in range(-5, 6)) / 11 for ch in range(3)]
+            gaps.append({"gap_mm": d, "shadow_over_lit_rgb": [round(vals[c] / max(lit[c], 1e-9), 4) for c in range(3)]})
+        r["gaps"] = gaps
     elif case["name"].startswith("sphere_"):
         g = case["geometry"][0]
         px0, py = world_to_px(case, w, h, g["center"][0], g["center"][1])
