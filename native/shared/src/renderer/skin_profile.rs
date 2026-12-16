@@ -149,6 +149,7 @@ impl Renderer {
                 self.skin_scattering
                     .transmission()
                     .filter(|_| crate::character_shadows::decided() > 0),
+                crate::character_shadows::decided() > 0,
             )
         } else {
             source
@@ -305,14 +306,17 @@ fn skin_shader_source(base: &str) -> String {
 fn skin_scattering_shader_source(
     skin: &str,
     transmission: Option<super::skin_scattering::Transmission>,
+    tiles: bool,
 ) -> String {
-    const EDITS: [(&str, &str); 5] = [
+    const EDITS: [(&str, &str); 6] = [
         ("    @location(3) albedo: vec4<f32>,\n};",
          "    @location(3) albedo: vec4<f32>,\n    @location(4) skin_light: vec4<f32>,\n};"),
         ("skin_weight = in.skin_weight.x; skin_curvature = in.skin_weight.y;",
          "skin_weight = in.skin_weight.x; skin_curvature = in.skin_weight.y; skin_wrap_scale = skin_wrap_fade(in.world_pos);"),
         ("    let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);",
-         "    let skin_indirect = lit;\n    let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);"),
+         "    let skin_near = skin_contact(in.world_pos, normalize(in.normal), in.clip_position.xy);\n    lit *= skin_near.x;\n    let skin_indirect = lit;\n    let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);"),
+        ("    let indirect_shadow = mix(0.35, 1.0, shadow_factor);",
+         "    let indirect_shadow = skin_indirect_shadow(shadow_factor, skin_near);"),
         ("        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,",
          "        skin_light_scale = direct_shadow;\n        lit += skin_transmission(in.world_pos, normalize(in.normal)) * lighting.light_color.rgb * lighting.light_dir.w;\n        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,"),
         ("            1.0 - shadow_factor,\n        ),\n    );",
@@ -331,7 +335,13 @@ fn skin_scattering_shader_source(
         None => "fn skin_transmission(world_pos: vec3<f32>, geo_n: vec3<f32>) -> vec3<f32> { return vec3<f32>(0.0); }\n"
             .to_owned(),
     };
-    format!("{source}\n{transmission}")
+    // (and no height field of what lies over the skin: the forward guess as it was)
+    let contact = if tiles {
+        include_str!("../../shaders/common/skin_contact.wgsl")
+    } else {
+        "fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> vec2<f32> { return vec2<f32>(1.0, 2.0); }\nfn skin_indirect_shadow(shadow_factor: f32, contact: vec2<f32>) -> f32 { return mix(0.35, 1.0, shadow_factor); }\n"
+    };
+    format!("{source}\n{transmission}\n{contact}")
 }
 
 #[cfg(test)]
@@ -377,13 +387,16 @@ mod tests {
                     virtual_shadows,
                 );
                 let tiles = crate::character_shadows::scene_shader(&base);
-                for (source, transmission) in [
-                    (base.to_string(), None),
-                    (tiles.clone(), None),
-                    (tiles, Some(transmission)),
+                for (source, transmission, tiles) in [
+                    (base.to_string(), None, false),
+                    (tiles.clone(), None, true),
+                    (tiles, Some(transmission), true),
                 ] {
-                    let skin =
-                        skin_scattering_shader_source(&skin_shader_source(&source), transmission);
+                    let skin = skin_scattering_shader_source(
+                        &skin_shader_source(&source),
+                        transmission,
+                        tiles,
+                    );
                     assert!(skin.contains("@location(4) skin_light: vec4<f32>,"));
                     for code in [
                         skin.clone(),
