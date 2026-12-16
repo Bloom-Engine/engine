@@ -28,9 +28,9 @@ from bgpu_source import NotFound, bgpu_source  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 INTERFACE = ROOT / "native/shared/src/gpu_interface.rs"
 SEARCHED = ROOT / "native"
-# bgpu (its own tests and examples are not the engine's calls) and the engine's list (it calls every method it lists).
+# Not the engine's calls: vendored code, and the engine's list (it calls every method it lists). bgpu's own tests
+# and examples are not in this repository.
 NOT_SEARCHED = (
-    "native/bgpu/",
     "native/third_party/",
     "native/shared/src/gpu_interface.rs",
 )
