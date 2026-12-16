@@ -216,6 +216,8 @@ fn fs_strand_light(unrolled: VertexOutputScene) -> @location(0) vec4<f32> {
     let inward = select(-0.22, 0.22, (u32(unrolled.clip_position.x) & 1u) == 0u);
     in.normal += dpdx(unrolled.normal) * inward;
     in.world_pos += dpdx(unrolled.world_pos) * inward;
+    in.tangent += dpdx(unrolled.tangent) * inward;
+    in.color += dpdx(unrolled.color) * inward;
     in.curr_clip += dpdx(unrolled.curr_clip) * inward;
     // Where the sample is on screen: the light clusters and the shadow dither go by it.
     let w = max(in.curr_clip.w, 1e-4);
