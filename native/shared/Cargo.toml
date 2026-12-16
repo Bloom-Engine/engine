@@ -164,3 +164,4 @@ bloom-web-test-macro = { path = "web-test-macro" }
 bgpu = { path = "../bgpu", features = ["test-support"] }
 log = "0.4"
 pollster = "0.4"
+serde_json = "1"

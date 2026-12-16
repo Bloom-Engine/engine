@@ -1,6 +1,6 @@
 """Measure a rendered reference case: the numbers spec.json's "measure" entries name.
 
-    blender --background --factory-startup --python measure.py -- spec.json <dir with <case>.exr> [--json out.json]
+    blender --background --factory-startup --python measure.py -- spec.json <dir with <case>.exr or .pfm> [--json out.json]
 
 Any linear EXR of the same size and camera can be measured the same way, so the engine's render of a case
 (written as EXR) and Cycles' are compared number for number:
@@ -24,7 +24,24 @@ folder = argv[1]
 out_json = argv[argv.index("--json") + 1] if "--json" in argv else None
 
 
+def load_pfm(path):
+    """A portable float map (the engine's HDR captures): RGB, rows from the bottom up."""
+    import struct
+    data = open(path, "rb").read()
+    parts = data.split(b"\n", 3)
+    w, h = (int(t) for t in parts[1].split())
+    scale = float(parts[2])
+    endian = "<" if scale < 0 else ">"
+    floats = struct.unpack(endian + "%df" % (w * h * 3), parts[3][: w * h * 12])
+    def at(x, y):
+        i = ((h - 1 - y) * w + x) * 3
+        return floats[i:i + 3]
+    return w, h, at
+
+
 def load(path):
+    if path.endswith(".pfm"):
+        return load_pfm(path)
     img = bpy.data.images.load(path)
     w, h = img.size
     px = list(img.pixels)  # rows from the bottom, RGBA floats
@@ -36,7 +53,7 @@ def load(path):
 
 def world_to_px(case, w, h, x, y):
     c = case["camera"]
-    width = c["ortho_width"]
+    width = c["plane_width"]
     return (int((x - c["position"][0]) / width * w + w / 2), int(h / 2 - (y - c["position"][1]) / width * h))
 
 
@@ -54,6 +71,8 @@ results = {}
 for case in spec["cases"]:
     path = os.path.join(folder, case["name"] + ".exr")
     if not os.path.exists(path):
+        path = path[:-4] + ".pfm"
+    if not os.path.exists(path):
         continue
     w, h, at = load(path)
     r = {}
@@ -64,7 +83,7 @@ for case in spec["cases"]:
         shift = -bar["center"][2] * d[0] / d[2]
         edge = bar["center"][0] - bar["size"][0] / 2 + shift
         y = h // 2
-        mm_per_px = case["camera"]["ortho_width"] / w * 1000.0
+        mm_per_px = case["camera"]["plane_width"] / w * 1000.0
         ex = world_to_px(case, w, h, edge, 0)[0]
         rows = [[at(x, yy) for x in range(w)] for yy in range(y - 8, y + 8)]
         for ch, name in enumerate("rgb"):
@@ -96,7 +115,7 @@ for case in spec["cases"]:
     elif case["name"].startswith("sphere_"):
         g = case["geometry"][0]
         px0, py = world_to_px(case, w, h, g["center"][0], g["center"][1])
-        rpx = g["radius"] / case["camera"]["ortho_width"] * w
+        rpx = g["radius"] / case["camera"]["plane_width"] * w
         for ch, name in enumerate("rgb"):
             def val(deg):
                 x = px0 + rpx * math.sin(math.radians(deg))

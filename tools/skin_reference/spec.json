@@ -1,5 +1,5 @@
 {
-  "about": "Procedural subsurface-scattering reference scenes. Rendered by render_cycles.py with Cycles' random walk; the engine renders the same scenes from the same file. Units: metres, except radius_mm. Light directions point from the surface toward the light.",
+  "about": "Procedural subsurface-scattering reference scenes. Rendered by render_cycles.py with Cycles' random walk; the engine renders the same scenes from the same file. Units: metres, except radius_mm. Light directions point from the surface toward the light. Cameras are long lenses 4 m away (the engine's shadow cascades fit a perspective frustum); plane_width is the width the picture spans at the look-at point, where every measurement is taken. Each scene's black parts make it at least 0.8 m long, the size the engine gives a character shadow tile; none of them is in the picture or shades the subject.",
   "image": {
     "width": 768,
     "height": 768,
@@ -52,7 +52,7 @@
           ],
           "size": [
             0.02,
-            0.4,
+            0.8,
             0.002
           ]
         }
@@ -67,11 +67,11 @@
         "irradiance_w_m2": 3.0
       },
       "camera": {
-        "kind": "ortho",
+        "kind": "perspective",
         "position": [
-          0,
-          0,
-          0.5
+          0.0,
+          0.0,
+          4.0
         ],
         "look_at": [
           0,
@@ -83,7 +83,8 @@
           1,
           0
         ],
-        "ortho_width": 0.06
+        "fov_deg": 0.859421,
+        "plane_width": 0.06
       },
       "measure": {
         "profile_row": 0.5,
@@ -135,6 +136,21 @@
             0.04,
             0.008
           ]
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            0.0,
+            -0.6,
+            0.0
+          ],
+          "size": [
+            0.01,
+            0.8,
+            0.01
+          ],
+          "about": "out of the frame and of the light's path to the subject: makes the engine's model character-sized (0.8 m), so that it gets a character shadow tile"
         }
       ],
       "sun": {
@@ -147,11 +163,11 @@
         "irradiance_w_m2": 3.0
       },
       "camera": {
-        "kind": "ortho",
+        "kind": "perspective",
         "position": [
-          0,
-          0,
-          0.5
+          0.0,
+          0.0,
+          4.0
         ],
         "look_at": [
           0,
@@ -163,7 +179,8 @@
           1,
           0
         ],
-        "ortho_width": 0.09
+        "fov_deg": 1.289101,
+        "plane_width": 0.09
       },
       "measure": {
         "regions": [
@@ -197,6 +214,21 @@
             0
           ],
           "radius": 0.01
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            0.0,
+            -0.6,
+            0.0
+          ],
+          "size": [
+            0.01,
+            0.8,
+            0.01
+          ],
+          "about": "out of the frame and of the light's path to the subject: makes the engine's model character-sized (0.8 m), so that it gets a character shadow tile"
         }
       ],
       "sun": {
@@ -209,11 +241,11 @@
         "irradiance_w_m2": 3.0
       },
       "camera": {
-        "kind": "ortho",
+        "kind": "perspective",
         "position": [
-          0,
-          0,
-          1.0
+          0.0,
+          0.0,
+          4.0
         ],
         "look_at": [
           0,
@@ -225,7 +257,8 @@
           1,
           0
         ],
-        "ortho_width": 0.026
+        "fov_deg": 0.372421,
+        "plane_width": 0.026
       },
       "measure": {
         "note": "per channel, the arc angle from the terminator (positive on the lit side) where the light falls to 10 % and 1 % of its level 30 degrees into the lit side, along the equator"
@@ -244,6 +277,21 @@
             0
           ],
           "radius": 0.08
+        },
+        {
+          "kind": "box",
+          "material": "black",
+          "center": [
+            0.0,
+            -0.6,
+            0.0
+          ],
+          "size": [
+            0.01,
+            0.8,
+            0.01
+          ],
+          "about": "out of the frame and of the light's path to the subject: makes the engine's model character-sized (0.8 m), so that it gets a character shadow tile"
         }
       ],
       "sun": {
@@ -256,11 +304,11 @@
         "irradiance_w_m2": 3.0
       },
       "camera": {
-        "kind": "ortho",
+        "kind": "perspective",
         "position": [
-          0,
-          0,
-          1.0
+          0.0,
+          0.0,
+          4.0
         ],
         "look_at": [
           0,
@@ -272,7 +320,8 @@
           1,
           0
         ],
-        "ortho_width": 0.2
+        "fov_deg": 2.864192,
+        "plane_width": 0.2
       },
       "measure": {
         "note": "per channel, the arc angle from the terminator (positive on the lit side) where the light falls to 10 % and 1 % of its level 30 degrees into the lit side, along the equator"
