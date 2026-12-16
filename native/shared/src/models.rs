@@ -555,6 +555,30 @@ pub struct ModelData {
     pub bbox_max: [f32; 3],
 }
 
+impl ModelData {
+    /// [`MeshData::for_each_texture_index`] on every mesh. A primitive placed many times is one
+    /// `Arc` in every placement: `f` sees it once, it is not copied for it, and it stays one.
+    /// (`pub`: as that.)
+    pub fn map_texture_indices(&mut self, mut f: impl FnMut(&mut Option<u32>)) {
+        let mut first = std::collections::HashMap::new();
+        let mut unique: Vec<Arc<MeshData>> = Vec::new();
+        let placed: Vec<usize> = self
+            .meshes
+            .drain(..)
+            .map(|mesh| {
+                *first.entry(Arc::as_ptr(&mesh)).or_insert_with(|| {
+                    unique.push(mesh);
+                    unique.len() - 1
+                })
+            })
+            .collect();
+        for mesh in &mut unique {
+            Arc::make_mut(mesh).for_each_texture_index(&mut f);
+        }
+        self.meshes = placed.into_iter().map(|i| unique[i].clone()).collect();
+    }
+}
+
 pub struct JointData {
     pub inverse_bind: [[f32; 4]; 4],
     pub children: Vec<usize>,

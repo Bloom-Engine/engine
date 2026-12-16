@@ -70,6 +70,11 @@ fn key_of(texture: &StagedTexture, source: &StagedImageSource) -> TexKey {
 }
 
 /// Read one image for the texture table. Returns the state and the bytes read.
+///
+/// The base of an image that feeds an alpha mask (`feeds_alpha_mask`, no coverage reference) is
+/// uploaded as blocks here, though `loadModel` decodes it: masked materials never draw it. They
+/// draw the variant made for their cutoff, which is decoded below; the base is for the image's
+/// other users (blended, or a cutoff of zero), and decoding it would take four times the memory.
 fn prepare_texture(
     texture: &StagedTexture,
     source: &StagedImageSource,
@@ -258,6 +263,49 @@ impl Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_masks_coverage_variant_is_decoded_and_the_images_base_stays_blocks() {
+        use crate::compressed_texture::{BlockFormat, CompressedImage};
+        let image = CompressedImage {
+            format: BlockFormat::Bc7,
+            width: 8,
+            height: 8,
+            srgb: true,
+            levels: [8u32, 4, 2, 1]
+                .map(|dim| vec![0x40; BlockFormat::Bc7.level_bytes(dim, dim)])
+                .to_vec(),
+        };
+        let bytes = image.to_ktx2().unwrap();
+        let path =
+            std::env::temp_dir().join(format!("bloom_mask_base_{}.ktx2", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let source = StagedImageSource {
+            path: path.clone(),
+            offset: 0,
+            length: bytes.len() as u64,
+            content_hash: Some(1),
+        };
+        // the two as `stage_image_variants` makes them for an image a mask and another material use
+        let staged = |alpha_coverage_reference| StagedTexture {
+            data: Vec::new(),
+            width: 8,
+            height: 8,
+            is_normal: false,
+            is_srgb: true,
+            alpha_coverage_reference,
+            compressed: None,
+            source: Some(source.clone()),
+            feeds_alpha_mask: true,
+        };
+        let (base, variant) = (staged(None), staged(Some(0.5)));
+        let (base_state, _) = prepare_texture(&base, &source, false);
+        let (variant_state, _) = prepare_texture(&variant, &source, false);
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(base_state, TexState::Compressed(_)));
+        assert!(matches!(variant_state, TexState::Rgba(_)));
+        assert!(key_of(&base, &source) != key_of(&variant, &source));
+    }
 
     #[test]
     fn an_instance_file_is_read_whole_or_not_at_all() {
