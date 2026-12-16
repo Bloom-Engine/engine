@@ -74,7 +74,7 @@ declare function bloom_set_fabric_facet_shading(on: number): number;
  * `yarnsU`/`yarnsV` are the yarns on the tile and `weaveRepeatU`/`weaveRepeatV` the yarns in one repeat of the weave;
  * the repeat must divide the yarns, because each tile-sized cell is moved by whole repeats so that the tile does not
  * show. The sheen colour (0..1) and roughness are the fuzz of the fibres.
- * Returns false, with a line in the log, when the description or a file is refused. Not on the web yet. */
+ * Returns false, with a line in the log, when the description or a file is refused. On the web the page fetches the six files. */
 export function registerFabric(name: string, filePrefix: string, tileMetres: number, yarnsU: number, yarnsV: number,
   weaveRepeatU: number, weaveRepeatV: number, sheenRed: number, sheenGreen: number, sheenBlue: number, sheenRoughness: number): boolean {
   return bloom_register_fabric(name, filePrefix, tileMetres, yarnsU, yarnsV, weaveRepeatU, weaveRepeatV,

@@ -291,8 +291,8 @@ pub fn bloom_set_skin_material_profile(name: String, r: f64, g: f64, b: f64) -> 
         .renderer
         .set_skin_material_profile(&name, [r as f32, g as f32, b as f32]) as u8 as f64
 }
-/// No files on the web: 0 until the fabric's images come as bytes
-/// (`Renderer::register_fabric_files` is the shared half).
+/// No files on the web: the page's glue fetches the fabric's six images and calls
+/// `bloom_register_fabric_bytes`; this form exists for the FFI manifest and returns 0.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn bloom_register_fabric(
@@ -310,6 +310,58 @@ pub fn bloom_register_fabric(
 ) -> f64 {
     0.0
 }
+/// `bloom_register_fabric` with the six images as whole files' bytes (the glue fetches
+/// `<prefix>_albedo.png`, `_ao.png`, `_rough.png`, `_height.png`, `_sheen.png` and
+/// `_normal.png`). 1 when registered.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn bloom_register_fabric_bytes(
+    name: String,
+    albedo: &[u8],
+    occlusion: &[u8],
+    roughness: &[u8],
+    height: &[u8],
+    sheen: &[u8],
+    normal: &[u8],
+    tile_m: f64,
+    yarns_u: f64,
+    yarns_v: f64,
+    repeat_u: f64,
+    repeat_v: f64,
+    sheen_r: f64,
+    sheen_g: f64,
+    sheen_b: f64,
+    sheen_roughness: f64,
+) -> f64 {
+    use bloom_shared::renderer::fabric_layer::{FabricDesc, FabricFiles};
+    let desc = FabricDesc::from_numbers(
+        tile_m,
+        [yarns_u, yarns_v],
+        [repeat_u, repeat_v],
+        [sheen_r, sheen_g, sheen_b],
+        sheen_roughness,
+    );
+    let files = FabricFiles {
+        albedo,
+        occlusion,
+        roughness,
+        height,
+        sheen,
+        normal,
+    };
+    match engine()
+        .renderer
+        .register_fabric_files(&name, &desc, &files)
+    {
+        Ok(()) => 1.0,
+        Err(error) => {
+            web_sys::console::warn_1(
+                &format!("[bloom] fabric {name:?} not registered: {error:?}").into(),
+            );
+            0.0
+        }
+    }
+}
 #[wasm_bindgen]
 pub fn bloom_set_fabric_material_shift(name: String, moved: f64) -> f64 {
     engine()
@@ -318,7 +370,9 @@ pub fn bloom_set_fabric_material_shift(name: String, moved: f64) -> f64 {
 }
 #[wasm_bindgen]
 pub fn bloom_set_fabric_detail(level: f64) -> f64 {
-    engine().renderer.set_fabric_detail(level.clamp(0.0, 2.0) as u32);
+    engine()
+        .renderer
+        .set_fabric_detail(level.clamp(0.0, 2.0) as u32);
     1.0
 }
 #[wasm_bindgen]
