@@ -5,8 +5,8 @@
 //! docs/gpu-interface.md, and its template in native/bgpu/tests/external_backend_template), and
 //! the API a program written against bgpu may count on, whatever the backend.
 //!
-//! It cannot drift: Rust compiles it against every backend, and `tools/gpu_interface.py --check`
-//! (CI, the gpu-facade job) holds its `mod <type>` blocks to the public methods of the backends'
+//! It cannot drift: Rust compiles it against every backend, and `ci/api_check.py --check` (CI,
+//! bgpu.yml's checks job) holds its `mod <type>` blocks to the public methods of the backends'
 //! types: plainly the ones every native backend has, under a `#[cfg]` the ones only some have,
 //! and the script's `API_EXCLUDED` says why any is left out (a test hook, a type not every backend
 //! exports by name). A result type that not every backend exports by name (a future, a mapped
