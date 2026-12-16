@@ -56,6 +56,15 @@ fn engine() -> Option<EngineState> {
 
 /// A square of half size 1 facing the camera, every vertex on joint 1.
 fn cache_square(eng: &mut EngineState) {
+    cache_square_with(eng, None, Default::default());
+}
+
+/// As `cache_square`, with a second UV set and a layered material.
+fn cache_square_with(
+    eng: &mut EngineState,
+    secondary_tex_coords: Option<Vec<[f32; 2]>>,
+    layered_pbr: crate::models::MaterialLayeredPbr,
+) {
     let vertex = |x: f32, y: f32| Vertex3D {
         position: [x, y, 0.0],
         normal: [0.0, 0.0, 1.0],
@@ -76,7 +85,7 @@ fn cache_square(eng: &mut EngineState) {
                 vertex(-1.0, 1.0),
             ]
             .into(),
-            secondary_tex_coords: None,
+            secondary_tex_coords,
             fabric: None,
             indices: vec![0, 1, 2, 0, 2, 3],
             texture_idx: None,
@@ -93,7 +102,7 @@ fn cache_square(eng: &mut EngineState) {
             alpha_coverage_mips: false,
             double_sided: true,
             transmission: Default::default(),
-            layered_pbr: Default::default(),
+            layered_pbr,
             morph: None,
         }]
     ));
@@ -250,4 +259,41 @@ fn a_skinned_mesh_past_the_cut_keeps_its_pose_and_moves_with_its_body() {
             "frame {n} differs from the uncut one in {off} pixels"
         );
     }
+}
+
+/// Cloth with a fabric carries a second UV set the ray scene never reads: the pool keeps its
+/// window. A layered material may read it, and there the pool still steps aside.
+#[test]
+fn a_second_uv_set_takes_the_pool_away_only_from_a_layered_material() {
+    let windows = |uv1: bool, layered: bool| -> Option<usize> {
+        let mut eng = engine()?;
+        eng.renderer.set_path_tracing(0);
+        eng.renderer.set_ssgi_enabled(true);
+        eng.renderer.pt_texture_arrays_enabled = true;
+        eng.renderer.set_ray_scene_skin_pool(true);
+        let material = if layered {
+            crate::models::MaterialLayeredPbr {
+                clearcoat_authored: true,
+                clearcoat_factor: 1.0,
+                ..Default::default()
+            }
+        } else {
+            Default::default()
+        };
+        assert_eq!(material.is_active(), layered);
+        cache_square_with(&mut eng, uv1.then(|| vec![[0.0; 2]; 4]), material);
+        for _ in 0..3 {
+            frame(&mut eng, 0.0);
+        }
+        Some(eng.renderer.pt_dyn_pool.wins.len())
+    };
+    let Some(plain) = windows(false, false) else {
+        return;
+    };
+    assert_eq!(
+        plain, 1,
+        "the pool holds no window for a plain skinned mesh"
+    );
+    assert_eq!(windows(true, false), Some(1), "a second UV set alone");
+    assert_eq!(windows(true, true), Some(0), "a layered material with one");
 }
