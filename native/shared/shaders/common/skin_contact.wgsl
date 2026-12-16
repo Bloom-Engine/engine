@@ -5,10 +5,13 @@
 // A character's tile is a height field of everything over it, seen from the sun, at about a
 // millimetre a texel. SKIN_CONTACT_TAPS texels of it on a disc of SKIN_CONTACT_REACH metres round the
 // point each stand for a patch of whatever the sun meets first there; the share of the cosine-weighted
-// hemisphere those patches fill is summed (the form factor of a small patch facing the sun), and the
-// rest is what the point sees. Exact for one sheet that the sun sees whole; blind to what the sun
-// does not meet first (a cloth beside the skin on the side away from the sun) and to anything beyond
-// the reach: under a sheet without end at height h it finds reach^2 / (reach^2 + h^2) of it.
+// hemisphere those patches fill is summed (the form factor of a small patch), and the rest is what the
+// point sees. The patches are taken to lie as the skin does, which is how a cloth over skin lies: a
+// patch's size is known across the sun only, and its own facing is not in the tile. The taps crowd
+// toward the point, where a patch counts most. Exact for a sheet level with the skin that the sun
+// sees whole; blind to what the sun does not meet first (a cloth beside the skin on the side away
+// from the sun) and to anything beyond the reach: under a sheet without end at height h it finds
+// reach^2 / (reach^2 + h^2) of it.
 //
 // x: the share seen, 0..1. y: how far the first thing between the point and the sun is, in units of
 // the reach, 0 where nothing is: the caller keeps its own guess for the shade of far things.
@@ -49,15 +52,17 @@ fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> v
         let at = vec2<f32>(ndc.x * 0.5 + 0.5, 1.0 - (ndc.y * 0.5 + 0.5)) * dims;
         // the reach in the tile's coordinates, and the patch a tap stands for (across the sun)
         let reach_ndc = SKIN_CONTACT_REACH * length(row_x);
-        let tap_area = 3.14159265 * SKIN_CONTACT_REACH * SKIN_CONTACT_REACH / f32(SKIN_CONTACT_TAPS);
-        // (nearer than this a patch is no longer small against its distance)
-        let least = 0.25 * tap_area;
+        // (a ring of the disc to each tap, as the sun sees it; as the skin lies it is larger by one
+        // over the cosine of the sun on the skin, held under 5)
+        let ring = 2.0 * SKIN_CONTACT_REACH * SKIN_CONTACT_REACH
+            / (f32(SKIN_CONTACT_TAPS) * f32(SKIN_CONTACT_TAPS) * max(abs(dot(geo_n, to_light)), 0.2));
         let ang = character_tile_noise(frag_xy) * 6.2831853;
         let rot = vec2<f32>(cos(ang), sin(ang));
         var filled = 0.0;
         for (var k = 0; k < SKIN_CONTACT_TAPS; k = k + 1) {
             let fk = f32(k);
-            let r = sqrt((fk + 0.5) / f32(SKIN_CONTACT_TAPS)) * reach_ndc;
+            let share = (fk + 0.5) / f32(SKIN_CONTACT_TAPS);
+            let r = share * reach_ndc;
             let a = fk * 2.3999632;
             let o = vec2<f32>(cos(a), sin(a)) * r;
             let step = vec2<f32>(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
@@ -76,8 +81,10 @@ fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> v
             if (above <= 0.0) {
                 continue;
             }
-            let d2 = max(dot(v, v), least);
-            filled += tap_area * above * abs(dot(to_light, v)) / (3.14159265 * d2 * d2);
+            // (pi r dr of the ring over pi; nearer than its own size a patch is not small)
+            let tap_area = ring * (fk + 0.5);
+            let d2 = max(dot(v, v), 0.25 * tap_area);
+            filled += tap_area * above * above / (d2 * d2);
         }
         let seen = 1.0 - clamp(filled, 0.0, 1.0) * fade * clamp(skin_weight, 0.0, 1.0);
         // what the sun meets first on its way here, and how far off
