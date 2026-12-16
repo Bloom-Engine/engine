@@ -302,9 +302,15 @@ fn render_the_reference_cases() {
         eprintln!("skip: no GPU adapter");
         return;
     };
+    // (FABRIC_REF_PLAIN=1: the fabric is not registered, and the patches are the plain material)
+    let plain = std::env::var("FABRIC_REF_PLAIN").is_ok_and(|s| s == "1");
     eng.renderer
         .register_fabric(
-            "reference",
+            if plain {
+                "not the patches'"
+            } else {
+                "reference"
+            },
             &desc,
             &FabricMaps {
                 size,
@@ -430,7 +436,9 @@ fn render_the_reference_cases() {
                 r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
                 // (the cloth moves with its joint)
                 let mut joint = IDENTITY;
-                if handle == 2 {
+                // (FABRIC_REF_SIDEWAYS=1: the cylinder itself moved, to show what that measures)
+                let sideways = std::env::var("FABRIC_REF_SIDEWAYS").is_ok_and(|s| s == "1");
+                if handle == 2 && !sideways {
                     // (round the cylinder's axis: the cloth slides and the cylinder stays, or
                     // the shading across it would move under the measured region and count
                     // as flicker)
