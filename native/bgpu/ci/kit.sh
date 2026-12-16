@@ -61,7 +61,9 @@ row() {
   shift 2
   echo "== $title"
   if ! "$@" > "$out/$log" 2>&1; then
-    grep -E "panicked|FAILED|failed|error(\[|:)|^golden|KIT PROVED|skip:" "$out/$log" | head -40
+    grep -E "panicked|FAILED|failed|error(\[|:)|^golden|KIT PROVED|skip:|fatal runtime" "$out/$log" | head -40
+    # The last test begun: with one thread (Metal's library row), the one that aborted the run.
+    echo "last begun: $(grep -E "^test " "$out/$log" | tail -1 | cut -c1-200)"
     failed "$title (log: $log)"
   fi
   grep -E "^test result" "$out/$log" | tail -3
@@ -147,8 +149,13 @@ case "$target" in
     export BGPU_VULKAN_RIG_REQUIRED=1
     ;;
 esac
+# On Metal one test at a time: an Objective-C exception thrown inside a test aborts the whole
+# process ("Rust cannot catch foreign exceptions") with no test named, and one thread makes the
+# last "test <name> ..." line the test that threw. That line is shown on a failure.
+threads=()
+[ "$target" = metal ] && threads=(--test-threads=1)
 row library.log "bgpu's library tests on $target" \
-  cargo test --release --locked ${features[@]+"${features[@]}"} --lib -- --nocapture
+  cargo test --release --locked ${features[@]+"${features[@]}"} --lib -- --nocapture ${threads[@]+"${threads[@]}"}
 for line in "${lines[@]}"; do
   need library.log "$line" "a library test did not reach its end"
 done
