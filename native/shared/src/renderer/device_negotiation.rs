@@ -138,10 +138,7 @@ pub async fn request_device_with_fallback(
 ) -> Result<NegotiatedDevice, String> {
     let plans = build_device_request_plans(adapter.features(), &adapter.limits(), options)?;
     let preferred = &plans[0];
-    match adapter
-        .request_device(&preferred.descriptor())
-        .await
-    {
+    match adapter.request_device(&preferred.descriptor()).await {
         Ok((device, queue)) => Ok(NegotiatedDevice {
             device,
             queue,
