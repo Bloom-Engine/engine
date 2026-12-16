@@ -122,6 +122,14 @@ impl Renderer {
         }
     }
 
+    /// The scattering pipelines again, for a changed profile (its transmission
+    /// is compiled in).
+    pub(super) fn rebuild_skin_scattering_pipelines(&mut self) {
+        if self.skin_profiles.scattering_pipelines.is_some() {
+            self.skin_profiles.scattering_pipelines = Some(self.create_skin_pipelines(true));
+        }
+    }
+
     fn create_skin_pipelines(&self, scattering: bool) -> [MeshPipelines; 2] {
         let base = specialized_scene_shader_source_from(
             mobile_shading::scene_shader(SCENE_SHADER),
@@ -136,7 +144,12 @@ impl Renderer {
         };
         let source = skin_shader_source(&base);
         let source = if scattering {
-            skin_scattering_shader_source(&source)
+            skin_scattering_shader_source(
+                &source,
+                self.skin_scattering
+                    .transmission()
+                    .filter(|_| crate::character_shadows::decided() > 0),
+            )
         } else {
             source
         };
@@ -289,7 +302,10 @@ fn skin_shader_source(base: &str) -> String {
 /// colour target. Direct light adds itself in `shade_pbr_f0` (the sun's shadow
 /// is handed to it); the indirect diffuse light is what `lit` holds before the
 /// direct lights, and the diffuse environment.
-fn skin_scattering_shader_source(skin: &str) -> String {
+fn skin_scattering_shader_source(
+    skin: &str,
+    transmission: Option<super::skin_scattering::Transmission>,
+) -> String {
     const EDITS: [(&str, &str); 5] = [
         ("    @location(3) albedo: vec4<f32>,\n};",
          "    @location(3) albedo: vec4<f32>,\n    @location(4) skin_light: vec4<f32>,\n};"),
@@ -298,13 +314,24 @@ fn skin_scattering_shader_source(skin: &str) -> String {
         ("    let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);",
          "    let skin_indirect = lit;\n    let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);"),
         ("        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,",
-         "        skin_light_scale = direct_shadow;\n        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,"),
+         "        skin_light_scale = direct_shadow;\n        lit += skin_transmission(in.world_pos, normalize(in.normal)) * lighting.light_color.rgb * lighting.light_dir.w;\n        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,"),
         ("            1.0 - shadow_factor,\n        ),\n    );",
          "            1.0 - shadow_factor,\n        ),\n        skin_light_out(skin_indirect + ibl_diffuse * indirect_shadow, base_color, in.curr_clip.w),\n    );"),
     ];
-    EDITS.iter().fold(skin.to_owned(), |source, (from, to)| {
+    let source = EDITS.iter().fold(skin.to_owned(), |source, (from, to)| {
         replace_once(&source, from, to)
-    })
+    });
+    let vec3 = |v: [f32; 3]| format!("vec3<f32>({:e}, {:e}, {:e})", v[0], v[1], v[2]);
+    let transmission = match transmission {
+        Some(t) => include_str!("../../shaders/common/skin_transmission.wgsl")
+            .replace("SKIN_INV_LENGTH", &vec3(t.inv_length))
+            .replace("SKIN_KM_A", &vec3(t.a))
+            .replace("SKIN_KM_B", &vec3(t.b)),
+        // (no character tiles, so no thickness)
+        None => "fn skin_transmission(world_pos: vec3<f32>, geo_n: vec3<f32>) -> vec3<f32> { return vec3<f32>(0.0); }\n"
+            .to_owned(),
+    };
+    format!("{source}\n{transmission}")
 }
 
 #[cfg(test)]
@@ -329,6 +356,49 @@ mod tests {
                 )
                 .validate(&module)
                 .expect("skin shader validates");
+            }
+        }
+    }
+
+    /// The scattering variant, with and without transmission (which needs the
+    /// character tiles' bindings), parses and validates on every scene variant.
+    #[test]
+    fn the_scattering_variant_validates_on_every_scene_variant() {
+        let transmission = crate::renderer::skin_scattering::Transmission {
+            inv_length: [534.0, 6000.0, 12000.0],
+            a: [1.025, 1.2215, 1.4005],
+            b: [0.225, 0.7015, 0.9805],
+        };
+        for clustered in [false, true] {
+            for virtual_shadows in [false, true] {
+                let base = specialized_scene_shader_source_from(
+                    mobile_shading::scene_shader(SCENE_SHADER),
+                    clustered,
+                    virtual_shadows,
+                );
+                let tiles = crate::character_shadows::scene_shader(&base);
+                for (source, transmission) in [
+                    (base.to_string(), None),
+                    (tiles.clone(), None),
+                    (tiles, Some(transmission)),
+                ] {
+                    let skin =
+                        skin_scattering_shader_source(&skin_shader_source(&source), transmission);
+                    assert!(skin.contains("@location(4) skin_light: vec4<f32>,"));
+                    for code in [
+                        skin.clone(),
+                        layered_pbr_scene::strip_prepassed_discard(&skin),
+                    ] {
+                        let module = gpu::naga::front::wgsl::parse_str(&code)
+                            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+                        gpu::naga::valid::Validator::new(
+                            gpu::naga::valid::ValidationFlags::all(),
+                            gpu::naga::valid::Capabilities::all(),
+                        )
+                        .validate(&module)
+                        .expect("validates");
+                    }
+                }
             }
         }
     }

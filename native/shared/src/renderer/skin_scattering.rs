@@ -32,6 +32,22 @@
 //! through the taps between, so a surface seen at a slant or curving away is
 //! spread by its own millimetres and nothing crosses a step in depth.
 //!
+//! Transmission (an ear, a nose wing, a finger against the sun): where a
+//! character shadow tile covers the skin, the tile's depth gives the thickness of
+//! what the sun crossed to reach a surface facing away from it, and the light
+//! that comes through is Kubelka and Munk's for a layer that thick whose
+//! reflectance when infinitely thick is the albedo, falling off with the
+//! diffusion length of the random walk the radius stands for
+//! (`mean free path / sqrt(3 (1 - alpha))`, alpha by Cycles' van de Hulst fit).
+//! Burley's fit ends sooner than that walk's far tail, so the passes above do
+//! not carry this light. It is weighted by the squared cosine between the
+//! surface and the sun: a slab crossed squarely gets all of it, and round a
+//! convex terminator, where the chord is short but the light would have to
+//! enter and leave at a graze, the surface kernel is left to itself. The tile
+//! holds the nearest caster of any kind, so a cloth within millimetres on the
+//! sun's side of a thin piece of skin counts as skin. Faded out as a tile's
+//! texel passes 1.5 to 4 mm. Sun only.
+//!
 //! What it does not do: screen-space indirect light is added later, at the
 //! composite, and is not spread (it does not change over millimetres). Under an
 //! orthographic camera the path over the surface is measured in the image plane
@@ -207,9 +223,64 @@ fn burley_s(albedo: f64) -> f64 {
 /// its random walk and its Burley profile alike (`0.25 / pi`).
 const MEAN_FREE_PATH_PER_RADIUS: f64 = 0.25 * std::f64::consts::FRAC_1_PI;
 
+/// The single-scatter albedo at which an isotropic random walk reflects the
+/// surface albedo: Cycles' fit (van de Hulst), at anisotropy 0.
+fn single_scatter_albedo(albedo: f64) -> f64 {
+    let blend = albedo.powf(0.25);
+    let alpha = (1.0 - blend)
+        * 1.826_052_378_2
+        * (5.112_467_903_288 * albedo).atan().powf(1.096_861_024_24)
+        + blend
+            * 0.496_310_210_422
+            * (4.235_009_036_500_88 * albedo)
+                .atan()
+                .powf(2.406_029_994_08);
+    alpha.clamp(0.0, 0.999_999)
+}
+
+/// What comes through a layer of skin, per channel, as WGSL constants for the
+/// skin's shader: 1 / diffusion length (1/m) and Kubelka and Munk's a and b.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Transmission {
+    pub inv_length: [f32; 3],
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+}
+
+impl Transmission {
+    fn new(radius_mm: [f32; 3], albedo: [f32; 3]) -> Self {
+        let channel = |c: usize| {
+            let reflectance = (albedo[c] as f64).clamp(0.01, 0.99);
+            let mean_free_path = radius_mm[c] as f64 * 1.0e-3 * MEAN_FREE_PATH_PER_RADIUS;
+            let alpha = single_scatter_albedo(reflectance);
+            let length = mean_free_path / (3.0 * (1.0 - alpha)).sqrt();
+            let a = 0.5 * (1.0 / reflectance + reflectance);
+            (
+                if length > 0.0 { 1.0 / length } else { 1.0e9 },
+                a,
+                (a * a - 1.0).sqrt(),
+            )
+        };
+        let (r, g, b) = (channel(0), channel(1), channel(2));
+        Self {
+            inv_length: [r.0 as f32, g.0 as f32, b.0 as f32],
+            a: [r.1 as f32, g.1 as f32, b.1 as f32],
+            b: [r.2 as f32, g.2 as f32, b.2 as f32],
+        }
+    }
+
+    /// The share of the light on one face that leaves the other, `thickness` metres on.
+    #[cfg(test)]
+    fn through(&self, c: usize, thickness: f32) -> f32 {
+        let x = thickness * self.inv_length[c];
+        self.b[c] / (self.a[c] * x.sinh() + self.b[c] * x.cosh())
+    }
+}
+
 /// A profile as the passes read it.
 #[derive(Clone, Debug, PartialEq)]
 struct Profile {
+    transmission: Transmission,
     /// Burley's d per channel, metres.
     d: [f64; 3],
     /// Where the kernel is cut, metres.
@@ -247,6 +318,7 @@ impl Profile {
             })
             .collect();
         Self {
+            transmission: Transmission::new(radius_mm, albedo),
             d,
             reach: reach as f32,
             // int |x| K(x) dx over the line-spread kernel = 5 d / pi
@@ -308,6 +380,11 @@ impl SkinScattering {
             Some(profile) if self.active() => profile.mean,
             _ => 0.0,
         }
+    }
+
+    /// What the skin's shader lets through thin skin; none without a profile.
+    pub(super) fn transmission(&self) -> Option<Transmission> {
+        self.profile.as_ref().map(|p| p.transmission)
     }
 
     /// The main pass's fifth attachment, where it exists.
@@ -579,6 +656,8 @@ impl Renderer {
             gpu.upload(&self.queue, profile);
         }
         self.skin_scattering.profile = profile;
+        // (the transmission's constants are in the skin's shader)
+        self.rebuild_skin_scattering_pipelines();
         self.rebind_skin_profiles();
         true
     }
@@ -603,7 +682,11 @@ impl Renderer {
         encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
-        if !self.skin_scattering.drawn.replace(false) || !self.skin_scattering.active() {
+        // (BLOOM_SKIP=skin_scattering: the skin's own shading as it is before the passes)
+        if !self.skin_scattering.drawn.replace(false)
+            || !self.skin_scattering.active()
+            || self.dbg_skip("skin_scattering")
+        {
             return;
         }
         let state = &mut self.skin_scattering;
@@ -749,6 +832,23 @@ mod tests {
             })
             .sum();
         assert!((mean / profile.mean as f64 - 1.0).abs() < 1e-3, "{mean}");
+    }
+
+    #[test]
+    fn transmission_follows_the_walk_s_diffusion_length() {
+        // Cycles' fit at albedo 0.8 and anisotropy 0
+        assert!((single_scatter_albedo(0.8) - 0.9919).abs() < 2e-3);
+        let t = Transmission::new([3.67, 1.37, 0.68], [0.8, 0.52, 0.42]);
+        // red: mean free path 0.292 mm, diffusion length about 1.9 mm
+        let length_mm = 1000.0 / t.inv_length[0];
+        assert!((1.7..2.1).contains(&length_mm), "{length_mm}");
+        // nothing in the way: all of it; and less through more
+        for c in 0..3 {
+            assert!((t.through(c, 0.0) - 1.0).abs() < 1e-6);
+            assert!(t.through(c, 0.004) < t.through(c, 0.002));
+        }
+        // green and blue do not cross 2 mm
+        assert!(t.through(1, 0.002) < 0.01 && t.through(2, 0.002) < 0.01);
     }
 
     #[test]
