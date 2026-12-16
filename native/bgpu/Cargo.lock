@@ -28,6 +28,7 @@ name = "bgpu"
 version = "0.1.0-alpha.3"
 dependencies = [
  "ash",
+ "bgpu",
  "bytemuck",
  "dispatch2",
  "libc",
