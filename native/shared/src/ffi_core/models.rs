@@ -1109,19 +1109,10 @@ macro_rules! __bloom_ffi_models {
                         };
                     }
                 };
+                // (the layered-material ones too: clearcoat, sheen, ... kept
+                // their staged index and drew some other texture)
                 for mesh in &mut model.meshes {
-                    let mesh = std::sync::Arc::make_mut(mesh);
-                    remap(&mut mesh.texture_idx);
-                    remap(&mut mesh.normal_texture_idx);
-                    remap(&mut mesh.metallic_roughness_texture_idx);
-                    remap(&mut mesh.emissive_texture_idx);
-                    remap(&mut mesh.occlusion_texture_idx);
-                    if let Some(binding) = &mut mesh.transmission.texture {
-                        remap(&mut binding.runtime_texture_idx);
-                    }
-                    if let Some(binding) = &mut mesh.transmission.thickness_texture {
-                        remap(&mut binding.runtime_texture_idx);
-                    }
+                    std::sync::Arc::make_mut(mesh).for_each_texture_index(&remap);
                 }
                 eng.models.models.alloc(model)
         })

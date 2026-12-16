@@ -172,18 +172,7 @@ fn remap_textures(model: &mut crate::models::ModelData, slots: &[u32]) {
         }
     };
     for mesh in &mut model.meshes {
-        let mesh = Arc::make_mut(mesh);
-        remap(&mut mesh.texture_idx);
-        remap(&mut mesh.normal_texture_idx);
-        remap(&mut mesh.metallic_roughness_texture_idx);
-        remap(&mut mesh.emissive_texture_idx);
-        remap(&mut mesh.occlusion_texture_idx);
-        if let Some(binding) = &mut mesh.transmission.texture {
-            remap(&mut binding.runtime_texture_idx);
-        }
-        if let Some(binding) = &mut mesh.transmission.thickness_texture {
-            remap(&mut binding.runtime_texture_idx);
-        }
+        Arc::make_mut(mesh).for_each_texture_index(&remap);
     }
 }
 
@@ -1159,5 +1148,87 @@ impl WorldStream {
             23 => self.entities.pending_events() as f64,
             _ => 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod remap_tests {
+    use super::remap_textures;
+    use crate::models::{
+        MaterialAlphaMode, MaterialLayeredPbr, MaterialTextureBinding, MaterialTransmission,
+        MeshData, ModelData,
+    };
+    use std::sync::Arc;
+
+    fn binding(staged: u32) -> Option<MaterialTextureBinding> {
+        Some(MaterialTextureBinding {
+            source_texture_index: 0,
+            source_image_index: 0,
+            runtime_texture_idx: Some(staged),
+            transform: Default::default(),
+        })
+    }
+
+    /// A staged model's every texture index becomes its renderer slot, the layered-material
+    /// ones (clearcoat, specular, sheen, anisotropy, iridescence) as well as the plain maps:
+    /// those kept their 1-based staged index and drew whatever texture held that slot.
+    #[test]
+    fn every_texture_index_is_mapped_to_its_slot() {
+        let layered = MaterialLayeredPbr {
+            clearcoat_texture: binding(8),
+            clearcoat_roughness_texture: binding(9),
+            clearcoat_normal_texture: binding(10),
+            specular_texture: binding(11),
+            specular_color_texture: binding(12),
+            sheen_color_texture: binding(13),
+            sheen_roughness_texture: binding(14),
+            anisotropy_texture: binding(15),
+            iridescence_texture: binding(16),
+            iridescence_thickness_texture: binding(17),
+            ..Default::default()
+        };
+        let transmission = MaterialTransmission {
+            texture: binding(6),
+            thickness_texture: binding(7),
+            ..Default::default()
+        };
+        let mesh = MeshData {
+            material_name: None,
+            vertices: Default::default(),
+            secondary_tex_coords: None,
+            indices: Vec::new(),
+            texture_idx: Some(1),
+            normal_texture_idx: Some(2),
+            metallic_roughness_texture_idx: Some(3),
+            specular_glossiness_factor: None,
+            emissive_texture_idx: Some(4),
+            occlusion_texture_idx: Some(5),
+            metallic_factor: 0.0,
+            roughness_factor: 1.0,
+            emissive_factor: [0.0; 3],
+            alpha_mode: MaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.0,
+            alpha_coverage_mips: false,
+            double_sided: false,
+            transmission,
+            layered_pbr: layered,
+            morph: None,
+        };
+        let mut model = ModelData {
+            meshes: vec![Arc::new(mesh)],
+            mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],
+            mesh_cast_shadows: vec![true],
+            mesh_sources: vec![None],
+            source_geometry_sha256: None,
+            bbox_min: [0.0; 3],
+            bbox_max: [0.0; 3],
+        };
+        // Staged index i lands in slot 100 + i.
+        let slots: Vec<u32> = (1..=17).map(|i| 100 + i).collect();
+        remap_textures(&mut model, &slots);
+        let mut seen = Vec::new();
+        Arc::make_mut(&mut model.meshes[0]).for_each_texture_index(|i| seen.push(*i));
+        let want: Vec<Option<u32>> = (1..=17).map(|i| Some(100 + i)).collect();
+        assert_eq!(seen, want);
     }
 }
