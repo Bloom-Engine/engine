@@ -39,11 +39,45 @@ fn character_tile_noise(frag_xy: vec2<f32>) -> f32 {
 const CHARACTER_TILE_SEARCH: i32 = 16;
 const CHARACTER_TILE_TAPS: i32 = 32;
 
+// A 5x5 texel tent in nine bilinear comparisons (Castano 2013), for a penumbra
+// narrower than the tile's texels: a cloth three centimetres off a cheek has one
+// of 0.3 mm. A close-up magnifies the texel, and a sun that grazes the skin
+// stretches it there by one over the cosine (1 mm becomes 5 at 78 degrees); a
+// 2x2 tent shows that as a staircase in the edge, this one as a faint ripple.
+// `plane` is the receiver's change of depth per texel: each comparison is made at
+// the receiver's own depth there, so the wider filter needs no more bias.
+fn character_tile_tent5(layer: i32, shadow_uv: vec2<f32>, depth_ref: f32, plane: vec2<f32>) -> f32 {
+    let dims = vec2<f32>(textureDimensions(shadow_tex));
+    let at = shadow_uv * dims;
+    let base = floor(at + 0.5);
+    let s = at + 0.5 - base;
+    let w0 = 4.0 - 3.0 * s;
+    let w2 = 1.0 + 3.0 * s;
+    // the taps' distances from the receiver, in texels
+    let o0 = (3.0 - 2.0 * s) / w0 - 2.0 - s;
+    let o1 = (3.0 + s) / 7.0 - s;
+    let o2 = s / w2 + 2.0 - s;
+    let wx = vec3<f32>(w0.x, 7.0, w2.x);
+    let wy = vec3<f32>(w0.y, 7.0, w2.y);
+    let ox = vec3<f32>(o0.x, o1.x, o2.x);
+    let oy = vec3<f32>(o0.y, o1.y, o2.y);
+    var lit = 0.0;
+    for (var i = 0; i < 9; i = i + 1) {
+        let x = i % 3;
+        let y = i / 3;
+        let o = vec2<f32>(ox[x], oy[y]);
+        lit += wx[x] * wy[y]
+            * textureSampleCompareLevel(shadow_tex, shadow_samp, shadow_uv + o / dims, layer, depth_ref + dot(plane, o));
+    }
+    return lit / 144.0;
+}
+
 fn sample_character_tile_penumbra(
     layer: i32,
     vp: mat4x4<f32>,
     shadow_uv: vec2<f32>,
     depth_ref: f32,
+    plane: vec2<f32>,
     frag_xy: vec2<f32>,
 ) -> f32 {
     let dims = vec2<f32>(textureDimensions(shadow_tex));
@@ -76,11 +110,11 @@ fn sample_character_tile_penumbra(
     }
     let gap_m = max(depth_ref - sum / count, 0.0) / ndc_per_m;
     let radius = clamp(0.5 * k * gap_m * texels_per_m, 1.0, 48.0);
+    if (radius < 2.0) {
+        return character_tile_tent5(layer, shadow_uv, depth_ref, plane);
+    }
     // the receiver plane leans across a wide disc: a little more bias with the radius
     let ref_wide = depth_ref - (radius - 1.0) * 0.6 * ndc_per_m / texels_per_m;
-    if (radius < 2.0) {
-        return pcf_tent4(layer, shadow_uv, texel, ref_wide) * 0.25;
-    }
     var lit = 0.0;
     for (var i = 0; i < CHARACTER_TILE_TAPS; i = i + 1) {
         let fi = f32(i);
@@ -142,7 +176,18 @@ fn sample_character_shadow(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2
         let depth_ref = ndc.z - max(t.lo.w * (0.5 + slope), TILE_MIN_BIAS) * ndc_per_m;
         let layer = i32(character_shadows.count.y + i);
         if (lighting.light_color.w > 0.0) {
-            return vec2<f32>(sample_character_tile_penumbra(layer, t.vp, uv, depth_ref, frag_xy), 1.0);
+            // the receiver's plane in the tile: depth per texel along u and v (v runs
+            // against the light's up axis), at most the slope the bias allows for
+            let across = vec2<f32>(
+                dot(geo_n, normalize(vec3<f32>(t.vp[0][0], t.vp[1][0], t.vp[2][0]))),
+                -dot(geo_n, normalize(vec3<f32>(t.vp[0][1], t.vp[1][1], t.vp[2][1]))),
+            );
+            let lean = across / max(ndl, 0.05);
+            let plane = lean * min(1.0, 8.0 / max(length(lean), 1e-4)) * t.lo.w * ndc_per_m;
+            return vec2<f32>(
+                sample_character_tile_penumbra(layer, t.vp, uv, depth_ref, plane, frag_xy),
+                1.0,
+            );
         }
         let texel = 1.0 / vec2<f32>(textureDimensions(shadow_tex));
         return vec2<f32>(pcf_poisson16(layer, uv, texel * 1.5, depth_ref) / 16.0, 1.0);
