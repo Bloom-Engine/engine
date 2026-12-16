@@ -180,9 +180,9 @@ esac
 
 # Not judged, and to go when the cause is known: on WARP the refit ordering's test program dies of
 # an access violation in most runs of row 2, before either of its two tests prints a line. Here it
-# runs three more times, before that row: its two tests one at a time, then each alone with the
-# debug layer asked for (BGPU_VALIDATION=1). Each run's exit status and telling lines go to the
-# results; none of them fails the kit.
+# runs five more times, before that row: its two tests one at a time, each alone with the debug
+# layer asked for (BGPU_VALIDATION=1), both at once with the layer, and both at once without it.
+# Each run's exit status and telling lines go to the results; none of them fails the kit.
 look() {
   local log="$1" title="$2" status=0
   shift 2
@@ -198,6 +198,11 @@ if [ "$target" = warp ]; then
     env BGPU_VALIDATION=1 "${refit[@]}" --exact a_refit_is_ordered_after_the_previous_trace
   look refit-no-residency-layer.log "the refit ordering without residency sets, alone, debug layer asked for" \
     env BGPU_VALIDATION=1 "${refit[@]}" --exact a_refit_is_ordered_after_the_previous_trace_without_residency_sets
+  # Both tests at once, as row 2 runs them: with the debug layer asked for, then without it (a
+  # second sample of row 2's own case, for a rate).
+  look refit-both-layer.log "the refit ordering, both tests at once, debug layer asked for" \
+    env BGPU_VALIDATION=1 "${refit[@]}"
+  look refit-both.log "the refit ordering, both tests at once" "${refit[@]}"
 fi
 
 # 2. The tests of bgpu's API (native/bgpu/tests): the golden pictures, device negotiation, ray
