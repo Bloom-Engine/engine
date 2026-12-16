@@ -1,0 +1,115 @@
+"""Measure a rendered reference case: the numbers spec.json's "measure" entries name.
+
+    blender --background --factory-startup --python measure.py -- spec.json <dir with <case>.exr> [--json out.json]
+
+Any linear EXR of the same size and camera can be measured the same way, so the engine's render of a case
+(written as EXR) and Cycles' are compared number for number:
+- slab_shadow_edge: per channel, where the light falls to 50 %, 10 % and 1 % of the lit level, in mm from
+  the geometric shadow edge (positive into the shadow);
+- fins_backlit: mean RGB at each fin's centre, as a fraction of the sun's irradiance;
+- sphere_nose, sphere_cheek: per channel, the arc angle from the terminator (positive on the lit side)
+  where the light falls to 10 % and 1 % of its level 30 degrees into the lit side.
+"""
+
+import json
+import math
+import os
+import sys
+
+import bpy
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+spec = json.load(open(argv[0]))
+folder = argv[1]
+out_json = argv[argv.index("--json") + 1] if "--json" in argv else None
+
+
+def load(path):
+    img = bpy.data.images.load(path)
+    w, h = img.size
+    px = list(img.pixels)  # rows from the bottom, RGBA floats
+    def at(x, y):
+        i = ((h - 1 - y) * w + x) * 4
+        return px[i:i + 3]
+    return w, h, at
+
+
+def world_to_px(case, w, h, x, y):
+    c = case["camera"]
+    width = c["ortho_width"]
+    return (int((x - c["position"][0]) / width * w + w / 2), int(h / 2 - (y - c["position"][1]) / width * h))
+
+
+def reach(values, level_lit, start, step, frac):
+    """Distance in samples from start, walking by step, until the value drops under frac * level_lit."""
+    i = start
+    while 0 <= i < len(values):
+        if values[i] < frac * level_lit:
+            return abs(i - start)
+        i += step
+    return None
+
+
+results = {}
+for case in spec["cases"]:
+    path = os.path.join(folder, case["name"] + ".exr")
+    if not os.path.exists(path):
+        continue
+    w, h, at = load(path)
+    r = {}
+    if case["name"] == "slab_shadow_edge":
+        # the shadow of the bar spans x in [x0, x1]: the bar's footprint moved along the sun by its height
+        bar = case["geometry"][1]
+        d = case["sun"]["direction"]
+        shift = -bar["center"][2] * d[0] / d[2]
+        edge = bar["center"][0] - bar["size"][0] / 2 + shift
+        y = h // 2
+        mm_per_px = case["camera"]["ortho_width"] / w * 1000.0
+        ex = world_to_px(case, w, h, edge, 0)[0]
+        rows = [[at(x, yy) for x in range(w)] for yy in range(y - 8, y + 8)]
+        for ch, name in enumerate("rgb"):
+            values = [sum(row[x][ch] for row in rows) / len(rows) for x in range(w)]
+            lit = sum(values[: w // 10]) / (w // 10)
+            r[name] = {"lit": round(lit, 4)}
+            for f in (0.5, 0.1, 0.01):
+                x = 0
+                while x < w and values[x] >= f * lit:
+                    x += 1
+                # signed, from the geometric shadow edge: positive into the shadow
+                r[name][f"reach_{f * 100:g}pct_mm"] = round((x - ex) * mm_per_px, 3)
+    elif case["name"] == "fins_backlit":
+        half = case["measure"]["region_half_m"]
+        irr = case["sun"]["irradiance_w_m2"]
+        fins = []
+        for (cx, cy) in case["measure"]["regions"]:
+            x0, y0 = world_to_px(case, w, h, cx - half, cy + half)
+            x1, y1 = world_to_px(case, w, h, cx + half, cy - half)
+            acc = [0.0, 0.0, 0.0]
+            n = 0
+            for yy in range(y0, y1):
+                for xx in range(x0, x1):
+                    p = at(xx, yy)
+                    acc = [a + b for a, b in zip(acc, p)]
+                    n += 1
+            fins.append([round(a / n / irr * math.pi, 5) for a in acc])
+        r["fins_rgb_over_irradiance"] = fins
+    elif case["name"].startswith("sphere_"):
+        g = case["geometry"][0]
+        px0, py = world_to_px(case, w, h, g["center"][0], g["center"][1])
+        rpx = g["radius"] / case["camera"]["ortho_width"] * w
+        for ch, name in enumerate("rgb"):
+            def val(deg):
+                x = px0 + rpx * math.sin(math.radians(deg))
+                return sum(at(min(w - 1, max(0, int(round(x)))), yy)[ch] for yy in range(py - 2, py + 3)) / 5
+            ref = val(30.0)
+            r[name] = {}
+            for f in (0.1, 0.01):
+                deg = 30.0
+                while deg > -89.0 and val(deg) > f * ref:
+                    deg -= 0.1
+                r[name][f"deg_at_{f * 100:g}pct"] = round(deg, 1)
+    results[case["name"]] = r
+
+print(json.dumps(results, indent=2))
+if out_json:
+    json.dump(results, open(out_json, "w"), indent=2)
