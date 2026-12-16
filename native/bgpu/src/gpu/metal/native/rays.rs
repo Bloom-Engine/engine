@@ -343,6 +343,15 @@ impl Device {
         desc: &MTLAccelerationStructureDescriptor,
         label: Label<'_>,
     ) -> AccelerationStructure {
+        // Without the feature Metal may throw an Objective-C exception here (a device that
+        // does not support ray tracing, such as a virtual machine's GPU), which Rust cannot
+        // catch: the program aborts. A plain panic, as on Vulkan and D3D12, names the cause.
+        assert!(
+            self.0
+                .features
+                .contains(crate::gpu::Features::EXPERIMENTAL_RAY_QUERY),
+            "gpu: an acceleration structure {label:?} on a device made without EXPERIMENTAL_RAY_QUERY"
+        );
         let raw = &self.0.raw;
         let size = raw.accelerationStructureSizesWithDescriptor(desc);
         let out = raw.newAccelerationStructureWithSize(size.accelerationStructureSize);
@@ -574,7 +583,9 @@ mod tests {
         VertexFormat,
     };
 
-    fn device() -> Option<(Device, super::super::Queue)> {
+    /// A device with ray queries: None where there is no Metal device, Some(None) where the
+    /// device cannot trace rays (a CI runner's virtual GPU), which is said and skipped.
+    fn device() -> Option<Option<(Device, super::super::Queue)>> {
         let instance = crate::gpu::Instance::new(crate::gpu::InstanceDescriptor {
             backends: crate::gpu::Backends::all(),
             ..crate::gpu::InstanceDescriptor::new_without_display_handle_from_env()
@@ -583,7 +594,18 @@ mod tests {
             instance.request_adapter(&crate::gpu::RequestAdapterOptions::default()),
         )
         .ok()?;
-        pollster::block_on(adapter.request_device(&Default::default())).ok()
+        let rays = crate::gpu::Features::EXPERIMENTAL_RAY_QUERY;
+        if !adapter.features().contains(rays) {
+            eprintln!("skip: {} cannot trace rays", adapter.get_info().name);
+            return Some(None);
+        }
+        let desc = crate::gpu::DeviceDescriptor {
+            required_features: rays,
+            ..Default::default()
+        };
+        Some(Some(
+            pollster::block_on(adapter.request_device(&desc)).ok()?,
+        ))
     }
 
     /// A macOS CI runner has a Metal device: there, finding none fails rather than passes.
@@ -615,6 +637,28 @@ mod tests {
         )
     }
 
+    /// Without EXPERIMENTAL_RAY_QUERY an acceleration structure is a Rust panic that names the
+    /// feature, before Metal is asked (a device that cannot trace rays throws an Objective-C
+    /// exception there, which aborts the program).
+    #[test]
+    #[should_panic(expected = "EXPERIMENTAL_RAY_QUERY")]
+    fn an_acceleration_structure_needs_the_feature() {
+        let instance = crate::gpu::Instance::new(crate::gpu::InstanceDescriptor {
+            backends: crate::gpu::Backends::all(),
+            ..crate::gpu::InstanceDescriptor::new_without_display_handle_from_env()
+        });
+        let found = pollster::block_on(
+            instance.request_adapter(&crate::gpu::RequestAdapterOptions::default()),
+        )
+        .ok()
+        .and_then(|adapter| pollster::block_on(adapter.request_device(&Default::default())).ok());
+        let Some((device, _queue)) = found else {
+            no_device();
+            panic!("EXPERIMENTAL_RAY_QUERY: no device, nothing to check");
+        };
+        mesh(&device);
+    }
+
     const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
     /// Three instances of two meshes, traced in four compute passes of one command buffer. With
@@ -623,8 +667,10 @@ mod tests {
     /// submitted after it left are done.
     #[test]
     fn a_frame_names_the_scene_meshes_once() {
-        let Some((device, queue)) = device() else {
-            no_device();
+        let Some(found) = device() else {
+            return no_device();
+        };
+        let Some((device, queue)) = found else {
             return;
         };
         let (a, b) = (mesh(&device), mesh(&device));
