@@ -17,6 +17,37 @@ pub struct FabricFiles<'a> {
     pub normal: &'a [u8],
 }
 
+impl FabricDesc {
+    /// A fabric as the script calls give it, the same on every platform: counts that are not
+    /// whole numbers of zero or more become 0 (and are refused at registration), the colour
+    /// range is left to be worked out from the files, the fuzz takes the built-in lobe.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_numbers(
+        tile_m: f64,
+        yarns: [f64; 2],
+        weave_repeat: [f64; 2],
+        sheen: [f64; 3],
+        sheen_roughness: f64,
+    ) -> Self {
+        let whole = |v: f64| {
+            if v.is_finite() && v >= 0.0 {
+                v as u32
+            } else {
+                0
+            }
+        };
+        Self {
+            tile_m: tile_m as f32,
+            yarns: yarns.map(whole),
+            weave_repeat: weave_repeat.map(whole),
+            range: [1.0; 3],
+            sheen: sheen.map(|v| v as f32),
+            sheen_roughness: sheen_roughness as f32,
+            sheen_fit: None,
+        }
+    }
+}
+
 impl Renderer {
     /// `register_fabric` from a fabric's files. `desc.range` is worked out from the colour and
     /// need not be given.

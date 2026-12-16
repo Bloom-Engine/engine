@@ -616,22 +616,13 @@ macro_rules! __bloom_ffi_visual {
                 let name = $crate::string_header::str_from_header(name);
                 let prefix = $crate::string_header::str_from_header(prefix);
                 let prefix: &str = &bloom_resolve_asset_path(prefix);
-                let whole = |v: f64| {
-                    if v.is_finite() && v >= 0.0 {
-                        v as u32
-                    } else {
-                        0
-                    }
-                };
-                let desc = $crate::renderer::fabric_layer::FabricDesc {
-                    tile_m: tile_m as f32,
-                    yarns: [whole(yarns_u), whole(yarns_v)],
-                    weave_repeat: [whole(repeat_u), whole(repeat_v)],
-                    range: [1.0; 3],
-                    sheen: [sheen_r as f32, sheen_g as f32, sheen_b as f32],
-                    sheen_roughness: sheen_roughness as f32,
-                    sheen_fit: None,
-                };
+                let desc = $crate::renderer::fabric_layer::FabricDesc::from_numbers(
+                    tile_m,
+                    [yarns_u, yarns_v],
+                    [repeat_u, repeat_v],
+                    [sheen_r, sheen_g, sheen_b],
+                    sheen_roughness,
+                );
                 match engine()
                     .renderer
                     .register_fabric_prefix(name, &desc, prefix)
