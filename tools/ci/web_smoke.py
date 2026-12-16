@@ -599,9 +599,11 @@ def main() -> int:
     command = [browser, "--headless=new", "--disable-features=MacAppCodeSignClone"]
     if firefox:
         Path(profile, "user.js").write_text(FIREFOX_PREFS, encoding="utf-8")
+        # With a window: a headless Firefox gives no WebGPU adapter, whatever its preferences
+        # (issue 600: asked of a page with no Bloom in it, on the hosted macOS runner, headless
+        # gave none for any options and a Firefox with a window gave one).
         command = [
             browser,
-            "--headless",
             "--no-remote",
             f"--profile={profile}",
             f"--remote-debugging-port={debug_port}",

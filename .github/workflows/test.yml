@@ -1047,7 +1047,8 @@ jobs:
   # Linux-built package is validated in macOS Chrome, which has a working hosted WebGPU
   # presentation path.
   #
-  # The smoke on Bloom's own WebGPU backend, in Chrome and in Firefox (WebDriver BiDi), when the
+  # The smoke on Bloom's own WebGPU backend, in Chrome and in Firefox (WebDriver BiDi; with a
+  # window, as a headless Firefox gives no WebGPU adapter), when the
   # web paths changed. A finding does not gate while the web default is wgpu; each browser's line
   # goes to the job summary. A run that proved nothing (no browser, no result) fails.
   #
