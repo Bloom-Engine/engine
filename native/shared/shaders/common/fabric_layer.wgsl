@@ -41,6 +41,11 @@ struct FabricUniforms {
     seen_sky_hi: vec4<f32>,
     // xy = variation in width and shade, zw = yarns per tile along u and v
     threads: vec4<f32>,
+    // At level 0 the tile stands in for the sum over the yarns.
+    level0_diffuse: array<vec4<f32>, 8>,
+    level0_diffuse_turn: array<vec4<f32>, 8>,
+    level0_fuzz: array<vec4<f32>, 8>,
+    level0_fuzz_turn: array<vec4<f32>, 8>,
 };
 
 @group(2) @binding(11) var fabric_colour_tex: texture_2d<f32>;
@@ -52,8 +57,8 @@ struct FabricUniforms {
 
 // Whether the fabric's normal map is read (the full shader), or colour and packed only.
 const FABRIC_NORMAL: bool = true;
-// How much of the light on the yarns is worked out (`set_fabric_detail`). 0: the fabric's maps
-// alone, lit as any surface. 1: the sun's light summed at three points of the yarns' normals,
+// How much of the light on the yarns is worked out (`set_fabric_detail`). 0: the tile's tables
+// for the sun in full shading. 1: the sun's light summed at three points of the yarns' normals,
 // its fuzz as the fitted lobe. 2: the sun's specular and fuzz summed over five facets as well.
 // Lamps take the mean normal's lobes at every level: there are many of them.
 const FABRIC_DETAIL: i32 = 2;
@@ -490,6 +495,30 @@ fn fabric_far_fuzz(at: FabricAt, lobe: f32) -> f32 {
     return max(lobe + dot(row + turn * at.turn, at.by_light) * clamp(fabric_variance / tile, 0.0, 1.0), 0.0);
 }
 
+// Keep the plain light where a pixel sees single yarns.
+var<private> fabric_sun: bool = false;
+
+fn fabric_level0(l: vec3<f32>) -> vec2<f32> {
+    // Other directional lights can call the same light function.
+    if (!fabric_sun) { return vec2<f32>(1.0); }
+    let factors = fabric_tile_factors(l);
+    // Light from behind must gain nothing from the yarns.
+    return select(factors, min(factors, vec2<f32>(1.0)), dot(fabric_under, l) <= 0.0);
+}
+
+fn fabric_tile_factors(l: vec3<f32>) -> vec2<f32> {
+    let tile = dot(fabric.relief.xy, fabric.relief.xy);
+    if (tile <= 1e-6) { return vec2<f32>(1.0); }
+    let at = fabric_at(l);
+    let diffuse = mix(fabric.level0_diffuse[at.row], fabric.level0_diffuse[at.row + 1u], at.between_rows);
+    let diffuse_turn = mix(fabric.level0_diffuse_turn[at.row], fabric.level0_diffuse_turn[at.row + 1u], at.between_rows);
+    let fuzz = mix(fabric.level0_fuzz[at.row], fabric.level0_fuzz[at.row + 1u], at.between_rows);
+    let fuzz_turn = mix(fabric.level0_fuzz_turn[at.row], fabric.level0_fuzz_turn[at.row + 1u], at.between_rows);
+    let factors = vec2<f32>(dot(diffuse + diffuse_turn * at.turn, at.by_light),
+                            dot(fuzz + fuzz_turn * at.turn, at.by_light));
+    return mix(vec2<f32>(1.0), max(factors, vec2<f32>(0.0)), clamp(fabric_variance / tile, 0.0, 1.0));
+}
+
 // The factors of one light on the diffuse part (x) and the fuzz (y): what is seen of raised yarns at
 // this angle, and how it is lit, beside the smooth cloth's whole.
 fn fabric_seen(at: FabricAt) -> vec2<f32> {
@@ -520,6 +549,12 @@ fn fabric_seen_sky(n: vec3<f32>) -> f32 {
 // with the masking of their own roughness in place of the widened one's (`fabric_masking`).
 fn fabric_lobes(l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, specular: vec3<f32>) -> vec3<f32> {
     let mean_normal_specular = specular * fabric_kept;
+    if (FABRIC_DETAIL == 0 && FABRIC_NORMAL) {
+        let factors = fabric_level0(l);
+        // The fuzz ratio already includes its share of n.l.
+        fabric_base_seen = factors.x;
+        return mean_normal_specular + fabric_plain_fuzz * factors.y;
+    }
     if (FABRIC_DETAIL < 1) { return mean_normal_specular + fabric_plain_fuzz; }
     let at = fabric_at(l);
     let cloth = dot(fabric_under, l);
