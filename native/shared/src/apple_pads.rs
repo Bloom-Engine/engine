@@ -125,22 +125,11 @@ pub fn poll_pads(input: &mut InputState, rule: Pad0Rule) {
             }
         }
 
-        let before = NUMBERS.owners;
-        NUMBERS.update(&connected);
-        for pad in 0..MAX_GAMEPADS {
-            let owner = NUMBERS.owners[pad];
-            if owner != before[pad] {
-                // Only when a number changes hands, never every frame: this
-                // also drops the rumble request, and an iPhone without a pad
-                // plays pad 0's as taps of its own.
-                input.set_pad(pad, None);
-                if let Some(new) = owner {
-                    KINDS[pad] = product_kind(new.id as *const AnyObject);
-                }
+        NUMBERS.report(input, &connected, |number, pad, new| {
+            if new {
+                KINDS[number] = product_kind(pad.id as *const AnyObject);
             }
-            if let Some(owner) = owner {
-                input.set_pad(pad, Some(&read_frame(owner, KINDS[pad])));
-            }
-        }
+            read_frame(pad, KINDS[number])
+        });
     }
 }

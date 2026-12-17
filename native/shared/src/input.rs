@@ -96,23 +96,37 @@ impl PadFrame {
 /// Hands out pad numbers to physical pads: a newly connected pad gets the
 /// lowest free number and keeps it until it disconnects. `K` is whatever
 /// identifies a pad to the backend (an XInput slot, a device path).
+///
+/// A released number stays empty until the next poll, and a pad that would
+/// get it waits: handed on at once, it would never read as unavailable and the
+/// game would not hear that a pad was lost.
 pub struct PadSlots<K> {
     owners: [Option<K>; MAX_GAMEPADS],
+    released: [bool; MAX_GAMEPADS],
 }
 
 impl<K: PartialEq> PadSlots<K> {
     pub const fn new() -> Self {
         Self {
             owners: [None, None, None, None],
+            released: [false; MAX_GAMEPADS],
         }
     }
+    /// Call first in every poll: numbers released in the last one are free now.
+    pub fn begin_poll(&mut self) {
+        self.released = [false; MAX_GAMEPADS];
+    }
     /// The pad number of `key`, assigning the lowest free one if it has none.
-    /// None when all are taken.
+    /// None when all are taken, or when that one was released in this poll
+    /// (ask again in the next).
     pub fn claim(&mut self, key: K) -> Option<usize> {
         if let Some(i) = self.owners.iter().position(|o| o.as_ref() == Some(&key)) {
             return Some(i);
         }
         let i = self.owners.iter().position(|o| o.is_none())?;
+        if self.released[i] {
+            return None;
+        }
         self.owners[i] = Some(key);
         Some(i)
     }
@@ -120,6 +134,7 @@ impl<K: PartialEq> PadSlots<K> {
     pub fn release(&mut self, key: &K) -> Option<usize> {
         let i = self.owners.iter().position(|o| o.as_ref() == Some(key))?;
         self.owners[i] = None;
+        self.released[i] = true;
         Some(i)
     }
 }
@@ -933,6 +948,9 @@ mod pad_contract_tests {
         assert_eq!(slots.claim("xinput1"), Some(0));
         assert_eq!(slots.release(&"xinput1"), Some(0));
         assert_eq!(slots.claim("dualsense"), Some(1));
+        // Not in the poll that lost the pad, and no other number instead.
+        assert_eq!(slots.claim("ds4"), None);
+        slots.begin_poll();
         assert_eq!(slots.claim("ds4"), Some(0));
         assert_eq!(slots.claim("a"), Some(2));
         assert_eq!(slots.claim("b"), Some(3));
