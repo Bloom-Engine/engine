@@ -2505,6 +2505,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_fabrics_ready",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_texture_array_anisotropy",
           "params": ["f64"],
           "returns": "f64"

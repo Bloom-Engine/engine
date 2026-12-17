@@ -136,9 +136,15 @@ impl FabricLayer {
     /// Once after the pipelines were made: what to compile in the background, so that neither the
     /// first garment nor the first lamp near one waits for it.
     pub(super) fn to_warm(&mut self) -> Vec<super::lazy_pipeline::WarmHandle> {
-        if !std::mem::take(&mut self.cold) {
-            return Vec::new();
+        if std::mem::take(&mut self.cold) {
+            self.drawn_with()
+        } else {
+            Vec::new()
         }
+    }
+
+    /// What a frame draws cloth with: the set for lamps and the one without.
+    fn drawn_with(&self) -> Vec<super::lazy_pipeline::WarmHandle> {
         let prepassed = super::scene_pass::depth_prepass_draws_default();
         // (cloth is skinned: the full vertex layout alone)
         let full = super::vertex_formats::VertexLayout::Full96;
@@ -715,6 +721,20 @@ impl Renderer {
         }
         self.rebind_fabrics();
         Ok(())
+    }
+
+    /// Whether cloth can be drawn without waiting for its shaders, which compile in the
+    /// background; asked early, it starts that. True with no fabric registered, and on the web,
+    /// where nothing compiles ahead of its first use.
+    pub fn fabrics_ready(&mut self) -> bool {
+        if cfg!(target_arch = "wasm32") || self.fabric_layer.pipelines.is_none() {
+            return true;
+        }
+        let cold = self.fabric_layer.to_warm();
+        if !cold.is_empty() {
+            super::lazy_pipeline::prewarm(&mut self.prewarming, cold);
+        }
+        self.fabric_layer.drawn_with().iter().all(|p| p.is_built())
     }
 
     /// Whether materials whose name ends with `suffix` have their tile-sized cells moved by

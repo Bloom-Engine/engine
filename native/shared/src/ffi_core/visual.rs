@@ -663,6 +663,13 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_fabrics_ready() -> f64 {
+            $crate::ffi::guard("bloom_fabrics_ready", move || {
+                engine().renderer.fabrics_ready() as u8 as f64
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_texture_array_anisotropy(samples: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_texture_array_anisotropy", move || {
                 engine()
