@@ -1,5 +1,5 @@
 {
- "about": "Tiling fabric layer: reference scenes. A patch of cloth carrying one fabric's maps over TEXCOORD_1 in metres (u across the warps, v along the warp), under one sun and a uniform sky, seen square on. Tolerances were fixed before any measurement and are not widened.",
+ "about": "Tiling fabric layer: reference scenes. A patch of cloth carrying one fabric's maps over TEXCOORD_1 in metres (u across the warps, v along the warp), under one sun (or distant lamps in a ring that share its strength: a case's lamps) and a uniform sky, seen square on. Tolerances were fixed before any measurement and are not widened.",
  "image": {
   "width": 512,
   "height": 512,
@@ -186,6 +186,48 @@
    "patch": "cylinder",
    "sun_from_normal_deg": 75,
    "camera_distance_m": 4.0
+  },
+  {
+   "name": "flat_lamps3_30_1p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 30,
+   "lamps": 3,
+   "camera_distance_m": 1.0
+  },
+  {
+   "name": "flat_lamps3_75_1p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 75,
+   "lamps": 3,
+   "camera_distance_m": 1.0
+  },
+  {
+   "name": "cylinder_lamps3_30_1p0m",
+   "patch": "cylinder",
+   "sun_from_normal_deg": 30,
+   "lamps": 3,
+   "camera_distance_m": 1.0
+  },
+  {
+   "name": "flat_lamps8_30_1p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 30,
+   "lamps": 8,
+   "camera_distance_m": 1.0
+  },
+  {
+   "name": "flat_lamps8_75_1p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 75,
+   "lamps": 8,
+   "camera_distance_m": 1.0
+  },
+  {
+   "name": "cylinder_lamps8_30_1p0m",
+   "patch": "cylinder",
+   "sun_from_normal_deg": 30,
+   "lamps": 8,
+   "camera_distance_m": 1.0
   }
  ],
  "shift": "each tile-sized cell of TEXCOORD_1 is moved by a whole number of weave repeats: h = cell_u * 0x9E3779B1 ^ cell_v * 0x85EBCA77 (cells as 32-bit two's complement, products wrapping); h ^= h >> 15; h *= 0x2C1B3C6D; h ^= h >> 12; h *= 0x297A2D39; h ^= h >> 15; the move is (h mod repeats_u, (h >> 16) mod repeats_v) repeats. The reference cuts the patch along the cells and moves each cell's coordinates the same way."
