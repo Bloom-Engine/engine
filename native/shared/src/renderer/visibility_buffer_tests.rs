@@ -145,10 +145,13 @@ fn large_vertex_arenas_split_at_aligned_storage_binding_boundaries() {
     limits.min_storage_buffer_offset_alignment = 256;
     // The arena's 40-byte static vertices: windows of lcm(40, 256) bytes.
     let vertex_stride = std::mem::size_of::<super::super::StaticVertex3D>() as u64;
-    let used_bytes = 2_607_393 * vertex_stride;
+    // More than one window holds (2.6 million filled two at 64 bytes a vertex).
+    let used_bytes = 4_000_000 * vertex_stride;
     let ranges = visibility_vertex_binding_ranges(&limits, 256 * 1024 * 1024, used_bytes);
-    assert_eq!(ranges[0], (0, 134_217_728));
-    assert_eq!(ranges[1], (134_217_728, used_bytes - 134_217_728));
+    // 128 MiB rounded down to whole vertices that also end on a binding's alignment, 1280 bytes.
+    let window = 134_216_960;
+    assert_eq!(ranges[0], (0, window));
+    assert_eq!(ranges[1], (window, used_bytes - window));
     assert_eq!(ranges[2], (0, vertex_stride));
     assert!(ranges
         .iter()
@@ -156,6 +159,14 @@ fn large_vertex_arenas_split_at_aligned_storage_binding_boundaries() {
     assert!(ranges
         .iter()
         .all(|&(offset, _)| offset % u64::from(limits.min_storage_buffer_offset_alignment) == 0));
+    // No vertex lies across two windows.
+    assert!(ranges
+        .iter()
+        .all(|&(offset, size)| offset % vertex_stride == 0 && size % vertex_stride == 0));
+    // What fits in one window is not split.
+    let small = 2_607_393 * vertex_stride;
+    let ranges = visibility_vertex_binding_ranges(&limits, 256 * 1024 * 1024, small);
+    assert_eq!(ranges, [(0, small), (0, vertex_stride), (0, vertex_stride)]);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
