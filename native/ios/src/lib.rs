@@ -517,12 +517,15 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     let bounds: CGRect = msg_send![&*screen, bounds];
     let scale: f64 = msg_send![&*screen, scale];
 
-    let pixel_width = (bounds.size.width * scale) as u32;
-    let pixel_height = (bounds.size.height * scale) as u32;
+    // Already the game's share of the display (setSurfaceScale before initWindow): the first drawable and
+    // render targets, which live through the loading, are never made at the display's full size.
+    let pixel_scale = scale * bloom_shared::display::surface_scale();
+    let pixel_width = (bounds.size.width * pixel_scale) as u32;
+    let pixel_height = (bounds.size.height * pixel_scale) as u32;
 
     // Store scale for touch coordinate conversion (points → pixels)
     SCREEN_SCALE = scale;
-    PIXEL_SCALE = scale;
+    PIXEL_SCALE = pixel_scale;
 
     // Create UIWindow — attached to scene if available, otherwise plain
     let window_cls = AnyClass::get(c"UIWindow").unwrap();
