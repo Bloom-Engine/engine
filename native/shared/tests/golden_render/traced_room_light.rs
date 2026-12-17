@@ -798,6 +798,10 @@ fn glow_against_the_closed_form(name: &str, traced: bool) {
 /// importer puts a model's base colour factor. The sun stands overhead and lights the floor alone; what
 /// is measured is a white wall, which has only the floor's light. Through the traced light and the path
 /// tracer.
+///
+/// And as strongly as the closed form says: a matt floor sends up its colour times the sun's light over
+/// pi, and the wall takes the share of its view that the floor fills. The judge is a wall that glows with
+/// the result. Not for the path tracer, whose surfaces are not plain matt ones: it is printed.
 #[test]
 fn traced_room_light_bounces_a_picture_as_its_linear_colour() {
     bounce_against_the_factor(
@@ -813,6 +817,22 @@ fn probe_room_light_bounces_a_picture_as_its_linear_colour() {
         "probe_room_light_bounces_a_picture_as_its_linear_colour",
         &["probes"],
     );
+}
+
+/// How much of what a point of the wall at (`x`, `y`) sees is the floor in front of it (5 m deep, 5 m
+/// to each side), by the cosine: the form factor of a rectangle at a right angle.
+fn floor_form_factor(x: f64, y: f64) -> f64 {
+    let steps = 200;
+    let d = 5.0 / f64::from(steps);
+    let mut sum = 0.0;
+    for i in -steps..steps {
+        for k in 0..steps {
+            let (dx, z) = ((f64::from(i) + 0.5) * d - x, (f64::from(k) + 0.5) * d);
+            let r2 = dx * dx + y * y + z * z;
+            sum += z * y / (std::f64::consts::PI * r2 * r2) * d * d;
+        }
+    }
+    sum
 }
 
 fn bounce_against_the_factor(name: &str, lights: &[&str]) {
@@ -833,7 +853,23 @@ fn bounce_against_the_factor(name: &str, lights: &[&str]) {
         if light == "path tracer" {
             eng.renderer.set_path_tracing(1);
         }
+        // The judge: no floor, and the wall glows with what the floor would give it.
+        let sun = 3.0f64;
+        let share = [-0.48f64, 0.0, 0.48]
+            .map(|x| [0.52, 1.0, 1.48].map(|y| floor_form_factor(x, y)))
+            .concat()
+            .iter()
+            .sum::<f64>()
+            / 9.0;
+        if given == "closed form" {
+            let node = add_box(&mut eng, [-3.0, 0.0, 0.0], [3.0, 3.0, 0.5], 0.0);
+            let glow =
+                linear.map(|floor| floor * 0.8 * (sun / std::f64::consts::PI * share) as f32);
+            eng.scene
+                .set_material_emissive_factor(node, glow[0], glow[1], glow[2]);
+        }
         let floor = eng.scene.create_node();
+        eng.scene.set_visible(floor, given != "closed form");
         let (mut vertices, indices) = box_mesh([-5.0, -0.5, -5.0], [5.0, 0.0, 5.0]);
         if given == "vertex" {
             for vertex in &mut vertices {
@@ -852,7 +888,9 @@ fn bounce_against_the_factor(name: &str, lights: &[&str]) {
             let picture = eng.renderer.register_texture(4, 4, &texels);
             eng.scene.set_material_texture(floor, picture);
         }
-        add_box(&mut eng, [-3.0, 0.0, 0.0], [3.0, 3.0, 0.5], 0.8);
+        if given != "closed form" {
+            add_box(&mut eng, [-3.0, 0.0, 0.0], [3.0, 3.0, 0.5], 0.8);
+        }
         eng.renderer.set_manual_exposure(1.0);
         let (w, h, picture) = render(&mut eng, 96, |eng| {
             let r = &mut eng.renderer;
@@ -860,7 +898,7 @@ fn bounce_against_the_factor(name: &str, lights: &[&str]) {
             let (e, a) = (shot.eye, shot.at);
             r.begin_mode_3d(e[0], e[1], e[2], a[0], a[1], a[2], 0.0, 1.0, 0.0, 60.0, 0.0);
             r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
-            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 3.0);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, sun);
         });
         Some(centre_mean(w, h, &picture))
     };
@@ -870,6 +908,16 @@ fn bounce_against_the_factor(name: &str, lights: &[&str]) {
             return;
         };
         eprintln!("bounce, {light}: factor {judge:.3?}");
+        let Some(form) = wall("probes", "closed form") else {
+            return;
+        };
+        eprintln!("bounce, {light}: closed form {form:.3?}");
+        // One bounce; the light that goes back to the floor and up again adds about 3 %.
+        if light != "path tracer" && (0..3).any(|c| (judge[c] - form[c]).abs() > 0.03) {
+            failures.push(format!(
+                "{light}: {judge:.3?}, not the closed form's {form:.3?}"
+            ));
+        }
         if judge[0] < 0.05 {
             failures.push(format!(
                 "{light}: the floor does not light the wall: {judge:.3?}"

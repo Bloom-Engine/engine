@@ -520,6 +520,13 @@ fn sample_brdf(
         out.valid = true;
         return out;
     }
+    if (pt_matt) {
+        // The further bounces: cosine again, weight the base colour.
+        out.dir = cosine_sample(n, rand_2f());
+        out.weight = base_color;
+        out.valid = true;
+        return out;
+    }
     out.valid = false;
     let alpha = max(roughness * roughness, 1e-3);
     let m = onb(n); // columns (t, bt, n): local -> world
@@ -699,6 +706,9 @@ fn sun_visibility(p: vec3<f32>, n: vec3<f32>, r2: vec2<f32>) -> f32 {
 // sky misses exclude the sun disc, so nothing double-counts.
 fn nee_spec(n: vec3<f32>, view: vec3<f32>, ldir: vec3<f32>, ndl: f32,
             full_alb: vec3<f32>, rough: f32, metal: f32) -> vec3<f32> {
+    if (pt_matt) {
+        return vec3<f32>(0.0);
+    }
     let hv = normalize(view + ldir);
     let ndv = max(dot(n, view), 1e-4);
     let ndh = max(dot(n, hv), 0.0);
@@ -713,6 +723,9 @@ fn nee_spec(n: vec3<f32>, view: vec3<f32>, ldir: vec3<f32>, ndl: f32,
 
 fn nee_diffuse(n: vec3<f32>, view: vec3<f32>, ldir: vec3<f32>, ndl: f32,
                full_alb: vec3<f32>, rough: f32, metal: f32) -> vec3<f32> {
+    if (pt_matt) {
+        return full_alb * (ndl / 3.14159265);
+    }
     let half_raw = view + ldir;
     if (dot(half_raw, half_raw) <= 1e-8) {
         return vec3<f32>(0.0);
@@ -732,6 +745,11 @@ fn nee_diffuse(n: vec3<f32>, view: vec3<f32>, ldir: vec3<f32>, ndl: f32,
 // 0 while set), and the first bounce is a cosine ray about the surface (sample_brdf, once).
 var<private> pt_skip_direct: bool = false;
 var<private> pt_cosine_next: bool = false;
+// Mode 3 takes every surface as matt, with its whole base colour and no highlight, as the mesh cards
+// and the raster's diffuse do. The path tracer's own surface (the Burley diffuse with the
+// transmissions, and a highlight of 4 %) gives back about 70 % of that for each surface touched, and
+// a white share: light from a coloured floor came out a third too weak and too pale.
+var<private> pt_matt: bool = false;
 
 fn direct_light(p: vec3<f32>, n: vec3<f32>, sun_r2: vec2<f32>,
                 view: vec3<f32>, full_alb: vec3<f32>, rough: f32, metal: f32,
@@ -1290,6 +1308,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (the layered kernel replaces these two statements by their text: pt_skip_direct and
     // pt_cosine_next carry mode 3 into direct_light and sample_brdf instead)
     let gi_mode = u.cfg.x == 3.0;
+    pt_matt = gi_mode;
     pt_skip_direct = gi_mode;
     var radiance = direct_light(
         p0 + n0 * 0.02, n0, sun_r2, view_cur,
