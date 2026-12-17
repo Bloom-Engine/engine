@@ -180,6 +180,7 @@ use shaders::*;
 use weighted_transparency::TransparencyCompositionPreference;
 
 pub mod material_pipeline;
+mod material_shadow;
 pub mod material_system;
 pub mod shader_include;
 pub mod shader_library;

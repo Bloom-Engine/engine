@@ -133,6 +133,25 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_material_casts_shadow  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_material_casts_shadow(
+            material: f64,
+            cascades: f64,
+            share: f64,
+            moves: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_set_material_casts_shadow", move || {
+                let applied = engine().renderer.set_material_casts_shadow(
+                    material as u32,
+                    cascades as u32,
+                    share as f32,
+                    moves != 0.0,
+                );
+                f64::from(u8::from(applied))
+            })
+        }
+
         // bloom_set_material_foliage  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_material_foliage(

@@ -928,6 +928,9 @@ impl Renderer {
             // casters are excluded — they draw on top of the cached static
             // depth every frame and never invalidate it.
             let mut cascade_sigs = [0u64; crate::shadows::NUM_CASCADES];
+            let instanced_meshes =
+                material_shadow::cached_meshes(&self.model_gpu_cache, &self.gpu_driven);
+            let mut instanced_cached = [0usize; crate::shadows::NUM_CASCADES];
             for c in 0..crate::shadows::NUM_CASCADES {
                 let mut h = FNV_OFFSET;
                 for &ei in cascade_indices[c].iter() {
@@ -936,8 +939,14 @@ impl Renderer {
                     }
                     h = fnv1a_bytes(h, &shadow_nodes[ei].sig.to_le_bytes());
                 }
-                cascade_sigs[c] = h;
+                // Instanced materials that cast (material_shadow.rs).
+                (cascade_sigs[c], instanced_cached[c]) = self
+                    .material_system
+                    .cached_shadow_casters(c, &cascade_planes[c], h, instanced_meshes);
             }
+            let instanced_moving =
+                self.material_system
+                    .moving_shadow_casters(0, &cascade_planes[0], instanced_meshes);
             let dynamic_bounds: Vec<([f32; 3], [f32; 3])> = if vsm_requested {
                 shadow_nodes
                     .iter()
@@ -1058,7 +1067,8 @@ impl Renderer {
                     || vp_changed
                     || self.shadow_map.rendered_cascade_sig[cascade] != cascade_sigs[cascade])
                     && (!is_far || far_due);
-                let dyn_now = entries.iter().any(|&ei| shadow_nodes[ei].dynamic);
+                let dyn_now = entries.iter().any(|&ei| shadow_nodes[ei].dynamic)
+                    || (cascade == 0 && instanced_moving);
                 if !static_stale && !dyn_now && !self.shadow_map.had_dynamic[cascade] {
                     // Live texture already holds exactly this content.
                     continue;
@@ -1086,7 +1096,9 @@ impl Renderer {
                     // A cache that holds only the clear stays as it is while there is still
                     // nothing to draw into it: no pass (issue 375, the empty cascades under a
                     // full-screen card).
-                    let keep_clear = static_entries.is_empty()
+                    let nothing_static =
+                        static_entries.is_empty() && instanced_cached[cascade] == 0;
+                    let keep_clear = nothing_static
                         && self.shadow_map.static_cache_clear[cascade]
                         && !self.shadow_map.always_fresh;
                     if !keep_clear {
@@ -1200,15 +1212,22 @@ impl Renderer {
                                     0..1,
                                 );
                             }
+                            self.material_system.draw_shadow_casters(
+                                &self.queue,
+                                &mut shadow_pass,
+                                (cascade, material_shadow::CasterStage::Cached),
+                                cascade_vp,
+                                instanced_meshes,
+                            );
                         }
                     }
-                    self.shadow_map.static_cache_clear[cascade] = static_entries.is_empty();
+                    self.shadow_map.static_cache_clear[cascade] = nothing_static;
                     self.shadow_map.rendered_cascade_sig[cascade] = cascade_sigs[cascade];
                     if is_far {
                         let state = &mut self.shadow_map.far_state;
                         state.rendered_vp = Some(cascade_vp);
                         state.frames_since = 0;
-                        state.last_casters = static_entries.len();
+                        state.last_casters = static_entries.len() + instanced_cached[cascade];
                         state.redraws += 1;
                     }
                 }
@@ -1296,11 +1315,13 @@ impl Renderer {
                             [off..off + std::mem::size_of::<crate::shadows::ShadowUniforms>()]
                             .copy_from_slice(bytemuck::bytes_of(&uniforms));
                     }
-                    self.queue.write_buffer(
-                        &self.shadow_map.uniform_buffer,
-                        dyn_base as u64,
-                        &uniform_data[..dyn_entries.len() * stride],
-                    );
+                    if !dyn_entries.is_empty() {
+                        self.queue.write_buffer(
+                            &self.shadow_map.uniform_buffer,
+                            dyn_base as u64,
+                            &uniform_data[..dyn_entries.len() * stride],
+                        );
+                    }
                     {
                         let shadow_ts = profiler.pass_timestamp_writes("shadow_pass");
                         let mut shadow_pass = encoder.begin_render(&gpu::RenderTargets {
@@ -1382,6 +1403,15 @@ impl Renderer {
                                 entry.index_start..entry.index_start + entry.index_count,
                                 entry.base_vertex,
                                 0..1,
+                            );
+                        }
+                        if cascade == 0 && instanced_moving {
+                            self.material_system.draw_shadow_casters(
+                                &self.queue,
+                                &mut shadow_pass,
+                                (cascade, material_shadow::CasterStage::Moving),
+                                cascade_vp,
+                                instanced_meshes,
                             );
                         }
                     }

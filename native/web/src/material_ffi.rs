@@ -361,6 +361,23 @@ pub fn bloom_set_material_probe_visible(material: f64, visible: f64) -> f64 {
     1.0
 }
 
+/// Sun shadows of an instanced material; 0.0 if it can't cast.
+#[wasm_bindgen]
+pub fn bloom_set_material_casts_shadow(
+    material: f64,
+    cascades: f64,
+    share: f64,
+    moves: f64,
+) -> f64 {
+    let applied = engine().renderer.set_material_casts_shadow(
+        material as u32,
+        cascades as u32,
+        share as f32,
+        moves != 0.0,
+    );
+    f64::from(u8::from(applied))
+}
+
 /// EN-012 — set the foliage shading parameters for a material.
 /// Only takes effect when shading_model == 1 (foliage).
 #[wasm_bindgen]

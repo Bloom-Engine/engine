@@ -230,6 +230,8 @@ pub struct InstanceBuffer {
     pub tiles: Vec<InstanceTile>,
     /// EN-060: distance thinning, see `material_instancing.rs`. None = off.
     pub lod: Option<super::material_instancing::InstanceLod>,
+    /// Goes up when the contents are rewritten.
+    pub version: u32,
 }
 
 /// One spatial tile of an instance buffer: a contiguous instance range
@@ -314,6 +316,8 @@ pub struct MaterialSystem {
     // for split-screen / shadow cascades.
     pub per_view_buffer: gpu::Buffer,
     pub per_view_bg: gpu::BindGroup,
+    /// Instanced materials that cast into the sun's shadow (material_shadow.rs).
+    pub(super) shadows: super::material_shadow::MaterialShadows,
 
     // Default per-material bind group: all white 1×1 textures, default
     // factors, zero-initialised user-params. Materials that don't
@@ -576,115 +580,13 @@ impl MaterialSystem {
         // as placeholders so draws validate.
         let white_samp = &default_sampler;
         let white_view = &default_white_view;
-        let cmp_sampler = device.create_sampler(&gpu::SamplerDescriptor {
-            label: Some("material_default_cmp_samp"),
-            compare: Some(gpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
-        // PerView layout wants a depth texture for shadow bindings 6-8.
-        // Use a 1×1 depth as a stub.
-        let stub_depth = device.create_texture(&gpu::TextureDescriptor {
-            label: Some("material_stub_depth"),
-            size: gpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: gpu::TextureDimension::D2,
-            format: gpu::TextureFormat::Depth32Float,
-            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let stub_depth_view = stub_depth.create_view(&Default::default());
-        let stub_depth_array_view = stub_depth.create_view(&gpu::TextureViewDescriptor {
-            label: Some("material_stub_depth_array"),
-            dimension: Some(gpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        });
-        let vsm_stub = crate::virtual_shadows::material_stub_resources(device);
-        let local_shadow_stub = super::local_light_shadows::stub_params_buffer(device);
-        let mut per_view_entries = vec![
-            gpu::BindGroupEntry {
-                binding: 0,
-                resource: per_view_buffer.as_entire_binding(),
-            },
-            gpu::BindGroupEntry {
-                binding: 1,
-                resource: gpu::BindingResource::TextureView(white_view),
-            },
-            gpu::BindGroupEntry {
-                binding: 2,
-                resource: gpu::BindingResource::Sampler(white_samp),
-            },
-            gpu::BindGroupEntry {
-                binding: 3,
-                resource: gpu::BindingResource::TextureView(white_view),
-            },
-            gpu::BindGroupEntry {
-                binding: 4,
-                resource: gpu::BindingResource::TextureView(white_view),
-            },
-            gpu::BindGroupEntry {
-                binding: 5,
-                resource: gpu::BindingResource::Sampler(white_samp),
-            },
-            gpu::BindGroupEntry {
-                binding: 6,
-                resource: gpu::BindingResource::TextureView(&stub_depth_view),
-            },
-            gpu::BindGroupEntry {
-                binding: 7,
-                resource: gpu::BindingResource::TextureView(&stub_depth_view),
-            },
-            gpu::BindGroupEntry {
-                binding: 8,
-                resource: gpu::BindingResource::TextureView(&stub_depth_view),
-            },
-            gpu::BindGroupEntry {
-                binding: 9,
-                resource: gpu::BindingResource::Sampler(&cmp_sampler),
-            },
-        ];
-        if let Some((_, page_table_view, params)) = vsm_stub.as_ref() {
-            per_view_entries.extend([
-                gpu::BindGroupEntry {
-                    binding: 10,
-                    resource: gpu::BindingResource::TextureView(page_table_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 11,
-                    resource: gpu::BindingResource::TextureView(&stub_depth_array_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 12,
-                    resource: params.as_entire_binding(),
-                },
-            ]);
-        }
-        super::local_light_shadows::push_material_bind_entries(
-            &mut per_view_entries,
-            &stub_depth_array_view,
-            &local_shadow_stub,
+        let per_view_bg = stand_in::stand_in_view_group(
+            device,
+            &layouts,
+            &per_view_buffer,
+            white_view,
+            white_samp,
         );
-        let per_view_bg = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("material_per_view_bg"),
-            layout: &layouts.per_view,
-            entries: &per_view_entries,
-        });
-        // The stub depth texture, its views and cmp_sampler stay alive for as
-        // long as the bind group does (wgpu holds its own references), so the
-        // handles are simply dropped here. They used to be `mem::forget`-ed:
-        // a forgotten handle never releases its reference, and every handle
-        // holds the device, so no renderer's device (and none of the memory
-        // heaps it had allocated, ~580 MB on a Radeon 760M) was ever freed.
-        // A process that built renderers in turn (the golden suite) ran out
-        // of memory after about 30.
-        drop(stub_depth);
-        drop(stub_depth_view);
-        drop(stub_depth_array_view);
-        drop(cmp_sampler);
 
         // Default MaterialFactors UBO.
         let default_mf = MaterialFactorsUniforms::default();
@@ -886,6 +788,7 @@ impl MaterialSystem {
             per_frame_bg,
             per_view_buffer,
             per_view_bg,
+            shadows: Default::default(),
             default_per_material_bg,
             _default_material_factors_buffer: default_material_factors_buffer,
             _default_user_params_buffer: default_user_params_buffer,
@@ -1014,6 +917,7 @@ impl MaterialSystem {
         per_view: &PerViewUniforms,
     ) {
         self.per_frame_buffer.write(queue, per_frame);
+        self.shadows.frame(queue, per_frame, per_view);
         queue.write_buffer(&self.per_view_buffer, 0, bytemuck::bytes_of(per_view));
         self.indirection.flush(device, queue);
     }
@@ -2078,3 +1982,6 @@ mod tests_file;
 // Split screen's per-view re-bake of the submitted draws.
 #[path = "material_system_split.rs"]
 mod split;
+
+#[path = "material_system_stand_in.rs"]
+mod stand_in;

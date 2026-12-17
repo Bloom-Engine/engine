@@ -511,6 +511,8 @@ pub struct MaterialPipeline {
     /// `None` (translucent, cutout) — flipping a non-culled pipeline
     /// is a no-op so we don't bother compiling a duplicate.
     pub reflection_pipeline: Option<super::vertex_formats::MeshPipelinePair>,
+    /// For an instanced, not see-through material: what its shadow caster is made from.
+    pub(crate) shadow_recipe: Option<super::material_shadow::ShadowRecipe>,
 }
 
 impl MaterialPipeline {
@@ -957,6 +959,10 @@ pub fn compile_material(
     } else {
         desc.vertex_buffers
     };
+    let shadow_fragment = super::material_shadow::ShadowRecipe::fragment_for(
+        &wgsl_tokens(desc.lazy_reactive_source.unwrap_or(&expanded)),
+        desc.bucket == Bucket::Cutout,
+    );
     let reactive_vertex_buffers = matches!(desc.profile, FragmentProfile::Translucent).then(|| {
         vertex_buffers
             .iter()
@@ -1033,22 +1039,35 @@ pub fn compile_material(
         Some(gpu::Face::Front) => Some(make_pipeline(Some(gpu::Face::Back), "_reflection")),
         None => None,
     };
-    let reactive_recipe = reactive_vertex_buffers.map(|vertex_buffers| {
-        let source = match desc.lazy_reactive_source {
-            Some(source) => TranslucentReactiveSource::User(source.to_string()),
-            None => TranslucentReactiveSource::Expanded(expanded),
-        };
-        TranslucentReactiveRecipe {
-            source,
-            pipeline_layout,
-            vertex_buffers,
-            hdr_format: desc.hdr_format,
-            depth_format: desc.depth_format,
-            bucket: desc.bucket,
-            label: desc.label.to_string(),
-            writes_reactive,
+    let (reactive_recipe, shadow_recipe) = match reactive_vertex_buffers {
+        Some(vertex_buffers) => {
+            let source = match desc.lazy_reactive_source {
+                Some(source) => TranslucentReactiveSource::User(source.to_string()),
+                None => TranslucentReactiveSource::Expanded(expanded),
+            };
+            let recipe = TranslucentReactiveRecipe {
+                source,
+                pipeline_layout,
+                vertex_buffers,
+                hdr_format: desc.hdr_format,
+                depth_format: desc.depth_format,
+                bucket: desc.bucket,
+                label: desc.label.to_string(),
+                writes_reactive,
+            };
+            (Some(recipe), None)
         }
-    });
+        // (a shader that reads the scene would need the group the shadow pass does not bind)
+        None if desc.wants_instancing && !desc.reads_scene => (
+            None,
+            Some(super::material_shadow::ShadowRecipe {
+                module,
+                layout: pipeline_layout,
+                fragment: shadow_fragment,
+            }),
+        ),
+        None => (None, None),
+    };
 
     Ok(MaterialPipeline {
         pipeline,
@@ -1061,6 +1080,7 @@ pub fn compile_material(
         writes_reactive,
         label: desc.label.to_string(),
         reflection_pipeline,
+        shadow_recipe,
     })
 }
 
@@ -1141,6 +1161,10 @@ const BAKED_ENTRIES_SNAPSHOT: &[(&str, &str)] = &[
     (
         "common/instance_lod.wgsl",
         include_str!("../../../shared/shaders/common/instance_lod.wgsl"),
+    ),
+    (
+        "common/grass_ground.wgsl",
+        include_str!("../../../shared/shaders/common/grass_ground.wgsl"),
     ),
     (
         "common/local_shadows.wgsl",
