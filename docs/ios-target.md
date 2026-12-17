@@ -85,10 +85,9 @@ reads slot 0 — released, but still holding its last coordinates — as if it w
 live, which presents as a finger frozen where it left the glass. Scan
 `0..getMaxTouchPoints()` and skip slots that `isTouchActive(i)` rejects.
 
-Gamepad input polls the first connected extended controller through
-`GCController`. MFi, Xbox, and PlayStation-compatible controllers populate six
-axes (two sticks and two triggers), face/shoulder buttons, and the D-pad. The
-mapping is compile-verified and still needs broader on-device coverage.
+Gamepad input reads up to four extended controllers (MFi, Xbox, PlayStation,
+Nintendo) through `GCController`, in the numbering of [gamepads.md](gamepads.md).
+The mapping is tested without a pad and still needs a run on a device with one.
 
 ## Renderer notes
 

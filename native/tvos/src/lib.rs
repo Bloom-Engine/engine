@@ -374,7 +374,7 @@ unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
             // surface (UITouchTypeIndirect): it has no place on the screen, and as "left mouse
             // button down" it fired the weapon of any game whose fire is the mouse button the
             // moment the player reached for the pad. The surface is read as the micro gamepad's
-            // d-pad instead (poll_controllers).
+            // d-pad instead (bloom_shared::apple_pads).
         }
     }
 }
@@ -1361,109 +1361,6 @@ fn request_renderer_device(
 // GCController — Siri Remote and game controller monitoring
 // ============================================================
 
-/// Read the controllers into the engine's gamepad state, once a frame on the game thread
-/// (GCController values are safe to read there). A real gamepad (extended profile) wins over
-/// the Siri Remote wherever it sits in the list; with the remote alone the kind is
-/// GAMEPAD_KIND_REMOTE, so a game can give it a scheme of its own: it has one touch surface
-/// (left stick axes), a click (A) and play/pause (Start), nothing else.
-unsafe fn poll_controllers() {
-    let gc_cls = match AnyClass::get(c"GCController") { Some(c) => c, None => return };
-    let controllers: Retained<AnyObject> = msg_send![gc_cls, controllers];
-    let count: usize = msg_send![&*controllers, count];
-    {
-        static POLL_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = POLL_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if n < 3 {
-            std::io::Write::write_all(&mut std::io::stderr(),
-                format!("[bloom-tvos] GC poll: {} controllers\n", count).as_bytes()).ok();
-        }
-    }
-    let eng = engine();
-    if count == 0 {
-        if eng.input.gamepad_available { eng.input.reset_gamepad(); }
-        eng.input.gamepad_available = false;
-        return;
-    }
-    let mut extended: *const AnyObject = std::ptr::null();
-    let mut micro: *const AnyObject = std::ptr::null();
-    for i in 0..count {
-        let c: *const AnyObject = msg_send![&*controllers, objectAtIndex: i];
-        if c.is_null() { continue; }
-        let e: *const AnyObject = msg_send![c, extendedGamepad];
-        if !e.is_null() { if extended.is_null() { extended = e; } continue; }
-        let m: *const AnyObject = msg_send![c, microGamepad];
-        if !m.is_null() && micro.is_null() { micro = m; }
-    }
-    if extended.is_null() && micro.is_null() { return; }
-    // A poll only ever sets what is held: without this a released button stays down for ever.
-    eng.input.reset_gamepad();
-    eng.input.gamepad_available = true;
-
-    unsafe fn axis2(pad: *const AnyObject) -> (f32, f32) {
-        let x_axis: *const AnyObject = msg_send![pad, xAxis];
-        let y_axis: *const AnyObject = msg_send![pad, yAxis];
-        let x: f32 = msg_send![x_axis, value];
-        let y: f32 = msg_send![y_axis, value];
-        (x, y)
-    }
-    unsafe fn held(button: *const AnyObject) -> bool {
-        if button.is_null() { return false; }
-        let v: f32 = msg_send![button, value];
-        v > 0.5
-    }
-
-    if !extended.is_null() {
-        eng.input.gamepad_kind = bloom_shared::input::GAMEPAD_KIND_UNKNOWN;
-        let ls: *const AnyObject = msg_send![extended, leftThumbstick];
-        let rs: *const AnyObject = msg_send![extended, rightThumbstick];
-        let (lx, ly) = axis2(ls);
-        let (rx, ry) = axis2(rs);
-        eng.input.set_gamepad_axis(0, lx);
-        eng.input.set_gamepad_axis(1, -ly);
-        eng.input.set_gamepad_axis(2, rx);
-        eng.input.set_gamepad_axis(3, -ry);
-        let lt: *const AnyObject = msg_send![extended, leftTrigger];
-        let rt: *const AnyObject = msg_send![extended, rightTrigger];
-        let ltv: f32 = msg_send![lt, value];
-        let rtv: f32 = msg_send![rt, value];
-        eng.input.set_gamepad_axis(4, ltv);
-        eng.input.set_gamepad_axis(5, rtv);
-        // The standard layout the other platforms report: A B X Y, LB RB, Back Start, LS RS,
-        // then the d-pad up, down, left, right at 12..15.
-        let b: [*const AnyObject; 8] = [
-            msg_send![extended, buttonA], msg_send![extended, buttonB],
-            msg_send![extended, buttonX], msg_send![extended, buttonY],
-            msg_send![extended, leftShoulder], msg_send![extended, rightShoulder],
-            msg_send![extended, buttonOptions], msg_send![extended, buttonMenu],
-        ];
-        for (i, btn) in b.iter().enumerate() {
-            if held(*btn) { eng.input.set_gamepad_button_down(i); }
-        }
-        let l3: *const AnyObject = msg_send![extended, leftThumbstickButton];
-        let r3: *const AnyObject = msg_send![extended, rightThumbstickButton];
-        if held(l3) { eng.input.set_gamepad_button_down(8); }
-        if held(r3) { eng.input.set_gamepad_button_down(9); }
-        let dpad: *const AnyObject = msg_send![extended, dpad];
-        let (dx, dy) = axis2(dpad);
-        if dy > 0.5 { eng.input.set_gamepad_button_down(12); }
-        if dy < -0.5 { eng.input.set_gamepad_button_down(13); }
-        if dx < -0.5 { eng.input.set_gamepad_button_down(14); }
-        if dx > 0.5 { eng.input.set_gamepad_button_down(15); }
-        return;
-    }
-
-    eng.input.gamepad_kind = bloom_shared::input::GAMEPAD_KIND_REMOTE;
-    let dpad: *const AnyObject = msg_send![micro, dpad];
-    let (x, y) = axis2(dpad);
-    eng.input.set_gamepad_axis(0, x);
-    eng.input.set_gamepad_axis(1, -y);
-    let a: *const AnyObject = msg_send![micro, buttonA];
-    let play: *const AnyObject = msg_send![micro, buttonX];
-    if held(a) { eng.input.set_gamepad_button_down(0); }
-    if held(play) { eng.input.set_gamepad_button_down(7); }
-}
-
-
 fn setup_game_controllers() {
     // Register for GCController connection notifications and set up input handlers.
     // This is the correct way to handle Siri Remote input on tvOS — it claims
@@ -1673,9 +1570,8 @@ pub extern "C" fn bloom_begin_drawing() {
     if frame == 0 {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-tvos] first bloom_begin_drawing\n").ok();
     }
-    unsafe { poll_controllers(); }
-    // pads 1..=3 (local multiplayer): every controller but pad 0's, the remote too
-    bloom_shared::apple_pads::poll_extra_pads(
+    // Every pad, the remote too: pad 0 while no full pad is connected.
+    bloom_shared::apple_pads::poll_pads(
         &mut engine().input,
         bloom_shared::apple_pads::Pad0Rule::FirstExtendedElseMicro,
     );

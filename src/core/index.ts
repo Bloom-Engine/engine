@@ -1794,9 +1794,9 @@ export function getSplitViewRect(i: number, part: number): number {
 }
 
 // Gamepad — spec-compliant signatures with gamepad ID.
-// Pad 0 is the id-less calls' pad, exactly as before. Pads 1..3 are the other controllers (macOS, iOS, tvOS:
-// in GameController's order; on tvOS the Siri Remote is pad 0 unless an extended pad is connected, as before,
-// and otherwise one of the others with kind GAMEPAD_KIND_REMOTE; Windows: Xbox-style pads via XInput and PlayStation pads via HID, each pad taking the lowest free number).
+// Pad 0 is the id-less calls' pad. Pads 1..3 are the other controllers (macOS, iOS, tvOS, visionOS, Windows).
+// A pad takes the lowest free number and keeps it until it disconnects; on tvOS the remote is pad 0 only while
+// no full pad is connected. Numbers: GamepadButton and GamepadAxis (./pads); platforms: docs/gamepads.md.
 // Same axis and button numbers on every pad.
 
 export function isGamepadAvailable(id?: number): boolean {
@@ -1814,8 +1814,8 @@ export const GAMEPAD_KIND_REMOTE = 5;
 
 /**
  * The connected pad's family, for drawing the right button glyphs: one of the
- * GAMEPAD_KIND_* values. Known on macOS (from GameController) and Windows
- * (XInput pads are Xbox pads); 0 elsewhere and when no pad is connected.
+ * GAMEPAD_KIND_* values. Known on Apple platforms, Windows and Linux; 0
+ * elsewhere and when no pad is connected.
  */
 export function getGamepadKind(): number {
   return bloom_get_gamepad_kind();

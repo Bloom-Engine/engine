@@ -68,7 +68,14 @@ the backend drives the motors and counts `seconds` down.
 
 Pad numbers: a backend reading several kinds of source hands numbers out with
 `input::PadSlots` (lowest free number on connect, kept until disconnect), so a
-lone pad is pad 0 whatever it is.
+lone pad is pad 0 whatever it is. Apple platforms use `pad_maps::ApplePadNumbers`
+instead: the same rule, except that a remote gives pad 0 up to a full pad and
+takes it back when no full pad is left.
+
+Mapping: `native/shared/src/pad_maps.rs` turns raw values into a `PadFrame` for
+Apple, XInput and Linux, with no I/O, so it is tested without a pad. A new
+backend puts its mapping there, with a test that names every button. One more
+test there checks that the names in `src/core/pads.ts` are `input::BUTTON_*`.
 
 PlayStation pads from raw HID reports: `native/shared/src/hid_pads.rs` parses
 DualShock 4 / DualSense input reports (USB and Bluetooth) and builds their
@@ -80,7 +87,16 @@ rumble reports, with no I/O, for any platform that can read HID
 | Platform | Source | Pads | Kind | Rumble |
 |---|---|---|---|---|
 | Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense) | 4 | yes | yes |
-| macOS / iOS / tvOS / visionOS | GameController | 4 | yes | partly |
-| Linux | `/dev/input/js0` | 1 | no | no |
-| Web | not read yet | – | – | – |
-| Android | not read yet | – | – | – |
+| macOS / iOS | GameController | 4 | yes | iOS: pad 0, as taps of the phone |
+| tvOS / visionOS | GameController, remotes too | 4 | yes | no |
+| Linux | `/dev/input/js0` | 1 | from its name | no |
+| Web | not read yet: only injected input | – | – | – |
+| Android | not read yet: only injected input | – | – | – |
+
+- **Apple**: GUIDE and MISC are not read. Until December 2026 the d-pad was
+  12–15 there; a game that uses those numbers must switch to the names.
+- **Linux** maps by the kernel's button and axis codes, not by the driver's
+  order. A device that reports joystick codes (`BTN_TRIGGER` and up) instead of
+  gamepad codes has no known layout: its buttons are ignored. A pad without a
+  driver of its own reports gamepad codes in whatever order its maker chose, so
+  its buttons can be in the wrong place.

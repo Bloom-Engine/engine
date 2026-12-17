@@ -1,0 +1,441 @@
+use super::*;
+
+const PS: u8 = GAMEPAD_KIND_PLAYSTATION;
+
+/// The buttons held in a frame, lowest number first.
+fn held(f: &PadFrame) -> Vec<usize> {
+    (0..16).filter(|b| f.buttons & (1 << b) != 0).collect()
+}
+
+// --- the names games use -----------------------------------------------------
+
+/// `NAME: 3` pairs of one exported object in src/core/pads.ts.
+fn ts_numbers(object: &str) -> Vec<(String, usize)> {
+    let source = include_str!("../../../src/core/pads.ts");
+    let start = source
+        .find(&format!("export const {object} = {{"))
+        .expect("the object is in pads.ts");
+    let body = &source[start..];
+    let body = &body[body.find('{').unwrap() + 1..body.find("} as const").unwrap()];
+    let mut out = Vec::new();
+    for line in body.lines().map(str::trim) {
+        if line.starts_with("/*") || line.starts_with("//") {
+            continue;
+        }
+        for pair in line.split(',').filter(|p| p.contains(':')) {
+            let (name, number) = pair.split_once(':').unwrap();
+            out.push((name.trim().to_string(), number.trim().parse().unwrap()));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_typescript_names_are_the_engine_numbers() {
+    let expected = [
+        ("SOUTH", BUTTON_SOUTH),
+        ("EAST", BUTTON_EAST),
+        ("WEST", BUTTON_WEST),
+        ("NORTH", BUTTON_NORTH),
+        ("LEFT_BUMPER", BUTTON_LEFT_BUMPER),
+        ("RIGHT_BUMPER", BUTTON_RIGHT_BUMPER),
+        ("BACK", BUTTON_BACK),
+        ("START", BUTTON_START),
+        ("LEFT_STICK", BUTTON_LEFT_STICK),
+        ("RIGHT_STICK", BUTTON_RIGHT_STICK),
+        ("DPAD_UP", BUTTON_DPAD_UP),
+        ("DPAD_DOWN", BUTTON_DPAD_DOWN),
+        ("DPAD_LEFT", BUTTON_DPAD_LEFT),
+        ("DPAD_RIGHT", BUTTON_DPAD_RIGHT),
+        ("GUIDE", BUTTON_GUIDE),
+        ("MISC", BUTTON_MISC),
+    ]
+    .map(|(name, n)| (name.to_string(), n));
+    assert_eq!(ts_numbers("GamepadButton"), expected);
+    let axes = [
+        ("LEFT_X", 0),
+        ("LEFT_Y", 1),
+        ("RIGHT_X", 2),
+        ("RIGHT_Y", 3),
+        ("LEFT_TRIGGER", 4),
+        ("RIGHT_TRIGGER", 5),
+    ]
+    .map(|(name, n)| (name.to_string(), n));
+    assert_eq!(ts_numbers("GamepadAxis"), axes);
+}
+
+// --- Apple ---------------------------------------------------------------------
+
+#[test]
+fn apple_every_button_has_its_number() {
+    let rest = AppleExtended::default();
+    let cases: [(AppleExtended, usize); 14] = [
+        (
+            AppleExtended {
+                button_a: 1.0,
+                ..rest
+            },
+            BUTTON_SOUTH,
+        ),
+        (
+            AppleExtended {
+                button_b: 1.0,
+                ..rest
+            },
+            BUTTON_EAST,
+        ),
+        (
+            AppleExtended {
+                button_x: 1.0,
+                ..rest
+            },
+            BUTTON_WEST,
+        ),
+        (
+            AppleExtended {
+                button_y: 1.0,
+                ..rest
+            },
+            BUTTON_NORTH,
+        ),
+        (
+            AppleExtended {
+                left_shoulder: 1.0,
+                ..rest
+            },
+            BUTTON_LEFT_BUMPER,
+        ),
+        (
+            AppleExtended {
+                right_shoulder: 1.0,
+                ..rest
+            },
+            BUTTON_RIGHT_BUMPER,
+        ),
+        (
+            AppleExtended {
+                button_options: 1.0,
+                ..rest
+            },
+            BUTTON_BACK,
+        ),
+        (
+            AppleExtended {
+                button_menu: 1.0,
+                ..rest
+            },
+            BUTTON_START,
+        ),
+        (
+            AppleExtended {
+                left_thumbstick_button: 1.0,
+                ..rest
+            },
+            BUTTON_LEFT_STICK,
+        ),
+        (
+            AppleExtended {
+                right_thumbstick_button: 1.0,
+                ..rest
+            },
+            BUTTON_RIGHT_STICK,
+        ),
+        (
+            AppleExtended {
+                dpad: (0.0, 1.0),
+                ..rest
+            },
+            BUTTON_DPAD_UP,
+        ),
+        (
+            AppleExtended {
+                dpad: (0.0, -1.0),
+                ..rest
+            },
+            BUTTON_DPAD_DOWN,
+        ),
+        (
+            AppleExtended {
+                dpad: (-1.0, 0.0),
+                ..rest
+            },
+            BUTTON_DPAD_LEFT,
+        ),
+        (
+            AppleExtended {
+                dpad: (1.0, 0.0),
+                ..rest
+            },
+            BUTTON_DPAD_RIGHT,
+        ),
+    ];
+    for (raw, button) in cases {
+        let f = apple_extended_frame(PS, &raw);
+        assert_eq!(held(&f), [button]);
+        assert_eq!(f.axes, [0.0; 6]);
+        assert_eq!(f.kind, PS);
+    }
+    assert_eq!(held(&apple_extended_frame(PS, &rest)), [0usize; 0]);
+}
+
+#[test]
+fn apple_sticks_have_y_down_and_triggers_stay_positive() {
+    let raw = AppleExtended {
+        left_thumbstick: (0.25, 1.0),
+        right_thumbstick: (-0.5, -0.75),
+        left_trigger: 0.4,
+        right_trigger: 1.0,
+        ..Default::default()
+    };
+    let f = apple_extended_frame(PS, &raw);
+    assert_eq!(f.axes, [0.25, -1.0, -0.5, 0.75, 0.4, 1.0]);
+    assert_eq!(f.buttons, 0);
+}
+
+#[test]
+fn apple_remote_is_a_kind_of_its_own() {
+    let f = apple_remote_frame((0.5, 0.25), 1.0, 0.0);
+    assert_eq!(f.kind, GAMEPAD_KIND_REMOTE);
+    assert_eq!(f.axes, [0.5, -0.25, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(held(&f), [BUTTON_SOUTH]);
+    let f = apple_remote_frame((0.0, 0.0), 0.0, 1.0);
+    assert_eq!(held(&f), [BUTTON_START]);
+}
+
+fn pad(id: usize) -> ApplePad {
+    ApplePad { id, extended: true }
+}
+
+fn remote(id: usize) -> ApplePad {
+    ApplePad {
+        id,
+        extended: false,
+    }
+}
+
+#[test]
+fn apple_pads_keep_their_numbers() {
+    let mut n = ApplePadNumbers::new();
+    n.update(&[pad(1), pad(2), pad(3)]);
+    assert_eq!(n.owners, [Some(pad(1)), Some(pad(2)), Some(pad(3)), None]);
+    n.update(&[pad(2), pad(3)]);
+    assert_eq!(n.owners, [None, Some(pad(2)), Some(pad(3)), None]);
+    n.update(&[pad(2), pad(3), pad(4)]);
+    assert_eq!(n.owners, [Some(pad(4)), Some(pad(2)), Some(pad(3)), None]);
+    n.update(&[]);
+    assert_eq!(n.owners, [None; 4]);
+}
+
+#[test]
+fn a_remote_is_pad_zero_only_while_there_is_no_full_pad() {
+    let mut n = ApplePadNumbers::new();
+    n.update(&[remote(9)]);
+    assert_eq!(n.owners, [Some(remote(9)), None, None, None]);
+    n.update(&[remote(9), pad(1)]);
+    assert_eq!(n.owners, [Some(pad(1)), Some(remote(9)), None, None]);
+    n.update(&[remote(9)]);
+    assert_eq!(n.owners, [Some(remote(9)), None, None, None]);
+    // Full pads come first even when the system lists the remote first.
+    let mut n = ApplePadNumbers::new();
+    n.update(&[remote(9), pad(1), pad(2)]);
+    assert_eq!(
+        n.owners,
+        [Some(pad(1)), Some(pad(2)), Some(remote(9)), None]
+    );
+    // And a fourth one takes the remote's number.
+    n.update(&[remote(9), pad(1), pad(2), pad(3), pad(4)]);
+    assert_eq!(
+        n.owners,
+        [Some(pad(1)), Some(pad(2)), Some(pad(4)), Some(pad(3))]
+    );
+}
+
+// --- Windows -------------------------------------------------------------------
+
+#[test]
+fn xinput_every_button_has_its_number() {
+    let cases = [
+        (0x1000, BUTTON_SOUTH),
+        (0x2000, BUTTON_EAST),
+        (0x4000, BUTTON_WEST),
+        (0x8000, BUTTON_NORTH),
+        (0x0100, BUTTON_LEFT_BUMPER),
+        (0x0200, BUTTON_RIGHT_BUMPER),
+        (0x0020, BUTTON_BACK),
+        (0x0010, BUTTON_START),
+        (0x0040, BUTTON_LEFT_STICK),
+        (0x0080, BUTTON_RIGHT_STICK),
+        (0x0001, BUTTON_DPAD_UP),
+        (0x0002, BUTTON_DPAD_DOWN),
+        (0x0004, BUTTON_DPAD_LEFT),
+        (0x0008, BUTTON_DPAD_RIGHT),
+    ];
+    for (mask, button) in cases {
+        assert_eq!(held(&xinput_frame(mask, [0; 4], [0; 2])), [button]);
+    }
+}
+
+#[test]
+fn xinput_sticks_have_y_down() {
+    let f = xinput_frame(0, [32767, 32767, -32768, -32768], [255, 0]);
+    assert_eq!(f.axes, [1.0, -1.0, -1.0, 1.0, 1.0, 0.0]);
+    assert_eq!(f.kind, GAMEPAD_KIND_XBOX);
+}
+
+// --- Linux ---------------------------------------------------------------------
+
+const BUTTON: u8 = 1;
+const AXIS: u8 = 2;
+const INIT: u8 = 0x80;
+
+/// The xpad driver: A B X Y, LB RB, Back Start, Guide, stick clicks.
+fn xpad() -> LinuxPad {
+    LinuxPad::new(
+        "Microsoft X-Box 360 pad",
+        "xpad",
+        &[
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
+        ],
+        &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x10, 0x11],
+    )
+}
+
+fn held_by_number(mut p: LinuxPad, count: u8) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    for n in 0..count {
+        p.event(BUTTON, n, 1);
+        out.push(held(&p.frame()));
+        p.event(BUTTON, n, 0);
+        assert_eq!(p.frame().buttons, 0);
+    }
+    out
+}
+
+#[test]
+fn linux_xbox_pad_buttons() {
+    let expected = [
+        BUTTON_SOUTH,
+        BUTTON_EAST,
+        BUTTON_WEST,
+        BUTTON_NORTH,
+        BUTTON_LEFT_BUMPER,
+        BUTTON_RIGHT_BUMPER,
+        BUTTON_BACK,
+        BUTTON_START,
+        BUTTON_GUIDE,
+        BUTTON_LEFT_STICK,
+        BUTTON_RIGHT_STICK,
+    ];
+    assert_eq!(held_by_number(xpad(), 11), expected.map(|b| vec![b]));
+}
+
+#[test]
+fn linux_xbox_pad_axes_and_hat() {
+    let mut p = xpad();
+    // Triggers rest at 0 before the first event.
+    assert_eq!(p.frame().axes, [0.0; 6]);
+    for (n, v) in [(0, 32767), (1, -32767), (3, -32767), (4, 32767)] {
+        p.event(AXIS | INIT, n, v);
+    }
+    p.event(AXIS, 2, 0);
+    p.event(AXIS, 5, 32767);
+    assert_eq!(p.frame().axes, [1.0, -1.0, -1.0, 1.0, 0.5, 1.0]);
+    assert_eq!(p.frame().buttons, 0);
+    for (n, v, button) in [
+        (7, -32767, BUTTON_DPAD_UP),
+        (7, 32767, BUTTON_DPAD_DOWN),
+        (6, -32767, BUTTON_DPAD_LEFT),
+        (6, 32767, BUTTON_DPAD_RIGHT),
+    ] {
+        p.event(AXIS, n, v);
+        assert_eq!(held(&p.frame()), [button]);
+        p.event(AXIS, n, 0);
+    }
+}
+
+/// The playstation driver: cross circle triangle square, L1 R1, L2 R2 (also
+/// axes), create options, PS, stick clicks. The codes name positions.
+#[test]
+fn linux_playstation_pad() {
+    let p = LinuxPad::new(
+        "Sony Interactive Entertainment DualSense Wireless Controller",
+        "playstation",
+        &[
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x138, 0x139, 0x13a, 0x13b, 0x13c, 0x13d,
+            0x13e,
+        ],
+        &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x10, 0x11],
+    );
+    assert_eq!(p.frame().kind, GAMEPAD_KIND_PLAYSTATION);
+    let expected = [
+        vec![BUTTON_SOUTH],
+        vec![BUTTON_EAST],
+        vec![BUTTON_NORTH],
+        vec![BUTTON_WEST],
+        vec![BUTTON_LEFT_BUMPER],
+        vec![BUTTON_RIGHT_BUMPER],
+        vec![], // L2 and R2 are the trigger axes
+        vec![],
+        vec![BUTTON_BACK],
+        vec![BUTTON_START],
+        vec![BUTTON_GUIDE],
+        vec![BUTTON_LEFT_STICK],
+        vec![BUTTON_RIGHT_STICK],
+    ];
+    assert_eq!(held_by_number(p, 13), expected);
+}
+
+/// Over Bluetooth an Xbox pad has the right stick on Z/RZ and the triggers on
+/// GAS/BRAKE.
+#[test]
+fn linux_xbox_pad_over_bluetooth() {
+    let mut p = LinuxPad::new(
+        "Xbox Wireless Controller",
+        "hid-generic",
+        &[0x130, 0x131, 0x133, 0x134],
+        &[0x00, 0x01, 0x02, 0x05, 0x09, 0x0a, 0x10, 0x11],
+    );
+    assert_eq!(p.frame().axes, [0.0; 6]);
+    p.event(AXIS, 2, 32767);
+    p.event(AXIS, 3, -32767);
+    p.event(AXIS, 4, 32767);
+    assert_eq!(p.frame().axes, [0.0, 0.0, 1.0, -1.0, 0.0, 1.0]);
+    p.event(BUTTON, 2, 1);
+    assert_eq!(held(&p.frame()), [BUTTON_WEST]);
+}
+
+#[test]
+fn linux_digital_triggers_and_dpad_buttons() {
+    let mut p = LinuxPad::new(
+        "Nintendo Switch Pro Controller",
+        "nintendo",
+        &[0x138, 0x139, 0x135, 0x220, 0x221, 0x222, 0x223],
+        &[0x00, 0x01, 0x03, 0x04],
+    );
+    p.event(BUTTON, 1, 1);
+    assert_eq!(p.frame().axes, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(p.frame().buttons, 0);
+    p.event(BUTTON, 1, 0);
+    for (n, button) in [
+        (2, BUTTON_MISC),
+        (3, BUTTON_DPAD_UP),
+        (4, BUTTON_DPAD_DOWN),
+        (5, BUTTON_DPAD_LEFT),
+        (6, BUTTON_DPAD_RIGHT),
+    ] {
+        p.event(BUTTON, n, 1);
+        assert_eq!(held(&p.frame()), [button]);
+        p.event(BUTTON, n, 0);
+    }
+}
+
+#[test]
+fn linux_unknown_numbers_and_codes_do_nothing() {
+    let mut p = LinuxPad::new("Some Joystick", "", &[0x120], &[0x06]);
+    p.event(BUTTON, 0, 1);
+    p.event(BUTTON, 40, 1);
+    p.event(AXIS, 0, 32767);
+    p.event(AXIS, 40, 32767);
+    let f = p.frame();
+    assert_eq!((f.buttons, f.axes), (0, [0.0; 6]));
+}
