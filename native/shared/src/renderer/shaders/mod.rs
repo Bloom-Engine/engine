@@ -140,7 +140,8 @@ mod ray_query_variant_tests {
         assert!(CARD_LIGHT_HW_WGSL.contains("pos_ws + sun_dir * 0.02"));
         assert!(CARD_LIGHT_HW_WGSL.contains("coarse_visibility"));
         assert!(!CARD_LIGHT_HW_WGSL.contains("textureSampleCompareLevel"));
-        assert!(CARD_CAPTURE_WGSL.contains("@builtin(front_facing) front_facing: bool"));
+        assert!(!CARD_CAPTURE_WGSL.contains("@builtin(front_facing)"));
+        assert!(CARD_CAPTURE_WGSL.contains("dot(in.normal_os, face) >= 0.0"));
         assert!(CARD_CAPTURE_WGSL.contains("let capture_facing_normal = select("));
         assert!(CARD_CAPTURE_WGSL.contains("card_oct_encode(capture_facing_normal)"));
         assert!(CARD_LIGHT_WGSL.contains("never manufacture direct sunlight in the GI feed"));

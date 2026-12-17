@@ -33,6 +33,7 @@ struct VsOut {
     @location(0) uv: vec2<f32>,
     @location(1) normal_os: vec3<f32>,
     @location(2) color: vec3<f32>,
+    @location(3) position_os: vec3<f32>,
 };
 
 struct FsOut {
@@ -52,6 +53,7 @@ fn vs_main(v: VertexIn) -> VsOut {
     out.uv = v.uv;
     out.normal_os = v.normal;
     out.color = v.color.rgb;
+    out.position_os = v.position;
     return out;
 }
 
@@ -82,10 +84,18 @@ fn card_oct_encode(normal_raw: vec3<f32>) -> vec2<f32> {
 }
 
 @fragment
-fn fs_main(
-    in: VsOut,
-    @builtin(front_facing) front_facing: bool,
-) -> FsOut {
+fn fs_main(in: VsOut) -> FsOut {
+    // The surface's own direction, turned towards this view. (Not from the
+    // winding on the screen: the views along Y are mirrored, so every sunlit
+    // floor was taken for its own back and stored as facing down, issue 662.)
+    let towards_view = -normalize(vec3<f32>(
+        u.ortho_vp[0].z,
+        u.ortho_vp[1].z,
+        u.ortho_vp[2].z,
+    ));
+    var face = cross(dpdx(in.position_os), dpdy(in.position_os));
+    if (dot(face, towards_view) < 0.0) { face = -face; }
+
     // The vertex colour holds an imported material's base colour factor.
     var albedo = u.base_color.rgb * clamp(in.color, vec3<f32>(0.0), vec3<f32>(1.0));
     if (u.base_color.w > 0.5) {
@@ -108,7 +118,7 @@ fn fs_main(
     let capture_facing_normal = select(
         -in.normal_os,
         in.normal_os,
-        front_facing,
+        dot(in.normal_os, face) >= 0.0,
     );
 
     // Both card textures are already sampled by every textured GI hit and

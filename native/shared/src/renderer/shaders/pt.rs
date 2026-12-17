@@ -467,14 +467,20 @@ fn v_smith(n_dot_v: f32, n_dot_l: f32, alpha: f32) -> f32 {
     return 0.5 / (ggx_v + ggx_l + 1e-6);
 }
 
-fn burley_diffuse(n_dot_l: f32, n_dot_v: f32, l_dot_h: f32, roughness: f32) -> f32 {
-    let fd90 = 0.5 + 2.0 * l_dot_h * l_dot_h * roughness;
-    let ml = pow(1.0 - n_dot_l, 5.0);
-    let mv = pow(1.0 - n_dot_v, 5.0);
-    let energy_factor = mix(1.0, 1.0 / 1.51, roughness);
-    return (1.0 + (fd90 - 1.0) * ml)
-        * (1.0 + (fd90 - 1.0) * mv)
-        * energy_factor / 3.14159265;
+// The surface is the raster's (shade_pbr_f0 in core.rs): a matt diffuse that gives
+// back what the highlight does not take, (1 - F) base (1 - metal) / pi, and a GGX
+// highlight. A white one under an even white sky gives back 0.97 to 1.00, and at
+// flat views, as the raster does, somewhat more: 1.09 at roughness 0.5. (It
+// was a Burley diffuse with a factor for rough surfaces and two transmissions
+// before: 0.61 to 0.77, so each bounce lost a third of the light.)
+//
+// A material given by specular and glossiness has no metalness; its mean
+// highlight F0 comes as -(1 + F0) in its place.
+fn pt_f0(base_color: vec3<f32>, metal: f32) -> vec3<f32> {
+    if (metal < 0.0) {
+        return vec3<f32>(clamp(-metal - 1.0, 0.0, 1.0));
+    }
+    return mix(vec3<f32>(0.04), base_color, metal);
 }
 
 // Heitz 2018 VNDF sampler — visible-normal distribution, tangent frame.
@@ -520,6 +526,13 @@ fn sample_brdf(
         out.valid = true;
         return out;
     }
+    if (pt_matt) {
+        // The further bounces: cosine again, weight the base colour.
+        out.dir = cosine_sample(n, rand_2f());
+        out.weight = base_color;
+        out.valid = true;
+        return out;
+    }
     out.valid = false;
     let alpha = max(roughness * roughness, 1e-3);
     let m = onb(n); // columns (t, bt, n): local -> world
@@ -527,7 +540,7 @@ fn sample_brdf(
     if (v_t.z <= 0.0) {
         return out;
     }
-    let f0 = mix(vec3<f32>(0.04), base_color, metallic);
+    let f0 = pt_f0(base_color, metallic);
     // Lobe pick by Fresnel at the ACTUAL view angle, not at normal
     // incidence: at grazing angles specular energy approaches 1, and
     // the estimator divides by the pick probability — picking with the
@@ -538,7 +551,7 @@ fn sample_brdf(
     let n_dot_v_pick = max(dot(n, view_ws), 0.0);
     let f_view = fresnel_schlick3(n_dot_v_pick, f0);
     let spec_weight = (f_view.x + f_view.y + f_view.z) / 3.0;
-    let diff_weight = (1.0 - spec_weight) * (1.0 - metallic);
+    let diff_weight = (1.0 - spec_weight) * (1.0 - max(metallic, 0.0));
     var p_spec = spec_weight / (spec_weight + diff_weight + 1e-6);
     p_spec = clamp(p_spec, 0.05, 0.95);
     let r2 = rand_2f();
@@ -567,25 +580,18 @@ fn sample_brdf(
         out.valid = true;
         return out;
     }
-    // Diffuse lobe: cosine hemisphere; weight = albedo * burley * pi
-    // (Burley divides by pi internally; pdf = cos/pi cancels the cos).
+    // Diffuse lobe: cosine hemisphere, whose cos / pi cancels the surface's.
     let r = sqrt(r2.x);
     let phi = 6.2831853 * r2.y;
     let l_t = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - r2.x)));
-    let n_dot_l = max(l_t.z, 1e-4);
-    let n_dot_v = max(v_t.z, 1e-4);
     let h_un = v_t + l_t;
     var l_dot_h = 0.0;
     if (dot(h_un, h_un) > 1e-8) {
         l_dot_h = max(dot(l_t, normalize(h_un)), 0.0);
     }
-    let view_transmission = vec3<f32>(1.0) - fresnel_schlick3(n_dot_v, f0);
-    let light_transmission = vec3<f32>(1.0) - fresnel_schlick3(n_dot_l, f0);
-    let diffuse_albedo =
-        base_color * (1.0 - metallic) * view_transmission * light_transmission;
-    let fd = burley_diffuse(n_dot_l, n_dot_v, l_dot_h, roughness);
     out.dir = m * l_t;
-    out.weight = diffuse_albedo * fd * 3.14159265 / (1.0 - p_spec);
+    out.weight = base_color * (1.0 - max(metallic, 0.0))
+        * (vec3<f32>(1.0) - fresnel_schlick3(l_dot_h, f0)) / (1.0 - p_spec);
     if (u.cfg.x >= 2.0) {
         out.weight = min(out.weight, vec3<f32>(4.0));
     }
@@ -699,6 +705,9 @@ fn sun_visibility(p: vec3<f32>, n: vec3<f32>, r2: vec2<f32>) -> f32 {
 // sky misses exclude the sun disc, so nothing double-counts.
 fn nee_spec(n: vec3<f32>, view: vec3<f32>, ldir: vec3<f32>, ndl: f32,
             full_alb: vec3<f32>, rough: f32, metal: f32) -> vec3<f32> {
+    if (pt_matt) {
+        return vec3<f32>(0.0);
+    }
     let hv = normalize(view + ldir);
     let ndv = max(dot(n, view), 1e-4);
     let ndh = max(dot(n, hv), 0.0);
@@ -707,31 +716,31 @@ fn nee_spec(n: vec3<f32>, view: vec3<f32>, ldir: vec3<f32>, ndl: f32,
     let a2 = alpha0 * alpha0;
     let dd = ndh * ndh * (a2 - 1.0) + 1.0;
     let dterm = a2 / (3.14159265 * dd * dd);
-    let f0s = mix(vec3<f32>(0.04), full_alb, metal);
+    let f0s = pt_f0(full_alb, metal);
     return fresnel_schlick3(vdh, f0s) * dterm * v_smith(ndv, ndl, alpha0) * ndl;
 }
 
 fn nee_diffuse(n: vec3<f32>, view: vec3<f32>, ldir: vec3<f32>, ndl: f32,
                full_alb: vec3<f32>, rough: f32, metal: f32) -> vec3<f32> {
+    if (pt_matt) {
+        return full_alb * (ndl / 3.14159265);
+    }
     let half_raw = view + ldir;
     if (dot(half_raw, half_raw) <= 1e-8) {
         return vec3<f32>(0.0);
     }
     let half = normalize(half_raw);
-    let ndv = max(dot(n, view), 1e-4);
-    let ldh = max(dot(ldir, half), 0.0);
-    let f0 = mix(vec3<f32>(0.04), full_alb, metal);
-    let view_transmission = vec3<f32>(1.0) - fresnel_schlick3(ndv, f0);
-    let light_transmission = vec3<f32>(1.0) - fresnel_schlick3(ndl, f0);
-    let diffuse_albedo =
-        full_alb * (1.0 - metal) * view_transmission * light_transmission;
-    return diffuse_albedo * burley_diffuse(ndl, ndv, ldh, rough) * ndl;
+    let f = fresnel_schlick3(max(dot(ldir, half), 0.0), pt_f0(full_alb, metal));
+    return full_alb * (1.0 - max(metal, 0.0)) * (vec3<f32>(1.0) - f) * (ndl / 3.14159265);
 }
 
 // Mode 3, the traced diffuse: the primary's direct light is the raster's (direct_light returns
 // 0 while set), and the first bounce is a cosine ray about the surface (sample_brdf, once).
 var<private> pt_skip_direct: bool = false;
 var<private> pt_cosine_next: bool = false;
+// Mode 3 takes every surface as matt, with its whole base colour and no highlight, as the mesh cards
+// and the raster's diffuse do: the probes' light, with the bounces traced.
+var<private> pt_matt: bool = false;
 
 fn direct_light(p: vec3<f32>, n: vec3<f32>, sun_r2: vec2<f32>,
                 view: vec3<f32>, full_alb: vec3<f32>, rough: f32, metal: f32,
@@ -1290,6 +1299,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (the layered kernel replaces these two statements by their text: pt_skip_direct and
     // pt_cosine_next carry mode 3 into direct_light and sample_brdf instead)
     let gi_mode = u.cfg.x == 3.0;
+    pt_matt = gi_mode;
     pt_skip_direct = gi_mode;
     var radiance = direct_light(
         p0 + n0 * 0.02, n0, sun_r2, view_cur,
