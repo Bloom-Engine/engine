@@ -23,19 +23,27 @@ Version 1 defines:
 - GGX/Trowbridge-Reitz distribution;
 - height-correlated Smith visibility including
   `1 / (4 NdotV NdotL)`;
-- energy-normalized Burley diffuse;
-- reciprocal diffuse interface transmission
-  `(1 - F(NdotV)) (1 - F(NdotL))`.
+- a matt diffuse part that gets exactly what the highlight leaves over:
+  `(1 - E(NdotV)) (1 - E(NdotL)) / (pi (1 - mean E))`, with `E` the share of an
+  even white sky that the highlight gives back at that angle.
 
-The view/light Fresnel factors matter. Diffuse light enters and leaves a
-dielectric interface, while reflected energy remains in the specular lobe.
-Using only the half-vector Fresnel term allowed a smooth white dielectric at a
-grazing view to retain nearly full diffuse response while its specular
-response approached one.
+That form follows from energy conservation and reciprocity alone: a white
+surface gives back an even white sky at every roughness and view, and without a
+highlight it is Lambert's `1/pi`. `E` comes from a table that the tool computes
+from its own GGX lobe when it starts.
 
-The Burley lobe uses the roughness-dependent Frostbite normalization, fading
-from `1` to `1/1.51`. This retains the reciprocal rough-surface response
-without the original Disney form's white-furnace gain.
+It is deliberately not the formula of the shaders. They use
+`(1 - F(VdotH)) / pi`, which costs no table and is right within 3 %, except for
+smooth, nearly white surfaces at a grazing view, where it gives back too much
+(issue 671).
+
+Until December 2026 version 1 had Frostbite's normalized Burley diffuse behind
+two interface transmissions. It never gained energy, and the tests asked for no
+more, but it lost some: a white surface gave back only 0.61 to 0.77 of the sky.
+The path tracer had been ported from it and agreed with it, so the comparison of
+the two could not show the fault. Two tests judge the tool itself now: the even
+white sky from both sides, and the light of a sunlit floor on a wall beside it
+against the textbook's form factor.
 
 ## Version 2 clearcoat and dielectric specular/IOR
 
@@ -233,10 +241,10 @@ multiplied the alpha term by `NdotV`/`NdotL` inside the square root instead of
 using the squared-cosine form. A rough white conductor at `NdotV = 0.1`
 returned about `2.06` units in a unit white furnace with that equation.
 
-Both path tracers now use the corrected correlated-GGX visibility,
-energy-normalized Burley diffuse, and reciprocal view/light interface
-transmission. The CPU scene tracer imports the named version-1 evaluator
-directly rather than maintaining another copy. Its remaining sampler-specific
+Both path tracers now use the corrected correlated-GGX visibility. Their matt
+diffuse parts differ on purpose: the GPU path tracer has the raster's
+`(1 - F(VdotH)) / pi` (issue 662), and the CPU scene tracer imports the named
+version-1 evaluator, which follows from energy conservation and judges it. Its remaining sampler-specific
 code uses view-angle Fresnel lobe probabilities to control finite-sample
 grazing variance.
 
