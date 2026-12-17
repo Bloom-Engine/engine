@@ -338,6 +338,79 @@ fn eave_edge(eng: &mut EngineState) -> (u32, f32) {
     (width, step)
 }
 
+/// How far the shadow edge of a head cloth strays from a straight line, in
+/// pixels (the worst row). A face-like slab, and 3 cm in front of it a sheet with
+/// a slanted edge, both skinned, seen from 0.8 m at 0.22 mm a pixel: the
+/// penumbra (0.3 mm) is narrower than the tile's texel, which the sun's slant
+/// stretches on the slab, so the filter alone hides the texels' staircase.
+fn cloth_edge_stray(eng: &mut EngineState) -> f32 {
+    const FACE: u64 = 0xC4A2_0005;
+    const CLOTH: u64 = 0xC4A2_0006;
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [-0.25, 0.0, -0.2],
+        [0.25, 1.7, 0.0],
+    );
+    cache_boxes(eng, FACE, vertices, indices);
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [-0.2, 1.5, 0.03],
+        [0.0, 1.65, 0.032],
+    );
+    for v in vertices.iter_mut().filter(|v| v.position[0] > -0.01) {
+        v.position[0] += (v.position[1] - 1.5) * 0.3;
+    }
+    cache_boxes(eng, CLOTH, vertices, indices);
+    // (its blocks beside the cloth are not the shadow's)
+    eng.renderer.set_ssao_enabled(false);
+    for i in 0..4 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(77.0, 102.0, 153.0, 255.0);
+        r.begin_mode_3d(0.08, 1.57, 0.8, 0.08, 1.57, 0.0, 0.0, 1.0, 0.0, 8.0, 0.0);
+        r.set_directional_light(-0.9, 0.3, 0.6, 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
+        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(FACE, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
+        r.draw_model_cached_skinned(CLOTH, [0.0; 3], 1.0, [0.2, 0.2, 0.6, 1.0]);
+        r.screenshot_requested = i == 3;
+        eng.end_frame();
+    }
+    let (_, _, rgba) = eng.renderer.screenshot_data.take().expect("no screenshot");
+    if let Some(directory) = std::env::var_os("BLOOM_KEEP_CHARACTER_TILES") {
+        let path = std::path::Path::new(&directory).join("character-tiles-cloth.png");
+        image::save_buffer(&path, &rgba, W, H, image::ColorType::Rgba8).unwrap();
+    }
+    // the edge's place in each row, from the lit side inward, between pixels
+    let edges: Vec<(f32, f32)> = (80..H - 80)
+        .map(|y| {
+            let lit = luma(&rgba, W - 4, y);
+            let half = 0.85 * lit;
+            let x = (1..W - 4)
+                .rev()
+                .find(|&x| luma(&rgba, x, y) < half)
+                .unwrap_or_else(|| panic!("row {y}: no shadow"));
+            let (a, b) = (luma(&rgba, x, y), luma(&rgba, x + 1, y));
+            (y as f32, x as f32 + (half - a) / (b - a))
+        })
+        .collect();
+    let n = edges.len() as f32;
+    let (my, mx) = edges
+        .iter()
+        .fold((0.0, 0.0), |m, e| (m.0 + e.0 / n, m.1 + e.1 / n));
+    let (num, den) = edges.iter().fold((0.0, 0.0), |s, e| {
+        (s.0 + (e.0 - my) * (e.1 - mx), s.1 + (e.0 - my).powi(2))
+    });
+    edges
+        .iter()
+        .map(|e| (e.1 - mx - (e.0 - my) * num / den).abs())
+        .fold(0.0, f32::max)
+}
+
 #[test]
 fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     assert!(bloom_shared::character_shadows::store_capacity(2));
@@ -500,5 +573,14 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     assert!(
         width >= 19 && step < 0.09,
         "the eave's soft edge is cut off: {width} px, step {step:.2}"
+    );
+
+    // A cloth over a face in a close-up: its shadow's edge is a line, not steps.
+    let stray = cloth_edge_stray(&mut eng);
+    eprintln!("cloth: the shadow's edge strays {stray:.2} px from a line");
+    // (Metal: 4.6 px with the tile fitted to the whole character, 1.4 fitted to the part in view)
+    assert!(
+        stray < 2.2,
+        "the cloth's shadow edge shows the tile's texels: {stray:.2} px off a line"
     );
 }
