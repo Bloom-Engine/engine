@@ -115,6 +115,8 @@ export function getFrameCounter(what: number): number { return bloom_get_device_
  * Freed memory leaves the count when the GPU is done with it. If 0 grows while 1 to 8 and 13 do not, the growth is
  * memory those kinds do not count (drawables, pipelines, the driver's own).
  * 13 render targets (what a pass draws into); 1 counts the textures besides them.
+ * On every backend but the web: 14 vertices of meshes without a skin that take 96 bytes instead of 40, as a colour is
+ * outside 0..1 or a normal longer than 1; near 0 is right. It looks at every model and node: for a readout.
  * On every backend, for setSceneHiddenResidency: 9 MiB of hidden nodes' geometry given back so far, 10 MiB uploaded
  * again when they showed, 11 nodes uploaded again last frame (thrash: 10 climbing while 11 is often above 0).
  */
