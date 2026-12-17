@@ -285,7 +285,13 @@ fn fabric_yarn(n: vec3<f32>) -> vec4<f32> {
         fabric_plain_fuzz = fabric.sheen.rgb * (fabric_sheen_weight * fabric_mean_view.w / PI);
         fabric_facets = true;
     } else {
-        fabric_set_mean(yarn, length(fabric_mean));
+        // (Once a pixel holds most of a repeat of the weave, its mean normal is what chance left
+        // of the yarns', and the fuzz goes by the cloth's own: what `fabric_far_fuzz` adds is
+        // counted from there. At the pixel's mean the fuzz, which is thrown forward, grew where
+        // the yarns turn from a low sun, and took a third of the cloth's contrast at 4 m.)
+        let held = sqrt(abs(det) * fabric.tile.y * fabric.tile.z) * fabric.tile.x;
+        let far = select(0.0, smoothstep(0.4, 0.8, held), FABRIC_DETAIL >= 1);
+        fabric_set_mean(normalize(mix(yarn, n, far)), length(fabric_mean));
     }
     return vec4<f32>(yarn, 0.0);
 }
