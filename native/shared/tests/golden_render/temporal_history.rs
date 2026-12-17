@@ -1459,25 +1459,65 @@ fn settled_static_taa_bounds_complete_jitter_cycle_flicker() {
         r.set_ambient_light(255.0, 255.0, 255.0, 1.0);
     };
 
-    for (label, render_scale) in [("native", 1.0), ("fractional", 0.75)] {
+    // The checker's contrast on the receiver in a settled frame: the mean of its brighter half less
+    // that of its darker half, in 8-bit codes (green). The fractional bounds are per unit of it, so
+    // a change of shading that makes the checker crisper or flatter does not read as more or less
+    // phase flicker (a fix to the environment's multi-scatter term raised it 3.05 % and the
+    // adjacent change 3.01 %: the history behaved the same).
+    let contrast_of = |frame: &[u8]| {
+        let mut values: Vec<f64> = frame
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(i, _)| {
+                let (x, y) = (*i as u32 % W, *i as u32 / W);
+                x > W / 4 && x < W * 3 / 4 && y > H / 4 && y < H * 3 / 4
+            })
+            .map(|(_, pixel)| f64::from(pixel[1]))
+            .collect();
+        values.sort_by(f64::total_cmp);
+        let half = values.len() / 2;
+        values[half..].iter().sum::<f64>() / (values.len() - half) as f64
+            - values[..half].iter().sum::<f64>() / half as f64
+    };
+    // What one settled run measures: adjacent change, mean range, the share of channels whose range
+    // passes `threshold` codes (scaled by the contrast), and the contrast. `broken`: the history is
+    // dropped every fourth frame, the negative control.
+    let measure = |eng: &mut EngineState, render_scale: f32, broken: bool, per_contrast: bool| {
         eng.renderer.set_render_scale(render_scale);
         eng.renderer.reset_temporal_history();
         for _ in 0..32 {
             eng.begin_frame();
-            draw_frame(&mut eng);
+            draw_frame(eng);
             eng.end_frame();
         }
-
         let frames = (0..32)
-            .map(|_| render(&mut eng, 1, |eng| draw_frame(eng)).2)
+            .map(|frame| {
+                // (Dropping it starts the jitter cycle again too, so it is dropped every fourth
+                // frame: each frame then has a history of three frames at most.)
+                if broken && frame % 4 == 0 {
+                    eng.renderer.reset_temporal_history();
+                }
+                render(eng, 1, |eng| draw_frame(eng)).2
+            })
             .collect::<Vec<_>>();
+        let contrast = contrast_of(&frames[0]);
+        let threshold = if per_contrast {
+            8.0 * contrast / SETTLED_CHECKER_CONTRAST
+        } else {
+            8.0
+        };
         let adjacent_mean = frames
             .windows(2)
             .map(|pair| calculate_diff_metrics(&pair[0], &pair[1], W, H).mean_rgb)
             .sum::<f64>()
             / (frames.len() - 1) as f64;
         let mut range_sum = 0u64;
-        let mut range_outliers = 0usize;
+        // Ranges are whole codes: the share over a threshold between two of them is interpolated,
+        // so it follows the contrast smoothly (at the contrast the limits were set at, it is the
+        // share over 8).
+        let below = threshold.floor();
+        let part = threshold - below;
+        let mut over = [0usize; 2];
         let channel_count = (W * H * 3) as usize;
         for channel in 0..channel_count {
             let pixel = channel / 3;
@@ -1487,15 +1527,33 @@ fn settled_static_taa_bounds_complete_jitter_cycle_flicker() {
             let maximum = frames.iter().map(|frame| frame[offset]).max().unwrap();
             let range = maximum - minimum;
             range_sum += u64::from(range);
-            range_outliers += usize::from(range > 8);
+            over[0] += usize::from(f64::from(range) > below);
+            over[1] += usize::from(f64::from(range) > below + 1.0);
         }
-        let mean_range = range_sum as f64 / channel_count as f64;
-        let range_outlier_fraction = range_outliers as f64 / channel_count as f64;
+        let share = over.map(|n| n as f64 / channel_count as f64);
+        (
+            adjacent_mean,
+            range_sum as f64 / channel_count as f64,
+            (1.0 - part) * share[0] + part * share[1],
+            contrast,
+            share,
+            below,
+        )
+    };
+
+    for (label, render_scale) in [("native", 1.0), ("fractional", 0.75)] {
+        let fractional = render_scale < 1.0;
+        let (adjacent_mean, mean_range, range_outlier_fraction, contrast, share, below) =
+            measure(&mut eng, render_scale, false, fractional);
         eprintln!(
             "temporal-corpus complete-jitter-cycle scale={label} \
              adjacent_mean={adjacent_mean:.4} mean_range={mean_range:.4} \
-             range_outliers={:.4}%",
+             range_outliers={:.4}% (over {below}: {:.4}%, over {}: {:.4}%) \
+             checker_contrast={contrast:.2}",
             range_outlier_fraction * 100.0,
+            share[0] * 100.0,
+            below + 1.0,
+            share[1] * 100.0,
         );
         if label == "fractional" {
             if let Some(root) = std::env::var_os("BLOOM_KEEP_TAA_CHECKER_DIAGNOSTIC") {
@@ -1511,7 +1569,7 @@ fn settled_static_taa_bounds_complete_jitter_cycle_flicker() {
                 eprintln!("kept fractional checker diagnostics at {directory:?}");
             }
         }
-        if render_scale == 1.0 {
+        if !fractional {
             // The former perpetual 0.10 current-frame weight measures 1.3058
             // mean adjacent change, 4.1401 range, and 4.186% range outliers.
             assert!(
@@ -1529,18 +1587,48 @@ fn settled_static_taa_bounds_complete_jitter_cycle_flicker() {
             // Fractional reconstruction sees a deliberately unfiltered
             // checker above its input Nyquist limit. Bound regressions against
             // the alpha-weighted detail-update baseline (adjacent 2.1950,
-            // range 9.3381, outliers 54.049%) instead of forcing it into the
-            // native envelope or hiding instability with a broad history lock.
+            // range 9.3381, outliers 54.049% at a checker contrast of 14.76)
+            // instead of forcing it into the native envelope or hiding
+            // instability with a broad history lock: the limits 2.25, 9.60 and
+            // 56 % taken per unit of that contrast.
             assert!(
-                adjacent_mean <= 2.25 && mean_range <= 9.60 && range_outlier_fraction <= 0.56,
+                contrast >= 10.0,
+                "the checker is too flat to measure flicker on: contrast {contrast:.2}"
+            );
+            let within = |adjacent: f64, range: f64, outliers: f64, contrast: f64| {
+                adjacent / contrast <= 2.25 / SETTLED_CHECKER_CONTRAST
+                    && range / contrast <= 9.60 / SETTLED_CHECKER_CONTRAST
+                    && outliers <= 0.56
+            };
+            assert!(
+                within(adjacent_mean, mean_range, range_outlier_fraction, contrast),
                 "settled fractional TAA amplified the complete phase cycle: \
                  adjacent={adjacent_mean:.4}, range={mean_range:.4}, \
-                 outliers={:.4}%",
+                 outliers={:.4}%, contrast={contrast:.2}",
                 range_outlier_fraction * 100.0,
+            );
+            // The negative control: with the history dropped every fourth frame
+            // the same measure must fail.
+            // Its contrast is far above the settled one (27 against 15): right after a drop the
+            // frame is one jitter phase of the unfiltered checker, nothing averaged in yet. It
+            // divides the measure down, and the control still fails by three times on adjacent.
+            let (adjacent, range, outliers, contrast, _, _) =
+                measure(&mut eng, render_scale, true, true);
+            eprintln!(
+                "temporal-corpus complete-jitter-cycle history dropped: adjacent_mean={adjacent:.4} \
+                 mean_range={range:.4} range_outliers={:.4}% checker_contrast={contrast:.2}",
+                outliers * 100.0
+            );
+            assert!(
+                !within(adjacent, range, outliers, contrast),
+                "the measure did not catch a history dropped every fourth frame"
             );
         }
     }
 }
+
+/// The settled fractional checker's contrast (8-bit codes) when its flicker limits were set.
+const SETTLED_CHECKER_CONTRAST: f64 = 14.76;
 
 #[test]
 fn retained_rigid_and_reactive_motion_sequences_bound_trails() {
