@@ -1,5 +1,5 @@
 //! `texture-array`: the layers of a 2D array (a terrain's ground textures, say), block-compressed
-//! with every mip, one KTX2 file per block family: `<out>.bc7.ktx2` and `<out>.astc.ktx2`.
+//! with every mip, one KTX2 file per block family: `<out>.bc.ktx2` and `<out>.astc.ktx2`.
 //!
 //! The game names `<out>`, and the engine takes the file its device can sample. A package for one
 //! platform needs only that platform's family. A web package must ship both, since the browser's

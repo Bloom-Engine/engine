@@ -153,7 +153,7 @@ impl BlockFormat {
     /// How the file of a cooked array of this family ends, after the name the game gives.
     pub fn file_suffix(self) -> &'static str {
         match self {
-            Self::Bc7 => ".bc7.ktx2",
+            Self::Bc7 => ".bc.ktx2",
             Self::Astc { .. } => ".astc.ktx2",
         }
     }
