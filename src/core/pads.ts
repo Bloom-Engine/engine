@@ -7,6 +7,73 @@ declare function bloom_is_gamepad_button_down_at(pad: number, btn: number): numb
 declare function bloom_is_gamepad_button_pressed_at(pad: number, btn: number): number;
 declare function bloom_is_gamepad_button_released_at(pad: number, btn: number): number;
 declare function bloom_gamepad_rumble_at(pad: number, low: number, high: number, seconds: number): void;
+declare function bloom_set_gamepad_deadzone(deadzone: number): void;
+declare function bloom_gamepad_connected_at(pad: number): number;
+declare function bloom_gamepad_disconnected_at(pad: number): number;
+
+/**
+ * Button numbers, the same on every platform and pad. Named by position, as on
+ * an Xbox pad: SOUTH is A on Xbox, Cross on PlayStation and B on Nintendo. Use
+ * getGamepadButtonLabel to show the name printed on the player's pad.
+ */
+export const GamepadButton = {
+  SOUTH: 0, EAST: 1, WEST: 2, NORTH: 3,
+  LEFT_BUMPER: 4, RIGHT_BUMPER: 5,
+  /** Back / View / Create / Minus. */
+  BACK: 6,
+  /** Start / Menu / Options / Plus. */
+  START: 7,
+  LEFT_STICK: 8, RIGHT_STICK: 9,
+  DPAD_UP: 10, DPAD_DOWN: 11, DPAD_LEFT: 12, DPAD_RIGHT: 13,
+  /** Xbox / PS / Home button, where the platform lets a game read it. */
+  GUIDE: 14,
+  /** Touchpad click (PlayStation), Capture (Nintendo), Share (Xbox Series). */
+  MISC: 15,
+} as const;
+
+/** Axis numbers. Sticks are -1..1 with Y positive DOWN; triggers 0..1. */
+export const GamepadAxis = {
+  LEFT_X: 0, LEFT_Y: 1, RIGHT_X: 2, RIGHT_Y: 3, LEFT_TRIGGER: 4, RIGHT_TRIGGER: 5,
+} as const;
+
+const LABELS_XBOX = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'View', 'Menu', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right', 'Xbox', 'Share'];
+const LABELS_PLAYSTATION = ['Cross', 'Circle', 'Square', 'Triangle', 'L1', 'R1', 'Create', 'Options', 'L3', 'R3', 'Up', 'Down', 'Left', 'Right', 'PS', 'Touchpad'];
+const LABELS_NINTENDO = ['B', 'A', 'Y', 'X', 'L', 'R', 'Minus', 'Plus', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right', 'Home', 'Capture'];
+const LABELS_GENERIC = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'Back', 'Start', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right', 'Guide', 'Misc'];
+
+/**
+ * The name printed on pad `pad` for button `button` (a GamepadButton number),
+ * for prompts like "press Cross": by the pad's kind, Xbox-style names when the
+ * kind is unknown. '' for a number outside 0..15.
+ */
+export function getGamepadButtonLabel(pad: number, button: number): string {
+  if (button < 0 || button > 15) return '';
+  const kind = bloom_get_gamepad_kind_at(pad);
+  if (kind === 1) return LABELS_XBOX[button];
+  if (kind === 2) return LABELS_PLAYSTATION[button];
+  if (kind === 3) return LABELS_NINTENDO[button];
+  return LABELS_GENERIC[button];
+}
+
+/**
+ * Radial dead zone for both sticks on every pad, 0..0.95: tilts inside it read
+ * 0, and the rest is rescaled so the edge of the dead zone reads 0 (no jump)
+ * and full tilt still reads 1. 0, the default, reads the sticks raw. About
+ * 0.15 hides the drift of a worn stick.
+ */
+export function setGamepadDeadzone(deadzone: number): void {
+  bloom_set_gamepad_deadzone(deadzone);
+}
+
+/** True on the one frame pad `pad` connected (also for a pad present at launch). */
+export function isGamepadJustConnected(pad: number): boolean {
+  return bloom_gamepad_connected_at(pad) !== 0;
+}
+
+/** True on the one frame pad `pad` disconnected: pause the game, show "controller disconnected". */
+export function isGamepadJustDisconnected(pad: number): boolean {
+  return bloom_gamepad_disconnected_at(pad) !== 0;
+}
 
 /** Connected pads (0..4). */
 export function getGamepadCount(): number {

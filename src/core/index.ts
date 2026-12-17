@@ -26,7 +26,8 @@ export {
 } from './app';
 export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,
-  isGamepadButtonReleasedAt, gamepadRumbleAt,
+  isGamepadButtonReleasedAt, gamepadRumbleAt, GamepadButton, GamepadAxis, getGamepadButtonLabel,
+  setGamepadDeadzone, isGamepadJustConnected, isGamepadJustDisconnected,
 } from './pads';
 // Skinned meshes in the ray scene (also from the package root).
 export { setRaySkinCut } from './ray_skin';

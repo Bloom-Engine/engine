@@ -47,6 +47,66 @@ const MAX_TOUCH_POINTS: usize = 10;
 /// Pads after the first (local multiplayer). Pad 0 stays the legacy single-pad
 /// state on `InputState` itself, so every id-less call means exactly what it did.
 pub const MAX_EXTRA_GAMEPADS: usize = 3;
+/// Pad 0 plus the extra pads.
+pub const MAX_GAMEPADS: usize = MAX_EXTRA_GAMEPADS + 1;
+
+// The button numbers every platform reports (bit `n` of `PadFrame::buttons`
+// is button `n`). Named by position, as on an Xbox pad: `BUTTON_SOUTH` is A
+// on Xbox, Cross on PlayStation and B on Nintendo.
+pub const BUTTON_SOUTH: usize = 0;
+pub const BUTTON_EAST: usize = 1;
+pub const BUTTON_WEST: usize = 2;
+pub const BUTTON_NORTH: usize = 3;
+pub const BUTTON_LEFT_BUMPER: usize = 4;
+pub const BUTTON_RIGHT_BUMPER: usize = 5;
+/// Back / View / Select / Share / Minus.
+pub const BUTTON_BACK: usize = 6;
+/// Start / Menu / Options / Plus.
+pub const BUTTON_START: usize = 7;
+pub const BUTTON_LEFT_STICK: usize = 8;
+pub const BUTTON_RIGHT_STICK: usize = 9;
+pub const BUTTON_DPAD_UP: usize = 10;
+pub const BUTTON_DPAD_DOWN: usize = 11;
+pub const BUTTON_DPAD_LEFT: usize = 12;
+pub const BUTTON_DPAD_RIGHT: usize = 13;
+/// Xbox / PS / Home button, where the platform lets a game read it.
+pub const BUTTON_GUIDE: usize = 14;
+/// Touchpad click (PlayStation), Capture (Nintendo), Share (Xbox Series).
+pub const BUTTON_MISC: usize = 15;
+
+/// One poll of one pad, as a platform backend hands it to `InputState::set_pad`.
+/// Axes: 0/1 left stick, 2/3 right stick (x right, y DOWN positive, -1..1),
+/// 4/5 left/right trigger (0..1). Unused axes stay 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PadFrame {
+    pub kind: u8,
+    pub axes: [f32; 6],
+    /// Bit `n` set = button `n` held (the `BUTTON_*` numbers).
+    pub buttons: u16,
+}
+
+impl PadFrame {
+    pub fn set_button(&mut self, button: usize, held: bool) {
+        if button < 16 && held {
+            self.buttons |= 1 << button;
+        }
+    }
+}
+
+/// A radial dead zone on one stick: inside `dz` reads 0; outside, the
+/// distance is rescaled so the edge of the dead zone is 0 (no jump) and full
+/// tilt stays 1.
+pub fn apply_radial_deadzone(x: f32, y: f32, dz: f32) -> (f32, f32) {
+    if dz <= 0.0 {
+        return (x, y);
+    }
+    let mag = (x * x + y * y).sqrt();
+    if mag <= dz || dz >= 1.0 {
+        return (0.0, 0.0);
+    }
+    let scale = (((mag - dz) / (1.0 - dz)).min(1.0)) / mag;
+    (x * scale, y * scale)
+}
 
 /// One more pad: the same axis and button numbering as pad 0.
 #[derive(Clone, Copy)]
@@ -187,6 +247,12 @@ pub struct InputState {
     pub rumble: [f32; 3],
     /// Pads 1..=MAX_EXTRA_GAMEPADS (pad 0 is the fields above).
     pub extra_pads: [ExtraGamepad; MAX_EXTRA_GAMEPADS],
+    /// Radial stick dead zone applied when axes 0..=3 are read (0 = raw).
+    pub gamepad_deadzone: f32,
+    /// Pad availability at the last begin_frame, and the edges it produced.
+    prev_pad_available: [bool; MAX_GAMEPADS],
+    pad_connected: [bool; MAX_GAMEPADS],
+    pad_disconnected: [bool; MAX_GAMEPADS],
 
     // Touch
     pub touch_points: [TouchPoint; MAX_TOUCH_POINTS],
@@ -251,6 +317,10 @@ impl InputState {
             gamepad_kind: GAMEPAD_KIND_UNKNOWN,
             rumble: [0.0; 3],
             extra_pads: [ExtraGamepad::EMPTY; MAX_EXTRA_GAMEPADS],
+            gamepad_deadzone: 0.0,
+            prev_pad_available: [false; MAX_GAMEPADS],
+            pad_connected: [false; MAX_GAMEPADS],
+            pad_disconnected: [false; MAX_GAMEPADS],
             touch_points: [EMPTY_TOUCH; MAX_TOUCH_POINTS],
             touch_count: 0,
             touch_pending_release: [false; MAX_TOUCH_POINTS],
@@ -329,6 +399,12 @@ impl InputState {
         self.prev_gamepad_buttons = self.gamepad_buttons_down;
         for pad in self.extra_pads.iter_mut() {
             pad.edges();
+        }
+        for p in 0..MAX_GAMEPADS {
+            let now = self.is_gamepad_available_at(p);
+            self.pad_connected[p] = now && !self.prev_pad_available[p];
+            self.pad_disconnected[p] = !now && self.prev_pad_available[p];
+            self.prev_pad_available[p] = now;
         }
     }
 
@@ -494,9 +570,22 @@ impl InputState {
     }
     pub fn get_gamepad_axis(&self, axis: usize) -> f32 {
         if axis < MAX_GAMEPAD_AXES {
-            self.gamepad_axes[axis]
+            Self::shaped_axis(&self.gamepad_axes, axis, self.gamepad_deadzone)
         } else {
             0.0
+        }
+    }
+    /// Axis `axis` of `axes` with the stick dead zone applied (sticks only).
+    fn shaped_axis(axes: &[f32; MAX_GAMEPAD_AXES], axis: usize, dz: f32) -> f32 {
+        if axis >= 4 || dz <= 0.0 {
+            return axes[axis];
+        }
+        let base = axis & !1;
+        let (x, y) = apply_radial_deadzone(axes[base], axes[base + 1], dz);
+        if axis == base {
+            x
+        } else {
+            y
         }
     }
     pub fn is_gamepad_button_pressed(&self, button: usize) -> bool {
@@ -536,7 +625,7 @@ impl InputState {
         match pad {
             0 => self.get_gamepad_axis(axis),
             p if p <= MAX_EXTRA_GAMEPADS && axis < MAX_GAMEPAD_AXES => {
-                self.extra_pads[p - 1].axes[axis]
+                Self::shaped_axis(&self.extra_pads[p - 1].axes, axis, self.gamepad_deadzone)
             }
             _ => 0.0,
         }
@@ -566,6 +655,66 @@ impl InputState {
                 self.extra_pads[p - 1].released[button]
             }
             _ => false,
+        }
+    }
+
+    /// True on the one frame pad `pad` became connected / disconnected.
+    pub fn gamepad_connected_at(&self, pad: usize) -> bool {
+        pad < MAX_GAMEPADS && self.pad_connected[pad]
+    }
+    pub fn gamepad_disconnected_at(&self, pad: usize) -> bool {
+        pad < MAX_GAMEPADS && self.pad_disconnected[pad]
+    }
+
+    /// The one way a platform backend reports a pad: call once per poll for
+    /// each pad it owns, `Some(frame)` while connected, `None` when not.
+    /// Pad 0 is the id-less state, 1..=3 the extra pads. Disconnecting
+    /// releases every held button (so a release edge follows); a frame with no
+    /// pad 0 never touches the injected state.
+    pub fn set_pad(&mut self, pad: usize, frame: Option<&PadFrame>) {
+        match (pad, frame) {
+            (0, Some(f)) => {
+                self.reset_gamepad();
+                self.gamepad_available = true;
+                self.gamepad_kind = f.kind;
+                for (i, v) in f.axes.iter().enumerate() {
+                    self.gamepad_axes[i] = *v;
+                }
+                self.gamepad_axis_count = f.axes.len();
+                for b in 0..16 {
+                    self.gamepad_buttons_down[b] = f.buttons & (1 << b) != 0;
+                }
+            }
+            (0, None) => {
+                if self.gamepad_available {
+                    self.reset_gamepad();
+                }
+                self.gamepad_available = false;
+            }
+            (p, Some(f)) if p <= MAX_EXTRA_GAMEPADS => {
+                let e = &mut self.extra_pads[p - 1];
+                e.reset();
+                e.available = true;
+                e.kind = f.kind;
+                for (i, v) in f.axes.iter().enumerate() {
+                    e.axes[i] = *v;
+                }
+                for b in 0..16 {
+                    e.down[b] = f.buttons & (1 << b) != 0;
+                }
+            }
+            (p, None) if p <= MAX_EXTRA_GAMEPADS => self.extra_pads[p - 1].disconnect(),
+            _ => {}
+        }
+    }
+
+    /// The rumble request (low, high, seconds left) of pad `pad`, for the
+    /// backend that drives its motors.
+    pub fn pad_rumble_mut(&mut self, pad: usize) -> Option<&mut [f32; 3]> {
+        match pad {
+            0 => Some(&mut self.rumble),
+            p if p <= MAX_EXTRA_GAMEPADS => Some(&mut self.extra_pads[p - 1].rumble),
+            _ => None,
         }
     }
 
@@ -686,5 +835,79 @@ mod pad0_edge_tests {
         inp.set_gamepad_button_up(0);
         inp.begin_frame();
         assert!(inp.is_gamepad_button_released(0));
+    }
+}
+
+#[cfg(test)]
+mod pad_contract_tests {
+    use super::*;
+
+    fn frame(buttons: u16, lx: f32) -> PadFrame {
+        PadFrame { kind: GAMEPAD_KIND_PLAYSTATION, axes: [lx, 0.0, 0.0, 0.0, 0.0, 0.0], buttons }
+    }
+
+    #[test]
+    fn set_pad_feeds_pad_zero_and_extra_pads_alike() {
+        let mut inp = InputState::new();
+        for p in 0..MAX_GAMEPADS {
+            inp.set_pad(p, Some(&frame(1 << BUTTON_SOUTH, 0.5)));
+        }
+        inp.begin_frame();
+        assert_eq!(inp.gamepad_count(), 4);
+        for p in 0..MAX_GAMEPADS {
+            assert!(inp.gamepad_button_pressed_at(p, BUTTON_SOUTH));
+            assert!(inp.gamepad_button_down_at(p, BUTTON_SOUTH));
+            assert!(!inp.gamepad_button_down_at(p, BUTTON_EAST));
+            assert_eq!(inp.gamepad_axis_at(p, 0), 0.5);
+            assert_eq!(inp.gamepad_kind_at(p), GAMEPAD_KIND_PLAYSTATION);
+            assert!(inp.gamepad_connected_at(p));
+        }
+        inp.end_frame();
+        inp.begin_frame();
+        assert!(!inp.gamepad_connected_at(0));
+        assert!(!inp.gamepad_button_pressed_at(0, BUTTON_SOUTH));
+    }
+
+    #[test]
+    fn unplugging_with_a_button_held_releases_it_and_reports_the_disconnect() {
+        let mut inp = InputState::new();
+        inp.set_pad(0, Some(&frame(1 << BUTTON_GUIDE, 0.0)));
+        inp.set_pad(2, Some(&frame(1 << BUTTON_MISC, 0.0)));
+        inp.begin_frame();
+        inp.end_frame();
+        inp.set_pad(0, None);
+        inp.set_pad(2, None);
+        inp.begin_frame();
+        assert!(inp.gamepad_button_released_at(0, BUTTON_GUIDE));
+        assert!(inp.gamepad_button_released_at(2, BUTTON_MISC));
+        assert!(inp.gamepad_disconnected_at(0));
+        assert!(inp.gamepad_disconnected_at(2));
+        assert!(!inp.is_gamepad_available_at(2));
+    }
+
+    #[test]
+    fn no_pad_zero_leaves_injected_input_alone() {
+        let mut inp = InputState::new();
+        inp.set_gamepad_axis(0, 0.7);
+        inp.set_pad(0, None);
+        assert_eq!(inp.get_gamepad_axis(0), 0.7);
+    }
+
+    #[test]
+    fn dead_zone_is_radial_rescaled_and_off_by_default() {
+        let mut inp = InputState::new();
+        inp.set_pad(1, Some(&frame(0, 0.1)));
+        assert_eq!(inp.gamepad_axis_at(1, 0), 0.1);
+        inp.gamepad_deadzone = 0.2;
+        assert_eq!(inp.gamepad_axis_at(1, 0), 0.0);
+        inp.set_pad(1, Some(&frame(0, 1.0)));
+        assert!((inp.gamepad_axis_at(1, 0) - 1.0).abs() < 1e-6);
+        inp.set_pad(1, Some(&frame(0, 0.6)));
+        assert!((inp.gamepad_axis_at(1, 0) - 0.5).abs() < 1e-6);
+        // Triggers are never dead-zoned.
+        let mut f = frame(0, 0.0);
+        f.axes[4] = 0.1;
+        inp.set_pad(1, Some(&f));
+        assert_eq!(inp.gamepad_axis_at(1, 4), 0.1);
     }
 }
