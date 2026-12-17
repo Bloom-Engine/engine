@@ -53,21 +53,18 @@ pub(super) fn parse_borrowed<'a>(
 
 /// `label`: the file's name, for the line that says why it was rejected.
 pub(super) fn parse_gltf(data: &[u8], label: Option<&str>) -> Option<gltf::Gltf> {
+    parse_gltf_document(data)
+        .map_err(|error| super::report::refused(label, &error))
+        .ok()
+}
+
+/// What the loaders take, and no more. For the cooker, so that it takes the same files.
+pub fn parse_gltf_document(data: &[u8]) -> Result<gltf::Gltf, gltf::Error> {
     match gltf::Gltf::from_slice(data) {
-        Ok(document) => Some(document),
         Err(gltf::Error::Validation(errors)) if all_can_be_read(&errors) => {
-            match gltf::Gltf::from_slice_without_validation(data) {
-                Ok(document) => Some(document),
-                Err(error) => {
-                    super::report::refused(label, &error);
-                    None
-                }
-            }
+            gltf::Gltf::from_slice_without_validation(data)
         }
-        Err(error) => {
-            super::report::refused(label, &error);
-            None
-        }
+        read => read,
     }
 }
 

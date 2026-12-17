@@ -370,7 +370,7 @@ fn parse_options(flags: &[String]) -> Result<CookOptions, String> {
 
 fn load_geometry_source(path: &Path) -> Result<GeometrySource, String> {
     let source_bytes = std::fs::read(path).map_err(|error| format!("read {path:?}: {error}"))?;
-    let mut gltf = gltf::Gltf::from_slice(&source_bytes)
+    let mut gltf = bloom_shared::models::parse_gltf_document(&source_bytes)
         .map_err(|error| format!("parse {}: {error}", path.display()))?;
     let buffers = gltf::import_buffers(&gltf.document, path.parent(), gltf.blob.take())
         .map_err(|error| format!("load buffers for {}: {error}", path.display()))?;
@@ -908,6 +908,28 @@ mod tests {
         }
         assert_eq!(cooked.vertices[0].normal, [0.0, 0.0, 1.0]);
         assert_eq!(cooked.vertices[3].normal, [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_cooker_takes_the_files_that_the_loader_takes() {
+        let requires = |extension: &str| {
+            let path = std::env::temp_dir().join(format!(
+                "bloom-cook-requires-{extension}-{}.gltf",
+                std::process::id()
+            ));
+            let document = json!({
+                "asset": { "version": "2.0" },
+                "extensionsUsed": [extension],
+                "extensionsRequired": [extension]
+            });
+            std::fs::write(&path, document.to_string()).unwrap();
+            let source = load_geometry_source(&path);
+            let _ = std::fs::remove_file(&path);
+            source.map(|source| source.source_primitives)
+        };
+        assert_eq!(requires("KHR_materials_sheen"), Ok(0));
+        assert_eq!(requires("KHR_materials_emissive_strength"), Ok(0));
+        assert!(requires("KHR_draco_mesh_compression").is_err());
     }
 
     #[test]

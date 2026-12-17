@@ -680,7 +680,8 @@ pub(crate) use gltf_load::decode_image_rgba;
 #[cfg(feature = "models3d")]
 pub use gltf_load::{
     flat_corners, load_gltf_animation, load_gltf_animation_file, load_gltf_staged,
-    load_gltf_staged_from_source_path, load_gltf_staged_referenced, require_source_geometry_hash,
+    load_gltf_staged_from_source_path, load_gltf_staged_referenced, parse_gltf_document,
+    require_source_geometry_hash,
 };
 
 pub struct ModelAnimation {

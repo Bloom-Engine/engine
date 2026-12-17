@@ -31,6 +31,7 @@ mod keys;
 mod morph;
 #[path = "models_gltf_parse.rs"]
 mod parse;
+pub use parse::parse_gltf_document;
 #[path = "models_gltf_primitive.rs"]
 mod primitive;
 pub use primitive::flat_corners;
