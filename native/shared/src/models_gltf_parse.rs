@@ -6,7 +6,8 @@
 //! move nothing on a primitive (`export_try_omit_sparse_sk`), and the gltf
 //! crate's validator (1.4) calls them missing data, so a face rig with a
 //! target that leaves the teeth alone failed to load at all, silently. When
-//! every validation error is of that kind the document is taken without
+//! every validation error is of that kind, or a required extension that the loader
+//! reads and the crate does not know, the document is taken without
 //! validation; the crate yields no reader for such an accessor, which every
 //! loader already treats as "nothing" (zero deltas). Anything else is still
 //! rejected, now with a line saying why.
@@ -54,7 +55,7 @@ pub(super) fn parse_borrowed<'a>(
 pub(super) fn parse_gltf(data: &[u8], label: Option<&str>) -> Option<gltf::Gltf> {
     match gltf::Gltf::from_slice(data) {
         Ok(document) => Some(document),
-        Err(gltf::Error::Validation(errors)) if only_zero_accessors(&errors) => {
+        Err(gltf::Error::Validation(errors)) if all_can_be_read(&errors) => {
             match gltf::Gltf::from_slice_without_validation(data) {
                 Ok(document) => Some(document),
                 Err(error) => {
@@ -70,13 +71,35 @@ pub(super) fn parse_gltf(data: &[u8], label: Option<&str>) -> Option<gltf::Gltf>
     }
 }
 
-/// True when every error is an accessor without a bufferView (a zero accessor).
-fn only_zero_accessors(errors: &[(gltf::json::Path, gltf::json::validation::Error)]) -> bool {
+/// Extensions a file may require although the gltf crate does not know them: the loader reads them.
+/// (A file that requires any other is refused, as the crate does.) One that the loader learns to read
+/// is added here and leaves models_gltf_report.rs.
+const ALSO_READ: [&str; 5] = [
+    "KHR_materials_anisotropy",
+    "KHR_materials_clearcoat",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_iridescence",
+    "KHR_materials_sheen",
+];
+
+/// True when every error is an accessor without a bufferView (a zero accessor) or a required
+/// extension of `ALSO_READ`.
+fn all_can_be_read(errors: &[(gltf::json::Path, gltf::json::validation::Error)]) -> bool {
+    use gltf::json::validation::Error;
     !errors.is_empty()
         && errors.iter().all(|(path, error)| {
-            matches!(error, gltf::json::validation::Error::Missing)
-                && path.as_str().starts_with("accessors[")
-                && path.as_str().ends_with("].bufferView")
+            let path = path.as_str();
+            match error {
+                Error::Missing => path.starts_with("accessors[") && path.ends_with("].bufferView"),
+                // (the path is `extensionsRequired[0] = "KHR_..."`)
+                Error::Unsupported => {
+                    path.starts_with("extensionsRequired[")
+                        && ALSO_READ
+                            .iter()
+                            .any(|name| path.ends_with(&format!("= \"{name}\"")))
+                }
+                _ => false,
+            }
         })
 }
 

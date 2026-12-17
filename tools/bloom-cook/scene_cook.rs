@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) const SCENE_RECIPE_VERSION: u32 = 1;
+pub(crate) const SCENE_RECIPE_VERSION: u32 = 2;
 
 pub(crate) struct PreparedScene {
     pub(crate) archive: format::SceneArchive,

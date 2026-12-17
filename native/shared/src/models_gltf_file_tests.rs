@@ -1,0 +1,402 @@
+//! One small file for each thing the importer follows beyond plain triangles with linear keys. The
+//! files are built here.
+
+use super::*;
+
+#[derive(Default)]
+struct File {
+    data: Vec<u8>,
+    views: Vec<String>,
+    accessors: Vec<String>,
+}
+
+impl File {
+    fn add(
+        &mut self,
+        bytes: Vec<u8>,
+        component: u32,
+        kind: &str,
+        count: usize,
+        more: &str,
+    ) -> usize {
+        let offset = self.data.len();
+        self.views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{offset},"byteLength":{}}}"#,
+            bytes.len()
+        ));
+        self.data.extend(bytes);
+        while self.data.len() % 4 != 0 {
+            self.data.push(0);
+        }
+        self.accessors.push(format!(
+            r#"{{"bufferView":{},"componentType":{component},"count":{count},"type":"{kind}"{more}}}"#,
+            self.views.len() - 1
+        ));
+        self.accessors.len() - 1
+    }
+
+    fn floats<const N: usize>(&mut self, values: &[[f32; N]]) -> usize {
+        let kind = ["", "SCALAR", "VEC2", "VEC3", "VEC4"][N];
+        let bound = |pick: fn(f32, f32) -> f32| {
+            let all: [f32; N] =
+                std::array::from_fn(|i| values.iter().map(|value| value[i]).reduce(pick).unwrap());
+            all.map(|x| x.to_string()).join(",")
+        };
+        let bounds = format!(
+            r#","min":[{}],"max":[{}]"#,
+            bound(f32::min),
+            bound(f32::max)
+        );
+        let bytes = values
+            .iter()
+            .flatten()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        self.add(bytes, 5126, kind, values.len(), &bounds)
+    }
+
+    fn indices(&mut self, values: &[u16]) -> usize {
+        let bytes = values.iter().flat_map(|x| x.to_le_bytes()).collect();
+        self.add(bytes, 5123, "SCALAR", values.len(), "")
+    }
+
+    fn bones(&mut self, values: &[[u16; 4]]) -> usize {
+        let bytes = values
+            .iter()
+            .flatten()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        self.add(bytes, 5123, "VEC4", values.len(), "")
+    }
+
+    /// The file as a GLB; `rest`: its meshes, nodes and so on.
+    fn glb(&self, rest: &str) -> Vec<u8> {
+        let mut json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}],{rest}}}"#,
+            self.data.len(),
+            self.views.join(","),
+            self.accessors.join(","),
+        )
+        .into_bytes();
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let total = 12 + 8 + json.len() + 8 + self.data.len();
+        let mut out = b"glTF".to_vec();
+        out.extend(2_u32.to_le_bytes());
+        out.extend((total as u32).to_le_bytes());
+        out.extend((json.len() as u32).to_le_bytes());
+        out.extend(b"JSON");
+        out.extend(json);
+        out.extend((self.data.len() as u32).to_le_bytes());
+        out.extend(b"BIN\0");
+        out.extend(&self.data);
+        out
+    }
+}
+
+/// The file through the loader without a renderer and through the one that stages textures.
+fn loaded(glb: &[u8]) -> [ModelData; 2] {
+    [
+        load_gltf(glb).expect("plain load"),
+        load_gltf_staged(glb).expect("staged load").model,
+    ]
+}
+
+/// A roof of two triangles that share the edge 0-2: one faces +z, the other +x.
+const ROOF: [[f32; 3]; 4] = [
+    [0.0, 0.0, 0.0],
+    [-1.0, 0.0, 0.0],
+    [0.0, -1.0, 0.0],
+    [0.0, 0.0, -1.0],
+];
+const ROOF_TRIANGLES: [u16; 6] = [0, 1, 2, 0, 2, 3];
+
+#[test]
+fn a_mesh_without_normals_is_lit_flat() {
+    let mut file = File::default();
+    let positions = file.floats(&ROOF);
+    let places = file.floats(&[[0.0, 0.0], [0.25, 0.0], [0.5, 0.0], [0.75, 0.0]]);
+    let tangents = file.floats(&[[1.0, 0.0, 0.0, 1.0]; 4]);
+    let indices = file.indices(&ROOF_TRIANGLES);
+    // (the shape key moves vertex 2, a corner of both triangles)
+    let key = file.floats(&[[0.0; 3], [0.0; 3], [0.0, 0.5, 0.0], [0.0; 3]]);
+    let glb = file.glb(&format!(
+        r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions},"TEXCOORD_0":{places},"TANGENT":{tangents}}},
+            "indices":{indices},"targets":[{{"POSITION":{key}}}]}}]}}]"#
+    ));
+    for model in loaded(&glb) {
+        let mesh = &model.meshes[0];
+        assert_eq!(mesh.indices, [0, 1, 2, 3, 4, 5]);
+        for (corner, vertex) in mesh.vertices.iter().enumerate() {
+            let from = usize::from(ROOF_TRIANGLES[corner]);
+            assert_eq!(vertex.position, ROOF[from]);
+            assert_eq!(vertex.uv, [from as f32 * 0.25, 0.0]);
+            assert_eq!(vertex.tangent, [0.0; 4]);
+            let faces = if corner < 3 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [1.0, 0.0, 0.0]
+            };
+            assert_eq!(vertex.normal, faces, "corner {corner}");
+        }
+        let morph = mesh.morph.as_ref().expect("the shape key is kept");
+        for corner in 0..6 {
+            let moved = morph.position_offset(corner, &[1.0])[1];
+            let wanted = if ROOF_TRIANGLES[corner] == 2 {
+                0.5
+            } else {
+                0.0
+            };
+            assert!((moved - wanted).abs() < 1e-3, "corner {corner}: {moved}");
+        }
+    }
+}
+
+#[test]
+fn a_mesh_with_normals_keeps_its_vertices() {
+    let mut file = File::default();
+    let positions = file.floats(&ROOF);
+    let normals = file.floats(&[[0.0, 1.0, 0.0]; 4]);
+    let indices = file.indices(&ROOF_TRIANGLES);
+    let glb = file.glb(&format!(
+        r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions},"NORMAL":{normals}}},"indices":{indices}}}]}}]"#
+    ));
+    for model in loaded(&glb) {
+        assert_eq!(model.meshes[0].vertices.len(), 4);
+        assert_eq!(model.meshes[0].indices, [0, 1, 2, 0, 2, 3]);
+    }
+}
+
+#[test]
+fn strips_and_fans_become_triangles_and_lines_are_not_drawn() {
+    use gltf::mesh::Mode;
+    let triangles = |mode| primitive::triangles(mode, vec![0, 1, 2, 3, 4]);
+    let strip: &[u32] = &[0, 1, 2, 1, 3, 2, 2, 3, 4];
+    let fan: &[u32] = &[1, 2, 0, 2, 3, 0, 3, 4, 0];
+    assert_eq!(triangles(Mode::TriangleStrip).as_deref(), Some(strip));
+    assert_eq!(triangles(Mode::TriangleFan).as_deref(), Some(fan));
+    assert_eq!(triangles(Mode::Lines), None);
+
+    let mut file = File::default();
+    let positions = file.floats(&ROOF);
+    let normals = file.floats(&[[0.0, 1.0, 0.0]; 4]);
+    let parts: Vec<String> = [1, 5, 0]
+        .iter()
+        .map(|mode| {
+            format!(
+                r#"{{"attributes":{{"POSITION":{positions},"NORMAL":{normals}}},"mode":{mode}}}"#
+            )
+        })
+        .collect();
+    let glb = file.glb(&format!(
+        r#""meshes":[{{"primitives":[{}]}}]"#,
+        parts.join(",")
+    ));
+    for model in loaded(&glb) {
+        assert_eq!(model.meshes.len(), 1, "the lines and points are left out");
+        assert_eq!(model.meshes[0].indices, [0, 1, 2, 1, 3, 2]);
+    }
+}
+
+#[test]
+fn the_four_strongest_of_more_bones_move_a_vertex() {
+    let mut file = File::default();
+    let positions = file.floats(&ROOF[..3]);
+    let normals = file.floats(&[[0.0, 0.0, 1.0]; 3]);
+    let first = file.bones(&[[0, 1, 2, 3]; 3]);
+    let first_weights = file.floats(&[
+        [0.1, 0.2, 0.05, 0.15],
+        [0.4, 0.3, 0.2, 0.1],
+        [0.25, 0.25, 0.25, 0.25],
+    ]);
+    let second = file.bones(&[[4, 5, 0, 0]; 3]);
+    let second_weights = file.floats(&[[0.3, 0.2, 0.0, 0.0], [0.0; 4], [0.0; 4]]);
+    let glb = file.glb(&format!(
+        r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions},"NORMAL":{normals},
+            "JOINTS_0":{first},"WEIGHTS_0":{first_weights},"JOINTS_1":{second},"WEIGHTS_1":{second_weights}}}}}]}}]"#
+    ));
+    for model in loaded(&glb) {
+        let vertices = &model.meshes[0].vertices;
+        // 0.3, 0.2, 0.2 and 0.15 of bones 4, 1, 5 and 3, scaled to sum to 1
+        assert_eq!(vertices[0].joints, [4.0, 1.0, 5.0, 3.0]);
+        for (weight, wanted) in vertices[0].weights.iter().zip([0.3, 0.2, 0.2, 0.15]) {
+            assert!((weight - wanted / 0.85).abs() < 1e-5, "{weight}");
+        }
+        // Four bones are enough: as written.
+        assert_eq!(vertices[1].joints, [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(vertices[1].weights, [0.4, 0.3, 0.2, 0.1]);
+    }
+}
+
+#[test]
+fn a_bone_follows_curves_steps_and_integer_keys() {
+    let mut file = File::default();
+    let three = file.floats(&[[0.0], [1.0], [2.0]]);
+    let two = file.floats(&[[0.0], [2.0]]);
+    // Slope, value, slope: from 0 to 8 with both ends flat. A quarter of the way it is 5/32 there.
+    let curve = file.floats(&[
+        [0.0; 3],
+        [0.0; 3],
+        [0.0; 3],
+        [0.0; 3],
+        [8.0, 0.0, 0.0],
+        [0.0; 3],
+    ]);
+    let turns: [[i16; 4]; 3] = [[0, 0, 0, 32767], [32767, 0, 0, 0], [0, 32767, 0, 0]];
+    let bytes = turns
+        .iter()
+        .flatten()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    let turns = file.add(bytes, 5122, "VEC4", 3, r#","normalized":true"#);
+    let sizes = file.floats(&[[1.0; 3], [3.0; 3]]);
+    let glb = file.glb(&format!(
+        r#""nodes":[{{"name":"Hip"}}],"skins":[{{"joints":[0]}}],
+        "animations":[{{"samplers":[
+            {{"input":{two},"output":{curve},"interpolation":"CUBICSPLINE"}},
+            {{"input":{three},"output":{turns},"interpolation":"STEP"}},
+            {{"input":{two},"output":{sizes}}}],
+          "channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}},
+                      {{"sampler":1,"target":{{"node":0,"path":"rotation"}}}},
+                      {{"sampler":2,"target":{{"node":0,"path":"scale"}}}}]}}]"#
+    ));
+    let animation = load_gltf_animation(&glb).expect("animation");
+    let clip = &animation.animations[0];
+    assert_eq!(clip.duration, 2.0);
+    let channel = &clip.channels[0];
+
+    let at = |time: f32| {
+        let next = channel.timestamps.partition_point(|key| *key <= time);
+        let (a, b) = (channel.timestamps[next - 1], channel.timestamps[next]);
+        let t = (time - a) / (b - a);
+        channel.translations[next - 1][0] * (1.0 - t) + channel.translations[next][0] * t
+    };
+    assert_eq!(channel.timestamps.len(), channel.translations.len());
+    for (time, wanted) in [
+        (0.5, 8.0 * 5.0 / 32.0),
+        (1.0, 4.0),
+        (1.5, 8.0 * 27.0 / 32.0),
+    ] {
+        assert!((at(time) - wanted).abs() < 2e-3, "{time}: {}", at(time));
+    }
+
+    assert_eq!(channel.rotation_timestamps, [0.0, 1.0, 1.0, 2.0, 2.0]);
+    let (still, x, y) = (
+        [0.0, 0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+    );
+    assert_eq!(channel.rotations, [still, still, x, x, y]);
+    assert_eq!(channel.scale_timestamps, [0.0, 2.0]);
+    assert_eq!(channel.scales, [[1.0; 3], [3.0; 3]]);
+}
+
+/// A bone that turns at more keys than it moves: its movement was read at the turn's times.
+#[test]
+fn movement_is_read_at_its_own_times() {
+    let mut file = File::default();
+    let three = file.floats(&[[0.0], [0.5], [2.0]]);
+    let two = file.floats(&[[0.0], [2.0]]);
+    let moves = file.floats(&[[0.0; 3], [2.0, 0.0, 0.0]]);
+    let turns = file.floats(&[[0.0, 0.0, 0.0, 1.0]; 3]);
+    let glb = file.glb(&format!(
+        r#""nodes":[{{"name":"Hip"}}],"skins":[{{"joints":[0]}}],
+        "animations":[{{"samplers":[{{"input":{two},"output":{moves}}},{{"input":{three},"output":{turns}}}],
+          "channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}},
+                      {{"sampler":1,"target":{{"node":0,"path":"rotation"}}}}]}}]"#
+    ));
+    let animation = load_gltf_animation(&glb).expect("animation");
+    let channel = &animation.animations[0].channels[0];
+    assert_eq!(channel.timestamps, [0.0, 2.0]);
+    assert_eq!(channel.rotation_timestamps, [0.0, 0.5, 2.0]);
+}
+
+#[test]
+fn a_straight_curve_needs_no_keys_between() {
+    let flat = [0.0, 5.0, 0.0, 0.0, 5.0, 0.0];
+    let curve = gltf::animation::Interpolation::CubicSpline;
+    let (times, values) = keys::straight::<1>(vec![0.0, 9.0], &flat, curve, false);
+    assert_eq!(times, [0.0, 9.0]);
+    assert_eq!(values, [[5.0], [5.0]]);
+}
+
+fn triangle_with(rest: &str) -> Vec<u8> {
+    let mut file = File::default();
+    let positions = file.floats(&ROOF[..3]);
+    file.glb(&format!(
+        r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions}}},"material":0}}]}}],{rest}"#
+    ))
+}
+
+#[test]
+fn a_lamp_gives_off_its_strength() {
+    let lamp = |strength: &str| {
+        let glb = triangle_with(&format!(
+            r#""extensionsUsed":["KHR_materials_emissive_strength"],
+            "extensionsRequired":["KHR_materials_emissive_strength"],
+            "materials":[{{"emissiveFactor":[1.0,0.5,0.0],
+                "extensions":{{"KHR_materials_emissive_strength":{{{strength}}}}}}}]"#
+        ));
+        load_gltf_staged(&glb).expect("loads").model.meshes[0].emissive_factor
+    };
+    assert_eq!(lamp(r#""emissiveStrength":10.0"#), [10.0, 5.0, 0.0]);
+    assert_eq!(lamp(""), [1.0, 0.5, 0.0]);
+}
+
+#[test]
+fn a_diffuse_map_keeps_its_transform() {
+    let map = r#"{"index":0,"extensions":{"KHR_texture_transform":{"offset":[0.25,0.5],"scale":[2.0,3.0]}}}"#;
+    let params = |material: String| {
+        let glb = triangle_with(&format!(
+            r#""images":[{{"uri":"not_there.png"}}],"textures":[{{"source":0}}],
+            "extensionsUsed":["KHR_texture_transform","KHR_materials_pbrSpecularGlossiness"],
+            "materials":[{material}]"#
+        ));
+        load_gltf_staged(&glb).expect("loads").model.meshes[0].texture_params
+    };
+    let metal = params(format!(
+        r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{map}}}}}"#
+    ));
+    let gloss = params(format!(
+        r#"{{"extensions":{{"KHR_materials_pbrSpecularGlossiness":{{"diffuseTexture":{map}}}}}}}"#
+    ));
+    assert_eq!(gloss.transforms[0], metal.transforms[0]);
+    assert_ne!(gloss.transforms[0], Default::default());
+}
+
+#[test]
+fn required_extensions_are_accepted_when_they_are_read() {
+    let load = |extension: &str| {
+        load_gltf(&triangle_with(&format!(
+            r#""extensionsUsed":["{extension}"],"extensionsRequired":["{extension}"],"materials":[{{}}]"#
+        )))
+    };
+    for extension in [
+        "KHR_materials_clearcoat",
+        "KHR_materials_sheen",
+        "KHR_materials_volume",
+    ] {
+        assert!(load(extension).is_some(), "{extension}");
+    }
+    assert!(load("KHR_draco_mesh_compression").is_none());
+    assert!(load("VENDOR_KHR_materials_sheen").is_none());
+}
+
+#[test]
+fn pictures_that_are_not_there_are_named() {
+    let gltf = gltf::Gltf::from_slice(
+        br#"{"asset":{"version":"2.0"},
+        "images":[{"uri":"wall.png"},{"uri":"data:image/png;base64,AAAA","name":"Broken"},
+                  {"uri":"good.png"},{"uri":"unused.png"}],
+        "textures":[{"source":0},{"source":1},{"source":2}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        report::picture_parts(&gltf, &[0, 0, 7, 0], None),
+        [
+            "missing pictures in wall.png (white instead)",
+            "pictures that cannot be decoded in image \"Broken\" (white instead)",
+        ]
+    );
+}

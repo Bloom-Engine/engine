@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Lists the models in a folder that look or move differently since the importer follows more of glTF
+(issue #632), and why. Run it on a game's models before taking an engine with that change.
+
+    python3 tools/gltf_import_changes.py <folder or file> ...
+    python3 tools/gltf_import_changes.py --self-test
+
+Reads .glb and .gltf files and changes nothing. Exit code 0, also when models are listed."""
+import json
+import os
+import struct
+import sys
+
+NOW_ACCEPTED = {
+    "KHR_materials_anisotropy", "KHR_materials_clearcoat", "KHR_materials_emissive_strength",
+    "KHR_materials_iridescence", "KHR_materials_sheen",
+}
+# Those and the ones the gltf crate knew already.
+ACCEPTED = NOW_ACCEPTED | {
+    "KHR_materials_ior", "KHR_materials_pbrSpecularGlossiness", "KHR_materials_specular",
+    "KHR_materials_transmission", "KHR_materials_volume", "KHR_texture_transform",
+}
+WHAT = {
+    "loads": "loads now; it was refused (it requires an extension the engine reads)",
+    "refused": "still refused: it requires something the engine does not read",
+    "flat": "has no normals: lit flat now, a face at a time; it was lit as if every face pointed up",
+    "strip": "has triangle strips or fans: whole now",
+    "lines": "has points or lines: not drawn now; they were stray triangles",
+    "bones": "has more than four bones for a vertex: the strongest four move it, not the first four",
+    "curve": "has CUBICSPLINE keys: poses follow the curve now; they were wrong",
+    "step": "has STEP keys: poses jump now instead of blending",
+    "integer": "has rotation keys stored as integers: right now; they were wrong",
+    "left out": "has movement or scale keys that are not floats: left out now",
+    "times": "a bone turns or scales at more keys than it moves: its movement is in time now",
+    "lamp": "glows with the strength in the file now; it was 1. Check lamps made brighter by hand",
+    "diffuse": "the diffuse map of a specular-glossiness material has its transform now",
+}
+
+
+def read(path):
+    """The JSON of a model and its GLB chunk."""
+    with open(path, "rb") as file:
+        data = file.read()
+    if data[:4] != b"glTF":
+        return json.loads(data), b""
+    size = struct.unpack_from("<I", data, 12)[0]
+    return json.loads(data[20:20 + size]), data[28 + size:]
+
+
+def keys_of(document, chunk, folder, index):
+    """The times at an accessor, or None when they cannot be read here."""
+    accessor = document["accessors"][index]
+    view = document.get("bufferViews", [])[accessor["bufferView"]] if "bufferView" in accessor else None
+    if view is None or "sparse" in accessor or accessor["componentType"] != 5126:
+        return None
+    uri = document["buffers"][view["buffer"]].get("uri")
+    if uri is not None:
+        path = os.path.join(folder, uri)
+        if uri.startswith("data:") or not os.path.isfile(path):
+            return None
+        with open(path, "rb") as file:
+            chunk = file.read()
+    start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    stride = view.get("byteStride", 4)
+    try:
+        return [struct.unpack_from("<f", chunk, start + i * stride)[0] for i in range(accessor["count"])]
+    except struct.error:
+        return None
+
+
+def animations(document, chunk, folder, found):
+    skins = document.get("skins", [])
+    bones = set(skins[0]["joints"]) if skins else set()
+    for animation in document.get("animations", []):
+        name = animation.get("name", "")
+        times = {}
+        for channel in animation["channels"]:
+            target = channel["target"]
+            path = target["path"]
+            if target.get("node") not in bones or path not in ("translation", "rotation", "scale"):
+                continue
+            sampler = animation["samplers"][channel["sampler"]]
+            way = sampler.get("interpolation", "LINEAR")
+            if way == "CUBICSPLINE":
+                found.setdefault("curve", set()).add(name)
+            elif way == "STEP":
+                found.setdefault("step", set()).add(name)
+            if document["accessors"][sampler["output"]]["componentType"] != 5126:
+                found.setdefault("integer" if path == "rotation" else "left out", set()).add(name)
+            times.setdefault(target["node"], {})[path] = sampler["input"]
+        count = lambda index: document["accessors"][index]["count"]
+        for paths in times.values():
+            if "translation" not in paths:
+                continue
+            own = paths["translation"]
+            # The channel whose times the movement was read at: the longest, rotation before movement
+            # before scale.
+            others = [paths[path] for path in ("rotation", "scale") if path in paths]
+            rotation = paths.get("rotation")
+            if rotation is not None and count(rotation) >= max(map(count, [own, *others])):
+                used = rotation
+            elif others and max(map(count, others)) > count(own):
+                used = max(others, key=count)
+            else:
+                continue
+            if used == own:
+                continue
+            a, b = (keys_of(document, chunk, folder, index) for index in (own, used))
+            if a is None or b is None or b[:len(a)] != a:
+                found.setdefault("times", set()).add(name)
+
+
+def changes(document, chunk=b"", folder="."):
+    """{part: names of where it is used}"""
+    found = {}
+    required = set(document.get("extensionsRequired", []))
+    if required - ACCEPTED:
+        return {"refused": required - ACCEPTED}
+    if required & NOW_ACCEPTED:
+        found["loads"] = required & NOW_ACCEPTED
+    for mesh in document.get("meshes", []):
+        for primitive in mesh["primitives"]:
+            mode = primitive.get("mode", 4)
+            part = "lines" if mode < 4 else "strip" if mode > 4 else None
+            if part:
+                found.setdefault(part, set()).add(mesh.get("name", ""))
+            if mode >= 4 and "NORMAL" not in primitive["attributes"]:
+                found.setdefault("flat", set()).add(mesh.get("name", ""))
+            if "JOINTS_1" in primitive["attributes"]:
+                found.setdefault("bones", set()).add(mesh.get("name", ""))
+    for material in document.get("materials", []):
+        extensions = material.get("extensions", {})
+        strength = extensions.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
+        if strength != 1.0 and any(material.get("emissiveFactor", [])):
+            found.setdefault("lamp", set()).add(f"{material.get('name', '')} {strength:g}")
+        diffuse = extensions.get("KHR_materials_pbrSpecularGlossiness", {}).get("diffuseTexture", {})
+        own = "baseColorTexture" in material.get("pbrMetallicRoughness", {})
+        if not own and "KHR_texture_transform" in diffuse.get("extensions", {}):
+            found.setdefault("diffuse", set()).add(material.get("name", ""))
+    animations(document, chunk, folder, found)
+    return found
+
+
+def models(paths):
+    for path in paths:
+        if os.path.isfile(path):
+            yield path
+        for folder, folders, files in os.walk(path):
+            folders.sort()
+            for name in sorted(files):
+                if name.lower().endswith((".glb", ".gltf")):
+                    yield os.path.join(folder, name)
+
+
+def self_test():
+    times = struct.pack("<5f", 0, 2, 0, 1, 2)
+    bones = {
+        "skins": [{"joints": [0]}],
+        "buffers": [{"byteLength": 20}],
+        "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 12}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 2},
+                      {"bufferView": 1, "componentType": 5126, "count": 3},
+                      {"componentType": 5126, "count": 2}, {"componentType": 5122, "count": 3}],
+        "animations": [{"name": "walk",
+                        "samplers": [{"input": 0, "output": 2}, {"input": 1, "output": 3},
+                                     {"input": 0, "output": 2, "interpolation": "STEP"}],
+                        "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}},
+                                     {"sampler": 1, "target": {"node": 0, "path": "rotation"}},
+                                     {"sampler": 2, "target": {"node": 0, "path": "scale"}},
+                                     {"sampler": 2, "target": {"node": 9, "path": "scale"}}]}],
+    }
+    assert set(changes(bones, times)) == {"times", "integer", "step"}, changes(bones, times)
+    bones["animations"][0]["samplers"][1]["input"] = 0
+    assert set(changes(bones, times)) == {"integer", "step"}, changes(bones, times)
+    lamp = {"name": "lamp", "emissiveFactor": [1, 1, 1],
+            "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 10}}}
+    moved = {"index": 0, "extensions": {"KHR_texture_transform": {"scale": [2, 2]}}}
+    wall = {"extensions": {"KHR_materials_pbrSpecularGlossiness": {"diffuseTexture": moved}}}
+    rest = {
+        "extensionsRequired": ["KHR_materials_emissive_strength"],
+        "materials": [lamp, wall, {**lamp, "emissiveFactor": [0, 0, 0]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}},
+                                   {"attributes": {"POSITION": 0, "NORMAL": 1}, "mode": 5},
+                                   {"attributes": {"POSITION": 0}, "mode": 1},
+                                   {"attributes": {"NORMAL": 1, "JOINTS_1": 2}}]}],
+    }
+    assert set(changes(rest)) == {"loads", "lamp", "diffuse", "flat", "strip", "lines", "bones"}, changes(rest)
+    assert changes(rest)["lamp"] == {"lamp 10"}
+    assert set(changes({"extensionsRequired": ["KHR_draco_mesh_compression"]})) == {"refused"}
+    assert changes({"meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]}]}) == {}
+    print("self-test passed")
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        return self_test()
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    total, listed, uses = 0, 0, {}
+    for path in models(sys.argv[1:]):
+        total += 1
+        try:
+            found = changes(*read(path), os.path.dirname(path))
+        except (OSError, ValueError, LookupError, TypeError, struct.error) as error:
+            print(f"{path}\n  cannot be read here: {error!r}")
+            continue
+        if not found:
+            continue
+        listed += 1
+        print(path)
+        for part, names in found.items():
+            uses[part] = uses.get(part, 0) + 1
+            names = sorted(name for name in names if name)
+            more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+            print(f"  {WHAT[part]}" + (f" [{', '.join(names[:5])}{more}]" if names else ""))
+    print(f"\n{listed} of {total} models are listed.")
+    for part, count in sorted(uses.items(), key=lambda use: -use[1]):
+        print(f"{count:5}  {WHAT[part]}")
+
+
+if __name__ == "__main__":
+    main()

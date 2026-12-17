@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use gltf::animation::{Interpolation, Property};
+use gltf::animation::Property;
 use gltf::mesh::Mode;
 use gltf::texture::{MagFilter, WrappingMode};
 
@@ -90,27 +90,12 @@ fn meshes(gltf: &gltf::Gltf, parts: &mut Parts) {
     for mesh in gltf.meshes() {
         let on = || named("mesh", mesh.name(), Some(mesh.index()));
         for primitive in mesh.primitives() {
-            match primitive.mode() {
-                Mode::Triangles => {}
-                Mode::TriangleStrip | Mode::TriangleFan => parts.add(
-                    "triangle strips or fans",
-                    "drawn as separate triangles, so most are wrong",
-                    on(),
-                ),
-                _ => {
-                    parts.add("points or lines", "drawn as stray triangles", on());
-                    continue;
-                }
-            }
-            if primitive.get(&gltf::Semantic::Normals).is_none() {
-                parts.add("missing normals", "lit as if every face pointed up", on());
-            }
-            if primitive.get(&gltf::Semantic::Joints(1)).is_some() {
-                parts.add(
-                    "more than four bones for a vertex",
-                    "only the first four move it",
-                    on(),
-                );
+            let mode = primitive.mode();
+            if !matches!(
+                mode,
+                Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan
+            ) {
+                parts.add("points or lines", "not drawn", on());
             }
         }
     }
@@ -196,37 +181,17 @@ fn textures(material: &gltf::Material<'_>, on: &str, parts: &mut Parts) {
             );
         }
     }
-    let moved_diffuse = material
-        .pbr_specular_glossiness()
-        .and_then(|spec_gloss| spec_gloss.diffuse_texture())
-        .is_some_and(|info| info.texture_transform().is_some());
-    if moved_diffuse {
-        parts.add(
-            "the specular-glossiness diffuse map's transform",
-            "the map has the wrong scale or place",
-            on.to_owned(),
-        );
-    }
 }
 
 fn extensions_of(material: &gltf::Material<'_>, on: &str, parts: &mut Parts) {
-    for (extension, value) in material.extensions().into_iter().flatten() {
+    for (extension, _) in material.extensions().into_iter().flatten() {
         let seen = match extension.as_str() {
             "KHR_materials_pbrSpecularGlossiness"
             | "KHR_materials_clearcoat"
             | "KHR_materials_sheen"
             | "KHR_materials_anisotropy"
-            | "KHR_materials_iridescence" => continue,
-            "KHR_materials_emissive_strength" => {
-                let strength = value
-                    .get("emissiveStrength")
-                    .and_then(serde_json::Value::as_f64)
-                    .unwrap_or(1.0);
-                if strength == 1.0 {
-                    continue;
-                }
-                "it glows with strength 1"
-            }
+            | "KHR_materials_iridescence"
+            | "KHR_materials_emissive_strength" => continue,
             "KHR_materials_unlit" => "it is lit like any other",
             "KHR_materials_diffuse_transmission" => "no light shines through",
             "KHR_materials_dispersion" => "no colour fringes",
@@ -280,13 +245,12 @@ fn skeletons_and_movement(gltf: &gltf::Gltf, parts: &mut Parts) {
                 }
                 continue;
             }
-            let sampler = channel.sampler();
-            if sampler.interpolation() == Interpolation::CubicSpline {
-                parts.add("CUBICSPLINE keys", "wrong poses", on.clone());
-            } else if sampler.output().data_type() != gltf::accessor::DataType::F32 {
-                parts.add("keys stored as integers", "wrong poses", on.clone());
-            } else if sampler.interpolation() == Interpolation::Step {
-                parts.add("STEP keys", "poses blend instead of jumping", on.clone());
+            if !super::keys::readable(&channel) {
+                parts.add(
+                    "movement or scale keys that are not floats",
+                    "left out",
+                    on.clone(),
+                );
             }
         }
     }
@@ -342,6 +306,69 @@ pub(super) fn report(gltf: &gltf::Gltf, file: Option<&str>) {
 pub(super) fn refused(file: Option<&str>, why: &dyn std::fmt::Display) {
     let line = format!(
         "bloom: model {}: not loaded: {why}",
+        file.unwrap_or("(no file name)")
+    );
+    if first_time(&line) {
+        log::error!(target: MODELS, "{line}");
+    }
+}
+
+/// Names the pictures of a model that could not be read, in one line. `registered`: the texture of
+/// each image, 0 for none.
+pub(super) fn missing_pictures(
+    gltf: &gltf::Gltf,
+    registered: &[u32],
+    base_dir: Option<&std::path::Path>,
+    file: Option<&str>,
+) {
+    let parts = picture_parts(gltf, registered, base_dir);
+    if parts.is_empty() {
+        return;
+    }
+    let line = format!(
+        "bloom: model {}: {}",
+        file.unwrap_or("(no file name)"),
+        parts.join("; ")
+    );
+    if first_time(&line) {
+        log::warn!(target: MODELS, "{line}");
+    }
+}
+
+pub(super) fn picture_parts(
+    gltf: &gltf::Gltf,
+    registered: &[u32],
+    base_dir: Option<&std::path::Path>,
+) -> Vec<String> {
+    let mut parts = Parts::default();
+    let used: HashSet<usize> = gltf
+        .textures()
+        .map(|texture| texture.source().index())
+        .collect();
+    for image in gltf.images() {
+        let index = image.index();
+        if !used.contains(&index) || registered.get(index).is_some_and(|texture| *texture != 0) {
+            continue;
+        }
+        let name = match image.source() {
+            gltf::image::Source::Uri { uri, .. } if !uri.starts_with("data:") => {
+                if !base_dir.is_some_and(|dir| dir.join(uri).exists()) {
+                    parts.add("missing pictures", "white instead", uri.to_owned());
+                    continue;
+                }
+                uri.to_owned()
+            }
+            _ => named("image", image.name(), Some(index)),
+        };
+        parts.add("pictures that cannot be decoded", "white instead", name);
+    }
+    parts.lines()
+}
+
+/// Names a file of geometry or animation that belongs to a model and is not there.
+pub(super) fn missing_buffer(file: Option<&str>, uri: &str) {
+    let line = format!(
+        "bloom: model {}: its file \"{uri}\" is missing (what is in it does not show)",
         file.unwrap_or("(no file name)")
     );
     if first_time(&line) {
