@@ -93,9 +93,17 @@ fn a_level_is_uploaded_within_the_limit() {
     let before = uploaded();
     let (highest, waits) = frame(&mut eng);
     let level = uploaded() - before;
-    // Every node's vertices, in whatever layout static meshes have, and its indices.
+    // Every node's vertices, in whatever layout static meshes have, and its indices: in 16 bits
+    // where they all fit, as the engine stores them (renderer/index_buffer.rs; the shared arena
+    // keeps 32, so this is the least either way).
     let vertices = (SIDE * SIDE) as u64 * VertexLayout::arena().stride();
-    let indices = ((SIDE - 1) * (SIDE - 1) * 6 * 4) as u64;
+    let (_, grid_indices) = grid(0);
+    let width = if grid_indices.iter().all(|&i| u16::try_from(i).is_ok()) {
+        2
+    } else {
+        4
+    };
+    let indices = grid_indices.len() as u64 * width;
     let least = NODES as u64 * (vertices + indices);
     assert!(
         least > 4 * LIMIT,

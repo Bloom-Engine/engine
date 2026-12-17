@@ -136,7 +136,10 @@ fn convert_primitive(
         occlusion_texture_idx: remap_texture(material.occlusion_texture, texture_handles)?,
         metallic_factor: material.metallic_factor,
         roughness_factor: material.roughness_factor,
-        emissive_factor: material.emissive_factor,
+        emissive_factor: {
+            let applied = crate::models::applied_emissive_strength(material.emissive_strength);
+            material.emissive_factor.map(|factor| factor * applied)
+        },
         alpha_mode: convert_alpha(material.alpha_mode),
         alpha_cutoff: material.alpha_cutoff,
         alpha_coverage_mips: material.alpha_coverage_mips,
@@ -154,6 +157,7 @@ fn convert_primitive(
             occlusion_strength: material.occlusion_strength,
             // (the cooked format does not carry it yet)
             leaf_through: None,
+            emissive_strength: material.emissive_strength,
         },
         morph: None,
     })

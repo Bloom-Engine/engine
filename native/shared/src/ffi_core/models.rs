@@ -75,6 +75,15 @@ macro_rules! __bloom_ffi_models {
             0.0
         }
 
+        // bloom_set_emissive_strength_honoured: whether models loaded from now on multiply their
+        // glow by KHR_materials_emissive_strength (crate::models, models_emissive_strength.rs)
+        #[no_mangle]
+        pub extern "C" fn bloom_set_emissive_strength_honoured(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_emissive_strength_honoured", move || {
+                $crate::models::set_emissive_strength_honoured(on != 0.0);
+            })
+        }
+
         // bloom_raise_model_textures  [models3d]: a model's streamed textures ahead of a cut
         // (renderer/texture_raise.rs). 1 when the model is known.
         #[cfg(feature = "models3d")]

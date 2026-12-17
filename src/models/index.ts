@@ -5,6 +5,7 @@ import { Color, Model, Vec3, Mat4, BoundingBox } from '../core/types';
 declare function bloom_load_model(path: number): number;
 declare function bloom_prefetch_model(path: number): number;
 declare function bloom_set_model_cpu_geometry(keep: number): number;
+declare function bloom_set_emissive_strength_honoured(on: number): number;
 declare function bloom_unload_model(handle: number): void;
 declare function bloom_draw_model(handle: number, x: number, y: number, z: number, scale: number, r: number, g: number, b: number, a: number): void;
 declare function bloom_draw_model_rotated(handle: number, x: number, y: number, z: number, scale: number, rotY: number, colorPackedArgb: number): void;
@@ -198,6 +199,17 @@ export function prefetchModel(path: string): boolean {
  */
 export function setModelCpuGeometry(keep: boolean): boolean {
   return bloom_set_model_cpu_geometry(keep ? 1 : 0) !== 0;
+}
+
+/**
+ * Whether models loaded from now on multiply their glow (emissive factor) by the file's
+ * KHR_materials_emissive_strength (true, the default). False reads every strength as 1, the look
+ * from before the engine read it, for files whose strengths were never seen; the load report names
+ * the extension as not honoured. Call it before loading. Applies to glTF files and cooked scenes
+ * alike (a cooked scene keeps the strength apart, so the same cooked file serves both).
+ */
+export function setEmissiveStrengthHonoured(on: boolean): boolean {
+  return bloom_set_emissive_strength_honoured(on ? 1 : 0) !== 0;
 }
 
 export function loadModel(path: string): Model {

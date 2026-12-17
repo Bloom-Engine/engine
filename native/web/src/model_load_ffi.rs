@@ -21,6 +21,13 @@ pub fn bloom_set_model_cpu_geometry(_keep: f64) -> f64 {
     0.0
 }
 
+/// Whether models loaded from now on multiply their glow by KHR_materials_emissive_strength.
+#[wasm_bindgen]
+pub fn bloom_set_emissive_strength_honoured(on: f64) -> f64 {
+    bloom_shared::models::set_emissive_strength_honoured(on != 0.0);
+    1.0
+}
+
 /// Nothing streams on the web: a model's textures are whole from the start.
 #[wasm_bindgen]
 pub fn bloom_raise_model_textures(_handle: f64, _max_dim: f64) -> f64 {
