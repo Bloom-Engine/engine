@@ -134,8 +134,8 @@ pub(super) fn is_cut(far: f32, behind: f32, eye: ([f32; 3], [f32; 3]), centre: [
     (far > 0.0 && distance > far) || (behind > 0.0 && ahead < 0.0 && distance > behind)
 }
 
-/// Where a palette puts the body, in the model's space: the mean translation of its matrices.
-/// The whole skeleton moved by t moves every skinning matrix's translation by t.
+/// Where a palette puts the body: the mean translation of its matrices. The whole skeleton moved
+/// by t moves every skinning matrix's translation by t.
 fn palette_centre(pose: &[[[f32; 4]; 4]]) -> [f32; 3] {
     if pose.is_empty() {
         return [0.0; 3];
@@ -195,13 +195,40 @@ fn inverse_affine(m: &[[f32; 4]; 4]) -> Option<[[f32; 4]; 4]> {
     Some(out)
 }
 
-/// The instance transform of a window kept at the pose it was skinned in: the change of the model
-/// matrix, then the shift of the body's centre (a body moved by its joints rather than its model
-/// matrix). Its vertices are where the skin put them, in the world of then.
+/// Where the body is in the world. A skinned draw's palette already holds its placement
+/// (`set_joint_matrices_scaled` bakes position, turn and scale into it), and `cs_skin` places
+/// every weighted vertex by the palette alone: the model matrix only places vertices without a
+/// weight. So the centre is the palette's own, and the model's only for a mesh without one.
+fn body_centre(model: &[[f32; 4]; 4], pose: &[[[f32; 4]; 4]]) -> [f32; 3] {
+    if pose.is_empty() {
+        point(model, [0.0; 3])
+    } else {
+        palette_centre(pose)
+    }
+}
+
+/// The instance transform of a window kept at the pose it was skinned in: the shift of the body's
+/// centre. Its vertices are where the skin put them, in the world of then. (Applying the model
+/// matrix's change as well moved a walking body twice as far as it went: its palette carries the
+/// same move.) A mesh without a palette follows its model matrix.
 pub(super) fn cut_transform(
     then: (&[[f32; 4]; 4], &[[[f32; 4]; 4]]),
     now: (&[[f32; 4]; 4], &[[[f32; 4]; 4]]),
 ) -> [[f32; 4]; 4] {
+    if !now.1.is_empty() {
+        let was = body_centre(then.0, then.1);
+        let is = body_centre(now.0, now.1);
+        let mut out = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        for k in 0..3 {
+            out[3][k] = is[k] - was[k];
+        }
+        return out;
+    }
     let Some(undo) = inverse_affine(then.0) else {
         return [
             [1.0, 0.0, 0.0, 0.0],
@@ -210,13 +237,7 @@ pub(super) fn cut_transform(
             [0.0, 0.0, 0.0, 1.0],
         ];
     };
-    let mut out = mul(now.0, &undo);
-    let was = point(now.0, palette_centre(then.1));
-    let is = point(now.0, palette_centre(now.1));
-    for k in 0..3 {
-        out[3][k] += is[k] - was[k];
-    }
-    out
+    mul(now.0, &undo)
 }
 
 /// Rows of 3×4, as a TLAS instance takes them.
@@ -296,7 +317,7 @@ impl Still {
         }
         let (from, len) = (pose.0 as usize, pose.1 as usize);
         let palette = self.pose_frame.get(from..from + len).unwrap_or(&[]);
-        let centre = point(model, palette_centre(palette));
+        let centre = body_centre(model, palette);
         is_cut(self.cut_far, self.cut_behind, self.eye, centre)
     }
 
@@ -438,11 +459,22 @@ mod tests {
             rows(&cut_transform((&id, &[id]), (&id, &[id]))),
             IDENTITY_ROWS
         );
-        // Moved by its model matrix: the same move.
+        // A walking body: its model matrix and its palette (which holds its placement) carry the
+        // same move, and it is moved once.
+        let t = rows(&cut_transform(
+            (&at(1.0, 2.0), &[at(1.0, 2.0)]),
+            (&at(4.0, -1.0), &[at(4.0, -1.0)]),
+        ));
+        assert_eq!((t[3], t[7], t[11]), (3.0, 0.0, -3.0));
+        // The model matrix alone moved: the skin places weighted vertices by the palette, so the
+        // body did not move.
         let t = rows(&cut_transform(
             (&at(1.0, 2.0), &[id]),
             (&at(4.0, -1.0), &[id]),
         ));
+        assert_eq!((t[3], t[7], t[11]), (0.0, 0.0, 0.0));
+        // No palette: the model matrix's move.
+        let t = rows(&cut_transform((&at(1.0, 2.0), &[]), (&at(4.0, -1.0), &[])));
         assert_eq!((t[3], t[7], t[11]), (3.0, 0.0, -3.0));
         // Moved by its joints, the model matrix the same: the joints' move.
         let t = rows(&cut_transform(
@@ -464,6 +496,22 @@ mod tests {
                 assert!((v - id[c][r]).abs() < 1e-5, "{c},{r}: {v}");
             }
         }
+    }
+
+    /// A body is where its palette puts it. Taking its model matrix's placement on top counted
+    /// it twice: in a town 250 m from the origin every body, even one at the camera's feet, was
+    /// some 500 m off and past any cut.
+    #[test]
+    fn a_body_near_the_eye_far_from_the_origin_is_not_cut() {
+        let mut here = [[0.0f32; 4]; 4];
+        for (k, column) in here.iter_mut().enumerate() {
+            column[k] = 1.0;
+        }
+        here[3] = [-250.0, 20.0, -40.0, 1.0];
+        let eye = ([-251.0, 21.5, -38.0], [0.0, 0.0, -1.0]);
+        let centre = body_centre(&here, &[here, here]);
+        assert!(!is_cut(12.0, 3.0, eye, centre), "centre {centre:?}");
+        assert!(is_cut(1.0, 0.0, eye, centre));
     }
 
     #[test]
