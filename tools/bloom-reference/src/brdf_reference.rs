@@ -210,11 +210,12 @@ fn build_report() -> ContractReport {
     ContractReport {
         schema: "bloom-layered-pbr-reference",
         version: LAYERED_PBR_REFERENCE_VERSION,
-        model: "metallic-roughness / correlated GGX / Schlick / energy-normalized Burley",
+        model: "metallic-roughness / correlated GGX / Schlick / energy-conserving matt rest",
         dielectric_f0: DIELECTRIC_F0,
         minimum_perceptual_roughness: MIN_PERCEPTUAL_ROUGHNESS,
         visibility: "height-correlated Smith, including 1/(4 NdotV NdotL)",
-        diffuse: "energy-normalized Burley, reciprocal view/light Fresnel transmission, 1/pi",
+        diffuse:
+            "(1 - E(view)) (1 - E(light)) / (pi (1 - mean E)), E the share of the GGX highlight",
         furnace_integration: "96x192 deterministic GGX-VNDF and cosine samples",
         samples,
     }
@@ -358,7 +359,8 @@ fn build_layered_report() -> LayeredContractReport {
         model: "version-1 base + KHR clearcoat/specular/IOR",
         ior_zero_mode: "positive-infinity compatibility mode; dielectric F0=1",
         specular_fresnel: "IOR F0 * color (clamped before factor), explicit factor F90",
-        diffuse_complement: "max-channel dielectric Fresnel at reciprocal view/light interfaces",
+        diffuse_complement:
+            "what the max-channel dielectric highlight leaves over, at view and light",
         clearcoat_ior: CLEARCOAT_IOR,
         clearcoat_layering:
             "fixed-IOR GGX; reciprocal view/light transmission attenuates the full base",
@@ -720,8 +722,7 @@ fn build_iridescence_report() -> IridescenceContractReport {
         model: "version-3 layered PBR + KHR_materials_iridescence",
         spectral_integration: "Belcour/Barla Fourier sensitivity, orders 0 through 2",
         interfaces: "air / dielectric thin film / dielectric-or-approximated-conductor base",
-        diffuse_complement:
-            "reciprocal view/light transmission from max-channel blended dielectric Fresnel",
+        diffuse_complement: "what the max-channel film highlight leaves over, at view and light",
         inactive_path: "factor zero or thickness zero is exactly the version-3 evaluator",
         color_space: "linear Rec.709, bounded to physical reflectance [0,1]",
         furnace_integration:

@@ -37,17 +37,17 @@ fn negative_control_constants_change_only_the_targeted_input() {
 }
 
 #[test]
-fn base_transport_uses_bounded_reciprocal_layered_contract() {
+fn base_transport_uses_the_rasters_reciprocal_surface() {
     let production = pt_kernel_variant(false);
     assert!(production.contains("sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2)"));
     assert!(production.contains("sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2)"));
     assert!(!production.contains("sqrt((n_dot_v * (1.0 - a2) + a2) * n_dot_v)"));
-    assert!(production.contains("let energy_factor = mix(1.0, 1.0 / 1.51, roughness)"));
-    assert!(production
-        .contains("base_color * (1.0 - metallic) * view_transmission * light_transmission"));
+    // (1 - F) at the half vector: the same with light and view exchanged.
+    assert!(!production.contains("energy_factor"));
     assert!(
-        production.contains("full_alb * (1.0 - metal) * view_transmission * light_transmission")
+        production.contains("(vec3<f32>(1.0) - fresnel_schlick3(l_dot_h, f0)) / (1.0 - p_spec)")
     );
+    assert!(production.contains("full_alb * (1.0 - max(metal, 0.0)) * (vec3<f32>(1.0) - f)"));
     assert!(production.contains("return diffuse + spec;"));
     assert!(!production.contains("return alb * lit + spec;"));
 }
