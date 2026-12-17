@@ -369,16 +369,12 @@ fn fabric_far_fuzz(l: vec3<f32>, lobe: f32) -> f32 {
     let tile = dot(fabric.relief.xy, fabric.relief.xy);
     if (tile <= 1e-6) { return lobe; }
     let x = clamp(1.0 - dot(fabric_under, fabric_view), 0.0, 1.0) * 7.0;
-    let near = max(vec4<f32>(1.0) - abs(vec4<f32>(x) - vec4<f32>(0.0, 1.0, 2.0, 3.0)), vec4<f32>(0.0));
-    let far = max(vec4<f32>(1.0) - abs(vec4<f32>(x) - vec4<f32>(4.0, 5.0, 6.0, 7.0)), vec4<f32>(0.0));
-    let row = fabric.sheen_far[0] * near.x + fabric.sheen_far[1] * near.y
-        + fabric.sheen_far[2] * near.z + fabric.sheen_far[3] * near.w
-        + fabric.sheen_far[4] * far.x + fabric.sheen_far[5] * far.y
-        + fabric.sheen_far[6] * far.z + fabric.sheen_far[7] * far.w;
-    let turn = fabric.sheen_far_turn[0] * near.x + fabric.sheen_far_turn[1] * near.y
-        + fabric.sheen_far_turn[2] * near.z + fabric.sheen_far_turn[3] * near.w
-        + fabric.sheen_far_turn[4] * far.x + fabric.sheen_far_turn[5] * far.y
-        + fabric.sheen_far_turn[6] * far.z + fabric.sheen_far_turn[7] * far.w;
+    // (the two rows on either side of x: weighting all eight, as the small tables are read, cost a
+    // quarter of what level 1 adds to a plain surface)
+    let at = min(u32(x), 6u);
+    let between_rows = x - f32(at);
+    let row = mix(fabric.sheen_far[at], fabric.sheen_far[at + 1u], between_rows);
+    let turn = mix(fabric.sheen_far_turn[at], fabric.sheen_far_turn[at + 1u], between_rows);
     let n_dot_l = dot(fabric_under, l);
     let y = clamp(n_dot_l * 4.0 - 0.5, 0.0, 3.0);
     let by_light = max(vec4<f32>(1.0) - abs(vec4<f32>(y) - vec4<f32>(0.0, 1.0, 2.0, 3.0)), vec4<f32>(0.0));
