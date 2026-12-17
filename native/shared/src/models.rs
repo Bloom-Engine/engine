@@ -79,6 +79,9 @@ pub struct MaterialTextureParams {
     /// (KHR_materials_diffuse_transmission, `set_leaf_material_profile`); `None`: the engine's
     /// default for a cut-out non-metal (the scene shader's `set_leaf`).
     pub leaf_through: Option<[f32; 3]>,
+    /// The file's KHR_materials_emissive_strength (1 without it), whether or not it was applied
+    /// to the emissive factor (`set_emissive_strength_honoured`).
+    pub emissive_strength: f32,
 }
 
 impl MaterialTextureParams {
@@ -96,6 +99,7 @@ impl Default for MaterialTextureParams {
             normal_scale: 1.0,
             occlusion_strength: 1.0,
             leaf_through: None,
+            emissive_strength: 1.0,
         }
     }
 }
@@ -596,6 +600,12 @@ impl MeshData {
 #[path = "models_metadata.rs"]
 mod metadata;
 pub use metadata::*;
+
+#[path = "models_emissive_strength.rs"]
+mod emissive_strength;
+pub use emissive_strength::{
+    applied_emissive_strength, emissive_strength_honoured, set_emissive_strength_honoured,
+};
 
 #[path = "models_gpu_only.rs"]
 mod gpu_only;

@@ -1203,6 +1203,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_emissive_strength_honoured",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_raise_model_textures",
           "params": [
             "f64",

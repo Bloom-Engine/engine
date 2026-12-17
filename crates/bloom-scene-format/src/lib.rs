@@ -10,7 +10,8 @@ use std::collections::HashSet;
 
 pub const MAGIC: [u8; 8] = *b"BSCENE\0\0";
 /// 2: materials carry the standard slots' UV transforms, normal scale and occlusion strength.
-pub const VERSION: u32 = 2;
+/// 3: and their emissive strength apart from the emissive factor.
+pub const VERSION: u32 = 3;
 pub const HEADER_BYTES: usize = 8 + 4 + 8 + 32;
 pub const MAX_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
@@ -104,6 +105,9 @@ pub struct Material {
     pub texture_transforms: [[f32; 6]; 5],
     pub normal_scale: f32,
     pub occlusion_strength: f32,
+    /// KHR_materials_emissive_strength; `emissive_factor` is without it, so that a load can
+    /// decide whether it applies (`setEmissiveStrengthHonoured`).
+    pub emissive_strength: f32,
 }
 
 #[derive(Copy, Clone, Debug, Encode, Decode, Eq, PartialEq)]
@@ -488,6 +492,11 @@ fn validate_material(
         ));
     }
     finite_slice(&material.emissive_factor, "emissive factor")?;
+    if !(material.emissive_strength.is_finite() && material.emissive_strength >= 0.0) {
+        return Err(format!(
+            "primitive {primitive} has an emissive strength that is not a finite number of 0 or more"
+        ));
+    }
     finite_slice(
         &material.transmission.attenuation_color,
         "attenuation color",
@@ -712,6 +721,7 @@ mod tests {
                     ],
                     normal_scale: 0.6,
                     occlusion_strength: 0.3,
+                    emissive_strength: 6.0,
                     layered_pbr: LayeredPbr {
                         clearcoat_authored: false,
                         clearcoat_factor: 0.0,

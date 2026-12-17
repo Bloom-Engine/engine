@@ -107,6 +107,7 @@ pub(super) fn standard_texture_params(material: &gltf::Material<'_>) -> Material
         normal_scale: normal.map_or(1.0, |info| info.scale()),
         occlusion_strength: occlusion.map_or(1.0, |info| info.strength()),
         leaf_through: diffuse_transmission(material),
+        emissive_strength: super::material_import::emissive_strength(material),
     }
 }
 
