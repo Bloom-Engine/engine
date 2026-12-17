@@ -211,29 +211,33 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     let scale = exp2(lod_bias);
     let gx = dpdx(tiles) * scale;
     let gy = dpdy(tiles) * scale;
+    var map_gx = gx;
+    var map_gy = gy;
     var at = tiles;
     // Count threads before moving cells so each runs on across them.
     let yarns = fabric.threads.zw;
     let pos = tiles * yarns;
     let index = floor(pos);
-    if (fabric.threads.x > 0.0) {
-        let footprint = max(length(gx * yarns), length(gy * yarns));
-        let fade = 1.0 - smoothstep(0.5, 2.0, footprint);
-        if (fade > 0.0) {
-            let axis = vec2<u32>(0x68E31DA4u, 0xB5297A4Du);
-            let seeds = (vec2<u32>(vec2<i32>(index)) * 0x9E3779B1u) ^ axis;
-            let own = vec2<f32>(fabric_deviate(seeds.x), fabric_deviate(seeds.y));
-            let groups = vec2<u32>(vec2<i32>(floor(index / 5.0)));
-            let keys = (groups * 0x85EBCA77u) ^ vec2<u32>(0x1B56C4E9u, 0xC2B2AE35u);
-            let shared_width = vec2<f32>(fabric_deviate(keys.x), fabric_deviate(keys.y));
-            let z = fabric.threads.x * (0.6 * shared_width + 0.8 * own);
-            let p = mix(vec2<f32>(1.0), clamp(exp(z), vec2<f32>(0.6), vec2<f32>(1.75)), fade);
-            // Stretch the middle at the expense of the gap, keeping both edges fixed.
-            let d = 2.0 * fract(pos) - 1.0;
-            let t = abs(d);
-            let within = 0.5 + 0.5 * sign(d) * (t / p + (1.0 - 1.0 / p) * t * t);
-            at = (index + within) / yarns;
-        }
+    let footprint = max(length(gx * yarns), length(gy * yarns));
+    let fade = 1.0 - smoothstep(0.5, 2.0, footprint);
+    if (fabric.threads.x > 0.0 && fade > 0.0) {
+        let axis = vec2<u32>(0x68E31DA4u, 0xB5297A4Du);
+        let seeds = (vec2<u32>(vec2<i32>(index)) * 0x9E3779B1u) ^ axis;
+        let own = vec2<f32>(fabric_deviate(seeds.x), fabric_deviate(seeds.y));
+        let groups = vec2<u32>(vec2<i32>(floor(index / 5.0)));
+        let keys = (groups * 0x85EBCA77u) ^ vec2<u32>(0x1B56C4E9u, 0xC2B2AE35u);
+        let shared_width = vec2<f32>(fabric_deviate(keys.x), fabric_deviate(keys.y));
+        let z = fabric.threads.x * (0.6 * shared_width + 0.8 * own);
+        let p = mix(vec2<f32>(1.0), clamp(exp(z), vec2<f32>(0.6), vec2<f32>(1.75)), fade);
+        // Stretch the middle at the expense of the gap, keeping both edges fixed.
+        let d = 2.0 * fract(pos) - 1.0;
+        let t = abs(d);
+        let within = 0.5 + 0.5 * sign(d) * (t / p + (1.0 - 1.0 / p) * t * t);
+        at = (index + within) / yarns;
+        // Only the fabric maps follow the local stretch of each thread.
+        let slope = 1.0 / p + 2.0 * (1.0 - 1.0 / p) * t;
+        map_gx *= slope;
+        map_gy *= slope;
     }
     if (fabric.tile.w > 0.5) {
         at += fabric_cell_shift(floor(tiles));
@@ -241,8 +245,8 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     // (the colour one level sharper than the footprint's: a texel of that level under bilinear
     // filtering covers the pixel, where the footprint's own level blends two pixels' worth and
     // loses a third of the cloth's grain at a distance; its mean is the same at every level)
-    let colour = textureSampleGrad(fabric_colour_tex, fabric_samp, at, gx * 0.5, gy * 0.5);
-    let packed = textureSampleGrad(fabric_packed_tex, fabric_samp, at, gx, gy);
+    let colour = textureSampleGrad(fabric_colour_tex, fabric_samp, at, map_gx * 0.5, map_gy * 0.5);
+    let packed = textureSampleGrad(fabric_packed_tex, fabric_samp, at, map_gx, map_gy);
     let height = packed.g;
     // (worn cloth: at full wear the garment's colour alone; before that the hollows first)
     let shown = wear * (1.0 - height * (1.0 - wear));
@@ -255,11 +259,17 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
         let warp_scale = vec2<f32>(yarns.x / 1024.0, knots_per_tile);
         let weft_scale = vec2<f32>(yarns.y / 1024.0, knots_per_tile);
         let warp = textureSampleGrad(fabric_thread_tex, fabric_samp, vec2<f32>(across.x, along.y),
-                                     gx * warp_scale, gy * warp_scale).r;
+                                     gx * warp_scale, gy * warp_scale).rb;
         let weft = textureSampleGrad(fabric_thread_tex, fabric_samp, vec2<f32>(across.y, along.x),
-                                     gx.yx * weft_scale, gy.yx * weft_scale).g;
-        let shade = clamp(exp(fabric.threads.y * vec2<f32>(warp, weft)), vec2<f32>(0.55), vec2<f32>(1.5));
-        multiplier *= mix(shade.y, shade.x, packed.a);
+                                     gx.yx * weft_scale, gy.yx * weft_scale).ga;
+        // The variance keeps the mean brightness when one pixel covers several threads.
+        let sigma = fabric.threads.y;
+        let mean = vec2<f32>(warp.x, weft.x);
+        let variance = max(vec2<f32>(warp.y, weft.y) - mean * mean, vec2<f32>(0.0));
+        let shade = clamp(exp(sigma * mean + 0.5 * sigma * sigma * variance), vec2<f32>(0.55), vec2<f32>(1.5));
+        // Android has no coarser packed mip to blend the warp and weft.
+        let warp_share = mix(0.5, packed.a, fade);
+        multiplier *= mix(shade.y, shade.x, warp_share);
     }
     fabric_colour = mix(multiplier, vec3<f32>(1.0), shown);
     fabric_occlusion = mix(colour.a, 1.0, wear);
@@ -282,8 +292,8 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
         // Shading goes by the sharper mean, with the spread about it that keeps the
         // footprint's second moment: so the light is right on average and the cloth's grain
         // is not blended away before it is shaded, which at a low sun is half its contrast.
-        let wide = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx, gy);
-        let nm = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx * 0.70710678, gy * 0.70710678);
+        let wide = textureSampleGrad(fabric_normal_tex, fabric_samp, at, map_gx, map_gy);
+        let nm = textureSampleGrad(fabric_normal_tex, fabric_samp, at, map_gx * 0.70710678, map_gy * 0.70710678);
         let wide_mean = wide.xy * 2.0 - 1.0;
         let sharp_mean = nm.xy * 2.0 - 1.0;
         let second = wide_mean * wide_mean + wide.zw * wide.zw;

@@ -635,9 +635,11 @@ fn upload(
         usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    let bytes_per_texel = format.block_copy_size(None).unwrap();
     for (level, data) in levels.iter().enumerate() {
         let width = (width >> level).max(1);
         let height = (height >> level).max(1);
+        debug_assert_eq!(data.len(), (width * height * bytes_per_texel) as usize);
         queue.write_texture(
             gpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -648,7 +650,7 @@ fn upload(
             data,
             gpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * width),
+                bytes_per_row: Some(bytes_per_texel * width),
                 rows_per_image: Some(height),
             },
             gpu::Extent3d {

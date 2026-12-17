@@ -25,13 +25,15 @@ fn normals(index: usize) -> [f32; 2] {
     })
 }
 
-fn mips() -> Vec<Vec<[u16; 2]>> {
+fn mips() -> Vec<Vec<[u16; 4]>> {
     let own: Vec<_> = (0..THREADS).map(normals).collect();
-    let mut level: Vec<[f32; 2]> = (0..THREADS * KNOTS)
+    let mut level: Vec<[f32; 4]> = (0..THREADS * KNOTS)
         .map(|i| {
             let a = own[i % THREADS];
             let b = normals(THREADS + i);
-            std::array::from_fn(|c| 0.8 * a[c] + 0.6 * b[c])
+            let [warp, weft] = std::array::from_fn(|c| 0.8 * a[c] + 0.6 * b[c]);
+            // Average the squares too so each material can apply its own spread.
+            [warp, weft, warp * warp, weft * weft]
         })
         .collect();
     let mut levels = Vec::new();
@@ -74,32 +76,42 @@ pub(super) fn table(device: &gpu::Device, queue: &gpu::Queue) -> gpu::TextureVie
         device,
         queue,
         "fabric_thread_shade",
-        gpu::TextureFormat::Rg16Float,
+        gpu::TextureFormat::Rgba16Float,
         [THREADS as u32, KNOTS as u32],
         &bytes,
     )
 }
 
 #[test]
-fn thread_shades_have_unit_spread_and_keep_their_mean() {
+fn thread_shades_have_unit_spread_and_keep_both_moments() {
     let levels = mips();
     assert_eq!(levels.len(), 11);
-    for c in 0..2 {
+    for texel in &levels[0] {
+        for c in 0..2 {
+            let z = f16::from_bits(texel[c]).to_f64();
+            let square = f16::from_bits(texel[c + 2]).to_f64();
+            // Both values round to half precision independently.
+            assert!((square - z * z).abs() <= 0.002 * square + 1e-7);
+        }
+    }
+    for c in 0..4 {
+        // The squares average near one, where half precision rounds more coarsely.
+        let tolerance = if c < 2 { 0.0001 } else { 0.001 };
         let mut previous = 0.0;
         for (i, level) in levels.iter().enumerate() {
             assert_eq!(level.len(), (THREADS >> i) * (KNOTS >> i).max(1));
             let values = level.iter().map(|z| f16::from_bits(z[c]).to_f64());
             let mean = values.clone().sum::<f64>() / level.len() as f64;
-            if i == 0 {
+            if i == 0 && c < 2 {
                 let variance = values.map(|z| (z - mean).powi(2)).sum::<f64>() / level.len() as f64;
                 assert!(mean.abs() < 0.05, "channel {c} mean {mean}");
                 assert!(
                     (variance.sqrt() - 1.0).abs() < 0.05,
                     "channel {c} variance {variance}"
                 );
-            } else {
+            } else if i > 0 {
                 assert!(
-                    (mean - previous).abs() < 0.0001,
+                    (mean - previous).abs() < tolerance,
                     "channel {c} level {i}: {previous} to {mean}"
                 );
             }
