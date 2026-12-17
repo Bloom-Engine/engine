@@ -357,6 +357,7 @@ impl Renderer {
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
         );
         let previous_model = self.track_cached_model_motion(handle_bits, model_matrix);
+        let rigid = self.take_rigid_pose(handle_bits);
 
         for mesh_idx in 0..mesh_count {
             let source_transform = self
@@ -365,8 +366,16 @@ impl Renderer {
                 .and_then(Option::as_ref)
                 .map(|meshes| meshes[mesh_idx].source_transform)
                 .unwrap_or(IDENTITY_MAT4);
-            let mesh_model = mat4_multiply(model_matrix, source_transform);
-            let previous_mesh_model = mat4_multiply(previous_model, source_transform);
+            // a mesh on a moving glTF node: its joint's posed matrix (model_rigid.rs)
+            let (mesh_model, previous_mesh_model) = rigid
+                .as_ref()
+                .and_then(|pose| pose.mesh(mesh_idx))
+                .unwrap_or_else(|| {
+                    (
+                        mat4_multiply(model_matrix, source_transform),
+                        mat4_multiply(previous_model, source_transform),
+                    )
+                });
             let model_mvp = mat4_multiply(self.current_vp_matrix, mesh_model);
             let previous_mvp = mat4_multiply(self.velocity_ref_vp, previous_mesh_model);
             let slot = self.next_model_uniform_slot;
@@ -673,6 +682,7 @@ impl Renderer {
             mat4_multiply(rot, mat4_scale(IDENTITY_MAT4, [scale, scale, scale])),
         );
         let previous_model = self.track_cached_model_motion(handle_bits, model_matrix);
+        let rigid = self.take_rigid_pose(handle_bits);
 
         for mesh_idx in 0..mesh_count {
             let source_transform = self
@@ -681,8 +691,16 @@ impl Renderer {
                 .and_then(Option::as_ref)
                 .map(|meshes| meshes[mesh_idx].source_transform)
                 .unwrap_or(IDENTITY_MAT4);
-            let mesh_model = mat4_multiply(model_matrix, source_transform);
-            let previous_mesh_model = mat4_multiply(previous_model, source_transform);
+            // a mesh on a moving glTF node: its joint's posed matrix (model_rigid.rs)
+            let (mesh_model, previous_mesh_model) = rigid
+                .as_ref()
+                .and_then(|pose| pose.mesh(mesh_idx))
+                .unwrap_or_else(|| {
+                    (
+                        mat4_multiply(model_matrix, source_transform),
+                        mat4_multiply(previous_model, source_transform),
+                    )
+                });
             let model_mvp = mat4_multiply(self.current_vp_matrix, mesh_model);
             let previous_mvp = mat4_multiply(self.velocity_ref_vp, previous_mesh_model);
             let slot = self.next_model_uniform_slot;
@@ -745,6 +763,7 @@ impl Renderer {
             .copied()
             .unwrap_or(0.0);
         let previous_model = self.track_cached_model_motion(handle_bits, model_matrix);
+        let rigid = self.take_rigid_pose(handle_bits);
 
         for mesh_idx in 0..mesh_count {
             let source_transform = self
@@ -753,8 +772,16 @@ impl Renderer {
                 .and_then(Option::as_ref)
                 .map(|meshes| meshes[mesh_idx].source_transform)
                 .unwrap_or(IDENTITY_MAT4);
-            let mesh_model = mat4_multiply(model_matrix, source_transform);
-            let previous_mesh_model = mat4_multiply(previous_model, source_transform);
+            // a mesh on a moving glTF node: its joint's posed matrix (model_rigid.rs)
+            let (mesh_model, previous_mesh_model) = rigid
+                .as_ref()
+                .and_then(|pose| pose.mesh(mesh_idx))
+                .unwrap_or_else(|| {
+                    (
+                        mat4_multiply(model_matrix, source_transform),
+                        mat4_multiply(previous_model, source_transform),
+                    )
+                });
             let model_mvp = mat4_multiply(self.current_vp_matrix, mesh_model);
             let previous_mvp = mat4_multiply(self.velocity_ref_vp, previous_mesh_model);
             let slot = self.next_model_uniform_slot;

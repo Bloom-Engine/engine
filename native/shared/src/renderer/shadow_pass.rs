@@ -871,7 +871,9 @@ impl Renderer {
             // top of the cached static depth every frame and never invalidate it, which
             // is exactly what a moving object needs and costs one draw instead of a
             // thousand.
-            for e in shadow_nodes.iter_mut() {
+            // (promoted: drawn in the near cascades only, so a far fan or door costs no cascade)
+            let mut promoted = vec![false; shadow_nodes.len()];
+            for (e, promoted) in shadow_nodes.iter_mut().zip(&mut promoted) {
                 if e.dynamic {
                     continue;
                 }
@@ -882,6 +884,7 @@ impl Renderer {
                 if !prev_caster_ids.is_empty() && !prev_caster_ids.contains(&e.key) {
                     e.dynamic = true;
                     e.sig = nonce;
+                    *promoted = true;
                 }
             }
 
@@ -906,7 +909,7 @@ impl Renderer {
                     // Moving casters stay out of the far map: they are near the
                     // camera, in the camera cascades, and drawing them would
                     // refresh the far map every frame.
-                    if far_on && c == far_cascade && entry.dynamic {
+                    if (far_on && c == far_cascade && entry.dynamic) || (promoted[i] && c >= 2) {
                         continue;
                     }
                     if has_bounds

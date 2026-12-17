@@ -594,13 +594,16 @@ impl AsyncModels {
                 continue;
             }
             match &d {
-                Deferred::Attach { node, mesh, set } => scene.attach_model_mesh_late(
-                    *node,
-                    Arc::clone(&model.meshes[*mesh]),
-                    model.mesh_transform(*mesh),
-                    model.mesh_cast_shadow(*mesh),
-                    set.load(Ordering::Relaxed),
-                ),
+                Deferred::Attach { node, mesh, set } => {
+                    scene.attach_model_mesh_late(
+                        *node,
+                        Arc::clone(&model.meshes[*mesh]),
+                        model.mesh_transform(*mesh),
+                        model.mesh_cast_shadow(*mesh),
+                        set.load(Ordering::Relaxed),
+                    );
+                    scene.set_node_joint(*node, model.mesh_joint(*mesh));
+                }
                 Deferred::AttachLod {
                     node,
                     mesh,

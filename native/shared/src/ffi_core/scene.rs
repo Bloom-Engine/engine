@@ -881,6 +881,7 @@ macro_rules! __bloom_ffi_scene {
                             source_transform,
                             source_cast_shadow,
                         );
+                        eng.scene.set_node_joint(node_handle, model_data.mesh_joint(mi));
                         eng.async_models.attached_now(node_handle, None);
                         2.0
                     }
@@ -934,6 +935,7 @@ macro_rules! __bloom_ffi_scene {
                     source_transform,
                     source_cast_shadow,
                 );
+                eng.scene.set_node_joint(node_handle, model_data.mesh_joint(mi));
                 eng.async_models.attached_now(node_handle, None);
             })
         }
@@ -945,6 +947,15 @@ macro_rules! __bloom_ffi_scene {
             _mesh_index: f64,
         ) {
             $crate::ffi::feature_off_warn_once("bloom_scene_attach_model", "models3d");
+        }
+
+        // bloom_scene_set_node_animation  [source: shared]: the animation whose pose moves the
+        // node's mesh, a moving glTF node (scene/node_motion.rs). 1 when the mesh moves.
+        #[no_mangle]
+        pub extern "C" fn bloom_scene_set_node_animation(node_handle: f64, animation: f64) -> f64 {
+            $crate::ffi::guard("bloom_scene_set_node_animation", move || {
+                f64::from(u8::from(engine().scene.set_node_animation(node_handle, animation)))
+            })
         }
 
         // bloom_project_to_screen  [source: macos]
