@@ -30,6 +30,11 @@ shifted = "--shift" in argv
 spec = json.load(open(spec_path))
 fabric = json.load(open(prefix + ".json"))
 tile_m = fabric["tile_mm"] / 1000.0
+# repeats of the weave in a tile along u and v: the fabric's own numbers where its file has them
+if "yarns" in fabric and "repeat" in fabric:
+    weave_repeats = [n // k for n, k in zip(fabric["yarns"], fabric["repeat"])]
+else:
+    weave_repeats = spec["fabric"]["weave_repeats_per_tile"]
 height_lo, height_hi = (h / 1000.0 for h in fabric["height_mm"])
 os.makedirs(outdir, exist_ok=True)
 
@@ -92,7 +97,7 @@ def cloth_material():
 
 def cell_shift(cu, cv):
     """spec.json's shift, in tiles."""
-    ru, rv = spec["fabric"]["weave_repeats_per_tile"]
+    ru, rv = weave_repeats
     m = 0xFFFFFFFF
     h = ((cu & m) * 0x9E3779B1 & m) ^ ((cv & m) * 0x85EBCA77 & m)
     h ^= h >> 15
@@ -146,10 +151,13 @@ def add_patch(kind):
         arc = math.radians(100.0) * r
         mesh = patch_mesh((-arc, arc), (-length / 2, length / 2),
                           lambda u, v: (r * math.sin(u / r), v, r * math.cos(u / r) - r), 48)
-        # (the cylinder's own normals: the pieces do not share vertices)
+        # (the cylinder's own normals: the pieces do not share vertices. Not under relief, which they
+        # would shade as if it were not there: the middle of a linen cylinder came out 8 % brighter than
+        # the same cloth flat)
         normals = [(math.sin(math.atan2(p.co.x, p.co.z + r)), 0.0, math.cos(math.atan2(p.co.x, p.co.z + r)))
                    for p in mesh.vertices]
-        mesh.normals_split_custom_set_from_vertices(normals)
+        if not displaced:
+            mesh.normals_split_custom_set_from_vertices(normals)
     ob = bpy.data.objects.new("patch", mesh)
     bpy.context.collection.objects.link(ob)
     return ob
