@@ -1011,12 +1011,10 @@ impl Renderer {
                     .map(|a| (lo[a] - eye[a]).max(eye[a] - hi[a]).max(0.0).powi(2))
                     .sum::<f32>()
                     .sqrt();
-                // (the size the textures are read at: finer than the pixel's under upscaling)
-                let sharper = (-self.lighting_uniforms.shadow_cascade_splits[3]).exp2();
-                let focal = 0.5
-                    * self.current_proj_matrix[1][1].abs()
-                    * self.render_extent().1 as f32
-                    * sharper;
+                // (the picture as it is shown: upscaling brings back detail finer than the pixels
+                // that are drawn)
+                let focal =
+                    0.5 * self.current_proj_matrix[1][1].abs() * self.pipeline_size().1 as f32;
                 fine_at((repeat[0] * repeat[1]).sqrt() * focal / apart.max(1e-3))
             }
             _ => 1.0,
