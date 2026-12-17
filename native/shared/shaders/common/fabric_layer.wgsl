@@ -52,6 +52,8 @@ const FABRIC_FACET_SHADE: bool = true;
 var<private> fabric_mr: vec4<f32>;
 var<private> fabric_colour: vec3<f32>;
 var<private> fabric_occlusion: f32;
+// What the fuzz leaves of the light for what lies under it, the base and its reflection alike.
+var<private> fabric_kept: f32;
 // (the same over the map's own mean: its pattern without its level)
 var<private> fabric_hollows: f32;
 var<private> fabric_roughness_scale: f32;
@@ -240,7 +242,8 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
         albedo = fabric_facets_albedo(tbn * fabric_mean, 1.7320508 * fabric_spread.x * tbn[0], 1.7320508 * fabric_spread.y * tbn[1], v);
     }
     let sheen_max = max(fabric.sheen.r, max(fabric.sheen.g, fabric.sheen.b));
-    fabric_colour *= 1.0 - fabric_sheen_weight * sheen_max * albedo;
+    fabric_kept = 1.0 - fabric_sheen_weight * sheen_max * albedo;
+    fabric_colour *= fabric_kept;
 }
 
 // The shading normal with the fabric's yarns on it, in place of the scene shader's own weave
@@ -330,6 +333,12 @@ fn fabric_roughness(roughness: f32) -> f32 {
     return sqrt(sqrt(clamp(alpha * alpha + fabric_variance, 0.0, 1.0)));
 }
 
+// The roughness that masks the reflection: the yarns' own. (Their spread turns facets about and
+// hides none; masked by the widened roughness, a low light's reflection was a fifth too weak.)
+fn fabric_masking(widened: f32) -> f32 {
+    return min(widened, fabric_alpha2);
+}
+
 // The fuzz's lobe for one light on a facet `n` whose tangent toward the view is `x`, and
 // `view` = (n.v, the lobe's two terms, its reflectance): a clamped cosine transformed by a matrix
 // that depends on the view's angle, the form multiple scattering in a layer of fibres is fitted
@@ -375,7 +384,12 @@ fn fabric_far_fuzz(l: vec3<f32>, lobe: f32) -> f32 {
 // which is most of what cloth reflects back at a distance. Below that level the sun's fuzz is
 // the mean normal's lobe. (A lamp never comes here: `fabric_plain_fuzz`.)
 // `mean_normal_specular` is the scene shader's own.
-fn fabric_lobes(l: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> vec3<f32> {
+//
+// The reflection: at the highest level summed over the same facets, each with the yarns' own
+// roughness. Below it the scene's one lobe (`specular`), as wide as the yarns' spread makes it,
+// with the masking of their own roughness in place of the widened one's (`fabric_masking`).
+fn fabric_lobes(l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, specular: vec3<f32>) -> vec3<f32> {
+    let mean_normal_specular = specular * fabric_kept;
     if (FABRIC_DETAIL < 1) { return mean_normal_specular + fabric_plain_fuzz; }
     if (!fabric_facets || whole <= 1e-5) {
         return mean_normal_specular
@@ -383,6 +397,7 @@ fn fabric_lobes(l: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> ve
     }
     let cloth = dot(fabric_under, l);
     var fuzz = 0.0;
+    var mirror = 0.0;
     for (var i = 0; i < 5; i++) {
         let facet = fabric_facet_n[i];
         let n_dot_l = dot(facet, l);
@@ -390,8 +405,9 @@ fn fabric_lobes(l: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> ve
         let view = fabric_facet_view[i];
         let share = select(0.16666667, 0.33333334, i == 0) * fabric_facet(n_dot_l, dot(facet, fabric_under), cloth);
         fuzz += share * fabric_sheen_lobe(facet, fabric_facet_x[i], view, l);
+        mirror += share * d_ggx(clamp(dot(facet, h), 0.0, 1.0), fabric_alpha2) * v_smith_ggx_correlated(n_dot_l, view.x, fabric_alpha2);
     }
-    return mean_normal_specular + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
+    return (mirror * fabric_kept) * fresnel / whole + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
 }
 
 // What the yarns under the pixel take of light from all around, as a share of what the cloth's

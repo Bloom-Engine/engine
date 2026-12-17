@@ -1018,7 +1018,7 @@ fn with_lamp_copy(source: &str) -> String {
     let lamp = replace_once(
         &lamp,
         "    } else if (strand_strength < 0.0) {\n        specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;\n    }",
-        "    }\n    specular += fabric_plain_fuzz;",
+        "    }\n    specular = specular * fabric_kept + fabric_plain_fuzz;",
     );
     format!("{}{}\n{}", &source[..end], lamp, &source[end..])
 }
@@ -1046,7 +1046,7 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
         // (the fuzz's lobe in place of the woven profiles' grazing term, which a fabric
         // material never has: its weave does not run)
         ("    } else if (strand_strength < 0.0) {\n        specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;\n    }",
-         "    }\n    specular = fabric_lobes(l_dir, n_dot_l, specular);"),
+         "    }\n    specular = fabric_lobes(l_dir, h, f, n_dot_l, specular);"),
     ];
     // What the shadings that read the metal-rough map have (full and mobile).
     const WITH_MR: [(&str, &str); 5] = [
@@ -1068,9 +1068,13 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     const SKY_REFLECTION: [&[(&str, &str)]; 2] = [
         &[(
             "vec2<f32>(n_dot_v_ibl, roughness)).rg;",
-            "vec2<f32>(fabric_sky_cosine(n_dot_v_ibl), fabric_sky_roughness())).rg;",
+            "vec2<f32>(fabric_sky_cosine(n_dot_v_ibl), fabric_sky_roughness())).rg * fabric_kept;",
         )],
         &[
+            (
+                "vec2<f32>(-1.04, 1.04) * a004 + rc.zw;",
+                "(vec2<f32>(-1.04, 1.04) * a004 + rc.zw) * fabric_kept;",
+            ),
             (
                 "let rc = roughness * c0 + c1;",
                 "let rc = fabric_sky_roughness() * c0 + c1;",
@@ -1101,6 +1105,14 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     let by_flag = LAMPS_BY_FLAG.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(test))]
     let by_flag = false;
+    if with_mr {
+        // (before the copy: the lamps' reflection is masked the same way)
+        source = replace_once(
+            &source,
+            "authored_f0);\n    let d = d_ggx(n_dot_h, alpha2);\n    let vis = v_smith_ggx_correlated(n_dot_l, n_dot_v, alpha2);",
+            "authored_f0);\n    let d = d_ggx(n_dot_h, alpha2);\n    let vis = v_smith_ggx_correlated(n_dot_l, n_dot_v, fabric_masking(alpha2));",
+        );
+    }
     if !by_flag {
         source = with_lamp_copy(&source);
     }
@@ -1155,8 +1167,8 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
         );
         source = replace_once(
             &source,
-            "    specular = fabric_lobes(l_dir, n_dot_l, specular);",
-            "    if (!fabric_lamp) { specular = fabric_lobes(l_dir, n_dot_l, specular); } else { specular += fabric_plain_fuzz; }",
+            "    specular = fabric_lobes(l_dir, h, f, n_dot_l, specular);",
+            "    if (!fabric_lamp) { specular = fabric_lobes(l_dir, h, f, n_dot_l, specular); } else { specular += fabric_plain_fuzz; }",
         );
         source = format!("var<private> fabric_lamp: bool = false;\n{source}");
     }
