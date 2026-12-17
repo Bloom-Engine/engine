@@ -117,7 +117,7 @@ pub struct SceneNode {
     pub world_bounds_max: [f32; 3],
     // GPU resources (lazily created)
     pub gpu_vb: Option<gpu::Buffer>,
-    /// The format `gpu_vb` holds (64 bytes unless a vertex is skinned).
+    /// The format `gpu_vb` holds (vertex_formats.rs).
     pub(crate) gpu_vb_layout: VertexLayout,
     pub(crate) gpu_secondary_uv_vb: Option<gpu::Buffer>,
     pub gpu_ib: Option<gpu::Buffer>,
@@ -2712,7 +2712,7 @@ impl SceneGraph {
                 .filter(|(_, node)| node.batched)
                 .map(|(handle, node)| {
                     (
-                        node.gpu_vb_layout == VertexLayout::Static64,
+                        node.gpu_vb_layout == VertexLayout::Static,
                         node.batch_order,
                         node.uniform_slot.unwrap_or(0),
                         handle,
@@ -2756,7 +2756,7 @@ impl SceneGraph {
     /// `base_pipeline` (the scene pipelines), the layered-material ones, and
     /// for the nodes the depth prepass drew `prepassed_pipeline`. Each node
     /// takes the pipeline of its vertex format; `skin_zero` is the zero
-    /// joints/weights stream of the 64-byte one.
+    /// joints/weights stream of the static one.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_with_material_specializations<'a>(
         &'a self,

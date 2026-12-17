@@ -410,7 +410,7 @@ impl GpuDrivenRenderer {
     }
 
     /// Static geometry for a cached model draw: a slice of the shared arena,
-    /// or buffers of its own once the arena has reached the device limit.
+    /// or buffers of its own when the arena refuses it (full, or values it can't pack).
     pub fn upload_static_or_dedicated(
         &mut self,
         device: &gpu::Device,
@@ -421,19 +421,22 @@ impl GpuDrivenRenderer {
         use crate::gpu::util::DeviceExt;
         match self.arena.upload(device, queue, vertices, indices) {
             Some(slice) => MeshGeometry::Shared(slice),
-            None => MeshGeometry::Dedicated {
-                layout: self.arena.layout,
-                vertex: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                    label: Some("cached_static_model_vb"),
-                    contents: &self.arena.layout.encode(vertices),
-                    usage: gpu::BufferUsages::VERTEX,
-                }),
-                index: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                    label: Some("cached_static_model_ib"),
-                    contents: bytemuck::cast_slice(indices),
-                    usage: gpu::BufferUsages::INDEX,
-                }),
-            },
+            None => {
+                let layout = super::VertexLayout::for_vertices(vertices);
+                MeshGeometry::Dedicated {
+                    layout,
+                    vertex: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+                        label: Some("cached_static_model_vb"),
+                        contents: &layout.encode(vertices),
+                        usage: gpu::BufferUsages::VERTEX,
+                    }),
+                    index: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+                        label: Some("cached_static_model_ib"),
+                        contents: bytemuck::cast_slice(indices),
+                        usage: gpu::BufferUsages::INDEX,
+                    }),
+                }
+            }
         }
     }
 
@@ -1220,7 +1223,7 @@ fn create_cull_bind_group(
 }
 
 /// The vertex streams of a pipeline drawing the arena: its format, plus the
-/// zero joints/weights at slot 1 when that is the 64-byte one.
+/// zero joints/weights at slot 1 when that is the static one.
 pub(super) fn arena_buffers() -> Vec<gpu::VertexBufferLayout<'static>> {
     super::vertex_formats::layout_buffers(super::VertexLayout::arena(), &[Vertex3D::desc()])
 }

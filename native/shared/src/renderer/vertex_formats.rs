@@ -1,23 +1,36 @@
 //! The two GPU vertex formats of a mesh, and the pipeline pairs that draw them.
 //!
 //! `Vertex3D` is 96 bytes: position, normal, colour, uv, joints, weights and
-//! tangent. A static (unskinned) mesh has nothing in its joints and weights,
-//! so its vertex buffer holds `StaticVertex3D` instead: the same fields at the
-//! same offsets without the 32 bytes of joints and weights, 64 bytes a vertex.
-//! Shaders keep declaring `@location(4) joints` and `@location(5) weights`
-//! (the material ABI publishes locations 0..6): a pipeline that draws a static
-//! mesh reads them from a second vertex stream with `array_stride` 0 over one
-//! shared 32-byte buffer of zeros, so every vertex sees exactly the zeros its
-//! 96-byte vertex held. Nothing in any shader changes.
+//! tangent, all floats. A static (unskinned) mesh's vertex buffer holds
+//! `StaticVertex3D` instead, 40 bytes: no joints and weights, and the fields
+//! whose values have a known range in fewer bits:
 //!
-//! Any mesh with a joint or weight that is not exactly +0.0 (a skinned mesh, or
-//! one whose skin data a game shader could read) keeps the 96-byte layout, so
-//! a 64-byte mesh's zeros are exactly what its vertices held.
+//! | Field | Stored as | Bytes | Step |
+//! |---|---|---|---|
+//! | position | 3 x f32, first in the vertex (BLAS builds read it) | 12 | as it was |
+//! | normal | 4 x snorm16, the last 0 | 8 | 1/32767, 0.002 degrees |
+//! | tangent, its sign in w | 4 x snorm8 | 4 | 1/127, 0.45 degrees; the sign is exact |
+//! | colour | 4 x unorm16 | 8 | 1/65535: 8 bits band in dark baked occlusion |
+//! | uv | 2 x f32: halves step a texel of a 2048 picture near 1 | 8 | as it was |
+//!
+//! The vertex fetch gives a shader floats in either format, so no shader
+//! knows of it. Shaders keep declaring `@location(4) joints` and
+//! `@location(5) weights` (the material ABI publishes locations 0..6): a
+//! pipeline that draws a static mesh reads them from a second vertex stream
+//! with `array_stride` 0 over one shared 32-byte buffer of zeros.
+//!
+//! A mesh keeps the 96-byte layout if any vertex has a joint or weight that
+//! is not exactly +0.0 (a skinned mesh, or one whose skin data a game shader
+//! could read), or a value the packed fields can't hold: a colour outside
+//! 0..1, or a normal or tangent component outside -1..1 (`packs`).
 //! A pass that can draw both kinds holds a pipeline for each
 //! (`ByLayout`) and picks one per draw from the mesh's `VertexLayout`, which
 //! is stored next to its vertex buffer. The zero stream goes in the slot after
 //! the pipeline's other vertex buffers (`zero_slot`): slot 1, or slot 2 where
 //! slot 1 carries instances or the second texture coordinates.
+//!
+//! One shader reads the packed vertices as words:
+//! `shaders/visibility_buffer/geometry.wgsl`.
 //!
 //! OpenGL keeps 96 bytes everywhere: GL reads a vertex-attribute stride of 0
 //! as "tightly packed", not "the same vertex for every vertex".
@@ -27,26 +40,43 @@ use super::Vertex3D;
 use crate::gpu;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// A static mesh's vertex: `Vertex3D` without joints and weights.
+/// A static mesh's vertex: `Vertex3D` without joints and weights, packed (see above).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct StaticVertex3D {
     pub position: [f32; 3],
-    pub normal: [f32; 3],
-    pub color: [f32; 4],
+    /// snorm16; the last is 0.
+    pub normal: [i16; 4],
+    /// snorm8.
+    pub tangent: [i8; 4],
+    /// unorm16.
+    pub color: [u16; 4],
     pub uv: [f32; 2],
-    pub tangent: [f32; 4],
 }
 
 impl StaticVertex3D {
     pub fn from_vertex(v: &Vertex3D) -> Self {
+        let snorm16 = |value: f32| (value.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let [x, y, z] = v.normal.map(snorm16);
         Self {
             position: v.position,
-            normal: v.normal,
-            color: v.color,
+            normal: [x, y, z, 0],
+            tangent: v
+                .tangent
+                .map(|value| (value.clamp(-1.0, 1.0) * 127.0).round() as i8),
+            color: v
+                .color
+                .map(|value| (value.clamp(0.0, 1.0) * 65535.0).round() as u16),
             uv: v.uv,
-            tangent: v.tangent,
         }
+    }
+
+    /// Whether the packed fields can hold the vertex. A normal may be longer than 1 by rounding.
+    fn packs(v: &Vertex3D) -> bool {
+        let signed = |values: &[f32]| values.iter().all(|value| value.abs() <= 1.0001);
+        signed(&v.normal)
+            && signed(&v.tangent)
+            && v.color.iter().all(|value| (0.0..=1.0).contains(value))
     }
 
     /// Locations 0, 1, 2, 3 and 6, as in `Vertex3D::desc()`.
@@ -60,22 +90,22 @@ impl StaticVertex3D {
             gpu::VertexAttribute {
                 offset: 12,
                 shader_location: 1,
-                format: gpu::VertexFormat::Float32x3,
+                format: gpu::VertexFormat::Snorm16x4,
             },
             gpu::VertexAttribute {
                 offset: 24,
                 shader_location: 2,
-                format: gpu::VertexFormat::Float32x4,
+                format: gpu::VertexFormat::Unorm16x4,
             },
             gpu::VertexAttribute {
-                offset: 40,
+                offset: 32,
                 shader_location: 3,
                 format: gpu::VertexFormat::Float32x2,
             },
             gpu::VertexAttribute {
-                offset: 48,
+                offset: 20,
                 shader_location: 6,
-                format: gpu::VertexFormat::Float32x4,
+                format: gpu::VertexFormat::Snorm8x4,
             },
         ];
         gpu::VertexBufferLayout {
@@ -121,7 +151,7 @@ pub(crate) fn create_skin_zero_buffer(device: &gpu::Device) -> gpu::Buffer {
     })
 }
 
-/// Set once a renderer is made on a backend that cannot use the 64-byte format.
+/// Set once a renderer is made on a backend that cannot use the static format.
 static STATIC_LAYOUT_OFF: AtomicBool = AtomicBool::new(false);
 
 /// Called when a renderer is made: OpenGL keeps every mesh at 96 bytes.
@@ -150,15 +180,15 @@ pub enum VertexLayout {
     /// `Vertex3D`, 96 bytes: skinned meshes, immediate-mode geometry, OpenGL.
     #[default]
     Full96,
-    /// `StaticVertex3D`, 64 bytes, joints and weights from the zero stream.
-    Static64,
+    /// `StaticVertex3D`, 40 bytes, joints and weights from the zero stream.
+    Static,
 }
 
 impl VertexLayout {
     pub const fn stride(self) -> u64 {
         match self {
             VertexLayout::Full96 => 96,
-            VertexLayout::Static64 => 64,
+            VertexLayout::Static => std::mem::size_of::<StaticVertex3D>() as u64,
         }
     }
 
@@ -171,17 +201,17 @@ impl VertexLayout {
     pub fn primary_desc(self) -> gpu::VertexBufferLayout<'static> {
         match self {
             VertexLayout::Full96 => Vertex3D::desc(),
-            VertexLayout::Static64 => StaticVertex3D::static_desc(),
+            VertexLayout::Static => StaticVertex3D::static_desc(),
         }
     }
 
-    /// The format these vertices go to the GPU in: 64 bytes when every joint
-    /// and weight is exactly zero, else 96.
+    /// The format these vertices go to the GPU in: the static one when every
+    /// joint and weight is exactly zero and the packed fields hold the rest.
     pub fn for_vertices(vertices: &[Vertex3D]) -> Self {
-        if !static_layout_enabled() || !vertices.iter().all(|v| skin_is_zero(v.joints, v.weights)) {
+        if !static_layout_enabled() || !vertices.iter().all(Self::is_static) {
             VertexLayout::Full96
         } else {
-            VertexLayout::Static64
+            VertexLayout::Static
         }
     }
 
@@ -190,20 +220,27 @@ impl VertexLayout {
         if let Some(geometry) = store.gpu_only() {
             return geometry.layout;
         }
-        if !static_layout_enabled()
-            || !(0..store.len()).all(|i| skin_is_zero(store.joint(i), store.weight(i)))
-        {
+        if !static_layout_enabled() || !(0..store.len()).all(|i| Self::is_static(&store.get(i))) {
             VertexLayout::Full96
         } else {
-            VertexLayout::Static64
+            VertexLayout::Static
         }
+    }
+
+    fn is_static(v: &Vertex3D) -> bool {
+        skin_is_zero(v.joints, v.weights) && StaticVertex3D::packs(v)
+    }
+
+    /// Whether `vertices` can be stored in this format.
+    pub(crate) fn holds(self, vertices: &[Vertex3D]) -> bool {
+        self == VertexLayout::Full96 || vertices.iter().all(StaticVertex3D::packs)
     }
 
     /// The format of the shared static-geometry arena, which holds only
     /// unskinned meshes.
     pub fn arena() -> Self {
         if static_layout_enabled() {
-            VertexLayout::Static64
+            VertexLayout::Static
         } else {
             VertexLayout::Full96
         }
@@ -213,8 +250,8 @@ impl VertexLayout {
     pub fn encode(self, vertices: &[Vertex3D]) -> std::borrow::Cow<'_, [u8]> {
         match self {
             VertexLayout::Full96 => std::borrow::Cow::Borrowed(bytemuck::cast_slice(vertices)),
-            VertexLayout::Static64 => {
-                let mut bytes = Vec::with_capacity(vertices.len() * 64);
+            VertexLayout::Static => {
+                let mut bytes = Vec::with_capacity(vertices.len() * self.stride() as usize);
                 for v in vertices {
                     bytes.extend_from_slice(bytemuck::bytes_of(&StaticVertex3D::from_vertex(v)));
                 }
@@ -236,7 +273,7 @@ pub(crate) fn layout_buffers<'a>(
         Some(std::mem::size_of::<Vertex3D>() as u64)
     );
     let mut buffers = full.to_vec();
-    if layout == VertexLayout::Static64 {
+    if layout == VertexLayout::Static {
         buffers[0] = StaticVertex3D::static_desc();
         buffers.push(skin_zero_desc());
     }
@@ -257,7 +294,7 @@ pub(crate) fn bind_skin_zero<'a>(
     slot: u32,
     zero: &'a gpu::Buffer,
 ) {
-    if layout == VertexLayout::Static64 {
+    if layout == VertexLayout::Static {
         pass.set_vertex_buffer(slot, zero.slice(..));
     }
 }
@@ -272,14 +309,14 @@ impl<T> ByLayout<T> {
     pub(crate) fn new(mut make: impl FnMut(VertexLayout) -> T) -> Self {
         Self {
             full: make(VertexLayout::Full96),
-            compact: make(VertexLayout::Static64),
+            compact: make(VertexLayout::Static),
         }
     }
 
     pub fn get(&self, layout: VertexLayout) -> &T {
         match layout {
             VertexLayout::Full96 => &self.full,
-            VertexLayout::Static64 => &self.compact,
+            VertexLayout::Static => &self.compact,
         }
     }
 }
@@ -298,13 +335,13 @@ pub type MeshPipelines = ByLayout<LazyRenderPipeline>;
 
 impl MeshPipelines {
     /// Both layouts of `desc`, whose vertex buffers are the 96-byte list
-    /// (see `layout_buffers`). The 64-byte one is labelled `<label>_static64`.
+    /// (see `layout_buffers`). The static one is labelled `<label>_static`.
     pub(crate) fn lazy(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
         ByLayout::new(|layout| {
             let buffers = layout_buffers(layout, desc.vertex.buffers);
             let label = match layout {
                 VertexLayout::Full96 => desc.label.map(str::to_owned),
-                VertexLayout::Static64 => desc.label.map(|l| format!("{l}_static64")),
+                VertexLayout::Static => desc.label.map(|l| format!("{l}_static")),
             };
             let mut variant = desc.clone();
             variant.label = label.as_deref();
@@ -314,7 +351,7 @@ impl MeshPipelines {
     }
 
     /// Prewarm handles: both pipelines, or only the 96-byte one where the
-    /// 64-byte format is off.
+    /// static format is off.
     pub(crate) fn warm_handles(&self) -> Vec<WarmHandle> {
         let mut handles = vec![self.full.warm_handle()];
         if static_layout_enabled() {
@@ -340,14 +377,14 @@ impl MeshPipelinePair {
     pub(crate) fn new(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
         let eager_layout = VertexLayout::arena();
         let lazy_layout = match eager_layout {
-            VertexLayout::Full96 => VertexLayout::Static64,
-            VertexLayout::Static64 => VertexLayout::Full96,
+            VertexLayout::Full96 => VertexLayout::Static,
+            VertexLayout::Static => VertexLayout::Full96,
         };
         let variant = |layout: VertexLayout| {
             let buffers = layout_buffers(layout, desc.vertex.buffers);
             let label = match layout {
                 VertexLayout::Full96 => desc.label.map(str::to_owned),
-                VertexLayout::Static64 => desc.label.map(|l| format!("{l}_static64")),
+                VertexLayout::Static => desc.label.map(|l| format!("{l}_static")),
             };
             (buffers, label)
         };
@@ -395,33 +432,50 @@ mod tests {
     }
 
     #[test]
-    fn static_vertex_packs_the_same_bytes_as_the_vertex3d_fields() {
-        assert_eq!(std::mem::size_of::<StaticVertex3D>(), 64);
-        let vertices: Vec<Vertex3D> = (0..5).map(vertex).collect();
-        let full: &[u8] = bytemuck::cast_slice(&vertices);
-        let packed = VertexLayout::Static64.encode(&vertices);
-        assert_eq!(packed.len(), vertices.len() * 64);
-        // Each attribute of the 64-byte layout holds the bytes the same
-        // location holds in the 96-byte one.
-        let full_desc = Vertex3D::desc();
-        let static_desc = StaticVertex3D::static_desc();
-        for a in static_desc.attributes {
-            let f = full_desc
-                .attributes
-                .iter()
-                .find(|b| b.shader_location == a.shader_location)
-                .unwrap();
-            assert_eq!(a.format, f.format);
-            let size = a.format.size() as usize;
-            for i in 0..vertices.len() {
-                let s = i * 64 + a.offset as usize;
-                let d = i * 96 + f.offset as usize;
-                assert_eq!(&packed[s..s + size], &full[d..d + size]);
+    fn static_vertices_hold_the_vertex_within_a_step() {
+        assert_eq!(std::mem::size_of::<StaticVertex3D>(), 40);
+        for i in 0..2000 {
+            let angle = i as f32 * 0.37;
+            let v = Vertex3D {
+                normal: [angle.sin() * 0.8, 0.6, angle.cos() * 0.8],
+                color: [i as f32 / 1999.0, 0.0, 1.0, 0.013],
+                tangent: [angle.cos(), 0.0, -angle.sin(), -1.0],
+                ..vertex(i)
+            };
+            let packed = StaticVertex3D::from_vertex(&v);
+            assert_eq!(packed.position, v.position);
+            assert_eq!(packed.uv, v.uv);
+            for axis in 0..3 {
+                let normal = packed.normal[axis] as f32 / 32767.0;
+                assert!((normal - v.normal[axis]).abs() <= 0.51 / 32767.0);
+                let tangent = packed.tangent[axis] as f32 / 127.0;
+                assert!((tangent - v.tangent[axis]).abs() <= 0.51 / 127.0);
+            }
+            assert_eq!(packed.normal[3], 0);
+            assert_eq!(packed.tangent[3], -127, "the sign is exactly -1");
+            for (stored, color) in packed.color.iter().zip(v.color) {
+                assert!((*stored as f32 / 65535.0 - color).abs() <= 0.51 / 65535.0);
             }
         }
-        // What the 64-byte layout leaves out is exactly joints and weights,
-        // and those were zero: the zero stream gives the same bytes.
-        let mut locations: Vec<u32> = static_desc
+    }
+
+    #[test]
+    fn static_layout_describes_the_struct_and_all_locations() {
+        let layout = StaticVertex3D::static_desc();
+        assert_eq!(layout.array_stride, 40);
+        let offset = |location: u32| {
+            let found = layout
+                .attributes
+                .iter()
+                .find(|a| a.shader_location == location);
+            found.unwrap().offset as usize
+        };
+        assert_eq!(offset(0), std::mem::offset_of!(StaticVertex3D, position));
+        assert_eq!(offset(1), std::mem::offset_of!(StaticVertex3D, normal));
+        assert_eq!(offset(2), std::mem::offset_of!(StaticVertex3D, color));
+        assert_eq!(offset(3), std::mem::offset_of!(StaticVertex3D, uv));
+        assert_eq!(offset(6), std::mem::offset_of!(StaticVertex3D, tangent));
+        let mut locations: Vec<u32> = layout
             .attributes
             .iter()
             .chain(skin_zero_desc().attributes)
@@ -429,14 +483,31 @@ mod tests {
             .collect();
         locations.sort();
         assert_eq!(locations, vec![0, 1, 2, 3, 4, 5, 6]);
-        for v in &vertices {
-            let mut joints_weights = bytemuck::bytes_of(&v.joints).to_vec();
-            joints_weights.extend_from_slice(bytemuck::bytes_of(&v.weights));
-            assert_eq!(joints_weights, vec![0u8; SKIN_ZERO_BYTES as usize]);
-        }
         for a in skin_zero_desc().attributes {
             assert!(a.offset + a.format.size() <= SKIN_ZERO_BYTES);
         }
+    }
+
+    #[test]
+    fn a_value_the_packed_fields_cannot_hold_keeps_96_bytes() {
+        let base: Vec<Vertex3D> = (0..3).map(vertex).collect();
+        let changes: [fn(&mut Vertex3D); 5] = [
+            |v| v.color[1] = 1.5,
+            |v| v.color[3] = -0.1,
+            |v| v.color[0] = f32::NAN,
+            |v| v.normal = [0.0, 2.0, 0.0],
+            |v| v.tangent[0] = -3.0,
+        ];
+        for change in changes {
+            let mut vertices = base.clone();
+            change(&mut vertices[1]);
+            assert_eq!(VertexLayout::for_vertices(&vertices), VertexLayout::Full96);
+            assert!(!VertexLayout::Static.holds(&vertices));
+            assert!(VertexLayout::Full96.holds(&vertices));
+            let store = crate::models::VertexStore::from_vertices(&vertices);
+            assert_eq!(VertexLayout::for_store(&store), VertexLayout::Full96);
+        }
+        assert!(VertexLayout::Static.holds(&base));
     }
 
     #[test]
@@ -473,14 +544,14 @@ mod tests {
     #[test]
     fn layouts_put_the_zero_stream_after_the_other_streams() {
         let full = [Vertex3D::desc(), super::super::types::secondary_uv_desc()];
-        let compact = layout_buffers(VertexLayout::Static64, &full);
+        let compact = layout_buffers(VertexLayout::Static, &full);
         assert_eq!(compact.len(), 3);
-        assert_eq!(compact[0].array_stride, 64);
+        assert_eq!(compact[0].array_stride, 40);
         assert_eq!(compact[1].array_stride, full[1].array_stride);
         assert_eq!(compact[2].array_stride, 0);
         assert_eq!(zero_slot(1), 2);
         assert_eq!(layout_buffers(VertexLayout::Full96, &full).len(), 2);
-        assert_eq!(VertexLayout::Static64.words(), 16);
+        assert_eq!(VertexLayout::Static.words(), 10);
         assert_eq!(VertexLayout::Full96.words(), 24);
     }
 }

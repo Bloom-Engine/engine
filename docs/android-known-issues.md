@@ -15,8 +15,8 @@ launches of the unmodified engine this way (the fourth died of problem 2) and 4 
 **What happens:** SIGSEGV, fault address 0x8, in `libllvm-glnext.so` +0xa7fe84, below `QGLCCompileToIRShader` and
 `vkCreateGraphicsPipelines`, on a `bloom-pipeline-warm` thread. The crashing thread was compiling, one per launch:
 
-1. `scene_depth_prepass_opaque_pipeline_static64`
-2. `scene_depth_prepass_pipeline_static64`
+1. `scene_depth_prepass_opaque_pipeline_static`
+2. `scene_depth_prepass_pipeline_static`
 3. `scene_node_depth_prepass_pipeline`
 4. `scene_depth_prepass_opaque_pipeline`
 

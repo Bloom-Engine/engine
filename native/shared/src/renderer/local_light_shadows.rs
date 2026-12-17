@@ -622,7 +622,7 @@ pub(crate) struct PassInputs<'a> {
     pub pipeline: &'a super::vertex_formats::MeshPipelines,
     pub pipeline_cutout: &'a super::vertex_formats::MeshPipelines,
     pub pipeline_skinned: &'a gpu::RenderPipeline,
-    /// The zero joints/weights stream of 64-byte casters.
+    /// The zero joints/weights stream of static casters.
     pub skin_zero: &'a gpu::Buffer,
     /// A skinned caster binds the page its joints are in.
     pub joint_pages: joint_pages::JointPageBindGroups<'a>,

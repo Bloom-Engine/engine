@@ -3,8 +3,9 @@
 //! up to the device's buffer limit; past that an upload is refused and the
 //! caller keeps the mesh on buffers of its own.
 //!
-//! It holds only unskinned meshes, so its vertices are the 64-byte
-//! `StaticVertex3D` (`VertexLayout::arena()`; 96 bytes on OpenGL).
+//! It holds only unskinned meshes, and its vertices are the packed
+//! `StaticVertex3D` (`VertexLayout::arena()`; 96 bytes on OpenGL). A mesh
+//! those can't hold is refused too.
 
 use super::super::{material_indirection::GpuCompletionTracker, Vertex3D, VertexLayout};
 use super::GeometrySlice;
@@ -77,6 +78,9 @@ impl GeometryArena {
         vertices: &[Vertex3D],
         indices: &[u32],
     ) -> Option<GeometrySlice> {
+        if !self.layout.holds(vertices) {
+            return None;
+        }
         self.collect();
         let stride = self.layout.stride();
         let vertex_size = vertices.len() as u64 * stride;
@@ -370,7 +374,7 @@ mod tests {
         assert_eq!(grown_capacity(32 * mb, 40 * mb, 1024 * mb), 64 * mb);
         // 390 MB would round up to 448 MB; a 400 MB device gets 400 MB.
         assert_eq!(grown_capacity(256 * mb, 390 * mb, 400 * mb), 400 * mb);
-        for stride in [64, 96] {
+        for stride in [40, 96] {
             let unit = stride * 4;
             assert_eq!(arena_max_capacity(1000 * mb, 300 * mb, stride) % unit, 0);
             assert!(arena_max_capacity(1000 * mb, 300 * mb, stride) <= 300 * mb);
