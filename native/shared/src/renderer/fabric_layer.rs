@@ -118,7 +118,10 @@ pub(super) struct FabricLayer {
     /// Material name endings whose cells are not moved (`set_fabric_material_shift`).
     unshifted: Vec<String>,
     layout: Option<gpu::BindGroupLayout>,
-    pipelines: Option<[MeshPipelines; 2]>,
+    /// By `[a lamp reaches the cloth][prepassed]`.
+    pipelines: Option<[[MeshPipelines; 2]; 2]>,
+    /// They were made since the last frame, and nothing has started compiling them.
+    cold: bool,
     /// `set_fabric_facet_shading(false)`.
     facets_unshaded: bool,
     /// How far below the whole the light on the yarns is worked out (`set_fabric_detail`).
@@ -126,8 +129,28 @@ pub(super) struct FabricLayer {
 }
 
 impl FabricLayer {
-    pub(super) fn pipeline(&self, prepassed: bool) -> &MeshPipelines {
-        &self.pipelines.as_ref().expect("registered fabric")[prepassed as usize]
+    pub(super) fn pipeline(&self, lamps: bool, prepassed: bool) -> &MeshPipelines {
+        &self.pipelines.as_ref().expect("registered fabric")[lamps as usize][prepassed as usize]
+    }
+
+    /// Once after the pipelines were made: what to compile in the background, so that neither the
+    /// first garment nor the first lamp near one waits for it.
+    pub(super) fn to_warm(&mut self) -> Vec<super::lazy_pipeline::WarmHandle> {
+        if std::mem::take(&mut self.cold) {
+            self.drawn_with()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// What a frame draws cloth with: the set for lamps and the one without.
+    fn drawn_with(&self) -> Vec<super::lazy_pipeline::WarmHandle> {
+        let prepassed = super::scene_pass::depth_prepass_draws_default();
+        // (cloth is skinned: the full vertex layout alone)
+        let full = super::vertex_formats::VertexLayout::Full96;
+        [false, true]
+            .map(|lamps| self.pipeline(lamps, prepassed).get(full).warm_handle())
+            .into()
     }
 }
 
@@ -694,9 +717,24 @@ impl Renderer {
         if self.fabric_layer.pipelines.is_none() {
             self.fabric_layer.layout = Some(layout(&self.device));
             self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+            self.fabric_layer.cold = true;
         }
         self.rebind_fabrics();
         Ok(())
+    }
+
+    /// Whether cloth can be drawn without waiting for its shaders, which compile in the
+    /// background; asked early, it starts that. True with no fabric registered, and on the web,
+    /// where nothing compiles ahead of its first use.
+    pub fn fabrics_ready(&mut self) -> bool {
+        if cfg!(target_arch = "wasm32") || self.fabric_layer.pipelines.is_none() {
+            return true;
+        }
+        let cold = self.fabric_layer.to_warm();
+        if !cold.is_empty() {
+            super::lazy_pipeline::prewarm(&mut self.prewarming, cold);
+        }
+        self.fabric_layer.drawn_with().iter().all(|p| p.is_built())
     }
 
     /// Whether materials whose name ends with `suffix` have their tile-sized cells moved by
@@ -727,6 +765,7 @@ impl Renderer {
             self.fabric_layer.facets_unshaded = !on;
             if self.fabric_layer.pipelines.is_some() {
                 self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+                self.fabric_layer.cold = true;
             }
         }
     }
@@ -734,7 +773,8 @@ impl Renderer {
     /// How much of the light on the yarns is worked out, for every fabric: 2 (the default)
     /// sums the sun's light, specular and fuzz over the yarns' normals; 1 sums the sun's light
     /// alone and takes the fuzz of the mean normal; 0 lights the fabric's maps as any surface.
-    /// Lamps take the mean normal's lobes at every level. The reduced shadings (mobile and low
+    /// Where a point or spot light reaches the cloth, the two strongest lights at the pixel take
+    /// the sun's place in this, and the rest are corrected by what it changed on those. The reduced shadings (mobile and low
     /// tier) read no normals: above level 0 they take the whole tile's figures for every pixel.
     pub fn set_fabric_detail(&mut self, level: u32) {
         let below = 2 - level.min(2) as u8;
@@ -742,6 +782,7 @@ impl Renderer {
             self.fabric_layer.detail_below = below;
             if self.fabric_layer.pipelines.is_some() {
                 self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+                self.fabric_layer.cold = true;
             }
         }
     }
@@ -900,7 +941,12 @@ impl Renderer {
         Some((uniform, group))
     }
 
-    fn create_fabric_pipelines(&self) -> [MeshPipelines; 2] {
+    /// Both sets at once: the first lamp to come near a garment must not wait for a compiler.
+    fn create_fabric_pipelines(&self) -> [[MeshPipelines; 2]; 2] {
+        [false, true].map(|lamps| self.create_fabric_pipelines_for(lamps))
+    }
+
+    fn create_fabric_pipelines_for(&self, lamps: bool) -> [MeshPipelines; 2] {
         let base = specialized_scene_shader_source_from(
             mobile_shading::scene_shader(SCENE_SHADER),
             self.froxel.is_some(),
@@ -912,7 +958,7 @@ impl Renderer {
         } else {
             base
         };
-        let source = fabric_shader_source(&base);
+        let source = fabric_shader_source(&base, lamps);
         let source = if self.fabric_layer.facets_unshaded {
             replace_once(
                 &source,
@@ -978,6 +1024,37 @@ impl Renderer {
     }
 }
 
+/// Whether a point or spot light reaches into the box. (A box without bounds: yes.)
+pub(super) fn lamp_reaches(lights: &super::LightingUniforms, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    let near = |position: &[f32; 4], color: &[f32; 4]| {
+        let apart: f32 = (0..3)
+            .map(|a| {
+                (lo[a] - position[a])
+                    .max(position[a] - hi[a])
+                    .max(0.0)
+                    .powi(2)
+            })
+            .sum();
+        color[3] > 0.0 && apart < position[3] * position[3]
+    };
+    let points = lights.point_light_count[0] as usize;
+    let spots = lights.spot_light_count[0] as usize;
+    if points + spots == 0 {
+        return false;
+    }
+    lo[0] > hi[0]
+        || lights
+            .point_lights
+            .iter()
+            .take(points)
+            .any(|l| near(&l.position, &l.color))
+        || lights
+            .spot_lights
+            .iter()
+            .take(spots)
+            .any(|l| near(&l.position, &l.color))
+}
+
 fn replace_once(source: &str, from: &str, to: &str) -> String {
     let count = source.matches(from).count();
     assert_eq!(
@@ -1018,7 +1095,7 @@ fn with_lamp_copy(source: &str) -> String {
     let lamp = replace_once(
         &lamp,
         "    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission",
-        "    let n_dot_l = max(dot(n, l_dir), 0.0); // (a lamp: not summed)\n    var transmission",
+        "    fabric_consider(l_dir, light_color * intensity);\n    let n_dot_l = fabric_lamp_n_dot_l(n, l_dir); // (a lamp: not summed)\n    var transmission",
     );
     let lamp = replace_once(
         &lamp,
@@ -1030,13 +1107,66 @@ fn with_lamp_copy(source: &str) -> String {
     format!("{}{}\n{}", &source[..end], lamp, &source[end..])
 }
 
+/// `source` with the sum over the yarns given to the strongest lights at the pixel, whichever
+/// they are. The sun and the directional lights are lit as a lamp is and stand for choice with the
+/// lamps; what the sum changes comes after the last light. (Level 0 sums nothing: the sun's call
+/// stays as it was.)
+fn with_strongest_lights(source: &str) -> String {
+    let start = source
+        .find("lit += shade_pbr_f0(n, v, legacy_dir,")
+        .expect("fabric layer: the sun's call");
+    let end = start
+        + source[start..]
+            .find("* direct_shadow;")
+            .expect("fabric layer: the sun's shadow")
+        + "* direct_shadow;".len();
+    let sun = &source[start..end];
+    let source = format!(
+        "{}if (FABRIC_DETAIL < 1) {{\n            {sun}\n        }} else {{\n            \
+         fabric_plain = shade_pbr_f0_lamp(n, v, legacy_dir, lighting.light_color.rgb,\n                \
+         lighting.light_dir.w * direct_shadow, light_diffuse, light_f0, roughness);\n            \
+         lit += fabric_plain;\n        }}{}",
+        &source[..start],
+        &source[end..]
+    );
+    let first = [
+        "    let dir_count = u32(",
+        "    // BEGIN-POINT-LIGHT-LOOP",
+        "    // Froxel-clustered point lights",
+    ]
+    .iter()
+    .filter_map(|anchor| source.find(anchor))
+    .min()
+    .expect("fabric layer: the lights' loops");
+    let source = format!(
+        "{}    let fabric_before = lit;\n{}",
+        &source[..first],
+        &source[first..]
+    );
+    let start = source
+        .find("lit += shade_spot_lights(")
+        .expect("fabric layer: the last lights' call");
+    let end = start
+        + source[start..]
+            .find(");")
+            .expect("fabric layer: the last lights' end")
+        + 2;
+    format!(
+        "{}\n    lit += fabric_strongest(fabric_plain + lit - fabric_before, n, v, light_diffuse, light_f0, roughness);{}",
+        &source[..end],
+        &source[end..]
+    )
+}
+
 const MR_SAMPLE: &str = "    let mr_tex_sample = textureSample(mr_tex, mr_samp, mr_uv);";
 const SHEET: &str = "    mr_sheet_thickness = mr_tex_sample.r;";
 
 /// The fabric variant of a specialised scene shader, whichever shading it has (full, mobile
 /// or low tier): the second coordinates at vertex location 7, the fabric read at the head of
 /// the fragment shader, and its parts put where the scene shader takes its own.
-pub(super) fn fabric_shader_source(base: &str) -> String {
+/// `lamps`: for cloth that a point or spot light reaches, the strongest lights are chosen at the
+/// pixel and summed; without, the sun is, and nothing is spent on the choice.
+pub(super) fn fabric_shader_source(base: &str, lamps: bool) -> String {
     // What every shading has.
     const ALWAYS: [(&str, &str); 8] = [
         ("    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission = vec3<f32>(0.0);",
@@ -1145,6 +1275,9 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     for (from, to) in ALWAYS {
         source = replace_once(&source, from, to);
     }
+    if lamps && !by_flag {
+        source = with_strongest_lights(&source);
+    }
     if with_mr {
         for (from, to) in WITH_MR {
             source = replace_once(&source, from, to);
@@ -1169,13 +1302,18 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
             "    mr_sheet_thickness = mr_tex_sample.r * fabric_thread;",
         );
     }
-    // A lamp is not summed over the yarns (there are many, and the sum is the sun's): the point
-    // lights' loop or its clustered form and the spot lights' call the lamps' own copy of the
-    // light function. The sun and the directional lights keep the summed one.
+    // A lamp is not summed over the yarns in its loop (there may be many): the point lights' loop
+    // or its clustered form and the spot lights' call the lamps' own copy of the light function.
+    // What the sum adds for the strongest comes after them (`with_strongest_lights`).
     for lamp in [
         "lit += shade_pbr_f0(n, v, l, pl.color.rgb",
+        "lit += shade_pbr_f0(n, v, l, dl.color.rgb",
         "sum += shade_pbr_f0(",
     ] {
+        // (the low tier has no directional lights besides the sun; without lamps they are summed)
+        if lamp.contains("dl.") && !(lamps && source.contains(lamp)) {
+            continue;
+        }
         assert!(source.contains(lamp), "fabric layer: no lamp call {lamp:?}");
         source = if by_flag {
             source.replace(lamp, &format!("fabric_lamp = true;\n            {lamp}"))
@@ -1239,8 +1377,17 @@ mod tests {
                         virtual_shadows,
                     );
                     let tiles = crate::character_shadows::scene_shader(&base);
-                    for source in [base.to_string(), tiles] {
-                        let fabric = fabric_shader_source(&source);
+                    for (source, near_lamps) in [
+                        (base.to_string(), false),
+                        (base.to_string(), true),
+                        (tiles.clone(), false),
+                        (tiles, true),
+                    ] {
+                        let fabric = fabric_shader_source(&source, near_lamps);
+                        assert_eq!(
+                            fabric.contains("lit += fabric_strongest(fabric_plain"),
+                            near_lamps
+                        );
                         // every lamp calls the lamps' copy, on every shading
                         let lamps = fabric
                             .matches("lit += shade_pbr_f0(n, v, l, pl.color.rgb")
@@ -1306,11 +1453,35 @@ mod tests {
         let [full, mobile, low] = mobile_shading::every_scene_shader(SCENE_SHADER);
         for (shading, had_weave) in [(full, true), (mobile, true), (low, false)] {
             assert_eq!(shading.contains("= costume_weave("), had_weave);
-            let fabric = fabric_shader_source(&shading);
+            let fabric = fabric_shader_source(&shading, true);
             assert!(!fabric.contains("= costume_weave("));
             assert!(!fabric.contains("mr_tex_sample.b * material.metal_rough.x"));
             assert!(fabric.contains("let wear = select(0.0, clamp(mr.b, 0.0, 1.0), own_map);"));
         }
+    }
+
+    #[test]
+    fn a_lamp_counts_only_where_its_range_reaches_the_cloth() {
+        let mut lights: crate::renderer::LightingUniforms = bytemuck::Zeroable::zeroed();
+        let figure = ([-0.4, 0.0, -0.3], [0.4, 1.8, 0.3]);
+        let reaches = |l: &_| lamp_reaches(l, figure.0, figure.1);
+        assert!(!reaches(&lights));
+        lights.point_light_count[0] = 1.0;
+        lights.point_lights[0].position = [5.4, 1.0, 0.0, 4.9];
+        lights.point_lights[0].color = [1.0, 0.8, 0.6, 2.0];
+        assert!(!reaches(&lights), "5 m away, 4.9 m of light");
+        lights.point_lights[0].position[3] = 5.1;
+        assert!(reaches(&lights));
+        lights.point_lights[0].color[3] = 0.0;
+        assert!(!reaches(&lights), "put out");
+        lights.spot_light_count[0] = 1.0;
+        lights.spot_lights[0].position = [0.0, 1.0, 0.0, 1.0];
+        lights.spot_lights[0].color = [1.0, 1.0, 1.0, 1.0];
+        assert!(reaches(&lights), "inside the box");
+        lights.spot_lights[0].position[1] = 50.0;
+        assert!(!reaches(&lights));
+        // a box without bounds
+        assert!(lamp_reaches(&lights, [0.0; 3], [-1.0; 3]));
     }
 
     #[test]

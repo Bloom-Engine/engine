@@ -978,7 +978,11 @@ jobs:
           name: build-web
 
   # Whether this run touches the web: the macOS browser jobs below are slow and macOS runners are
-  # few, so they run on pushes to main and on pull requests that change the web's paths.
+  # few, so they run on pushes to main and on pull requests that change the web's paths: its own, and
+  # the renderer, its shaders and the golden tests, which every device shares. (Those did not count
+  # until the light of 17 December 2026 reached main without a browser having drawn it.) For a pull
+  # request that is about 9 minutes of a macOS runner and 2 of a Linux one; of the 60 merged before,
+  # 16 ran them and 45 would have.
   web-paths:
     runs-on: ubuntu-22.04
     outputs:
@@ -994,7 +998,7 @@ jobs:
           fi
           files="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
           echo "$files"
-          if echo "$files" | grep -qE '^(native/web/|native/shared/Cargo\.toml|native/shared/src/web_goldens\.rs|tools/web_goldens|tools/ci/web_smoke\.py)'; then
+          if echo "$files" | grep -qE '^(native/web/|native/shared/Cargo\.toml|native/shared/shaders/|native/shared/src/(renderer|shadows|web_goldens)|native/shared/tests/golden|tools/web_goldens|tools/ci/web_smoke\.py)'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"

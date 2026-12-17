@@ -31,4 +31,4 @@ temporal_history::camera_motion_sequence_bounds_ghosting_flicker_and_cut_residue
 temporal_history::fractional_fast_orbit_tracks_native_motion_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 1.468908 1.840871 0.972022
 temporal_history::settled_static_taa_bounds_complete_jitter_cycle_flicker | temporal bound missed on SwiftShader, issue 443 | 1.3392
 temporal_history::ssr_quality::ssgi_quality::ssgi_capture_exposes_probe_history_without_normal_frame_resources | temporal bound missed on SwiftShader, issue 443 |  | SSGI resolve corpus did not exercise a complete coherent footprint with zero strict support
-temporal_history::ssr_quality::ssgi_quality::ssgi_hiz_immediate_scene_produces_finite_indirect_radiance | temporal bound missed on SwiftShader, issue 443 | 0.31439208984375 0.419189453125 0.0053308716420157765 0.0022744485017770805
+temporal_history::ssr_quality::ssgi_quality::ssgi_hiz_immediate_scene_produces_finite_indirect_radiance | temporal bound missed on SwiftShader, issue 443; the numbers of run 50061621327, since PR 667 | 0.3603973388671875 0.48052978515625 0.006029329770734258 0.0024928439863422325

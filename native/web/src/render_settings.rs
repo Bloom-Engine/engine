@@ -393,6 +393,10 @@ pub fn bloom_set_fabric_detail(level: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_fabrics_ready() -> f64 {
+    engine().renderer.fabrics_ready() as u8 as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_texture_array_anisotropy(samples: f64) -> f64 {
     engine()
         .renderer
