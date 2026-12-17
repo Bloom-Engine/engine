@@ -9,6 +9,7 @@
 //! and `<prefix>.json` (the tile's size, the sheen and the albedo's mean), as the Cycles script
 //! takes them. FABRIC_REF_SHIFT=0: cells as they lie. FABRIC_REF_TEXELS=<n>: the maps reduced to
 //! n texels a side first. BLOOM_MOBILE_SHADING=1 gives the reduced shader's column.
+//! FABRIC_REF_THREADS=<width>,<shade> varies the threads of both patches.
 //!
 //! The second coordinates are the patch's metres, v along +y. glTF's v runs down the image and
 //! Cycles' up it, so the engine's picture is Cycles' with the warp turned end for end; the sun
@@ -142,14 +143,25 @@ fn cache_patch(
             indices.extend([a, a + 2, a + 3, a, a + 3, a + 1]);
         }
     }
+    let mut material = MaterialFabric::new(fabric, tile_m);
+    if let Ok(threads) = std::env::var("FABRIC_REF_THREADS") {
+        let (width, shade) = threads
+            .split_once(',')
+            .expect("FABRIC_REF_THREADS=<width>,<shade>");
+        let value = |s: &str| {
+            s.trim()
+                .parse::<f32>()
+                .expect("FABRIC_REF_THREADS")
+                .clamp(0.0, 0.5)
+        };
+        material.thread_width = value(width);
+        material.thread_shade = value(shade);
+    }
     let mesh = MeshData {
         material_name: Some("reference_cloth".into()),
         vertices: vertices.into(),
         secondary_tex_coords: Some(metres),
-        fabric: Some(MaterialFabric {
-            name: fabric.into(),
-            tile_m,
-        }),
+        fabric: Some(material),
         indices,
         texture_idx: None,
         normal_texture_idx: None,
@@ -278,17 +290,20 @@ fn render_the_reference_cases() {
     let (range, colour) = encode_colour(&albedo, &occlusion);
     // (the fabric's own numbers where its file has them, as render_cycles.py takes them)
     let count = |v: &serde_json::Value, i: usize| v[i].as_u64().map(|n| n as u32);
-    let repeats = [0, 1].map(
+    // The spec gives only repeats. Keep the yarn count too when the fabric gives it.
+    let weave = [0, 1].map(
         |i| match (count(&fabric["yarns"], i), count(&fabric["repeat"], i)) {
-            (Some(yarns), Some(repeat)) => yarns / repeat,
-            _ => count(&spec["fabric"]["weave_repeats_per_tile"], i).expect("repeats"),
+            (Some(yarns), Some(repeat)) => (yarns, repeat),
+            _ => (
+                count(&spec["fabric"]["weave_repeats_per_tile"], i).expect("repeats"),
+                1,
+            ),
         },
     );
     let desc = FabricDesc {
         tile_m: number(&fabric["tile_mm"]) / 1000.0,
-        // (the spec gives repeats; as yarns of a weave that repeats every yarn)
-        yarns: repeats,
-        weave_repeat: [1, 1],
+        yarns: weave.map(|(yarns, _)| yarns),
+        weave_repeat: weave.map(|(_, repeat)| repeat),
         range,
         // (FABRIC_REF_SHEEN=0: without the fuzz, against the reference rendered so)
         sheen: if std::env::var("FABRIC_REF_SHEEN").is_ok_and(|s| s == "0") {

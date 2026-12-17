@@ -510,6 +510,20 @@ pub(crate) fn exclusive_texture_indices(meshes: &[Arc<MeshData>]) -> Vec<u32> {
 pub struct MaterialFabric {
     pub name: Arc<str>,
     pub tile_m: f32,
+    /// How much the width and shade vary from thread to thread, each 0 to 0.5.
+    pub thread_width: f32,
+    pub thread_shade: f32,
+}
+
+impl MaterialFabric {
+    pub fn new(name: impl Into<Arc<str>>, tile_m: f32) -> Self {
+        Self {
+            name: name.into(),
+            tile_m,
+            thread_width: 0.0,
+            thread_shade: 0.0,
+        }
+    }
 }
 
 #[derive(Clone)]
