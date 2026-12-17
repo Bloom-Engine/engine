@@ -1783,26 +1783,25 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let brdf = textureSample(brdf_lut_tex, brdf_lut_samp, vec2<f32>(n_dot_v_ibl, roughness)).rg;
     let single_spec = prefiltered_env * (f0 * brdf.x + vec3<f32>(brdf.y));
 
-    // Multi-scattering compensation (Fdez-Aguera 2019). Single-scatter
-    // GGX loses energy at high roughness — light that should bounce
-    // around the microsurface gets dropped. We add it back as a second
-    // term tinted by F0 * average-scatter, using the BRDF LUT energy
-    // total (brdf.x + brdf.y) as 'how much energy did single-scatter
-    // capture' so 1 - that_total is what we missed. Visually: rough
-    // metals (gold, copper) get noticeably brighter and more saturated.
-    // Multi-scatter compensation (Fdez-Aguera 2019, proper form).
-    //   E_ss     = brdf.x + brdf.y        single-scatter energy
+    // Multi-scatter compensation (Fdez-Aguera 2019). Single-scatter GGX loses
+    // the light that bounces more than once between microfacets, most at high
+    // roughness; it is added back, weighted by Fresnel at every bounce:
+    //   E_ss     = brdf.x + brdf.y        single-scatter energy of a white mirror
     //   E_ms     = 1 - E_ss               missing (multi-scatter) energy
+    //   FssEss   = F0*brdf.x + brdf.y     single scatter with this material's Fresnel
     //   F_avg    = F0 + (1-F0)/21         average fresnel (Karis)
-    //   F_ms     = F_avg * E_ss / (1 - F_avg * E_ms)   multi-scatter fresnel
+    //   F_ms     = FssEss * F_avg / (1 - F_avg * E_ms)   multi-scatter fresnel
     //   ms       = F_ms * E_ms            extra radiance to add back
+    // (E_ss in place of FssEss made every rough non-metal reflect up to twice
+    // what a path tracer gives: it is only right for a white metal.)
     // The previous simpler form `1 + f_avg*(1/E_ss - 1)` exploded
     // as E_ss → 0 (rough dielectrics at grazing), blowing the
     // ground out to white.
     let ess = brdf.x + brdf.y;
     let ems = 1.0 - ess;
     let f_avg = f0 + (vec3<f32>(1.0) - f0) * (1.0 / 21.0);
-    let f_ms = f_avg * ess / (vec3<f32>(1.0) - f_avg * ems);
+    let fss_ess = f0 * brdf.x + vec3<f32>(brdf.y);
+    let f_ms = fss_ess * f_avg / (vec3<f32>(1.0) - f_avg * ems);
     let ms_contribution = f_ms * ems;
 
     // Specular occlusion (Lagarde 2014, Moving Frostbite to PBR):

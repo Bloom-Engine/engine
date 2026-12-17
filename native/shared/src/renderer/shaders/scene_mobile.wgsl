@@ -197,7 +197,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // does from the LUT's (Fdez-Aguera 2019).
     let ess = env_ab.x + env_ab.y;
     let f_avg = light_f0 + (vec3<f32>(1.0) - light_f0) * (1.0 / 21.0);
-    let ms = f_avg * ess / (vec3<f32>(1.0) - f_avg * (1.0 - ess)) * (1.0 - ess);
+    let ms = env_brdf * f_avg / (vec3<f32>(1.0) - f_avg * (1.0 - ess)) * (1.0 - ess);
 
     var irr_raw = textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(n)), 0.0).rgb;
     if (room_surface) {
