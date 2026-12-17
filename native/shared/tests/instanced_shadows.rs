@@ -1,6 +1,9 @@
 //! Instanced custom materials in the sun's shadow (`set_material_casts_shadow`). The ground shows
-//! `sample_sun_shadow_n` in red and full green; the casters are white. A pixel with green and
-//! little red is ground in shadow.
+//! `sample_sun_shadow_n` in red and blue and full green; the casters are white. A pixel with green
+//! and little red and blue is ground in shadow, whichever order a backend's picture has (RGBA or
+//! BGRA: green is second in both).
+//!
+//! `BLOOM_TEST_PICTURES=<folder>` writes each measured picture there as a PNG.
 
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
@@ -32,7 +35,7 @@ fn fs_main(in: VsOut) -> OpaqueOut {
   let lit = sample_sun_shadow_n(in.world, vec3<f32>(0.0, 1.0, 0.0))
           * grass_ground_sun(0.0, in.world, 1.0) * grass_ground_sky(0.0);
   var out: OpaqueOut;
-  out.hdr = vec4<f32>(lit, 1.0, 0.0, 1.0);
+  out.hdr = vec4<f32>(lit, 1.0, lit, 1.0);
   out.material = vec2<f32>(0.0, 1.0);
   out.velocity = vec2<f32>(0.0, 0.0);
   out.albedo = vec4<f32>(1.0);
@@ -211,7 +214,12 @@ impl Scene {
     }
 
     /// A few frames, the last one's ground in shadow: how many pixels, and their mean x.
-    fn shadow(&mut self, material: u32, buffer: u32, count: u32, wind: f32) -> (usize, f32) {
+    fn shadow(
+        &mut self,
+        name: &str,
+        (material, buffer, count): (u32, u32, u32),
+        wind: f32,
+    ) -> (usize, f32) {
         let mut shot = None;
         for f in 0..6 {
             self.eng.begin_frame();
@@ -223,6 +231,11 @@ impl Scene {
             r.submit_material_draw(self.ground, GROUND, 0, [0.0; 3], 1.0, [1.0; 4]);
             r.submit_material_draw_instanced(material, CUBE, 0, buffer, count);
             r.screenshot_requested = f == 5;
+            if f == 5 {
+                r.pending_screenshot_path = std::env::var("BLOOM_TEST_PICTURES")
+                    .ok()
+                    .map(|folder| format!("{folder}/instanced_shadows_{name}.png"));
+            }
             self.eng.end_frame();
             shot = self.eng.renderer.screenshot_data.take().or(shot);
         }
@@ -230,7 +243,7 @@ impl Scene {
         let dark: Vec<u32> = (0..SIZE * SIZE)
             .filter(|i| {
                 let p = &rgba[(i * 4) as usize..];
-                p[1] > 128 && p[0] < 64
+                p[1] > 128 && p[0] < 64 && p[2] < 64
             })
             .map(|i| i % SIZE)
             .collect();
@@ -250,33 +263,33 @@ fn an_instanced_material_casts_when_asked() {
         .eng
         .renderer
         .create_instance_buffer(&instances(&[[0.0, 1.0, 0.0, 1.0]]), 1);
-    let (before, _) = scene.shadow(material, buffer, 1, 0.0);
+    let (before, _) = scene.shadow("not_asked", (material, buffer, 1), 0.0);
     assert_eq!(before, 0, "nothing casts unless asked");
 
     let r = &mut scene.eng.renderer;
     assert!(r.set_material_casts_shadow(material, 3, 1.0, false));
-    let (still, still_x) = scene.shadow(material, buffer, 1, 0.0);
+    let (still, still_x) = scene.shadow("asked", (material, buffer, 1), 0.0);
     println!("shadow of one cube: {still} pixels around x {still_x:.1}");
     assert!(still > 300, "the cube casts: {still} pixels");
     assert!(still_x < SIZE as f32 / 2.0, "away from the sun");
 
     // The camera stands still: cached depth is not drawn again.
     let (drawn, _) = scene.eng.renderer.material_shadow_triangles();
-    scene.shadow(material, buffer, 1, 0.0);
+    scene.shadow("again", (material, buffer, 1), 0.0);
     let (again, moving) = scene.eng.renderer.material_shadow_triangles();
     assert_eq!((again, moving), (drawn, 0), "cached casters drawn again");
 
     // In the wind (a metre to the right): at rest unless it moves.
-    let (_, rest_x) = scene.shadow(material, buffer, 1, 1.0);
+    let (_, rest_x) = scene.shadow("wind_at_rest", (material, buffer, 1), 1.0);
     let r = &mut scene.eng.renderer;
     assert!(r.set_material_casts_shadow(material, 3, 1.0, true));
-    let (_, blown_x) = scene.shadow(material, buffer, 1, 1.0);
+    let (_, blown_x) = scene.shadow("wind_moving", (material, buffer, 1), 1.0);
     println!("in the wind: at rest x {rest_x:.1}, moving x {blown_x:.1}");
     assert!(blown_x > still_x + 8.0, "the shadow goes with the cube");
 
     let r = &mut scene.eng.renderer;
     assert!(r.set_material_casts_shadow(material, 0, 1.0, true));
-    let (after, _) = scene.shadow(material, buffer, 1, 0.0);
+    let (after, _) = scene.shadow("off_again", (material, buffer, 1), 0.0);
     assert_eq!(after, 0, "switched off again");
 }
 
@@ -293,11 +306,15 @@ fn a_cut_out_casts_what_it_leaves() {
     let cut = "if (in.local.z > 0.0) { discard; }";
     let own = format!("@fragment fn fs_shadow(in: VsOut) {{ {cut} }}");
     let mut pixels = Vec::new();
-    for (cut, shadow) in [("", ""), (cut, ""), (cut, own.as_str())] {
+    for (name, cut, shadow) in [
+        ("whole", "", ""),
+        ("cut_fs_main", cut, ""),
+        ("cut_fs_shadow", cut, own.as_str()),
+    ] {
         let material = scene.caster(&caster_shader(cut, shadow));
         let r = &mut scene.eng.renderer;
         assert!(r.set_material_casts_shadow(material, 3, 1.0, false));
-        pixels.push(scene.shadow(material, buffer, 1, 0.0).0);
+        pixels.push(scene.shadow(name, (material, buffer, 1), 0.0).0);
     }
     println!("whole, cut by fs_main, cut by fs_shadow: {pixels:?}");
     assert!(pixels[1] * 10 < pixels[0] * 7 && pixels[1] * 10 > pixels[0] * 3);
@@ -326,7 +343,11 @@ fn a_share_of_the_instances_casts() {
     for share in [1.0, 0.25] {
         let r = &mut scene.eng.renderer;
         assert!(r.set_material_casts_shadow(material, 3, share, false));
-        pixels.push(scene.shadow(material, buffer, 400, 0.0).0);
+        pixels.push(
+            scene
+                .shadow(&format!("share_{share}"), (material, buffer, 400), 0.0)
+                .0,
+        );
     }
     println!("all, a quarter: {pixels:?}");
     assert!(pixels[0] > 400);
