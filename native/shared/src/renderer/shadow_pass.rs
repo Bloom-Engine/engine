@@ -930,7 +930,7 @@ impl Renderer {
             let mut cascade_sigs = [0u64; crate::shadows::NUM_CASCADES];
             let instanced_meshes =
                 material_shadow::cached_meshes(&self.model_gpu_cache, &self.gpu_driven);
-            let mut instanced_cached = [false; crate::shadows::NUM_CASCADES];
+            let mut instanced_cached = [0usize; crate::shadows::NUM_CASCADES];
             for c in 0..crate::shadows::NUM_CASCADES {
                 let mut h = FNV_OFFSET;
                 for &ei in cascade_indices[c].iter() {
@@ -1096,7 +1096,8 @@ impl Renderer {
                     // A cache that holds only the clear stays as it is while there is still
                     // nothing to draw into it: no pass (issue 375, the empty cascades under a
                     // full-screen card).
-                    let nothing_static = static_entries.is_empty() && !instanced_cached[cascade];
+                    let nothing_static =
+                        static_entries.is_empty() && instanced_cached[cascade] == 0;
                     let keep_clear = nothing_static
                         && self.shadow_map.static_cache_clear[cascade]
                         && !self.shadow_map.always_fresh;
@@ -1226,7 +1227,7 @@ impl Renderer {
                         let state = &mut self.shadow_map.far_state;
                         state.rendered_vp = Some(cascade_vp);
                         state.frames_since = 0;
-                        state.last_casters = static_entries.len();
+                        state.last_casters = static_entries.len() + instanced_cached[cascade];
                         state.redraws += 1;
                     }
                 }

@@ -311,16 +311,16 @@ impl MaterialSystem {
             })
     }
 
-    /// `signature` with the casters of `cascade`'s cached depth folded in, and whether there are
-    /// any. Not folded: a material's parameters, which many games write every frame.
+    /// `signature` with the casters of `cascade`'s cached depth folded in, and how many draws
+    /// they are. Not folded: a material's parameters, which many games write every frame.
     pub(super) fn cached_shadow_casters<'a>(
         &self,
         cascade: usize,
         planes: &[[f32; 4]; 6],
         mut signature: u64,
         meshes: impl Fn(u64, usize) -> Option<MeshBounds<'a>>,
-    ) -> (u64, bool) {
-        let mut any = false;
+    ) -> (u64, usize) {
+        let mut any = 0;
         for (command, instance, _) in self.shadow_draws(cascade, CasterStage::Cached) {
             let Some((_, lmin, lmax)) = meshes(command.mesh_handle, command.mesh_idx) else {
                 continue;
@@ -328,7 +328,7 @@ impl MaterialSystem {
             if !self.draw_reaches(&instance, planes, (lmin, lmax)) {
                 continue;
             }
-            any = true;
+            any += 1;
             let version = self.instance_buffers[instance.buffer_handle as usize - 1]
                 .as_ref()
                 .map_or(0, |buffer| buffer.version);
