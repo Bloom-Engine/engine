@@ -2,6 +2,7 @@
 //! as one that does. The switch is the process's, so this file holds one test.
 #![cfg(feature = "models3d")]
 
+use bloom_shared::app_services::memory_figures::cpu_geometry_bytes;
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
 use bloom_shared::models::set_cpu_geometry_kept;
@@ -142,6 +143,15 @@ fn show(keep: bool) -> Option<Shown> {
     let mut aside = bloom_shared::renderer::IDENTITY_MAT4;
     aside[3] = [-2.2, 0.0, 0.0, 1.0];
     eng.scene.set_transform(node, aside);
+
+    let held = cpu_geometry_bytes(&eng.models, &eng.scene);
+    if keep {
+        // one mesh, however many placements, nodes and levels: 40 bytes a vertex and its indices
+        let least = (SIDE * SIDE * 40 + (SIDE - 1) * (SIDE - 1) * 24) as u64;
+        assert!((least..least * 2).contains(&held), "{held} bytes");
+    } else {
+        assert!(held < 1024, "{held} bytes are still on the CPU");
+    }
 
     let picked =
         bloom_shared::picking::raycast_scene(&eng.scene, &[0.1, 5.0, 0.1], &[0.0, -1.0, 0.0]);

@@ -119,6 +119,19 @@ export function getFrameCounter(what: number): number { return bloom_get_device_
  */
 export function getGpuMemoryMb(what: number): number { return bloom_get_device_metric(20 + what); }
 
+/**
+ * The highest getGpuMemoryMb(what) has been since launch, in MiB, for what = 1 to 8; -1 for others and on backends that
+ * don't count. It is looked at once a frame and before each mesh and picture an import uploads, so it also shows
+ * what a game held while it loaded, before its first frame.
+ */
+export function getGpuMemoryHighestMb(what: number): number { return bloom_get_device_metric(40 + what); }
+
+/**
+ * Model and node geometry held on the CPU, in MiB (setModelCpuGeometry(false) is what brings it down). It looks at every
+ * model and node: for a readout, not for every frame. Call it after initWindow; -1 on the web and on a watch.
+ */
+export function getCpuGeometryMb(): number { return bloom_get_device_metric(32); }
+
 /** The hardware model: "iPad14,5", "iPhone16,1", "AppleTV14,1" (hw.machine), "MacBookPro18,2" (hw.model); "" unknown. */
 export function getDeviceModel(): string { return bloom_get_device_model(); }
 

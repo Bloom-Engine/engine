@@ -2,7 +2,7 @@
 //! compact store (models_vertex_store.rs) where a count, a position or a sum
 //! is enough.
 
-use super::SceneNode;
+use super::{MeshData, SceneNode};
 use crate::renderer::{Vertex3D, VertexLayout};
 
 impl SceneNode {
@@ -64,6 +64,12 @@ impl SceneNode {
             crate::models::warn_gone(what);
         }
         !gone
+    }
+
+    /// The model meshes the node shows: its own and its reduced levels'.
+    pub(crate) fn shared_meshes(&self) -> impl Iterator<Item = &std::sync::Arc<MeshData>> {
+        let levels = self.lods.iter().filter_map(|level| level.shared.as_ref());
+        self.shared_model_mesh.iter().chain(levels)
     }
 
     /// Vertex `i` whole.

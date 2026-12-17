@@ -58,6 +58,7 @@ pub fn full() -> bool {
 /// Once the limit is reached, submit the writes and wait until the GPU has taken them. The web can't
 /// wait; there the writes are submitted, and the browser frees their memory when it can.
 pub fn relieve(device: &gpu::Device, queue: &gpu::Queue) {
+    crate::app_services::memory_figures::sample();
     if !full() {
         return;
     }
@@ -76,6 +77,7 @@ pub fn relieve(device: &gpu::Device, queue: &gpu::Queue) {
 
 /// The frame was submitted, and with it every write so far.
 pub(crate) fn frame_submitted() {
+    crate::app_services::memory_figures::sample();
     waiting();
     SUBMITTED.store(uploaded(), Relaxed);
 }
