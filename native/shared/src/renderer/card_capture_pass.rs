@@ -68,6 +68,7 @@ impl Renderer {
         encoder: &mut gpu::CommandEncoder,
         uniform_bg: &gpu::BindGroup,
         draws: &[CardCaptureDraw],
+        profiler: Option<&mut crate::profiler::Profiler>,
     ) {
         if draws.is_empty() {
             return;
@@ -92,7 +93,7 @@ impl Renderer {
                     gpu::LoadOp::Clear(1.0),
                     gpu::StoreOp::Discard,
                 )),
-                timestamps: None,
+                timestamps: profiler.and_then(|p| p.pass_timestamp_writes("card_capture")),
             });
             let mut current_layout = None;
             for draw in draws {
@@ -172,6 +173,23 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::{card_slot_meta, emission_scale, stored_emission};
+
+    #[test]
+    fn card_capture_axes_own_distinct_aligned_uniform_slices() {
+        use super::super::{
+            card_capture_uniform_offset, CARD_AXES_PER_MESH, CARD_CAPTURE_MAX_PER_FRAME,
+            CARD_CAPTURE_UNIFORM_STRIDE,
+        };
+        let mut offsets = std::collections::BTreeSet::new();
+        for capture in 0..CARD_CAPTURE_MAX_PER_FRAME as u32 {
+            for axis in 0..CARD_AXES_PER_MESH {
+                let offset = card_capture_uniform_offset(capture, axis);
+                assert_eq!(offset % CARD_CAPTURE_UNIFORM_STRIDE, 0);
+                assert!(offsets.insert(offset), "card capture uniform slice aliased");
+            }
+        }
+        assert_eq!(offsets.len(), CARD_CAPTURE_MAX_PER_FRAME * 6);
+    }
 
     #[test]
     fn only_emission_above_one_is_scaled() {

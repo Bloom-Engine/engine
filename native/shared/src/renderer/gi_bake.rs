@@ -92,6 +92,7 @@ impl Renderer {
         &mut self,
         scene: &crate::scene::SceneGraph,
         encoder: &mut gpu::CommandEncoder,
+        profiler: Option<&mut crate::profiler::Profiler>,
     ) {
         // Hardware SSGI and WSRC trace the shared BLAS/TLAS directly. Building
         // the software fallback's expanded world-triangle bins on this tier
@@ -116,7 +117,7 @@ impl Renderer {
         // frame never published a clipmap at all.
         if let Some(job) = self.sdf_clipmap_job.take() {
             if job.transparent_gi == transparent_gi {
-                self.encode_clipmap_bake_slices(job, encoder);
+                self.encode_clipmap_bake_slices(job, encoder, profiler);
                 return;
             }
             // The staging volume is not live until its final atomic copy, so
@@ -394,7 +395,7 @@ impl Renderer {
         };
         // Encode the first slice batch right away so a full rebake takes
         // exactly RES / LAYERS_PER_FRAME frames end to end.
-        self.encode_clipmap_bake_slices(job, encoder);
+        self.encode_clipmap_bake_slices(job, encoder, profiler);
     }
 
     /// Fullscreen-lag fix — encode this frame's slice batch of the
@@ -406,6 +407,7 @@ impl Renderer {
         &mut self,
         mut job: SdfClipmapBakeJob,
         encoder: &mut gpu::CommandEncoder,
+        profiler: Option<&mut crate::profiler::Profiler>,
     ) {
         let res = SCENE_SDF_CLIPMAP_RES;
         let layers = SCENE_SDF_CLIPMAP_LAYERS_PER_FRAME.min(res - job.next_z);
@@ -419,7 +421,8 @@ impl Renderer {
 
         let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("scene_sdf_clipmap_bake_slice"),
-            timestamp_writes: None,
+            timestamp_writes: profiler
+                .and_then(|p| p.compute_pass_timestamp_writes("scene_sdf_clipmap")),
         });
         pass.set_pipeline(&self.sdf_clipmap_bake_pipeline);
         pass.set_bind_group(0, &job.bind_group, &[]);
@@ -790,6 +793,7 @@ impl Renderer {
         &mut self,
         scene: &mut crate::scene::SceneGraph,
         encoder: &mut gpu::CommandEncoder,
+        mut profiler: Option<&mut crate::profiler::Profiler>,
     ) {
         if !self.hw_rt_enabled || scene.pending_sdf_bakes.is_empty() {
             return;
@@ -866,7 +870,9 @@ impl Renderer {
             {
                 let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("sdf_bake_pass"),
-                    timestamp_writes: None,
+                    timestamp_writes: profiler
+                        .as_deref_mut()
+                        .and_then(|p| p.compute_pass_timestamp_writes("sdf_bake")),
                 });
                 pass.set_pipeline(&self.sdf_bake_pipeline);
                 pass.set_bind_group(0, &bg, &[]);

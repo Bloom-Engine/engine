@@ -359,12 +359,13 @@ mod command_encoder {
     ) {
         encoder.resolve_query_set(set, queries, to, at)
     }
-    fn build_acceleration_structures<'a>(
+    fn build_acceleration_structures_timed<'a>(
         encoder: &mut CommandEncoder,
         meshes: Vec<BlasBuildEntry<'a>>,
         scene: &Tlas,
+        timestamp_writes: Option<crate::gpu::ComputePassTimestampWrites<'_>>,
     ) {
-        encoder.build_acceleration_structures(meshes, scene)
+        encoder.build_acceleration_structures_timed(meshes, scene, timestamp_writes)
     }
     fn push_debug_group(encoder: &mut CommandEncoder, label: &str) {
         encoder.push_debug_group(label)

@@ -23,20 +23,6 @@ fn default_flat_normal_carries_no_filtered_variance() {
     assert_eq!(DEFAULT_FLAT_NORMAL_RGBA[3], 0);
 }
 
-#[cfg(test)]
-#[test]
-fn card_capture_axes_own_distinct_aligned_uniform_slices() {
-    let mut offsets = std::collections::BTreeSet::new();
-    for capture in 0..CARD_CAPTURE_MAX_PER_FRAME as u32 {
-        for axis in 0..CARD_AXES_PER_MESH {
-            let offset = card_capture_uniform_offset(capture, axis);
-            assert_eq!(offset % CARD_CAPTURE_UNIFORM_STRIDE, 0);
-            assert!(offsets.insert(offset), "card capture uniform slice aliased");
-        }
-    }
-    assert_eq!(offsets.len(), CARD_CAPTURE_MAX_PER_FRAME * 6);
-}
-
 mod alpha_coverage;
 mod bounds;
 pub(crate) use bounds::transform_aabb;
@@ -9456,6 +9442,7 @@ impl Renderer {
         &mut self,
         scene: &mut crate::scene::SceneGraph,
         encoder: &mut gpu::CommandEncoder,
+        profiler: Option<&mut crate::profiler::Profiler>,
     ) {
         if scene.pending_card_captures.is_empty() {
             return;
@@ -9633,7 +9620,7 @@ impl Renderer {
             }
             capture_index += 1;
         }
-        self.record_card_capture_draws(encoder, &capture_uniform_bg, &capture_draws);
+        self.record_card_capture_draws(encoder, &capture_uniform_bg, &capture_draws, profiler);
 
         // Upload the new slot-meta entries in one contiguous batch.
         // Sorting by slot index lets us coalesce adjacent writes, but
@@ -9715,6 +9702,7 @@ impl Renderer {
         &mut self,
         scene: &crate::scene::SceneGraph,
         encoder: &mut gpu::CommandEncoder,
+        profiler: Option<&mut crate::profiler::Profiler>,
     ) {
         // Skip entirely when no meshes have cards allocated.
         if scene.next_card_slot == 0 {
@@ -9942,7 +9930,7 @@ impl Renderer {
 
         let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("card_light_pass"),
-            timestamp_writes: None,
+            timestamp_writes: profiler.and_then(|p| p.compute_pass_timestamp_writes("card_light")),
         });
         if use_hw {
             pass.set_pipeline(self.card_light_hw_pipeline.as_ref().unwrap());
@@ -10453,6 +10441,7 @@ impl Renderer {
         &mut self,
         scene: &mut crate::scene::SceneGraph,
         encoder: &mut gpu::CommandEncoder,
+        mut profiler: Option<&mut crate::profiler::Profiler>,
     ) {
         // V4 — SW broad-phase uses card-backed instances. Hardware queries
         // must include every visible BLAS even when the bounded card atlas has
@@ -10630,7 +10619,7 @@ impl Renderer {
 
         // PT-6 — pose the dynamic windows (compute pre-skin into the
         // megabuffer) and make sure each slot has a matching BLAS.
-        self.encode_dynamic_skin(encoder, dyn_count);
+        self.encode_dynamic_skin(encoder, dyn_count, profiler.as_deref_mut());
 
         if self.tlas.is_none() || instance_count > self.tlas_created_cap {
             let cap = self.tlas_max_instances.max(64);
@@ -10808,7 +10797,11 @@ impl Renderer {
         }
 
         let tlas_ref = self.tlas.as_ref().unwrap();
-        encoder.build_acceleration_structures(build_entries, tlas_ref);
+        encoder.build_acceleration_structures_timed(
+            build_entries,
+            tlas_ref,
+            profiler.and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
+        );
 
         if !batch_keys.is_empty() {
             scene.mark_blas_ready(&batch_keys);
@@ -13253,23 +13246,23 @@ impl Renderer {
             }
             bind_optional_pass!("accel_rebuild", |c: &mut FrameCtx2| {
                 c.profiler.begin("accel_rebuild");
-                c.r.rebuild_acceleration_structures(c.scene, c.encoder);
+                c.r.rebuild_acceleration_structures(c.scene, c.encoder, Some(c.profiler));
                 c.profiler.end("accel_rebuild");
             });
             bind_optional_pass!("card_capture", |c: &mut FrameCtx2| {
                 c.profiler.begin("card_capture");
-                c.r.capture_pending_mesh_cards(c.scene, c.encoder);
+                c.r.capture_pending_mesh_cards(c.scene, c.encoder, Some(c.profiler));
                 c.profiler.end("card_capture");
             });
             bind_optional_pass!("sdf_bake", |c: &mut FrameCtx2| {
                 c.profiler.begin("sdf_bake");
-                c.r.bake_pending_sdfs(c.scene, c.encoder);
+                c.r.bake_pending_sdfs(c.scene, c.encoder, Some(c.profiler));
                 c.profiler.end("sdf_bake");
             });
             bind_optional_pass!("scene_sdf_clipmap", |c: &mut FrameCtx2| {
                 c.r.maybe_invalidate_sdf_clipmap();
                 c.profiler.begin("scene_sdf_clipmap");
-                c.r.bake_scene_sdf_clipmap(c.scene, c.encoder);
+                c.r.bake_scene_sdf_clipmap(c.scene, c.encoder, Some(c.profiler));
                 c.profiler.end("scene_sdf_clipmap");
             });
             bind_optional_pass!("wsrc_bake", |c: &mut FrameCtx2| {
@@ -13280,7 +13273,7 @@ impl Renderer {
             });
             bind_optional_pass!("card_light", |c: &mut FrameCtx2| {
                 c.profiler.begin("card_light");
-                c.r.light_mesh_cards(c.scene, c.encoder);
+                c.r.light_mesh_cards(c.scene, c.encoder, Some(c.profiler));
                 c.profiler.end("card_light");
             });
             bind_pass!("froxel_assign", |c: &mut FrameCtx2| {
