@@ -501,7 +501,7 @@ impl Renderer {
         pass.set_bind_group(2, &mesh.material_bg, &[]);
         pass.set_vertex_buffer(0, vertex.slice(vertex_offset..));
         pass.set_vertex_buffer(1, strands.stream.slice(..));
-        pass.set_index_buffer(draw.index.slice(index_offset..), gpu::IndexFormat::Uint32);
+        pass.set_index_buffer(draw.index.slice(index_offset..), draw.index.format());
         pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..faces);
     }
 

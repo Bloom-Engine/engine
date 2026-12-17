@@ -1065,7 +1065,7 @@ impl Renderer {
             vertex: &'a gpu::Buffer,
             layout: VertexLayout,
             secondary_uv: Option<&'a gpu::Buffer>,
-            index: &'a gpu::Buffer,
+            index: &'a IndexBuffer,
             material: &'a gpu::BindGroup,
             vertex_byte_offset: u64,
             index_byte_offset: u64,
@@ -1345,7 +1345,7 @@ impl Renderer {
                 );
                 pass.set_index_buffer(
                     draw.index.slice(draw.index_byte_offset..),
-                    gpu::IndexFormat::Uint32,
+                    draw.index.format(),
                 );
                 pass.draw_indexed(
                     draw.first_index..draw.first_index + draw.index_count,

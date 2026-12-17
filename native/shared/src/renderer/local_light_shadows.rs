@@ -616,7 +616,7 @@ pub(crate) struct PassInputs<'a> {
     pub queue: &'a gpu::Queue,
     pub nodes: &'a [ShadowDrawEntry],
     pub vbs: &'a [&'a gpu::Buffer],
-    pub ibs: &'a [&'a gpu::Buffer],
+    pub ibs: &'a [&'a super::IndexBuffer],
     pub cutout_bgs: &'a [&'a gpu::BindGroup],
     /// Opaque and cutout casters per vertex format (vertex_formats.rs).
     pub pipeline: &'a super::vertex_formats::MeshPipelines,
@@ -1063,7 +1063,10 @@ impl LocalLightShadows {
                 }
                 pass.set_vertex_buffer(0, inputs.vbs[entry.vb_idx].slice(..));
                 super::vertex_formats::bind_skin_zero(&mut pass, entry.layout, 1, inputs.skin_zero);
-                pass.set_index_buffer(inputs.ibs[entry.ib_idx].slice(..), gpu::IndexFormat::Uint32);
+                pass.set_index_buffer(
+                    inputs.ibs[entry.ib_idx].slice(..),
+                    inputs.ibs[entry.ib_idx].format(),
+                );
                 pass.draw_indexed(
                     entry.index_start..entry.index_start + entry.index_count,
                     entry.base_vertex,

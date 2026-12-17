@@ -314,10 +314,7 @@ impl Renderer {
                                     1,
                                     self.gpu_driven.skin_zero(),
                                 );
-                                pass.set_index_buffer(
-                                    draw.index.slice(..),
-                                    gpu::IndexFormat::Uint32,
-                                );
+                                pass.set_index_buffer(draw.index.slice(..), draw.index.format());
                                 pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
                                 prepass_model_draws += 1;
                             }
@@ -796,7 +793,7 @@ impl Renderer {
                                 );
                                 pass.set_index_buffer(
                                     draw.index.slice(index_offset..),
-                                    gpu::IndexFormat::Uint32,
+                                    draw.index.format(),
                                 );
                                 pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
                             }
@@ -1101,7 +1098,7 @@ impl Renderer {
             );
             pass.set_index_buffer(
                 draw.mesh.index.slice(draw.index_byte_offset..),
-                gpu::IndexFormat::Uint32,
+                draw.mesh.index.format(),
             );
             pass.draw_indexed(draw.mesh.index_range(), draw.mesh.base_vertex, 0..1);
         }

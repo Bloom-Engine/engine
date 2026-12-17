@@ -878,7 +878,7 @@ impl Renderer {
                                     bind_skin_zero(&mut pass, draw.layout, 1, zero);
                                     pass.set_index_buffer(
                                         draw.index.slice(..),
-                                        gpu::IndexFormat::Uint32,
+                                        draw.index.format(),
                                     );
                                     pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
                                 }
@@ -898,7 +898,7 @@ impl Renderer {
                             pass.set_bind_group(2, *mat_bg, &[]);
                             pass.set_vertex_buffer(0, vb.slice(..));
                             bind_skin_zero(&mut pass, *layout, 1, zero);
-                            pass.set_index_buffer(ib.slice(..), gpu::IndexFormat::Uint32);
+                            pass.set_index_buffer(ib.slice(..), ib.format());
                             pass.draw_indexed(0..*index_count, 0, 0..1);
                         }
                     }

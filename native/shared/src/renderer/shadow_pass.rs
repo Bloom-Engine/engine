@@ -362,7 +362,8 @@ impl Renderer {
 
             let mut shadow_nodes: Vec<ShadowDrawEntry> = Vec::new();
             let mut shadow_vbs: Vec<&gpu::Buffer> = Vec::new();
-            let mut shadow_ibs: Vec<&gpu::Buffer> = Vec::new();
+            let immediate_ib = IndexBuffer::wide(self.persistent_ib_3d.clone());
+            let mut shadow_ibs: Vec<&IndexBuffer> = Vec::new();
             let mut cutout_bgs: Vec<&gpu::BindGroup> = Vec::new();
             // Shadow level of detail (light_config 8/9, default off): (entry drawn in the
             // cascades before `lod_from`, entry with the coarse level drawn from it on).
@@ -486,7 +487,7 @@ impl Renderer {
                 self.scan_unbounded_segments_3d();
                 let vb_idx = shadow_vbs.len();
                 shadow_vbs.push(&self.persistent_vb_3d);
-                shadow_ibs.push(&self.persistent_ib_3d);
+                shadow_ibs.push(&immediate_ib);
                 if self.draw_calls_3d.is_empty() {
                     // Fallback: vertices without segment tracking — one
                     // unbounded, always-dirty entry (pre-segmentation shape).
@@ -1191,7 +1192,7 @@ impl Renderer {
                                 );
                                 shadow_pass.set_index_buffer(
                                     shadow_ibs[entry.ib_idx].slice(..),
-                                    gpu::IndexFormat::Uint32,
+                                    shadow_ibs[entry.ib_idx].format(),
                                 );
                                 shadow_pass.draw_indexed(
                                     entry.index_start..entry.index_start + entry.index_count,
@@ -1375,7 +1376,7 @@ impl Renderer {
                             );
                             shadow_pass.set_index_buffer(
                                 shadow_ibs[entry.ib_idx].slice(..),
-                                gpu::IndexFormat::Uint32,
+                                shadow_ibs[entry.ib_idx].format(),
                             );
                             shadow_pass.draw_indexed(
                                 entry.index_start..entry.index_start + entry.index_count,
@@ -1719,7 +1720,7 @@ impl Renderer {
                             );
                             page_pass.set_index_buffer(
                                 shadow_ibs[entry.ib_idx].slice(..),
-                                gpu::IndexFormat::Uint32,
+                                shadow_ibs[entry.ib_idx].format(),
                             );
                             page_pass.draw_indexed(
                                 entry.index_start..entry.index_start + entry.index_count,
@@ -1897,7 +1898,7 @@ impl Renderer {
                         );
                         tile_pass.set_index_buffer(
                             shadow_ibs[entry.ib_idx].slice(..),
-                            gpu::IndexFormat::Uint32,
+                            shadow_ibs[entry.ib_idx].format(),
                         );
                         tile_pass.draw_indexed(
                             entry.index_start..entry.index_start + entry.index_count,

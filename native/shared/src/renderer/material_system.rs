@@ -1878,7 +1878,7 @@ impl MaterialSystem {
                     super::vertex_formats::zero_slot(u32::from(mat.wants_instancing)),
                     &self.skin_zero,
                 );
-                pass.set_index_buffer(mesh.index.slice(..), gpu::IndexFormat::Uint32);
+                pass.set_index_buffer(mesh.index.slice(..), mesh.index.format());
                 let instance_range = self.bind_instance_buffer(pass, &cmd.instance);
                 if instance_range.end <= instance_range.start {
                     continue;
