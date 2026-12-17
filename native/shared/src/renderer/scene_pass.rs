@@ -713,11 +713,17 @@ impl Renderer {
                                     .as_ref()
                                     .and_then(|f| f.drawn())
                                     .filter(|_| cmd.skinned && layered_material.is_none());
+                                let lamps = fabric.is_some()
+                                    && fabric_layer::lamp_reaches(
+                                        &self.lighting_uniforms,
+                                        wmin,
+                                        wmax,
+                                    );
                                 let key = (
                                     layered_material.is_some(),
                                     layered_uv1,
                                     mesh.skin_mask.is_some(),
-                                    fabric.is_some(),
+                                    (fabric.is_some(), lamps),
                                     tiled,
                                     draw.layout,
                                 );
@@ -735,7 +741,7 @@ impl Renderer {
                                     } else if fabric.is_some() {
                                         pass.set_pipeline(
                                             self.fabric_layer
-                                                .pipeline(cached_prepassed)
+                                                .pipeline(lamps, cached_prepassed)
                                                 .get(draw.layout),
                                         );
                                     } else if mesh.skin_mask.is_some() {

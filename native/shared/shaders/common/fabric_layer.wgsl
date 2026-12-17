@@ -503,9 +503,10 @@ fn fabric_consider(l: vec3<f32>, light: vec3<f32>) {
 }
 
 // What the sum over the yarns adds to `plain`, all the lights taken at the mean normal: the two
-// strongest are summed, and the others changed by the ratio the sum made to those. So the light
-// left out is right on average too, and where one lamp takes another's place on the cloth no edge
-// shows. The second is summed only where it is more than a little beside the first.
+// strongest are summed, and the others changed by the ratio the sum made to those. So the lights
+// left out are right on average too, and little changes where two lamps change places. (Within
+// bounds: yarns that face the chosen lamps need not face the others.) The second is summed only
+// where it is more than a little beside the first.
 fn fabric_strongest(plain: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
     if (FABRIC_DETAIL < 1 || fabric_first <= 0.0) { return vec3<f32>(0.0); }
     let beside = fabric_second / fabric_first;
@@ -518,6 +519,6 @@ fn fabric_strongest(plain: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<
         taken += part * shade_pbr_f0_lamp(n, v, second_l, second_light, 1.0, diffuse, f0, roughness);
         summed += part * shade_pbr_f0(n, v, second_l, second_light, 1.0, diffuse, f0, roughness);
     }
-    let ratio = clamp(summed / max(taken, vec3<f32>(1e-6)), vec3<f32>(0.0), vec3<f32>(2.0));
+    let ratio = clamp(summed / max(taken, vec3<f32>(1e-6)), vec3<f32>(0.7), vec3<f32>(1.3));
     return summed - taken + max(plain - taken, vec3<f32>(0.0)) * (ratio - 1.0);
 }
