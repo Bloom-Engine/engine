@@ -120,6 +120,15 @@ macro_rules! __bloom_ffi_app_services {
         #[no_mangle]
         pub extern "C" fn bloom_get_device_metric(what: f64) -> f64 {
             $crate::ffi::guard("bloom_get_device_metric", move || {
+                // 32: MiB of model and node geometry held on the CPU
+                if what == 32.0 {
+                    let eng = engine();
+                    let bytes = $crate::app_services::memory_figures::cpu_geometry_bytes(
+                        &eng.models,
+                        &eng.scene,
+                    );
+                    return bytes as f64 / 1048576.0;
+                }
                 $crate::app_services::device_info::device_metric(what.max(0.0) as u32)
             })
         }

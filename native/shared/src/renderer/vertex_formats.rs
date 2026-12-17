@@ -187,6 +187,9 @@ impl VertexLayout {
 
     /// As `for_vertices`, for a shared model primitive's compact store.
     pub fn for_store(store: &crate::models::VertexStore) -> Self {
+        if let Some(geometry) = store.gpu_only() {
+            return geometry.layout;
+        }
         if !static_layout_enabled()
             || !(0..store.len()).all(|i| skin_is_zero(store.joint(i), store.weight(i)))
         {

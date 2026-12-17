@@ -46,7 +46,7 @@ mod texture_semantics;
 #[path = "models_gltf_transform.rs"]
 mod transform;
 use bake::{
-    complete_geometry_source_hash, model_bounds, share_scene_mesh_instances,
+    complete_geometry_source_hash, grow_bounds, model_bounds, share_scene_mesh_instances,
     shared_or_owned_instance,
 };
 use texture_io::{
@@ -390,9 +390,7 @@ fn import_gltf_with_textures(
         // bound of staged bytes, wait for the GPU so the queue can retire its
         // upload staging before more is produced. The resident texture is
         // bit-identical; this only bounds transient CPU memory.
-        if let Some(&slot) = texture_indices.last() {
-            renderer.flush_import_uploads(slot);
-        }
+        renderer.flush_import_uploads();
     }
     report::missing_pictures(&gltf, &texture_indices, base_dir, source_label);
 
@@ -500,6 +498,7 @@ fn import_gltf_with_textures(
     }
 
     let morph_slots = morph::morph_slots(&gltf);
+    let mut released_bounds = ([f32::MAX; 3], [f32::MIN; 3]);
     for mesh in gltf.meshes() {
         let instances = mesh_instances[mesh.index()].clone();
         // Meshes reachable from no scene node would have no instances;
@@ -736,7 +735,7 @@ fn import_gltf_with_textures(
                     skin_vertex_scale,
                     mesh.index(),
                 );
-                let source = Arc::new(MeshData {
+                let mut source = MeshData {
                     material_name: mat.name().map(std::sync::Arc::from),
                     vertices: vertices.into(),
                     secondary_tex_coords,
@@ -759,7 +758,16 @@ fn import_gltf_with_textures(
                     layered_pbr,
                     texture_params: standard_texture_params(&mat),
                     morph,
-                });
+                };
+                if source.releasable() {
+                    // The model's box is taken from its positions, so before they go.
+                    for placement in &placements {
+                        let (low, high) = &mut released_bounds;
+                        grow_bounds(low, high, &source, &placement.transform);
+                    }
+                    source.release(renderer);
+                }
+                let source = Arc::new(source);
                 primitive_cache[primitive_index] = Some(Arc::clone(&source));
                 let (instance, transform) = shared_or_owned_instance(&source, instance_transform);
                 meshes.push(instance);
@@ -777,7 +785,11 @@ fn import_gltf_with_textures(
     if meshes.is_empty() {
         return None;
     }
-    let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms);
+    let (mut bbox_min, mut bbox_max) = model_bounds(&meshes, &mesh_transforms);
+    for axis in 0..3 {
+        bbox_min[axis] = bbox_min[axis].min(released_bounds.0[axis]);
+        bbox_max[axis] = bbox_max[axis].max(released_bounds.1[axis]);
+    }
     Some(ModelData {
         meshes,
         mesh_transforms,

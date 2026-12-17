@@ -56,6 +56,9 @@ impl SharedMeshCache {
 
     /// The geometry key of a shared mesh, hashed on first use.
     pub(super) fn key(&mut self, mesh: &Arc<MeshData>) -> SceneGeometryKey {
+        if let Some(geometry) = mesh.gpu_only() {
+            return geometry.key;
+        }
         let entry = self.entry(mesh);
         *entry
             .key
@@ -75,6 +78,13 @@ impl SharedMeshCache {
         device: &gpu::Device,
         mesh: &Arc<MeshData>,
     ) -> (gpu::Buffer, gpu::Buffer, VertexLayout) {
+        if let Some(geometry) = mesh.gpu_only() {
+            return (
+                geometry.vertex.clone(),
+                geometry.index.clone(),
+                geometry.layout,
+            );
+        }
         let entry = self.entry(mesh);
         entry
             .lod_buffers

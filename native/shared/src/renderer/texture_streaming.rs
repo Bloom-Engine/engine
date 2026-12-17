@@ -1181,7 +1181,7 @@ impl Renderer {
         let camera = self.current_camera_pos;
         let (pixel_metres, orthographic) = self.streaming_pixel_metres();
         for (_, node) in scene.nodes.iter() {
-            if !node.shown_on_screen() || node.indices().is_empty() {
+            if !node.shown_on_screen() || node.index_count() == 0 {
                 continue;
             }
             let material = &node.material;
@@ -1203,7 +1203,10 @@ impl Renderer {
                 .texture_streaming
                 .uv_density
                 .entry(key)
-                .or_insert_with(|| uv_density(&node.vertices(), node.indices()));
+                .or_insert_with(|| match node.gpu_only() {
+                    Some(geometry) => geometry.uv_density,
+                    None => uv_density(&node.vertices(), node.indices()),
+                });
             let world = node.world_transform();
             let scale = (0..3)
                 .map(|c| (world[c][0].powi(2) + world[c][1].powi(2) + world[c][2].powi(2)).sqrt())

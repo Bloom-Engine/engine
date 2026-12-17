@@ -34,7 +34,7 @@ impl SceneGraph {
                 node.visible
                     && node.render_layer == 0
                     && node.card_first_slot.is_some()
-                    && !node.indices().is_empty()
+                    && node.index_count() != 0
                     && node.material.has_gi_transmission()
             })
             .count()
@@ -50,7 +50,7 @@ impl SceneGraph {
                 node.visible
                     && !node.gi_only
                     && node.cast_shadow
-                    && !node.indices().is_empty()
+                    && node.index_count() != 0
                     && node.material.transmission.is_active()
                     && node.gpu_refractive_material_bg.is_some()
             })
@@ -60,7 +60,7 @@ impl SceneGraph {
         self.nodes.iter().any(|(_handle, node)| {
             node.visible
                 && !node.gi_only
-                && !node.indices().is_empty()
+                && node.index_count() != 0
                 && node.in_view_frustum
                 && !node.occluded
                 && node.material.alpha_mode != MaterialAlphaMode::Blend
@@ -77,7 +77,7 @@ impl SceneGraph {
         for (_handle, node) in self.nodes.iter() {
             if !node.visible
                 || node.gi_only
-                || node.indices().is_empty()
+                || node.index_count() == 0
                 || !node.in_view_frustum
                 || node.occluded
                 || node.material.alpha_mode == MaterialAlphaMode::Blend
@@ -167,7 +167,7 @@ impl SceneGraph {
             .filter(|(_handle, node)| {
                 node.visible
                     && !node.gi_only
-                    && !node.indices().is_empty()
+                    && node.index_count() != 0
                     && node.in_view_frustum
                     && !node.occluded
                     && node.material.alpha_mode == MaterialAlphaMode::Blend
@@ -185,7 +185,7 @@ impl SceneGraph {
             .filter(|(_handle, node)| {
                 node.visible
                     && !node.gi_only
-                    && !node.indices().is_empty()
+                    && node.index_count() != 0
                     && node.in_view_frustum
                     && !node.occluded
                     && node.material.transmission.is_active()
@@ -202,7 +202,7 @@ impl SceneGraph {
         for (node_index, (_handle, node)) in self.nodes.iter().enumerate() {
             if !node.visible
                 || node.gi_only
-                || node.indices().is_empty()
+                || node.index_count() == 0
                 || !node.in_view_frustum
                 || node.occluded
                 || !node.material.transmission.is_active()
@@ -305,7 +305,7 @@ impl SceneGraph {
         for (node_index, (_handle, node)) in self.nodes.iter().enumerate() {
             if !node.visible
                 || node.gi_only
-                || node.indices().is_empty()
+                || node.index_count() == 0
                 || !node.in_view_frustum
                 || node.occluded
                 || node.material.alpha_mode != MaterialAlphaMode::Blend
@@ -411,7 +411,7 @@ impl SceneGraph {
                     node.visible
                         && !node.gi_only
                         && node.render_layer == 0
-                        && !node.indices().is_empty()
+                        && node.index_count() != 0
                         && node.in_view_frustum
                         && !node.occluded
                 })
@@ -422,7 +422,7 @@ impl SceneGraph {
             if !node.visible
                 || node.gi_only
                 || node.render_layer != 0
-                || node.indices().is_empty()
+                || node.index_count() == 0
                 || node.occluded
             {
                 continue;
@@ -489,7 +489,7 @@ impl SceneGraph {
             node.visible
                 && !node.gi_only
                 && node.render_layer == render_layer
-                && !node.indices().is_empty()
+                && node.index_count() != 0
                 && node.material.alpha_mode != MaterialAlphaMode::Blend
                 && !(self.imported_refraction_enabled && node.material.transmission.is_active())
         })
@@ -537,7 +537,7 @@ impl SceneGraph {
                 || node.gi_only
                 || node.material.alpha_mode == MaterialAlphaMode::Blend
                 || (imported_refraction_enabled && node.material.transmission.is_active())
-                || node.indices().is_empty()
+                || node.index_count() == 0
             {
                 continue;
             }

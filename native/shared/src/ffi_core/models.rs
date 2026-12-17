@@ -59,6 +59,22 @@ macro_rules! __bloom_ffi_models {
             0.0
         }
 
+        // bloom_set_model_cpu_geometry  [models3d]: whether models loaded from now on keep their
+        // static geometry on the CPU (crate::models, models_gpu_only.rs)
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_cpu_geometry(keep: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_model_cpu_geometry", move || {
+                $crate::models::set_cpu_geometry_kept(keep != 0.0);
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_cpu_geometry(_keep: f64) -> f64 {
+            $crate::ffi::feature_off_warn_once("bloom_set_model_cpu_geometry", "models3d");
+            0.0
+        }
+
         // bloom_load_model_async  [models3d]: a handle at once; the model is read on threads
         // and made over frames (crate::models_async).
         #[cfg(feature = "models3d")]
@@ -1184,6 +1200,7 @@ macro_rules! __bloom_ffi_models {
                 let mut tex_map: Vec<u32> = Vec::with_capacity(staged.textures.len());
                 for tex in &staged.textures {
                     tex_map.push(tex.register(&mut eng.renderer));
+                    $crate::upload_gate::relieve(&eng.renderer.device, &eng.renderer.queue);
                 }
                 let mut model = staged.model;
                 // Remap EVERY texture slot, not just the base colour — this
@@ -1205,6 +1222,7 @@ macro_rules! __bloom_ffi_models {
                 // their staged index and drew some other texture)
                 // (a primitive placed many times stays one shared mesh)
                 model.map_texture_indices(remap);
+                model.release_cpu_geometry(&eng.renderer);
                 eng.models.models.alloc(model)
         })
         }
