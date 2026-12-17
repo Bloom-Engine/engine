@@ -232,8 +232,26 @@ fn use_completion_shares() -> bool {
 /// takes the overlap between passes away and lets caches and clocks cool between them: its rows
 /// are for comparing backends, not budgets. Off, one cached flag a frame.
 pub fn serial_passes() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").is_ok_and(|v| v == "serial"))
+    match SERIAL.load(std::sync::atomic::Ordering::Relaxed) {
+        2 => true,
+        1 => false,
+        _ => {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").is_ok_and(|v| v == "serial"))
+        }
+    }
+}
+
+/// `Some(on)` forces [`serial_passes`] on or off whatever the environment says; `None` gives it
+/// back to the environment. For a test that times one pass's own work (`ray_scene_timing`).
+static SERIAL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn set_serial_passes(on: Option<bool>) {
+    let value = match on {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    SERIAL.store(value, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Submits what `encoder` holds, waits until the GPU has done it, and leaves a new encoder in
