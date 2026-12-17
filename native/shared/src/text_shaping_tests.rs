@@ -52,7 +52,8 @@ fn only_text_that_needs_it_is_shaped() {
     }
 }
 
-/// Every line as HarfBuzz itself shapes it (tools/text_shaping_expected.py writes the list).
+/// Every line as HarfBuzz itself shapes it (tools/text_shaping_expected.py writes the list, and
+/// says where one line differs).
 #[test]
 fn lines_are_shaped_as_harfbuzz_shapes_them() {
     let list = include_str!("../tests/fonts/shaping_expected.txt");
