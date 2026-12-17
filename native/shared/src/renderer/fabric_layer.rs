@@ -993,6 +993,11 @@ fn replace_once(source: &str, from: &str, to: &str) -> String {
 pub(super) static LAMPS_BY_FLAG: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// The cost test's proof that its clock sees the layer's work: how often a pixel reads the
+/// fabric and works out its yarns, shifted a little each time so that no read can be shared.
+#[cfg(test)]
+pub(super) static READ_TIMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
 /// `source` with a second copy of its light function for the lamps, `shade_pbr_f0_lamp`: the
 /// surface lit by its mean normal, the fuzz a cosine lobe (`fabric_plain_fuzz`). Made before
 /// the sun's copy takes the yarn sums, and marked so that their anchors stay single.
@@ -1103,6 +1108,25 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
              fabric_begin(in.fabric_uv, in.world_pos, in.normal, {mr}, lighting.shadow_cascade_splits.w);"
         ),
     );
+    #[cfg(test)]
+    {
+        let times = READ_TIMES.load(std::sync::atomic::Ordering::Relaxed);
+        if times > 1 {
+            let begin = format!(
+                "fabric_begin(in.fabric_uv, in.world_pos, in.normal, {mr}, lighting.shadow_cascade_splits.w);"
+            );
+            let shifted = begin.replace("in.fabric_uv", "in.fabric_uv + f32(i) * 0.00137");
+            source = replace_once(
+                &source,
+                &begin,
+                &format!(
+                    "var again = 0.0;\n    for (var i = 1; i < {times}; i++) {{\n        {shifted}\n        \
+                     again += fabric_colour.g + fabric_thread + fabric_variance + fabric_mean.x;\n    }}\n    \
+                     {begin}\n    fabric_colour += vec3<f32>(again * 1e-6);"
+                ),
+            );
+        }
+    }
     #[cfg(test)]
     let by_flag = LAMPS_BY_FLAG.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(test))]
