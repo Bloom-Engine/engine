@@ -908,7 +908,7 @@ impl Renderer {
 
         // PT-6 — the model's palette for the ray scene's pre-skin, kept past the frame's joint
         // upload so a mesh that did not move can keep last frame's geometry (pt_dyn_still.rs).
-        let pose = if self.ray_scene_wanted() {
+        let pose = if self.ray_scene_wants_skins() {
             self.pt_dyn_still.add_pose(&self.frame_joint_data[jstart..])
         } else {
             (0, 0)
@@ -969,7 +969,7 @@ impl Renderer {
             // compute pass skins it into the PT megabuffer and a
             // per-frame BLAS build makes it visible to every ray
             // (traced shadows, bounce light, reflections).
-            if self.ray_scene_wanted() {
+            if self.ray_scene_wants_skins() {
                 let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
                 self.pt_dynamic_draws.push(super::PtDynamicDraw {
                     cache_handle: handle_bits,

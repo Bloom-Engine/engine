@@ -1,10 +1,10 @@
 //! The ray scene (a BLAS for each mesh, and the TLAS) is kept only while something traces it: SSGI
-//! or the path tracer on a ray-query device, and the game allows it (`setRayScene`). Skips without
-//! a ray-query device.
+//! or the path tracer on a ray-query device, and the game allows it (`setRayScene`), and a while
+//! after, so a moment off costs nothing. Skips without a ray-query device.
 
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
-use bloom_shared::renderer::{Renderer, Vertex3D};
+use bloom_shared::renderer::{Renderer, Vertex3D, RAY_SCENE_KEEP_FRAMES};
 
 const SIZE: u32 = 96;
 
@@ -90,8 +90,16 @@ fn the_ray_scene_is_kept_only_while_something_traces_it() {
     assert_eq!(kept(&eng, node), (true, true), "SSGI on: not built");
     assert_eq!(bloom_shared::renderer::blas_pending(), 0);
 
+    // off for a moment: kept, and back without a rebuild
     eng.renderer.set_ssgi_enabled(false);
+    frames(&mut eng, 2);
+    assert_eq!(kept(&eng, node), (true, true), "freed at once");
+    eng.renderer.set_ssgi_enabled(true);
     frames(&mut eng, 1);
+    assert_eq!(kept(&eng, node), (true, true));
+
+    eng.renderer.set_ssgi_enabled(false);
+    frames(&mut eng, RAY_SCENE_KEEP_FRAMES as usize + 1);
     assert_eq!(kept(&eng, node), (false, false), "SSGI off: not freed");
 
     assert!(eng.renderer.set_ray_scene(false));
