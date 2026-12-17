@@ -97,7 +97,6 @@ pub use pt_dyn_still::{take_skins_cut, take_skins_kept};
 mod ray_scene_budget;
 pub use ray_scene_budget::blas_pending;
 pub mod fabric_layer;
-mod gpu_time_mark;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -10793,10 +10792,11 @@ impl Renderer {
         }
 
         let tlas_ref = self.tlas.as_ref().unwrap();
-        encoder.build_acceleration_structures(build_entries, tlas_ref);
-        if let Some(profiler) = profiler {
-            self.encode_gpu_time_mark(encoder, profiler, "accel_rebuild");
-        }
+        encoder.build_acceleration_structures_timed(
+            build_entries,
+            tlas_ref,
+            profiler.and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
+        );
 
         if !batch_keys.is_empty() {
             scene.mark_blas_ready(&batch_keys);

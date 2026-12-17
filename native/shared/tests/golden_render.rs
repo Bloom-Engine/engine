@@ -71,6 +71,9 @@ mod motion_producer_audit;
 mod platform_upscaler;
 #[path = "golden_render/quality_presets.rs"]
 mod quality_presets;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "golden_render/ray_scene_timing.rs"]
+mod ray_scene_timing;
 #[path = "golden_render/scene_cover.rs"]
 mod scene_cover;
 #[path = "golden_render/temporal_history.rs"]
