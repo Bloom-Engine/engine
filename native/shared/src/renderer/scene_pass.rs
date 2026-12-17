@@ -815,12 +815,14 @@ impl Renderer {
                         self.gpu_driven.skin_zero(),
                     );
                 }
-                // Game-compiled opaque materials share this pass (see
-                // `dispatch_opaque_materials` for why they must).
-                if self.has_opaque_material_draws() {
-                    self.dispatch_opaque_materials(&mut pass);
-                    opaque_materials_drawn = true;
-                }
+            }
+            // Game-compiled opaque materials share this pass (see
+            // `dispatch_opaque_materials` for why they must), also in a frame
+            // with no model and no node.
+            let beside_scene = has_cached_models || scene.node_count() > 0;
+            if self.main_pass_draws_opaque_materials(beside_scene) {
+                self.dispatch_opaque_materials(&mut pass);
+                opaque_materials_drawn = true;
             }
         }
 
