@@ -920,6 +920,14 @@ impl Renderer {
             self.next_model_uniform_slot += 1;
             self.ensure_model_uniform_slot(slot);
 
+            let cloth = match self.model_gpu_cache.get(&handle_bits) {
+                Some(Some(meshes)) => meshes
+                    .get(mesh_idx)
+                    .and_then(|mesh| mesh.fabric.as_ref()?.repeat(&self.fabric_layer)),
+                _ => None,
+            };
+            let fine = self.fabric_draw_fine(slot, cloth, bounds_override);
+
             // Skinned draws: mvp is the BARE view-projection — the
             // joint matrices bake world placement, so the VS goes
             // joint-space → world → clip without a model term.
@@ -938,7 +946,7 @@ impl Renderer {
                     misc: [
                         joint_pages::joint_offset_in_page(joint_offset),
                         1.0,
-                        0.0,
+                        if cloth.is_some() { fine } else { 0.0 },
                         morph_bases.get(mesh_idx).copied().unwrap_or(0.0),
                     ],
                 },

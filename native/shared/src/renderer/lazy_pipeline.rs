@@ -572,7 +572,7 @@ impl super::Renderer {
     /// a pipeline-use trace). If they drift, a frame compiles what it misses
     /// on first use: slower, never wrong.
     pub(super) fn prewarm_pipelines(&mut self, scene_3d: bool) {
-        let cloth = self.fabric_layer.to_warm();
+        let cloth = self.fabrics_to_warm();
         if !cloth.is_empty() {
             prewarm(&mut self.prewarming, cloth);
         }
