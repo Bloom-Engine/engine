@@ -35,6 +35,10 @@ fn sample_shadow_cascade(
     light_ndc.x * 0.5 + 0.5,
     1.0 - (light_ndc.y * 0.5 + 0.5),
   );
+  // The last cascade's shadows fade out over its outer tenth instead of
+  // ending at its edge (the far layer's box, or the shadow distance).
+  let edge_fade = select(0.0,
+    smoothstep(0.9, 1.0, max(abs(light_ndc.x), abs(light_ndc.y))), cascade_idx == 2u);
   var dims: vec2<u32>;
   switch (cascade_idx) {
     case 0u: { dims = textureDimensions(shadow_tex_0); }
@@ -60,7 +64,8 @@ fn sample_shadow_cascade(
   let ref_depth = light_ndc.z - (2.0 * fit_r / f32(dims.x)) * 2.0 * ndc_per_m;
 
   if (view.sun_color.w > 0.0) {
-    return sample_shadow_cascade_penumbra(cascade_idx, uv, ref_depth, vec2<f32>(dims));
+    return mix(sample_shadow_cascade_penumbra(cascade_idx, uv, ref_depth, vec2<f32>(dims)),
+               1.0, edge_fade);
   }
   var offs = array<vec2<f32>, 4>(
     vec2<f32>(-0.5, -0.5), vec2<f32>( 0.5, -0.5),
@@ -76,7 +81,7 @@ fn sample_shadow_cascade(
       default: { result += textureSampleCompareLevel(shadow_tex_2, shadow_samp, suv, ref_depth); }
     }
   }
-  return result * 0.25;
+  return mix(result * 0.25, 1.0, edge_fade);
 }
 
 // ---- A light with a size (view.sun_color.w: the tangent of its angular
