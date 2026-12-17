@@ -60,6 +60,10 @@ pub(crate) struct PlatformUpscale {
     limits: Option<gpu::PlatformUpscalerLimits>,
     /// The upscaler in use, made at setup or at a resize.
     active: Option<gpu::PlatformUpscaler>,
+    /// The output size and the largest input size it was made for.
+    made_for: [u32; 4],
+    /// Upscalers made since the renderer was: one serves every render scale at an output size.
+    made: u64,
     /// Frames it has upscaled since the renderer was made: the tests' proof that it ran.
     frames: u64,
     /// The jitter's sign per axis (`JITTER_SIGN`) and the motion's, both flipped only by the
@@ -91,6 +95,8 @@ impl PlatformUpscale {
             requested,
             limits: device.platform_upscaler_limits(),
             active: None,
+            made_for: [0; 4],
+            made: 0,
             frames: 0,
             jitter_sign: JITTER_SIGN,
             motion_sign: 1.0,
@@ -145,6 +151,11 @@ impl Renderer {
         self.platform_upscale.frames
     }
 
+    /// Platform upscalers made since the renderer was: a change of the render scale makes none.
+    pub fn platform_upscalers_made(&self) -> u64 {
+        self.platform_upscale.made
+    }
+
     /// For the measurement of the conventions only (tests/golden_render/platform_upscaler.rs):
     /// flip the sign of the jitter the platform upscaler is given, per axis, and of the motion, or
     /// leave the sky's motion out.
@@ -187,7 +198,7 @@ impl Renderer {
     /// `width` x `height` and an input of `rw` x `rh`, or drop it (module docs).
     pub(super) fn rebuild_platform_upscaler(&mut self, width: u32, height: u32, rw: u32, rh: u32) {
         let state = &mut self.platform_upscale;
-        state.active = None;
+        let kept = state.active.take();
         state.reactive_none = None;
         let Some(limits) = state.limits.filter(|_| state.requested) else {
             return;
@@ -199,18 +210,31 @@ impl Renderer {
             return;
         }
         let extent = |width, height| gpu::Extent2d { width, height };
-        state.active = self
-            .device
-            .create_platform_upscaler(&gpu::PlatformUpscalerDescriptor {
-                max_input: extent(rw, rh),
-                output: extent(width, height),
-                color: HDR_FORMAT,
-                depth: DEPTH_FORMAT,
-                motion: VELOCITY_FORMAT,
-                output_format: HDR_FORMAT,
-                reactive: limits.reactive_mask.then_some(gpu::TextureFormat::R8Unorm),
-                dynamic_scale: None,
-            });
+        // Made once for every render scale there is: making one takes the system a quarter of a
+        // second, and a governor changes the scale in play.
+        let range = (limits.min_scale, limits.max_scale.min(1.0));
+        let largest = |size: u32| ((size as f32 * range.1).ceil() as u32).clamp(1, size.max(1));
+        let wanted = [
+            width,
+            height,
+            largest(width).max(rw),
+            largest(height).max(rh),
+        ];
+        state.active = kept.filter(|_| state.made_for == wanted).or_else(|| {
+            state.made += 1;
+            self.device
+                .create_platform_upscaler(&gpu::PlatformUpscalerDescriptor {
+                    max_input: extent(wanted[2], wanted[3]),
+                    output: extent(width, height),
+                    color: HDR_FORMAT,
+                    depth: DEPTH_FORMAT,
+                    motion: VELOCITY_FORMAT,
+                    output_format: HDR_FORMAT,
+                    reactive: limits.reactive_mask.then_some(gpu::TextureFormat::R8Unorm),
+                    dynamic_scale: Some(range),
+                })
+        });
+        state.made_for = wanted;
         if state.active.is_some() && limits.reactive_mask {
             let texture = self.device.create_texture(&gpu::TextureDescriptor {
                 label: Some("platform_upscale_reactive_none"),
