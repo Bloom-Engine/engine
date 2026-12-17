@@ -32,8 +32,8 @@ export {
 // Skinned meshes in the ray scene (also from the package root).
 export { setRaySkinCut } from './ray_skin';
 export { registerFabric, setFabricMaterialShift, setFabricDetail, fabricsReady, setFabricFacetShading, setSkinMaterialProfile, setFiberMaterialProfile, setLeafTransmission, setModelLeafTransmission, setStrandLight, setEyeMaterialProfile, setCharacterShadowCapacity, setCharacterShadows, setPortraitShadowRange, setSkinScatteringCapacity, setSkinScattering } from './people';
-// How fast new meshes join the ray scene (also from the package root).
-export { setBlasBuildTriangleBudget, getBlasPending } from './ray_scene';
+// Whether the ray scene is kept, and how fast new meshes join it (also from the package root).
+export { setRayScene, setBlasBuildTriangleBudget, getBlasPending } from './ray_scene';
 
 // FFI declarations
 declare function bloom_init_window(width: number, height: number, title: number, fullscreen: number): void;
