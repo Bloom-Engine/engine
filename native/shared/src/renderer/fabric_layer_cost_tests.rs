@@ -1,8 +1,12 @@
-//! What the fabric layer costs, part by part: the scene pass's GPU time with cloth filling a
+//! What the fabric layer costs, part by part: the whole frame's GPU time with cloth filling a
 //! frame of 2048 x 2048, the variant at each level of detail, and the same patch
 //! without the layer, all in alternating blocks of one run, so that a busy machine weighs on
 //! all of them alike. Times from different runs do not compare. Ignored: it measures, it
 //! does not judge.
+//!
+//! The frame's time is judged, not the scene pass's own row: on a tile-based GPU a pass's
+//! timestamps can miss its fragment work. The row and the wall clock are printed beside it, and
+//! `the_clock_sees_the_layers_work` shows that the time grows with the work.
 //!
 //!     FABRIC_COST_LIGHTS=8 cargo test --release --lib fabric_layer::cost_tests -- --ignored --nocapture
 
@@ -165,10 +169,19 @@ fn cache(eng: &mut EngineState, handle: u64, fabric: &str) {
     assert!(eng.renderer.cache_model_if_static(handle, &[mesh]));
 }
 
-/// The scene pass's mean GPU time over a block of frames, in milliseconds.
-fn block(eng: &mut EngineState, handle: u64, lights: usize, frames: usize) -> f64 {
+/// The mean time of a frame over a block of them, in milliseconds, from three clocks: the whole
+/// frame's GPU time, the scene pass's row, and the wall clock with the GPU waited for.
+fn block(eng: &mut EngineState, handle: u64, lights: usize, frames: usize) -> [f64; 3] {
     eng.profiler.set_enabled(false);
     eng.profiler.set_enabled(true);
+    let finish = |eng: &EngineState| {
+        let _ = eng.renderer.device.poll(gpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+    };
+    finish(eng);
+    let start = std::time::Instant::now();
     for _ in 0..frames {
         eng.begin_frame();
         let r = &mut eng.renderer;
@@ -184,11 +197,25 @@ fn block(eng: &mut EngineState, handle: u64, lights: usize, frames: usize) -> f6
         r.draw_model_cached_skinned(handle, [0.0; 3], 1.0, [1.0, 1.0, 1.0, 1.0]);
         eng.end_frame();
     }
+    finish(eng);
+    let wall = start.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    let frame = eng.profiler.avg_frame_gpu_us() / 1000.0;
     let rows = eng.profiler.snapshot();
-    rows.iter()
+    let row = rows
+        .iter()
         .find_map(|(label, _, gpu)| (*label == "main_hdr_pass").then_some((*gpu)?))
         .expect("the scene pass's GPU time")
-        / 1000.0
+        / 1000.0;
+    [frame, row, wall]
+}
+
+const CLOCKS: [&str; 3] = ["whole frame", "pass row", "wall clock"];
+/// A quarter of a 2560 x 1440 frame, as a part of this one.
+const QUARTER_1440P: f64 = 921_600.0 / (SIZE as f64 * SIZE as f64);
+
+fn median(v: &mut [f64]) -> f64 {
+    v.sort_by(f64::total_cmp);
+    (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0
 }
 
 #[test]
@@ -210,47 +237,78 @@ fn what_the_layer_costs_part_by_part() {
     block(&mut eng, 1, lights, frames);
     block(&mut eng, 2, lights, frames);
     // each round: every part and the plain patch once, starting one further on each time
-    let mut over: Vec<Vec<f64>> = vec![Vec::new(); PARTS.len()];
-    let mut share: Vec<Vec<f64>> = vec![Vec::new(); PARTS.len()];
-    let mut plain_times = Vec::new();
-    for round in 0..rounds {
-        let mut times = vec![0.0; PARTS.len() + 1];
+    let mut times = vec![vec![[0.0; 3]; PARTS.len() + 1]; rounds];
+    for (round, row) in times.iter_mut().enumerate() {
         for step in 0..=PARTS.len() {
             let which = (step + round) % (PARTS.len() + 1);
-            times[which] = if which == PARTS.len() {
+            row[which] = if which == PARTS.len() {
                 block(&mut eng, 2, lights, frames)
             } else {
                 choose(&mut eng, PARTS[which].1, PARTS[which].2);
                 block(&mut eng, 1, lights, frames)
             };
         }
-        let plain = times[PARTS.len()];
-        plain_times.push(plain);
-        for (part, time) in over.iter_mut().zip(&times) {
-            part.push(time - plain);
-        }
-        for (part, time) in share.iter_mut().zip(&times) {
-            part.push((time - plain) / plain);
+    }
+    println!(
+        "{lights} lamps and the sun, {} million pixels of cloth",
+        (SIZE * SIZE / 10000) as f64 / 100.0
+    );
+    for (clock, name) in CLOCKS.iter().enumerate() {
+        let of = |part: usize, round: &Vec<[f64; 3]>| round[part][clock];
+        let mut plain: Vec<f64> = times.iter().map(|r| of(PARTS.len(), r)).collect();
+        println!("{name}: the plain patch {:.2} ms", median(&mut plain));
+        for (part, (what, _, _)) in PARTS.iter().enumerate() {
+            let over = |r: &Vec<[f64; 3]>| of(part, r) - of(PARTS.len(), r);
+            let mut ms: Vec<f64> = times.iter().map(over).collect();
+            let mut share: Vec<f64> = times.iter().map(|r| over(r) / of(PARTS.len(), r)).collect();
+            let m = median(&mut ms);
+            println!(
+                "  {what}: {m:.2} ms over the plain patch ({:.2} to {:.2}), {:.2} of its time; \
+                 {:.2} ms on a quarter of a 1440p frame",
+                ms[0],
+                ms[ms.len() - 1],
+                median(&mut share),
+                m * QUARTER_1440P
+            );
         }
     }
-    let median = |v: &mut Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0
+}
+
+#[test]
+#[ignore = "a measurement: shows that the clocks above grow with the layer's work"]
+fn the_clock_sees_the_layers_work() {
+    const TIMES: [u32; 5] = [1, 4, 8, 16, 32];
+    let Some(mut eng) = engine() else {
+        println!("no GPU timestamps here: nothing measured");
+        return;
     };
-    println!(
-        "{lights} lamps and the sun, {} million pixels of cloth; the plain patch {:.2} ms",
-        (SIZE * SIZE / 10000) as f64 / 100.0,
-        median(&mut plain_times)
-    );
-    // (the share of the plain patch's time moves with the machine as the milliseconds do: compare
-    // parts of one run with each other)
-    for (((name, _, _), part), share) in PARTS.iter().zip(over.iter_mut()).zip(share.iter_mut()) {
-        let m = median(part);
+    register(&mut eng);
+    cache(&mut eng, 1, "cost_weave");
+    block(&mut eng, 1, 8, 20);
+    let mut seen = vec![[[0.0; 3]; TIMES.len()]; 4];
+    for round in &mut seen {
+        for (n, times) in TIMES.iter().enumerate() {
+            READ_TIMES.store(*times, std::sync::atomic::Ordering::Relaxed);
+            // (a level it is not at, so that the pipelines are built anew)
+            eng.renderer.set_fabric_detail(0);
+            eng.renderer.set_fabric_detail(1);
+            block(&mut eng, 1, 8, 4);
+            round[n] = block(&mut eng, 1, 8, 20);
+        }
+    }
+    READ_TIMES.store(1, std::sync::atomic::Ordering::Relaxed);
+    for (clock, name) in CLOCKS.iter().enumerate() {
+        let line: Vec<String> = TIMES
+            .iter()
+            .enumerate()
+            .map(|(n, times)| {
+                let mut v: Vec<f64> = seen.iter().map(|r| r[n][clock]).collect();
+                format!("x{times} {:.2} ms", median(&mut v))
+            })
+            .collect();
         println!(
-            "  {name}: {m:.2} ms over the plain patch ({:.2} to {:.2}), {:.2} of its time",
-            part[0],
-            part[part.len() - 1],
-            median(share)
+            "level 1, the layer read again and again, {name}: {}",
+            line.join(", ")
         );
     }
 }

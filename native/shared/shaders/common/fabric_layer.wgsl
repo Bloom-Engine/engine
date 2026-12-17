@@ -52,6 +52,8 @@ const FABRIC_FACET_SHADE: bool = true;
 var<private> fabric_mr: vec4<f32>;
 var<private> fabric_colour: vec3<f32>;
 var<private> fabric_occlusion: f32;
+// What the fuzz leaves of the light for what lies under it, the base and its reflection alike.
+var<private> fabric_kept: f32;
 // (the same over the map's own mean: its pattern without its level)
 var<private> fabric_hollows: f32;
 var<private> fabric_roughness_scale: f32;
@@ -199,12 +201,15 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     if (FABRIC_NORMAL) {
         // xy: the mean normal's, as the mip averaged them; zw: the spread about it
         // Read twice. The level of the pixel's footprint has the yarns' whole spread under the
-        // pixel; the level above it has a mean that differs from pixel to pixel, as the yarns
-        // do. Shading goes by the sharper mean, with the spread about it that keeps the
+        // pixel; half a level above it the mean still differs from pixel to pixel, as the yarns
+        // do. (A whole level above, the weave stood out by up to two thirds too much under a low
+        // sun where a pixel is as wide as a yarn, and flickered twice as much; at the
+        // footprint's own level it is a quarter too faint where a pixel holds half a repeat.)
+        // Shading goes by the sharper mean, with the spread about it that keeps the
         // footprint's second moment: so the light is right on average and the cloth's grain
         // is not blended away before it is shaded, which at a low sun is half its contrast.
         let wide = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx, gy);
-        let nm = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx * 0.5, gy * 0.5);
+        let nm = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx * 0.70710678, gy * 0.70710678);
         let wide_mean = wide.xy * 2.0 - 1.0;
         let sharp_mean = nm.xy * 2.0 - 1.0;
         let second = wide_mean * wide_mean + wide.zw * wide.zw;
@@ -240,7 +245,8 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
         albedo = fabric_facets_albedo(tbn * fabric_mean, 1.7320508 * fabric_spread.x * tbn[0], 1.7320508 * fabric_spread.y * tbn[1], v);
     }
     let sheen_max = max(fabric.sheen.r, max(fabric.sheen.g, fabric.sheen.b));
-    fabric_colour *= 1.0 - fabric_sheen_weight * sheen_max * albedo;
+    fabric_kept = 1.0 - fabric_sheen_weight * sheen_max * albedo;
+    fabric_colour *= fabric_kept;
 }
 
 // The shading normal with the fabric's yarns on it, in place of the scene shader's own weave
@@ -282,7 +288,13 @@ fn fabric_yarn(n: vec3<f32>) -> vec4<f32> {
         fabric_plain_fuzz = fabric.sheen.rgb * (fabric_sheen_weight * fabric_mean_view.w / PI);
         fabric_facets = true;
     } else {
-        fabric_set_mean(yarn, length(fabric_mean));
+        // (Once a pixel holds most of a repeat of the weave, its mean normal is what chance left
+        // of the yarns', and the fuzz goes by the cloth's own: what `fabric_far_fuzz` adds is
+        // counted from there. At the pixel's mean the fuzz, which is thrown forward, grew where
+        // the yarns turn from a low sun, and took a third of the cloth's contrast at 4 m.)
+        let held = sqrt(abs(det) * fabric.tile.y * fabric.tile.z) * fabric.tile.x;
+        let far = select(0.0, smoothstep(0.2, 0.6, held), FABRIC_DETAIL >= 1);
+        fabric_set_mean(normalize(mix(yarn, n, far)), length(fabric_mean));
     }
     return vec4<f32>(yarn, 0.0);
 }
@@ -322,12 +334,20 @@ fn fabric_n_dot_l(n: vec3<f32>, l: vec3<f32>) -> f32 {
 }
 
 // The garment's roughness with the fabric's variation about its own mean, and the normal map's
-// lost spread.
+// lost spread: half of it, as the spread is the sum of two directions' and a lobe is as wide in
+// each. (One such lobe against the sum over the texels, six real fabrics under 18 lights and
+// views each: 11 % off with half of it, 15 % with all, 24 % with none.)
 fn fabric_roughness(roughness: f32) -> f32 {
     let r = clamp(roughness * fabric_roughness_scale, 0.045, 1.0);
     let alpha = r * r;
     fabric_alpha2 = alpha * alpha;
-    return sqrt(sqrt(clamp(alpha * alpha + fabric_variance, 0.0, 1.0)));
+    return sqrt(sqrt(clamp(alpha * alpha + 0.5 * fabric_variance, 0.0, 1.0)));
+}
+
+// The roughness that masks the reflection: the yarns' own. (Their spread turns facets about and
+// hides none; masked by the widened roughness, a low light's reflection was a fifth too weak.)
+fn fabric_masking(widened: f32) -> f32 {
+    return min(widened, fabric_alpha2);
 }
 
 // The fuzz's lobe for one light on a facet `n` whose tangent toward the view is `x`, and
@@ -375,7 +395,12 @@ fn fabric_far_fuzz(l: vec3<f32>, lobe: f32) -> f32 {
 // which is most of what cloth reflects back at a distance. Below that level the sun's fuzz is
 // the mean normal's lobe. (A lamp never comes here: `fabric_plain_fuzz`.)
 // `mean_normal_specular` is the scene shader's own.
-fn fabric_lobes(l: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> vec3<f32> {
+//
+// The reflection: at the highest level summed over the same facets, each with the yarns' own
+// roughness. Below it the scene's one lobe (`specular`), as wide as the yarns' spread makes it,
+// with the masking of their own roughness in place of the widened one's (`fabric_masking`).
+fn fabric_lobes(l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, specular: vec3<f32>) -> vec3<f32> {
+    let mean_normal_specular = specular * fabric_kept;
     if (FABRIC_DETAIL < 1) { return mean_normal_specular + fabric_plain_fuzz; }
     if (!fabric_facets || whole <= 1e-5) {
         return mean_normal_specular
@@ -383,6 +408,7 @@ fn fabric_lobes(l: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> ve
     }
     let cloth = dot(fabric_under, l);
     var fuzz = 0.0;
+    var mirror = 0.0;
     for (var i = 0; i < 5; i++) {
         let facet = fabric_facet_n[i];
         let n_dot_l = dot(facet, l);
@@ -390,8 +416,9 @@ fn fabric_lobes(l: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> ve
         let view = fabric_facet_view[i];
         let share = select(0.16666667, 0.33333334, i == 0) * fabric_facet(n_dot_l, dot(facet, fabric_under), cloth);
         fuzz += share * fabric_sheen_lobe(facet, fabric_facet_x[i], view, l);
+        mirror += share * d_ggx(clamp(dot(facet, h), 0.0, 1.0), fabric_alpha2) * v_smith_ggx_correlated(n_dot_l, view.x, fabric_alpha2);
     }
-    return mean_normal_specular + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
+    return (mirror * fabric_kept) * fresnel / whole + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
 }
 
 // What the yarns under the pixel take of light from all around, as a share of what the cloth's
@@ -415,6 +442,19 @@ fn fabric_sky_light() -> f32 {
     if (!FABRIC_FACET_SHADE) { return fabric_occlusion; }
     if (!FABRIC_NORMAL) { return fabric_sky_share() * fabric_hollows; }
     return fabric_sky_share();
+}
+
+// How much of the sky the yarns' surface reflects is read at these two: the yarns' mean cosine to
+// the view (the mean normal's times its length, as the fuzz's) and their own roughness, without
+// the spread of their normals. That spread widens where the reflection comes from, not how much
+// there is: read at the widened roughness and facing the view, five real fabrics reflected 30 to
+// 40 % too little; so read, and times the yarns' share of the sky, they were within 6 % of the
+// path tracer.
+fn fabric_sky_cosine(n_dot_v: f32) -> f32 {
+    return n_dot_v * length(fabric_mean);
+}
+fn fabric_sky_roughness() -> f32 {
+    return sqrt(sqrt(fabric_alpha2));
 }
 
 // The fuzz under light from all around, over the same five facets. Below that level, the mean
