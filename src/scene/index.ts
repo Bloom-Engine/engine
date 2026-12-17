@@ -284,7 +284,10 @@ export interface PbrMaterial {
   metalness?: number;
   /** Surface opacity in [0, 1]. */
   opacity?: number;
-  /** Linear emissive radiance; values above 1 are valid. */
+  /**
+   * Linear emissive radiance; values above 1 are valid. The surface looks as bright as asked, up to
+   * 50, and lights its surroundings up to about 10: traced light is capped there against speckles.
+   */
   emissive?: [number, number, number];
   textureIdx?: number;
   layered?: LayeredPbrMaterial;
