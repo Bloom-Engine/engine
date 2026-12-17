@@ -61,6 +61,7 @@
   "highlight_width": "width at half height of the highlight across the cylinder (sun 30) within 25 %",
   "pattern_contrast_near": "standard deviation over mean of the region at 0.3 m within 20 %",
   "pattern_contrast_far": "standard deviation over mean at 4 m within 20 % of the reference's, both ways. (Corrected before the engine was measured: the first limit, under 2 %, is not met by the reference itself, 4.7 and 6.9 % on the flat patch and 4.1 and 5.5 % on the cylinder, the same to four digits on a second seed. Judged per column: shift off against shift off, shift on against shift on.)",
+  "pattern_contrast_between": "standard deviation over mean at 1.5, 2 and 2.8 m within 20 % of the reference's, both ways, on the flat patch. (Added after the engine was measured, with the limit the other distances have: between 1 and 4 m a pixel goes from part of a yarn to a whole repeat of the weave, and errors there do not show at either end.)",
   "flicker_far": "frame to frame change of the region's mean at 4 m under a slow pan: under 1 % of the mean",
   "repeat": "autocorrelation peak at one tile's distance across a 40 cm patch under 0.2 with the shift on (reported with it off)",
   "resolution": "1024 per tile against the source resolution at 0.3 m: pattern contrast differs by under 2 % (also at a 24 degree lens at 0.25 m)",
@@ -91,6 +92,24 @@
    "camera_distance_m": 1.0
   },
   {
+   "name": "flat_sun30_1p5m",
+   "patch": "flat",
+   "sun_from_normal_deg": 30,
+   "camera_distance_m": 1.5
+  },
+  {
+   "name": "flat_sun30_2p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 30,
+   "camera_distance_m": 2.0
+  },
+  {
+   "name": "flat_sun30_2p8m",
+   "patch": "flat",
+   "sun_from_normal_deg": 30,
+   "camera_distance_m": 2.8
+  },
+  {
    "name": "flat_sun30_4p0m",
    "patch": "flat",
    "sun_from_normal_deg": 30,
@@ -107,6 +126,24 @@
    "patch": "flat",
    "sun_from_normal_deg": 75,
    "camera_distance_m": 1.0
+  },
+  {
+   "name": "flat_sun75_1p5m",
+   "patch": "flat",
+   "sun_from_normal_deg": 75,
+   "camera_distance_m": 1.5
+  },
+  {
+   "name": "flat_sun75_2p0m",
+   "patch": "flat",
+   "sun_from_normal_deg": 75,
+   "camera_distance_m": 2.0
+  },
+  {
+   "name": "flat_sun75_2p8m",
+   "patch": "flat",
+   "sun_from_normal_deg": 75,
+   "camera_distance_m": 2.8
   },
   {
    "name": "flat_sun75_4p0m",
