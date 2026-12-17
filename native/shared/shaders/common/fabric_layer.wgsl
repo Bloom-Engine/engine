@@ -400,6 +400,17 @@ fn fabric_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, fresnel:
     return mean_normal_specular + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
 }
 
+// What the yarns under the pixel take of light from all around, as a share of what the cloth's
+// own plane takes: `fabric_facet` summed over the hemisphere. A yarn side sees part of the sky
+// behind the cloth's horizon and stands in its neighbours' shade for part of the rest. The share
+// depends on the side's tilt alone and falls nearly in a line with its squared sine (within
+// 0.05 up to a squared sine of 0.8), so its mean over the yarns is the line at their mean squared
+// sine, which the moments hold: 1 - z^2, whatever the pixel's size.
+fn fabric_sky_share() -> f32 {
+    if (!FABRIC_FACET_SHADE) { return 1.0; }
+    return 1.0 - 0.505 * clamp(1.0 - fabric_mean.z * fabric_mean.z, 0.0, 1.0);
+}
+
 // The fuzz under light from all around, over the same five facets. Below that level, with a
 // fitted lobe: the mean normal's, read as the base's loss to the fuzz is (`fabric_begin`), at
 // the yarns' mean cosine to the view. The cloth's own normal seen head on reflects half of what

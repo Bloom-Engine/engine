@@ -7,6 +7,15 @@ use crate::gpu;
 pub(super) struct Profiles(HashMap<String, f32>);
 
 impl Profiles {
+    /// The longest suffix of `name` with a profile decides.
+    pub(super) fn matching(&self, name: &str) -> Option<f32> {
+        self.0
+            .iter()
+            .filter(|(s, _)| name.ends_with(s.as_str()))
+            .max_by_key(|(s, _)| s.len())
+            .map(|(_, v)| *v)
+    }
+
     pub(super) fn write(
         &self,
         queue: &gpu::Queue,
@@ -15,12 +24,7 @@ impl Profiles {
         row: usize,
         clear: bool,
     ) {
-        let matched = self
-            .0
-            .iter()
-            .filter(|(s, _)| name.ends_with(s.as_str()))
-            .max_by_key(|(s, _)| s.len())
-            .map(|(_, v)| *v);
+        let matched = self.matching(name);
         if matched.is_none() && !clear {
             return;
         }

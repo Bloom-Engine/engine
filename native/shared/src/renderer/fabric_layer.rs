@@ -46,7 +46,8 @@ pub struct FabricDesc {
     /// The fuzz's sheen: its colour and roughness.
     pub sheen: [f32; 3],
     pub sheen_roughness: f32,
-    /// A fitted lobe for the fuzz in place of the built-in one: a clamped cosine under a linear
+    /// (None: the default lobe at `sheen_roughness`, fabric_fuzz_fit.rs.)
+    /// A fitted lobe for the fuzz in place of the default: a clamped cosine under a linear
     /// transform, as multiple scattering in a layer of fibres is fitted with. Per view angle,
     /// at n.v = 1, 6/7 .. 0: the transform's two terms and the lobe's reflectance.
     pub sheen_fit: Option<[[f32; 3]; 8]>,
@@ -704,7 +705,12 @@ impl Renderer {
                 &normal_levels,
             ),
         ];
-        let albedo = match desc.sheen_fit {
+        // (a fabric that brings no lobe of its own has the fitted one at its roughness)
+        let sheen_fit = Some(
+            desc.sheen_fit
+                .unwrap_or_else(|| fuzz_fit::fuzz_fit(desc.sheen_roughness)),
+        );
+        let albedo = match sheen_fit {
             Some(fit) => fit.map(|at| at[2]),
             None => sheen_albedo(desc.sheen_roughness),
         };
@@ -722,14 +728,14 @@ impl Renderer {
                     desc.sheen_roughness,
                 ],
                 sheen_albedo: albedo,
-                sheen_fit: desc.sheen_fit,
+                sheen_fit,
                 relief: [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
                 sheen_far: far_fuzz(
                     [whole[0] as f32 / 127.5 - 1.0, whole[1] as f32 / 127.5 - 1.0],
                     [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
                     desc.sheen_roughness,
                     &albedo,
-                    desc.sheen_fit.as_ref(),
+                    sheen_fit.as_ref(),
                 ),
                 views,
             },
@@ -1103,9 +1109,9 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     ];
     // The fuzz under light from all around, as each of the two writes its diffuse term.
     const AMBIENT: [(&str, &str); 2] = [
-        ("irradiance * base_color * kd * occlusion", "irradiance * (base_color * kd + fabric_sheen_ambient(n, v)) * occlusion"),
+        ("irradiance * base_color * kd * occlusion", "irradiance * (base_color * kd + fabric_sheen_ambient(n, v)) * (occlusion * fabric_sky_share())"),
         ("irradiance * light_diffuse * (vec3<f32>(1.0) - env_brdf) * occlusion",
-         "irradiance * (light_diffuse * (vec3<f32>(1.0) - env_brdf) + fabric_sheen_ambient(n, v)) * occlusion"),
+         "irradiance * (light_diffuse * (vec3<f32>(1.0) - env_brdf) + fabric_sheen_ambient(n, v)) * (occlusion * fabric_sky_share())"),
     ];
     let with_mr = base.contains(MR_SAMPLE);
     let full = base.contains(SHEET);
@@ -1194,6 +1200,8 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
 
 #[path = "fabric_files.rs"]
 mod files;
+#[path = "fabric_fuzz_fit.rs"]
+mod fuzz_fit;
 pub use files::FabricFiles;
 
 #[cfg(test)]
