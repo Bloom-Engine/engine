@@ -179,6 +179,7 @@ export {
   pickScene,
   enableShadows, disableShadows, dumpShadowMap,
   attachModelToNode,
+  setNodeAnimation,
   attachVirtualModelToNode,
   enablePostFx, disablePostFx,
   setPostFxSelected, setPostFxHovered,

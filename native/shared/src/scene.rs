@@ -70,6 +70,8 @@ pub struct SceneNode {
     /// Previous frame's world transform — used to compute per-mesh
     /// screen-space velocity for motion blur and TAA reprojection.
     pub prev_transform: [[f32; 4]; 4],
+    /// A moving glTF node's joint, which places `source_transform` each frame (scene/node_motion.rs).
+    pub(crate) motion: Option<Box<node_motion::Motion>>,
     // Flags
     pub visible: bool,
     pub cast_shadow: bool,
@@ -410,6 +412,7 @@ impl SceneNode {
             transform: crate::renderer::IDENTITY_MAT4,
             source_transform: crate::renderer::IDENTITY_MAT4,
             prev_transform: crate::renderer::IDENTITY_MAT4,
+            motion: None,
             visible: true,
             cast_shadow: true,
             local_cast_shadow: true,
@@ -512,7 +515,7 @@ impl SceneNode {
     }
 
     pub(crate) fn previous_world_transform(&self) -> [[f32; 4]; 4] {
-        mat4_mul(&self.prev_transform, &self.source_transform)
+        mat4_mul(&self.prev_transform, &self.previous_source())
     }
 }
 
@@ -591,6 +594,8 @@ pub struct SceneGraph {
     pub hw_rt_enabled: bool,
     /// Whether meshes get BLASes now (scene/ray_scene.rs).
     pub(crate) ray_scene: bool,
+    /// Nodes that follow a joint (scene/node_motion.rs).
+    moving_nodes: Vec<f64>,
     /// Monotonic counter bumped when any change that would require a
     /// TLAS rebuild lands — geometry upload, transform, visibility
     /// toggle, node add/destroy. The renderer compares against its
@@ -681,6 +686,7 @@ impl SceneGraph {
             shadow_version: 1,
             hw_rt_enabled: false,
             ray_scene: true,
+            moving_nodes: Vec::new(),
             tlas_version: 1,
             geometry_version: 1,
             pending_blas_builds: Vec::new(),
@@ -1361,6 +1367,7 @@ impl SceneGraph {
             node.indices = indices;
             node.shared_model_mesh = None;
             node.source_transform = crate::renderer::IDENTITY_MAT4;
+            node.motion = None;
             node.geo_dirty = true;
             self.geometry_version = self.geometry_version.wrapping_add(1);
             if node.cast_shadow && node.visible {
@@ -1404,6 +1411,7 @@ impl SceneGraph {
         node.secondary_tex_coords = None;
         node.shared_model_mesh = Some(mesh);
         node.source_transform = source_transform;
+        node.motion = None; // (sceneAttachModel gives a moving placement its joint)
         node.bounds_min = bmin;
         node.bounds_max = bmax;
         node.geo_dirty = true;
@@ -2991,6 +2999,7 @@ mod draw_lists;
 mod helpers;
 mod late_attach;
 mod materials;
+mod node_motion;
 mod node_vertices;
 mod pbr_material;
 mod ray_scene;

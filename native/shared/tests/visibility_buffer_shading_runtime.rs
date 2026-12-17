@@ -309,6 +309,7 @@ fn opt_in_visibility_shading_replaces_eligible_forward_pixels() {
         })],
         mesh_transforms: vec![bloom_shared::renderer::IDENTITY_MAT4],
         mesh_cast_shadows: vec![true],
+        mesh_joints: Vec::new(),
         mesh_sources: vec![Some(ModelPrimitiveSource {
             mesh_index: 0,
             primitive_index: 0,
@@ -457,6 +458,7 @@ fn opt_in_visibility_shading_replaces_eligible_forward_pixels() {
             placement(0.1, 0.2),
         ],
         mesh_cast_shadows: vec![true; 4],
+        mesh_joints: Vec::new(),
         mesh_sources: vec![
             Some(ModelPrimitiveSource {
                 mesh_index: 0,
@@ -607,6 +609,7 @@ fn opt_in_visibility_shading_replaces_eligible_forward_pixels() {
         meshes: vec![Arc::clone(&material_model.meshes[0]), skinned_mesh],
         mesh_transforms: vec![placement(-0.65, 0.0), IDENTITY_MAT4],
         mesh_cast_shadows: vec![true; 2],
+        mesh_joints: Vec::new(),
         mesh_sources: vec![
             Some(ModelPrimitiveSource {
                 mesh_index: 0,

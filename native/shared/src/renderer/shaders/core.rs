@@ -10,6 +10,7 @@
 pub(in crate::renderer) const SCENE_SHADER: &str = concat!(
     include_str!("../../../shaders/common/clouds.wgsl"),
     include_str!("../../../shaders/common/foliage_wind.wgsl"),
+    include_str!("../../../shaders/common/cascade_edge.wgsl"),
     r#"
 struct Uniforms3D {
     mvp: mat4x4<f32>,
@@ -837,7 +838,7 @@ fn sample_cascade_penumbra(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -
 
 // Sample one cascade (the shadow texture's layer) with 16-tap Poisson PCF, or
 // the 4-tap tent when dir_light_count.w selects it (set_shadow_filter_4tap).
-fn sample_cascade(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {
+fn sample_cascade_filtered(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {
     let texel = 1.0 / vec2<f32>(textureDimensions(shadow_tex));
     if (BLOOM_DETAILED_SURFACE && cascade == 0 && lighting.weather.w > 0.0) {
         return pcf_poisson16(cascade, shadow_uv, texel * 4.0, depth_ref) / 16.0;

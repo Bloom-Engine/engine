@@ -44,6 +44,35 @@ impl Layout {
                 .map_or(joint as usize, |&entry| entry) as f32
         })
     }
+
+    /// The rigid joint a mesh on `node` moves with, if it moves.
+    pub(super) fn rigid_joint(&self, node: usize) -> Option<usize> {
+        let first = *self.node_joints.get(&node)?.first()?;
+        (first >= self.skin_entries).then_some(first)
+    }
+}
+
+/// The rigid joint of each placement (`ModelData::mesh_joints`): empty when no mesh moves.
+pub(super) fn mesh_joints(
+    gltf: &gltf::Gltf,
+    buffer_data: &[Cow<[u8]>],
+    sources: &[Option<ModelPrimitiveSource>],
+) -> Vec<Option<u32>> {
+    let layout = layout(gltf, buffer_data);
+    if layout.joints.len() == layout.skin_entries {
+        return Vec::new();
+    }
+    let instances = super::bake::selected_scene_instances(gltf);
+    sources
+        .iter()
+        .map(|source| {
+            let source = source.as_ref()?;
+            let placement = instances
+                .get(source.mesh_index as usize)?
+                .get(source.placement_index as usize)?;
+            layout.rigid_joint(placement.node).map(|joint| joint as u32)
+        })
+        .collect()
 }
 
 fn inverse_binds(

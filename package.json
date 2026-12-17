@@ -4725,6 +4725,14 @@
           "returns": "void"
         },
         {
+          "name": "bloom_scene_set_node_animation",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_scene_attach_model",
           "params": [
             "f64",

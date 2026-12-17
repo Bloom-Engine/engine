@@ -34,6 +34,41 @@ pub struct FarShadow {
     /// Minimum frames between two redraws of the map. The first draw, and a
     /// draw after the box itself changes, happen at once.
     pub refresh_frames: u32,
+    /// The box follows the camera (`set_far_shadow` given no centre): it is
+    /// centred again, on a grid of a quarter of its width, once the camera is a
+    /// quarter of its width from the centre.
+    pub follow: bool,
+}
+
+/// A following box's centre for the camera at `camera` (x, z): unchanged while
+/// the camera stays within a quarter of the box's width of it, else the
+/// camera's place on a grid of that quarter. A grid, so the same place gives
+/// the same box whichever way the camera came.
+pub fn followed_centre(far: &FarShadow, camera: [f32; 2]) -> [f32; 2] {
+    let step = [far.half[0] * 0.5, far.half[1] * 0.5];
+    let away = (0..2).any(|k| (camera[k] - far.center[k]).abs() > step[k]);
+    if !away {
+        return far.center;
+    }
+    [
+        (camera[0] / step[0]).round() * step[0],
+        (camera[1] / step[1]).round() * step[1],
+    ]
+}
+
+/// Once a frame, before the cascades are fitted: a following box moves with
+/// the camera. Only the far map is drawn again; the camera cascades and their
+/// splits do not depend on where the box is.
+pub fn follow_camera(map: &mut crate::shadows::ShadowMap, camera: [f32; 3]) {
+    let Some(far) = map.far.as_mut() else { return };
+    if !far.follow {
+        return;
+    }
+    let centre = followed_centre(far, [camera[0], camera[2]]);
+    if centre != far.center {
+        far.center = centre;
+        map.far_state.rendered_vp = None;
+    }
 }
 
 /// Bookkeeping of what the far map holds.
@@ -140,6 +175,28 @@ mod tests {
         [o[0] / o[3], o[1] / o[3], o[2] / o[3]]
     }
 
+    /// A following 400 m box keeps its centre while the camera is within 100 m
+    /// of it, then moves onto the 100 m grid at the camera, wherever it came from.
+    #[test]
+    fn a_following_box_moves_in_quarter_steps_on_a_grid() {
+        let far = FarShadow {
+            center: [0.0, 0.0],
+            half: [200.0, 200.0],
+            y_range: [-50.0, 300.0],
+            refresh_frames: 600,
+            follow: true,
+        };
+        assert_eq!(followed_centre(&far, [99.0, -60.0]), [0.0, 0.0]);
+        assert_eq!(followed_centre(&far, [101.0, -60.0]), [100.0, -100.0]);
+        assert_eq!(followed_centre(&far, [-250.0, 30.0]), [-300.0, 0.0]);
+        // From far away (a box never placed) to the camera's grid place.
+        let unplaced = FarShadow {
+            center: [f32::INFINITY; 2],
+            ..far
+        };
+        assert_eq!(followed_centre(&unplaced, [-249.0, -43.0]), [-200.0, 0.0]);
+    }
+
     #[test]
     fn far_vp_covers_the_box() {
         let far = FarShadow {
@@ -147,6 +204,7 @@ mod tests {
             half: [3000.0, 3000.0],
             y_range: [-20.0, 120.0],
             refresh_frames: 30,
+            follow: false,
         };
         let d = {
             let v = [0.62f32, 0.55, 0.56];
@@ -195,8 +253,9 @@ impl crate::renderer::Renderer {
     /// Turn the static far shadow layer on over the rectangle of half-extents
     /// `half_x`, `half_z` metres centred on (`center_x`, `center_z`), covering
     /// casters between `y_min` and `y_max`, redrawn at most every
-    /// `refresh_frames` frames; or off with a half-extent `<= 0`. See
-    /// `crate::far_shadow`.
+    /// `refresh_frames` frames; or off with a half-extent `<= 0`. A centre
+    /// that is not a number makes the box follow the camera (`FarShadow::follow`).
+    /// See `crate::far_shadow`.
     #[allow(clippy::too_many_arguments)]
     pub fn set_far_shadow(
         &mut self,
@@ -209,18 +268,29 @@ impl crate::renderer::Renderer {
         refresh_frames: u32,
     ) {
         let next = if half_x.is_finite() && half_z.is_finite() && half_x > 0.0 && half_z > 0.0 {
-            Some(FarShadow {
+            let follow = !(center_x.is_finite() && center_z.is_finite());
+            let mut far = FarShadow {
                 center: [center_x, center_z],
                 half: [half_x, half_z],
                 y_range: [y_min.min(y_max), y_min.max(y_max)],
                 refresh_frames: refresh_frames.max(1),
-            })
+                follow,
+            };
+            if follow {
+                // Placed at the camera by the next frame's `follow_camera`, before anything is
+                // drawn with it.
+                far.center = [f32::INFINITY; 2];
+            }
+            Some(far)
         } else {
             None
         };
         let box_changed = match (self.shadow_map.far, next) {
             (Some(a), Some(b)) => {
-                a.center != b.center || a.half != b.half || a.y_range != b.y_range
+                a.follow != b.follow
+                    || (!b.follow && a.center != b.center)
+                    || a.half != b.half
+                    || a.y_range != b.y_range
             }
             (None, None) => false,
             _ => true,

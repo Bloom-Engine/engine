@@ -113,10 +113,7 @@ fn skeletons_and_moving_nodes() {
     );
     assert_eq!(
         parts(&json),
-        [
-            "movement without a skeleton in node \"Door\" (it stands still)",
-            "movement or scale keys that are not floats in animation \"Idle\" (left out)",
-        ]
+        ["movement or scale keys that are not floats in animation \"Idle\" (left out)",]
     );
 }
 

@@ -21,6 +21,11 @@ impl ModelData {
         self.mesh_cast_shadows.get(index).copied().unwrap_or(true)
     }
 
+    /// The joint of the model's animation that moves placement `index` (`mesh_joints`).
+    pub fn mesh_joint(&self, index: usize) -> Option<u32> {
+        self.mesh_joints.get(index).copied().flatten()
+    }
+
     pub fn mesh_source(&self, index: usize) -> Option<ModelPrimitiveSource> {
         self.mesh_sources.get(index).copied().flatten()
     }

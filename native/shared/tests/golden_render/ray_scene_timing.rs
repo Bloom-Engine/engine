@@ -65,13 +65,13 @@ fn cache_grid(eng: &mut EngineState) {
     assert!(eng.renderer.is_model_skinned(GRID));
 }
 
-/// (accel_rebuild's GPU ms, the frame's GPU ms), means over the last frames of `frames`.
+/// Each row's GPU ms (means over the last frames of `frames`); None if accel_rebuild is not timed.
 fn timed(
     eng: &mut EngineState,
     grids: usize,
     frames: usize,
     clock: &mut f32,
-) -> Option<(f64, f64)> {
+) -> Option<std::collections::HashMap<&'static str, f64>> {
     eng.profiler.set_enabled(false);
     eng.profiler.set_enabled(true);
     for _ in 0..frames {
@@ -116,19 +116,25 @@ fn timed(
         shown.sort_by(|a, b| b.0.total_cmp(&a.0));
         eprintln!("rows at {grids}: {:?}", &shown[..shown.len().min(8)]);
     }
-    let accel = rows
+    let rows: std::collections::HashMap<&'static str, f64> = rows
         .iter()
-        .find_map(|(label, _, gpu)| (*label == "accel_rebuild").then_some(*gpu))??;
-    let frame: f64 = rows.iter().filter_map(|(_, _, gpu)| *gpu).sum();
-    Some((accel / 1000.0, frame / 1000.0))
+        .filter_map(|(label, _, gpu)| gpu.map(|gpu| (*label, gpu / 1000.0)))
+        .collect();
+    rows.contains_key("accel_rebuild").then_some(rows)
 }
 
 #[test]
 fn the_ray_scenes_rebuild_is_booked_to_itself() {
+    // (the ray-traced goldens share one device; timed side by side they would time each other)
+    let _guard = lock_rt_goldens();
     let Some((mut eng, _)) = try_engine_rt().expect("a high-tier GPU device") else {
         eprintln!("skip: no high-tier GPU device");
         return;
     };
+    // Each pass's own time: this engine's frame graph waits for the GPU after every node, so
+    // nothing runs beside the builds (other engines of the process are left as they are). (With completion shares on a loaded GPU, the refit running beside the
+    // depth and Hi-Z passes slowed them by 0 to 9 ms a round, and the test failed one run in two.)
+    eng.profiler.set_serial_passes(Some(true));
     eng.renderer.set_shadows_enabled(false);
     cache_grid(&mut eng);
     let mut clock = 0.0;
@@ -138,26 +144,163 @@ fn the_ray_scenes_rebuild_is_booked_to_itself() {
         );
         return;
     };
-    let (few_accel, few_frame) = timed(&mut eng, 64, 90, &mut clock).expect("timed");
-    let (many_accel, many_frame) = timed(&mut eng, 256, 90, &mut clock).expect("timed");
-    let (back_accel, back_frame) = timed(&mut eng, 64, 90, &mut clock).expect("timed");
-    let (few_accel, few_frame) = (
-        (few_accel + back_accel) / 2.0,
-        (few_frame + back_frame) / 2.0,
+    // Rounds of 64, 256 and 64 grids; in each, how much each row grew from 64 (before and
+    // after, averaged) to 256, and accel_rebuild's share of it; the median share is judged.
+    let mut shares = Vec::new();
+    for _ in 0..3 {
+        let few = timed(&mut eng, 64, 60, &mut clock).expect("timed");
+        let many = timed(&mut eng, 256, 60, &mut clock).expect("timed");
+        let back = timed(&mut eng, 64, 60, &mut clock).expect("timed");
+        let mut growth: Vec<(f64, &str)> = many
+            .iter()
+            .map(|(label, ms)| {
+                let before =
+                    (few.get(label).unwrap_or(&0.0) + back.get(label).unwrap_or(&0.0)) / 2.0;
+                (ms - before, *label)
+            })
+            .collect();
+        growth.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let grew: f64 = growth.iter().map(|(g, _)| g.max(0.0)).sum();
+        let accel_grew = growth
+            .iter()
+            .find_map(|(g, label)| (*label == "accel_rebuild").then_some(*g))
+            .unwrap_or(0.0);
+        eprintln!(
+            "ray scene rebuild, 64 to 256 grids: the rows grew {grew:.2} ms, accel_rebuild \
+             {accel_grew:.2}; most: {:?}",
+            &growth[..growth.len().min(3)]
+        );
+        assert!(
+            grew > 0.3,
+            "256 skinned grids did not cost measurably more than 64: {grew:.2} ms"
+        );
+        shares.push(accel_grew / grew);
+    }
+    shares.sort_by(f64::total_cmp);
+    // With the builds untimed, accel_rebuild took 5 % (0.57 of 12.45 ms).
+    assert!(
+        shares[1] > 0.7,
+        "accel_rebuild took a median {:.0} % of the GPU time 192 more skinned grids added \
+         (rounds {shares:.2?}): the builds' time is booked elsewhere",
+        shares[1] * 100.0
     );
-    let grew = many_frame - few_frame;
-    let accel_grew = many_accel - few_accel;
+}
+
+/// accel_rebuild's GPU ms with 256 skinned grids standing 2 to 24 m before a camera 250 m from
+/// the origin, posed anew every frame and placed as a game places a body (the palette holds the
+/// position, and the draw is given it too).
+const TOWN: [f32; 3] = [-250.0, 20.0, -40.0];
+const TOWN_GRIDS: usize = 256;
+
+/// Where grid `g` of the town stands.
+fn town_grid(g: usize) -> [f32; 3] {
+    let ahead = 2.0 + 22.0 * g as f32 / (TOWN_GRIDS - 1) as f32;
+    [
+        TOWN[0] + ((g % 5) as f32 - 2.0) * 1.5,
+        TOWN[1],
+        TOWN[2] - ahead,
+    ]
+}
+
+/// (accel_rebuild's GPU ms, bodies cut a frame), over the last frames of `frames`.
+fn timed_in_town(eng: &mut EngineState, cut: f32, frames: usize, clock: &mut f32) -> (f64, f64) {
+    const GRIDS: usize = TOWN_GRIDS;
+    eng.renderer
+        .set_ray_skin_cut(cut, if cut > 0.0 { 3.0 } else { 0.0 });
+    eng.profiler.set_enabled(false);
+    eng.profiler.set_enabled(true);
+    let _ = bloom_shared::renderer::take_skins_cut();
+    for _ in 0..frames {
+        *clock += 1.0;
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 40.0, 255.0);
+        r.begin_mode_3d(
+            TOWN[0],
+            TOWN[1] + 1.5,
+            TOWN[2],
+            TOWN[0],
+            TOWN[1] + 1.0,
+            TOWN[2] - 10.0,
+            0.0,
+            1.0,
+            0.0,
+            60.0,
+            0.0,
+        );
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.3);
+        r.set_directional_light(0.3, -1.0, 0.2, 255.0, 255.0, 255.0, 1.0);
+        for g in 0..GRIDS {
+            let at = town_grid(g);
+            let mut pose = [[0.0f32; 4]; 4];
+            pose[0][0] = 1.0;
+            pose[1][1] = 1.0;
+            pose[2][2] = 1.0;
+            pose[3] = [0.0, (*clock * 0.01 + g as f32).sin() * 0.05, 0.0, 1.0];
+            r.set_joint_matrices_scaled(0x7A30_0000 + g as u64, &[pose], 1.0, at, 0.0, 1.0);
+            r.draw_model_cached_skinned(GRID, at, 1.0, [1.0; 4]);
+        }
+        eng.end_frame();
+    }
+    let rows = eng.profiler.snapshot();
+    let accel = rows
+        .iter()
+        .find_map(|(label, _, gpu)| (*label == "accel_rebuild").then_some(*gpu))
+        .flatten()
+        .unwrap_or(0.0)
+        / 1000.0;
+    (
+        accel,
+        bloom_shared::renderer::take_skins_cut() as f64 / frames as f64,
+    )
+}
+
+/// The ray-scene skin cut (`setRaySkinCut`) spares the bodies past it the skinning and the refit,
+/// in a town far from the origin too: with 256 bodies from 2 to 24 m and the cut at 12 m, those
+/// past 12 m are cut and the others are not. (The cut once took a body's palette through its model matrix, so 250 m
+/// from the origin every body seemed 500 m off and all were cut, the nearest too.)
+#[test]
+fn the_skin_cut_spares_the_far_bodies_in_a_town_far_from_the_origin() {
+    let _guard = lock_rt_goldens();
+    let Some((mut eng, _)) = try_engine_rt().expect("a high-tier GPU device") else {
+        eprintln!("skip: no high-tier GPU device");
+        return;
+    };
+    eng.renderer.set_shadows_enabled(false);
+    cache_grid(&mut eng);
+    let mut clock = 0.0;
+    if timed_in_town(&mut eng, 0.0, 30, &mut clock).0 <= 0.0 {
+        eprintln!("skip: no ray scene rebuild timed here");
+        return;
+    }
+    // Which bodies stand past 12 m from the eye (the eye 1.5 m up; a body's centre at its feet).
+    let eye = [TOWN[0], TOWN[1] + 1.5, TOWN[2]];
+    let far = (0..TOWN_GRIDS)
+        .filter(|&g| {
+            let at = town_grid(g);
+            let d: f32 = (0..3).map(|k| (at[k] - eye[k]).powi(2)).sum::<f32>().sqrt();
+            d > 12.0
+        })
+        .count() as f64;
+    // No cut, the cut at 12 m, and a cut at 1 m that takes every body. The cut is judged by the
+    // bodies it cuts, which do not depend on the machine's load; the times are printed.
+    let (whole_ms, none) = timed_in_town(&mut eng, 0.0, 60, &mut clock);
+    let (cut_ms, at12) = timed_in_town(&mut eng, 12.0, 60, &mut clock);
+    let (all_ms, at1) = timed_in_town(&mut eng, 1.0, 60, &mut clock);
     eprintln!(
-        "ray scene rebuild: 64 grids {few_accel:.2} ms of a {few_frame:.2} ms GPU frame, 256 grids \
-         {many_accel:.2} of {many_frame:.2}: the frame grew {grew:.2} ms, accel_rebuild {accel_grew:.2}"
+        "skin cut: {far} of {TOWN_GRIDS} bodies past 12 m. Cut a frame: {none:.1} without the \
+         cut, {at12:.1} at 12 m, {at1:.1} at 1 m; accel_rebuild {whole_ms:.2}, {cut_ms:.2}, \
+         {all_ms:.2} ms"
+    );
+    assert_eq!(none, 0.0, "bodies were cut without a cut");
+    // (a body's first frames and its staggered full rebuild are never cut)
+    assert!(
+        at12 <= far && at12 > 0.8 * far,
+        "the cut at 12 m took {at12:.1} bodies a frame; {far} stand past it (the near ones must \
+         stay, the far ones go)"
     );
     assert!(
-        grew > 0.3,
-        "256 skinned grids did not cost measurably more than 64: {grew:.2} ms"
-    );
-    assert!(
-        accel_grew > 0.7 * grew,
-        "of {grew:.2} ms more GPU time, accel_rebuild took only {accel_grew:.2}: the builds' time \
-         is booked elsewhere"
+        at1 > 0.8 * TOWN_GRIDS as f64,
+        "the cut at 1 m took only {at1:.1} of {TOWN_GRIDS} bodies a frame"
     );
 }

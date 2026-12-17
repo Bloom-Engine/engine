@@ -119,7 +119,7 @@ fn bake_owned_mesh_instance(mut instance: MeshData, world: &[[f32; 4]; 4]) -> Me
     instance
 }
 
-fn selected_scene_instances(gltf: &gltf::Gltf) -> Vec<Vec<super::MeshInstance>> {
+pub(super) fn selected_scene_instances(gltf: &gltf::Gltf) -> Vec<Vec<super::MeshInstance>> {
     let mesh_count = gltf.meshes().count();
     let mut instances = vec![Vec::new(); mesh_count];
     let identity = crate::renderer::IDENTITY_MAT4;
@@ -159,6 +159,7 @@ pub(super) fn share_scene_mesh_instances(
         let fallback = super::MeshInstance {
             transform: identity,
             cast_shadow: true,
+            node: usize::MAX,
         };
         let placements: &[super::MeshInstance] = if instances[mesh_index].is_empty() {
             std::slice::from_ref(&fallback)

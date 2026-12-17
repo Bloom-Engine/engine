@@ -86,6 +86,7 @@ pub(crate) mod material_instancing;
 mod mobile_shading;
 mod model_draw;
 mod model_material;
+mod model_rigid;
 mod occlusion;
 mod opaque_material_pass;
 mod perf_ab;
@@ -1527,6 +1528,8 @@ pub struct Renderer {
     /// time so `bloom_draw_model` can pick the skinned cached path
     /// without rescanning vertices every frame.
     model_skinned: std::collections::HashSet<u64>,
+    /// Models with meshes on moving glTF nodes (model_rigid.rs).
+    model_joints: std::collections::HashMap<u64, std::sync::Arc<[Option<u32>]>>,
     /// Cached-model handles containing at least one glTF BLEND primitive.
     /// Populated once at upload so draw submission can open the translucent
     /// path without rescanning every mesh.
@@ -8545,6 +8548,7 @@ impl Renderer {
             virtual_models: Default::default(),
             vsm_gpu_casters,
             model_skinned: std::collections::HashSet::new(),
+            model_joints: std::collections::HashMap::new(),
             model_blended: std::collections::HashSet::new(),
             model_layered_blended: std::collections::HashSet::new(),
             model_refractive: std::collections::HashSet::new(),
@@ -13451,7 +13455,7 @@ impl Renderer {
                 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 frame_readback: &mut frame_readback,
             };
-            let result = if crate::profiler::serial_passes() {
+            let result = if ctx.profiler.serial_passes() {
                 g.execute_between(&mut ctx, |c| {
                     crate::profiler::serial_split(&c.r.device, &c.r.queue, c.encoder)
                 })

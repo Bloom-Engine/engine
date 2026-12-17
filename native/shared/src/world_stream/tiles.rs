@@ -1218,6 +1218,7 @@ mod remap_tests {
             mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
+            mesh_joints: Vec::new(),
             source_geometry_sha256: None,
             bbox_min: [0.0; 3],
             bbox_max: [0.0; 3],
