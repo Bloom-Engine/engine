@@ -225,8 +225,9 @@ struct Done {
 }
 
 enum Loaded {
-    /// The file read (as identified when it was opened) and its images.
-    Model(Option<(SourceId, ModelData, Vec<Tex>)>),
+    /// The file read (as identified when it was opened) and its images. (The model is boxed: it is
+    /// large, and it goes on boxed into `State::Committing`.)
+    Model(Option<(SourceId, Box<ModelData>, Vec<Tex>)>),
     Image {
         index: usize,
         tex: Box<Tex>,
@@ -236,13 +237,16 @@ enum Loaded {
 fn run_job(job: Job) -> Done {
     let handle = job.handle;
     let result = match job.work {
-        Work::Model { shared } => Loaded::Model(load_model(
-            &job.path,
-            job.streaming,
-            job.features,
-            &shared,
-            &job.progress,
-        )),
+        Work::Model { shared } => Loaded::Model(
+            load_model(
+                &job.path,
+                job.streaming,
+                job.features,
+                &shared,
+                &job.progress,
+            )
+            .map(|(source, model, textures)| (source, Box::new(model), textures)),
+        ),
         Work::Image { index, staged } => Loaded::Image {
             index,
             tex: Box::new(prepare(
@@ -798,7 +802,7 @@ impl AsyncModels {
                     pending.source = source;
                     let count = textures.len();
                     pending.state = State::Committing {
-                        model: Box::new(model),
+                        model,
                         total: textures.iter().map(Tex::upload_bytes).sum(),
                         textures,
                         slots: Vec::with_capacity(count),
