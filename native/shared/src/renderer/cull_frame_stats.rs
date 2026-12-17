@@ -210,6 +210,16 @@ impl Renderer {
         }
     }
 
+    // Selection runs before the view starts and must leave its history alone.
+    pub(super) fn preview_split_camera(&self, index: u32) -> SplitCamera {
+        let camera = self.split_camera(index);
+        if input_fault(&camera, self.camera_near, self.camera_far).is_some() {
+            self.cull_frame_stats.last_valid[1 + index as usize].unwrap_or(camera)
+        } else {
+            camera
+        }
+    }
+
     /// From beginMode3D, for every camera (split views' too), before any math: the camera to
     /// draw. A camera with a fault is replaced by its view's last valid one, if there is one.
     pub(super) fn hold_valid_camera(&mut self, camera: SplitCamera) -> SplitCamera {

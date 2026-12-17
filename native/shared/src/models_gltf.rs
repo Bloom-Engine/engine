@@ -237,7 +237,6 @@ pub(super) fn load_gltf_with_textures(
     base_dir: Option<&std::path::Path>,
     source_label: Option<&str>,
 ) -> Option<ModelData> {
-    // a load that fails after taking shared textures lets them go again
     renderer.shared_import_begin();
     let model = import_gltf_with_textures(data, renderer, base_dir, source_label);
     renderer.shared_import_end(model.is_some());

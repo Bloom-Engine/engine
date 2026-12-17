@@ -423,7 +423,13 @@ Put `extras.skin_lod` on a node in the active glTF scene. List the coarser level
 
 Level 0 contains the original placements except meshes 2 and 3. At level 1, mesh 2 replaces every placement of primitive 1 of mesh 0 and primitive 0 of mesh 1. At level 2, mesh 3 replaces the same primitives. All other placements stay visible. Mesh and primitive indices are zero-based. Bloom takes the union of the node's `replaces` lists. Omit them to replace all primitives whose material carries `extras.cloth`. The triangle count is informative.
 
-The example targets 8 and 16 metres at a picture height of 1080 pixels and a vertical field of view of 60 degrees. Bloom compares pixels per metre at the figure's draw position with each threshold, `picture_px / (2 * from_m * tan(vfov_deg * π / 360))`. It switches to coarser geometry below 90% of a threshold and finer geometry above 110%, then holds the choice for half a second. If several nodes supply levels for one figure, use the same thresholds on each.
+Every level mesh must contribute drawable triangles. Explicit replacement pairs must refer to drawable base primitives. A level mesh can itself use a cloth material.
+
+The example targets 8 and 16 metres at a picture height of 1080 pixels and a vertical field of view of 60 degrees. Bloom compares pixels per metre at the figure's draw position with each threshold, `picture_px / (2 * from_m * tan(vfov_deg * π / 360))`. These thresholds must strictly decrease in file order. If several nodes supply levels for one figure, use the same thresholds on each.
+
+Bloom switches to coarser geometry below 90% of a threshold and finer geometry above 110%, then holds the choice for half a second. Figures that share both model and animation handles keep separate histories by draw order. Draw them in the same relative order each frame, even as they move.
+
+Set split cameras before drawing the figures. All views share the detail required by the highest pixels per metre across the recording camera and active split cameras.
 
 | TypeScript control | Default | Effect |
 | --- | --- | --- |

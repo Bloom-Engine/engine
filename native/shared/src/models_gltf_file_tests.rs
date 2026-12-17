@@ -641,6 +641,13 @@ fn one_skin_keeps_its_joint_numbers() {
 }
 
 pub(crate) fn skin_lod_glb(explicit: Option<bool>) -> Vec<u8> {
+    edit_skin_lod_glb(explicit, |_| {})
+}
+
+pub(crate) fn edit_skin_lod_glb(
+    explicit: Option<bool>,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> Vec<u8> {
     use serde_json::json;
     let mut file = File::default();
     let bones = file.bones(&[[0; 4]; 3]);
@@ -663,7 +670,7 @@ pub(crate) fn skin_lod_glb(explicit: Option<bool>) -> Vec<u8> {
         }
         root["extras"] = json!({"skin_lod":levels});
     }
-    let parts = json!({
+    let mut parts = json!({
         "scene":0, "scenes":[{"nodes":[0]}],
         "nodes":[root,{"mesh":0,"skin":0},{"mesh":0,"skin":0},{"mesh":1,"skin":0},{"mesh":2,"skin":0}],
         "skins":[{"joints":[0]}],
@@ -674,7 +681,9 @@ pub(crate) fn skin_lod_glb(explicit: Option<bool>) -> Vec<u8> {
             {"primitives":[triangle(5.,1)]},
             {"primitives":[triangle(1.,0)]}
         ]
-    }).to_string();
+    });
+    edit(&mut parts);
+    let parts = parts.to_string();
     file.glb(&parts[1..parts.len() - 1])
 }
 
@@ -685,7 +694,7 @@ fn skin_lod_tags_repeated_placements_and_preserves_orphans() {
         for model in loaded(&skin_lod_glb(explicit)) {
             let Some(pairs) = explicit else {
                 assert!(model.skin_lod.thresholds.is_empty());
-                assert_eq!(model.skin_lod.placements, [Always; 9]);
+                assert!(model.skin_lod.placements.is_empty());
                 assert_eq!(model.bbox_max[0], 5.0);
                 continue;
             };
@@ -707,5 +716,35 @@ fn skin_lod_tags_repeated_placements_and_preserves_orphans() {
             );
             assert_eq!(model.bbox_max[0], 3.0);
         }
+    }
+}
+
+fn reject_skin_lod(edit: impl FnOnce(&mut serde_json::Value)) {
+    let bytes = edit_skin_lod_glb(Some(true), edit);
+    assert!(load_gltf(&bytes).is_none());
+    assert!(load_gltf_staged(&bytes).is_none());
+}
+
+#[test]
+fn skin_lod_requires_drawable_level_meshes() {
+    reject_skin_lod(|doc| doc["meshes"][1]["primitives"][0]["mode"] = 1.into());
+}
+
+#[test]
+fn skin_lod_replacements_must_name_drawable_base_primitives() {
+    for pair in [[0, 7], [1, 0], [2, 0]] {
+        reject_skin_lod(|doc| {
+            doc["nodes"][0]["extras"]["skin_lod"][0]["replaces"][0] = serde_json::json!(pair)
+        });
+    }
+    reject_skin_lod(|doc| doc["meshes"][0]["primitives"][1]["mode"] = 1.into());
+}
+
+#[test]
+fn skin_lod_thresholds_must_decrease_after_projection() {
+    for height in [200, 400] {
+        reject_skin_lod(|doc| {
+            doc["nodes"][0]["extras"]["skin_lod"][1]["picture_px"] = height.into()
+        });
     }
 }

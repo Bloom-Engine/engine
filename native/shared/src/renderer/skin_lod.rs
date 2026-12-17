@@ -68,6 +68,10 @@ impl Selection {
                 .is_none_or(|m| m.placements[index].visible(m.first))
     }
 
+    pub(super) fn needed(&self, index: usize) -> bool {
+        self.raster(index) || self.ray(index)
+    }
+
     pub(super) fn base_bounds<'a>(
         &'a self,
         meshes: &'a [GpuMesh],
@@ -100,7 +104,7 @@ impl Selection {
 pub(super) enum PoseKey {
     Animation(u64),
     Slot(usize),
-    Unstaged(usize),
+    Unstaged,
 }
 
 #[derive(Clone, Copy)]
@@ -134,9 +138,9 @@ pub(super) struct SkinLods {
     force: i32,
     pub(super) first: u32,
     pub(super) models: HashMap<u64, Arc<CachedLod>>,
-    figures: HashMap<(u64, PoseKey), History>,
+    figures: HashMap<(u64, PoseKey, usize), History>,
+    draws: HashMap<(u64, PoseKey), usize>,
     time: f64,
-    unstaged: usize,
 }
 
 impl Default for SkinLods {
@@ -149,7 +153,7 @@ impl Default for SkinLods {
             models: HashMap::new(),
             figures: HashMap::new(),
             time: 0.0,
-            unstaged: 0,
+            draws: HashMap::new(),
         }
     }
 }
@@ -157,12 +161,15 @@ impl Default for SkinLods {
 impl SkinLods {
     pub(super) fn forget_model(&mut self, handle: u64) {
         if self.models.remove(&handle).is_some() {
-            self.figures.retain(|&(model, _), _| model != handle);
+            self.figures.retain(|&(model, _, _), _| model != handle);
+            self.draws.retain(|&(model, _), _| model != handle);
         }
     }
 
     pub(super) fn forget_animation(&mut self, key: u64) {
         self.figures
+            .retain(|&(_, pose, _), _| pose != PoseKey::Animation(key));
+        self.draws
             .retain(|&(_, pose), _| pose != PoseKey::Animation(key));
     }
 
@@ -193,10 +200,40 @@ impl Renderer {
 
     pub(super) fn begin_skin_lod_frame(&mut self, now: f64) {
         let lod = &mut self.skin_lod;
-        lod.unstaged = 0;
+        lod.draws.clear();
         lod.time = now;
         lod.figures
             .retain(|_, state| (0.0..=3.0).contains(&(now - state.seen)));
+    }
+
+    fn skin_pixels_per_metre(&self, position: [f32; 3]) -> f32 {
+        let height = self.pipeline_size().1 as f32;
+        let ppm = |eye: [f32; 3], proj: &[[f32; 4]; 4]| {
+            let distance = if proj[3][3].abs() > 0.5 {
+                1.0
+            } else {
+                position
+                    .iter()
+                    .zip(eye)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f32>()
+                    .sqrt()
+                    .max(f32::EPSILON)
+            };
+            height * proj[1][1].abs() / (2.0 * distance)
+        };
+        // Every view replays the same mesh commands. Texture targets ignore the split.
+        let mut best = ppm(
+            self.current_camera_pos,
+            &self.current_proj_matrix_unjittered,
+        );
+        if self.rt_color_view.is_none() {
+            for i in 0..self.split_view_count() {
+                let camera = self.preview_split_camera(i);
+                best = best.max(ppm(camera.pos, &self.camera_projection(camera)));
+            }
+        }
+        best
     }
 
     pub(super) fn select_skin_lod(
@@ -212,27 +249,14 @@ impl Renderer {
                 ..Default::default()
             };
         };
-        let height = self.pipeline_size().1 as f32;
-        // The unjittered vertical projection scale is cot(vfov / 2).
-        let proj = &self.current_proj_matrix_unjittered;
-        let distance = if proj[3][3].abs() > 0.5 {
-            1.0
-        } else {
-            position
-                .iter()
-                .zip(self.current_camera_pos)
-                .map(|(a, b)| (a - b).powi(2))
-                .sum::<f32>()
-                .sqrt()
-                .max(f32::EPSILON)
-        };
+        let ppm = self.skin_pixels_per_metre(position) * self.skin_lod.bias;
         let lod = &mut self.skin_lod;
-        let ppm = height * proj[1][1].abs() / (2.0 * distance) * lod.bias;
-        let key = pose.unwrap_or_else(|| {
-            lod.unstaged += 1;
-            PoseKey::Unstaged(lod.unstaged)
-        });
-        let previous = lod.figures.get(&(handle, key)).copied();
+        // A walking figure keeps its order among draws sharing both handles.
+        let pose = pose.unwrap_or(PoseKey::Unstaged);
+        let ordinal = lod.draws.entry((handle, pose)).or_default();
+        let key = (handle, pose, *ordinal);
+        *ordinal += 1;
+        let previous = lod.figures.get(&key).copied();
         let now = lod.time;
         let level = if lod.force >= 0 {
             (lod.force as usize).min(model.thresholds.len())
@@ -246,7 +270,7 @@ impl Renderer {
             None => now,
         };
         lod.figures.insert(
-            (handle, key),
+            key,
             History {
                 level,
                 hold_until,

@@ -736,7 +736,7 @@ mod gltf_load;
 #[cfg(feature = "models3d")]
 pub(crate) use gltf_load::decode_image_rgba;
 #[cfg(all(test, feature = "models3d"))]
-pub(crate) use gltf_load::file_tests::skin_lod_glb;
+pub(crate) use gltf_load::file_tests::{edit_skin_lod_glb, skin_lod_glb};
 #[cfg(feature = "models3d")]
 pub use gltf_load::{
     flat_corners, load_gltf_animation, load_gltf_animation_file, load_gltf_staged,

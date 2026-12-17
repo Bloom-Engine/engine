@@ -25,6 +25,7 @@ pub(crate) struct SharedTextures {
     /// Slots the import in progress holds (taken or added), released again
     /// if the import fails.
     importing: Vec<u32>,
+    first_new_slot: u32,
 }
 
 /// The shared textures one model's import holds, by key (an image repeated
@@ -113,12 +114,19 @@ impl Renderer {
     /// A model's import begins: what it takes is recorded until it ends.
     pub(crate) fn shared_import_begin(&mut self) {
         self.shared_textures.importing.clear();
+        self.shared_textures.first_new_slot = self.textures.len() as u32;
     }
 
-    /// The import ended; a failed one lets go of the shared slots it held.
+    /// A failed import has no model handle to release its textures later.
     pub(crate) fn shared_import_end(&mut self, loaded: bool) {
         let held = std::mem::take(&mut self.shared_textures.importing);
         if !loaded {
+            // Slots only append. Shared slots already have a counted hold below.
+            for slot in self.shared_textures.first_new_slot..self.textures.len() as u32 {
+                if !self.shared_textures.key_of.contains_key(&slot) {
+                    self.unload_texture(slot);
+                }
+            }
             for slot in held {
                 self.release_model_texture(slot);
             }

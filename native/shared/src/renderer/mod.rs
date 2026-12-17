@@ -12992,12 +12992,7 @@ impl Renderer {
                         if cmd.mesh_idx < meshes.len() {
                             let mesh = &meshes[cmd.mesh_idx];
                             let draw = self.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
-                            let draw = self.morph.morph_vertex(
-                                draw,
-                                cmd.skinned,
-                                cmd.joint_offset,
-                                cmd.mesh_idx,
-                            );
+                            let draw = self.morph.morph_vertex(draw, cmd);
                             pass.set_pipeline(self.scene_pipeline.get(draw.layout));
                             self.bind_joint_page(&mut pass, 3, cmd.joint_offset, &mut joint_page);
                             pass.set_bind_group(
@@ -13993,16 +13988,8 @@ impl Renderer {
         }
         let camera = self.hold_valid_camera(camera);
         let ([pos_x, pos_y, pos_z], [target_x, target_y, target_z]) = (camera.pos, camera.target);
-        let ([up_x, up_y, up_z], fovy, projection) = (camera.up, camera.fovy, camera.projection);
-        let (pw, ph) = self.pipeline_size();
-        let aspect = pw as f32 / ph.max(1) as f32;
-        let (near, far) = (self.camera_near, self.camera_far);
-        let mut proj = if projection < 0.5 {
-            mat4_perspective(fovy.to_radians(), aspect, near, far)
-        } else {
-            let top = fovy / 2.0;
-            mat4_ortho(-top * aspect, top * aspect, -top, top, near, far)
-        };
+        let [up_x, up_y, up_z] = camera.up;
+        let mut proj = self.camera_projection(camera);
         // Capture the pre-jitter projection for shadow cascade fitting.
         // TAA's sub-pixel nudge would otherwise change the cascade VPs
         // every frame and defeat the cache.

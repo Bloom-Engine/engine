@@ -67,6 +67,7 @@ impl Levels {
             let ppm = (height / (2.0 * distance * (0.5 * fov.to_radians()).tan())) as f32;
             if !ppm.is_finite()
                 || ppm <= 0.0
+                || thresholds.last().is_some_and(|&last| ppm >= last)
                 || self.meshes.insert(mesh, i + 1).is_some_and(|k| k != i + 1)
             {
                 return None;
@@ -75,7 +76,10 @@ impl Levels {
             if let Some(pairs) = level.get("replaces") {
                 explicit = true;
                 for pair in pairs.as_array()? {
-                    self.replaces.insert((index(&pair[0])?, index(&pair[1])?));
+                    let [mesh, primitive] = pair.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    self.replaces.insert((index(mesh)?, index(primitive)?));
                 }
             }
         }
@@ -106,20 +110,42 @@ pub(super) fn placements(
             }
         }
     }
+    if levels.thresholds.is_empty() {
+        return Some(SkinLod::default());
+    }
+
+    // The importer skips lines and other primitives without triangles.
+    let mut missing: HashSet<_> = levels.meshes.keys().copied().collect();
+    let mut base = HashSet::new();
+    for source in sources.iter().flatten() {
+        if levels.meshes.contains_key(&source.mesh_index) {
+            missing.remove(&source.mesh_index);
+        } else {
+            base.insert((source.mesh_index, source.primitive_index));
+        }
+    }
+    if !missing.is_empty() || base.is_empty() || !levels.replaces.is_subset(&base) {
+        report::refused(
+            label,
+            &"extras.skin_lod needs drawable level meshes and base primitives",
+        );
+        return None;
+    }
+
     if levels.cloth {
         // Cloth may lack the second UV set needed to draw the fabric detail.
         for mesh in gltf.meshes() {
             for primitive in mesh.primitives() {
-                if primitive
-                    .material()
-                    .extras()
-                    .as_ref()
-                    .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
-                    .is_some_and(|extras| extras.get("cloth").is_some())
+                let pair = (mesh.index() as u32, primitive.index() as u32);
+                if base.contains(&pair)
+                    && primitive
+                        .material()
+                        .extras()
+                        .as_ref()
+                        .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+                        .is_some_and(|extras| extras.get("cloth").is_some())
                 {
-                    levels
-                        .replaces
-                        .insert((mesh.index() as u32, primitive.index() as u32));
+                    levels.replaces.insert(pair);
                 }
             }
         }

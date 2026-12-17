@@ -115,17 +115,24 @@ impl Renderer {
         if let Some(entry) = self.model_gpu_cache.get(&handle) {
             return entry.is_some();
         }
-        self.note_model_joints(handle, &model.mesh_joints);
-        if model.skin_lod.thresholds.is_empty() {
+        if model.meshes.is_empty() {
+            return false;
+        }
+        let cached = if model.skin_lod.thresholds.is_empty() {
             // Web's existing draw path supplies no placement transforms.
             let transforms = if cfg!(target_arch = "wasm32") {
                 &[][..]
             } else {
                 &model.mesh_transforms
             };
-            return self.cache_model_if_static_with_transforms(handle, &model.meshes, transforms);
+            self.cache_model_if_static_with_transforms(handle, &model.meshes, transforms)
+        } else {
+            self.cache_lod_placements(handle, model, 0..model.meshes.len())
+        };
+        if cached {
+            self.note_model_joints(handle, &model.mesh_joints);
         }
-        self.cache_lod_placements(handle, model, 0..model.meshes.len())
+        cached
     }
 
     #[cfg(feature = "models3d")]
@@ -147,6 +154,9 @@ impl Renderer {
                 meshes.push(mesh);
                 transforms.push(model.mesh_transform(index));
             }
+        }
+        if meshes.is_empty() {
+            return false;
         }
         self.upload_model_meshes(handle, &meshes, &transforms, true);
         self.skin_lod

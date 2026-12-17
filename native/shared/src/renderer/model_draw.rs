@@ -339,7 +339,12 @@ impl Renderer {
         scale: f32,
         tint: [f32; 4],
     ) {
-        self.texture_streaming_observe_model(handle_bits, position, scale);
+        self.texture_streaming_observe_model(
+            handle_bits,
+            position,
+            scale,
+            &skin_lod::Selection::default(),
+        );
         self.has_blend_model_draws |= self.model_blended.contains(&handle_bits);
         self.has_layered_blend_model_draws |= self.model_layered_blended.contains(&handle_bits);
         self.has_refractive_model_draws |=
@@ -835,27 +840,18 @@ impl Renderer {
         scale: f32,
         tint: [f32; 4],
     ) {
-        // Scale 0 is "use up the staged pose, draw nothing" (a pose probe
-        // samples a clip by staging it and drawing it at scale 0). The pose
-        // must still leave the queue, or the next skinned draw would take
-        // it, but nothing below may run: it would place the pose in the
-        // joint palette, take a skin-pool window with a BLAS, and enter the
-        // raster and shadow lists, all for a draw that was never meant to
-        // show. Hundreds of probe draws a frame filled the palette.
-        if scale == 0.0 {
+        let mesh_count = self
+            .model_gpu_cache
+            .get(&handle_bits)
+            .and_then(Option::as_ref)
+            .map_or(0, Vec::len);
+        // A probe or missing model must leave the next draw its own pose.
+        if scale == 0.0 || mesh_count == 0 {
             self.morph.pop_group();
             drop_staged_pose(
                 &mut self.pending_skin_groups,
                 &mut self.pending_skin_groups_prev,
             );
-            return;
-        }
-        self.texture_streaming_observe_model(handle_bits, position, scale);
-        let Some(Some(meshes)) = self.model_gpu_cache.get(&handle_bits) else {
-            return;
-        };
-        let mesh_count = meshes.len();
-        if mesh_count == 0 {
             return;
         }
         let pose_key = self.morph.next_pose_key();
@@ -869,6 +865,7 @@ impl Renderer {
         };
         let rays = self.ray_scene_wants_skins();
         let selection = self.select_skin_lod(handle_bits, position, pose_key, rays);
+        self.texture_streaming_observe_model(handle_bits, position, scale, &selection);
         // Morphed meshes of this instance: misc.w = 1 + arena texel (0 = none).
         let morph_bases = self.morph_draw(handle_bits, joint_offset, mesh_count, &selection);
 

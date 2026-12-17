@@ -228,10 +228,9 @@ pub(super) struct MorphPass {
     weights: Vec<f32>,
     jobs: Vec<Job>,
     arena_cursor: u32,
-    /// Morphed vertex buffers by (absolute joint offset, mesh index): those
-    /// recorded for the coming frame, and those of the frame being drawn.
-    pending_overrides: HashMap<(u32, usize), gpu::Buffer>,
-    overrides: HashMap<(u32, usize), gpu::Buffer>,
+    // Different models can share a pose and use the same local mesh index.
+    pending_overrides: HashMap<(u64, u32, usize), gpu::Buffer>,
+    overrides: HashMap<(u64, u32, usize), gpu::Buffer>,
     arena: gpu::Texture,
     arena_view: gpu::TextureView,
     arena_rows: u32,
@@ -408,12 +407,12 @@ impl MorphPass {
     pub(super) fn morph_vertex<'a>(
         &'a self,
         mut draw: MeshDrawRef<'a>,
-        skinned: bool,
-        joint_offset: f32,
-        mesh_idx: usize,
+        command: &super::CachedModelDraw,
     ) -> MeshDrawRef<'a> {
-        if skinned && !self.overrides.is_empty() {
-            if let Some(vb) = self.vertex_buffer(joint_offset, mesh_idx) {
+        if command.skinned {
+            if let Some(vb) =
+                self.vertex_buffer(command.cache_handle, command.joint_offset, command.mesh_idx)
+            {
                 draw.vertex = vb;
                 draw.layout = VertexLayout::Full96;
             }
@@ -423,12 +422,17 @@ impl MorphPass {
 
     /// The morphed vertex buffer of the draw at this joint offset and mesh.
     #[inline]
-    pub(super) fn vertex_buffer(&self, joint_offset: f32, mesh_idx: usize) -> Option<&gpu::Buffer> {
+    pub(super) fn vertex_buffer(
+        &self,
+        handle: u64,
+        joint_offset: f32,
+        mesh_idx: usize,
+    ) -> Option<&gpu::Buffer> {
         if self.overrides.is_empty() {
             return None;
         }
         self.overrides
-            .get(&(joint_offset.max(0.0) as u32, mesh_idx))
+            .get(&(handle, joint_offset.max(0.0) as u32, mesh_idx))
     }
 
     pub(super) fn forget_model(&mut self, cache_handle: u64) {
@@ -588,7 +592,7 @@ impl Renderer {
             let Some(mesh) = mesh else {
                 continue;
             };
-            if !selection.raster(i) && !selection.ray(i) {
+            if !selection.needed(i) {
                 continue;
             }
             if !mesh.targets.needs_morph(current, previous) {
@@ -618,7 +622,10 @@ impl Renderer {
             instance.last_frame = *frame;
             let base = *arena_cursor;
             *arena_cursor += vc;
-            pending_overrides.insert((joint_offset.max(0.0) as u32, i), instance.vertex.clone());
+            pending_overrides.insert(
+                (handle, joint_offset.max(0.0) as u32, i),
+                instance.vertex.clone(),
+            );
             jobs.push(Job {
                 key,
                 arena_base: base,
