@@ -324,6 +324,7 @@ mod tests {
                 rest_scale: [1.0; 3],
             }],
             root_joints: vec![0],
+            rigid_from: usize::MAX,
         };
         let h = m.animations.alloc(ModelAnimation {
             skeleton: Some(Arc::new(skel)),

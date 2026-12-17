@@ -7,111 +7,10 @@ pub(super) fn animation_from(
     gltf: &gltf::Gltf,
     buffer_data: &[Cow<[u8]>],
 ) -> Option<ModelAnimation> {
-    // Parse skeleton from the first skin
-    let skeleton = if let Some(skin) = gltf.skins().next() {
-        let joints_nodes: Vec<_> = skin.joints().collect();
-        let joint_count = joints_nodes.len();
-
-        // Build a mapping from node index to joint index
-        let mut node_to_joint = std::collections::HashMap::new();
-        for (ji, node) in joints_nodes.iter().enumerate() {
-            node_to_joint.insert(node.index(), ji);
-        }
-
-        // Read inverse bind matrices
-        let ibm_data = if let Some(accessor) = skin.inverse_bind_matrices() {
-            read_accessor_f32(&gltf, &buffer_data, &accessor)
-        } else {
-            let mut default_ibm = Vec::with_capacity(joint_count * 16);
-            for _ in 0..joint_count {
-                default_ibm.extend_from_slice(&[
-                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-                ]);
-            }
-            default_ibm
-        };
-
-        let mut joints = Vec::with_capacity(joint_count);
-        let mut root_joints = Vec::new();
-
-        for (ji, node) in joints_nodes.iter().enumerate() {
-            let mut ibm = [[0.0f32; 4]; 4];
-            let base = ji * 16;
-            if base + 16 <= ibm_data.len() {
-                // glTF stores column-major; read directly (we also use column-major)
-                for a in 0..4 {
-                    for b in 0..4 {
-                        ibm[a][b] = ibm_data[base + a * 4 + b];
-                    }
-                }
-            } else {
-                ibm = mat4_identity();
-            }
-
-            // Blender FBX export bakes 100x scale into IBMs (converts m→cm for bone space).
-            // This is NEEDED because Blender also pre-scales vertex positions to meters.
-            // The 100x in IBMs converts meter-space vertices to cm-space bone transforms.
-            // DO NOT normalize — the scale is intentional and required.
-
-            let children: Vec<usize> = node
-                .children()
-                .filter_map(|child| node_to_joint.get(&child.index()).copied())
-                .collect();
-
-            let name = node.name().unwrap_or("").to_string();
-            let (t, r, s) = node.transform().decomposed();
-
-            joints.push(JointData {
-                inverse_bind: ibm,
-                children,
-                name,
-                rest_translation: t,
-                rest_rotation: r,
-                rest_scale: s,
-            });
-        }
-
-        // Find root joints (joints that are not children of any other joint)
-        let mut is_child = vec![false; joint_count];
-        for joint in &joints {
-            for &child in &joint.children {
-                if child < joint_count {
-                    is_child[child] = true;
-                }
-            }
-        }
-        for i in 0..joint_count {
-            if !is_child[i] {
-                root_joints.push(i);
-            }
-        }
-
-        #[cfg(debug_assertions)]
-        {
-            eprintln!(
-                "[anim] Skeleton: {} joints, {} roots",
-                joints.len(),
-                root_joints.len()
-            );
-            for (i, j) in joints.iter().enumerate() {
-                if i < 5 || i == joints.len() - 1 {
-                    eprintln!(
-                        "[anim]   joint {}: '{}' children={:?}",
-                        i, j.name, j.children
-                    );
-                }
-            }
-        }
-
-        Some(SkeletonData {
-            joints,
-            root_joints,
-        })
-    } else {
-        #[cfg(debug_assertions)]
-        eprintln!("[anim] No skin found in glTF!");
-        None
-    };
+    // One skeleton for the file: every skin, and the moving nodes that carry meshes
+    // (models_gltf_skeleton.rs).
+    let layout = super::skeleton::layout(gltf, buffer_data);
+    let skeleton = super::skeleton::skeleton(gltf, &layout);
 
     // Parse animations
     let mut animations = Vec::new();
@@ -120,17 +19,6 @@ pub(super) fn animation_from(
         let mut channels = Vec::new();
         let mut morph_tracks = Vec::new();
         let mut duration: f32 = 0.0;
-
-        // Build node-to-joint mapping for channel resolution
-        let node_to_joint: std::collections::HashMap<usize, usize> =
-            if let Some(skin) = gltf.skins().next() {
-                skin.joints()
-                    .enumerate()
-                    .map(|(ji, node)| (node.index(), ji))
-                    .collect()
-            } else {
-                std::collections::HashMap::new()
-            };
 
         // Group channels by target node: (trans_ts, translations, rot_ts, rotations, scale_ts, scales)
         let mut node_channels: std::collections::HashMap<
@@ -152,10 +40,10 @@ pub(super) fn animation_from(
         #[cfg(debug_assertions)]
         {
             eprintln!(
-                "[anim] Animation '{}' has {} channels, node_to_joint map has {} entries",
+                "[anim] Animation '{}' has {} channels, joint map has {} nodes",
                 anim.name().unwrap_or("?"),
                 anim.channels().count(),
-                node_to_joint.len()
+                layout.node_joints.len()
             );
             for (ci, ch) in anim.channels().enumerate() {
                 if ci < 5 {
@@ -165,7 +53,7 @@ pub(super) fn animation_from(
                         ci,
                         tn.index(),
                         tn.name().unwrap_or("?"),
-                        node_to_joint.contains_key(&tn.index())
+                        layout.node_joints.contains_key(&tn.index())
                     );
                 }
             }
@@ -178,22 +66,18 @@ pub(super) fn animation_from(
                 continue;
             }
             let target_node = channel.target().node().index();
-            let joint_index = match node_to_joint.get(&target_node) {
-                Some(&ji) => {
-                    #[cfg(debug_assertions)]
-                    {
-                        mapped_channels += 1;
-                    }
-                    ji
+            // every entry of the node: a joint of two skins moves in both
+            let Some(entries) = layout.node_joints.get(&target_node) else {
+                #[cfg(debug_assertions)]
+                {
+                    skipped_channels += 1;
                 }
-                None => {
-                    #[cfg(debug_assertions)]
-                    {
-                        skipped_channels += 1;
-                    }
-                    continue;
-                }
+                continue;
             };
+            #[cfg(debug_assertions)]
+            {
+                mapped_channels += 1;
+            }
 
             let sampler = channel.sampler();
             let input_accessor = sampler.input();
@@ -216,28 +100,23 @@ pub(super) fn animation_from(
                 }
             }
 
-            let entry = node_channels.entry(joint_index).or_insert_with(|| {
-                (
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                )
-            });
-
-            match channel.target().property() {
-                gltf::animation::Property::Translation => {
-                    (entry.0, entry.1) = keys::straight(timestamps, &values, interpolation, false);
+            for &joint_index in entries {
+                let entry = node_channels.entry(joint_index).or_default();
+                match channel.target().property() {
+                    gltf::animation::Property::Translation => {
+                        (entry.0, entry.1) =
+                            keys::straight(timestamps.clone(), &values, interpolation, false);
+                    }
+                    gltf::animation::Property::Rotation => {
+                        (entry.2, entry.3) =
+                            keys::straight(timestamps.clone(), &values, interpolation, true);
+                    }
+                    gltf::animation::Property::Scale => {
+                        (entry.4, entry.5) =
+                            keys::straight(timestamps.clone(), &values, interpolation, false);
+                    }
+                    _ => {}
                 }
-                gltf::animation::Property::Rotation => {
-                    (entry.2, entry.3) = keys::straight(timestamps, &values, interpolation, true);
-                }
-                gltf::animation::Property::Scale => {
-                    (entry.4, entry.5) = keys::straight(timestamps, &values, interpolation, false);
-                }
-                _ => {}
             }
         }
 

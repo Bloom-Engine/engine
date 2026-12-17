@@ -227,25 +227,11 @@ fn carries_a_mesh(node: &gltf::Node<'_>) -> bool {
 }
 
 fn skeletons_and_movement(gltf: &gltf::Gltf, parts: &mut Parts) {
-    let bones_of = |skin: &gltf::Skin<'_>| -> Vec<usize> {
-        skin.joints().map(|joint| joint.index()).collect()
-    };
-    let bones = gltf
+    // Every skin's bones move: the file has one skeleton (models_gltf_skeleton.rs).
+    let bones: HashSet<usize> = gltf
         .skins()
-        .next()
-        .map(|skin| bones_of(&skin))
-        .unwrap_or_default();
-    // Exporters often write one skin a mesh, all of the same bones: those are one skeleton.
-    for node in gltf.nodes().filter(|node| node.mesh().is_some()) {
-        if node.skin().is_some_and(|skin| bones_of(&skin) != bones) {
-            parts.add(
-                "a second skeleton",
-                "the first one moves it, so it deforms wrongly",
-                named("node", node.name(), Some(node.index())),
-            );
-        }
-    }
-    let bones: HashSet<usize> = bones.into_iter().collect();
+        .flat_map(|skin| skin.joints().map(|joint| joint.index()).collect::<Vec<_>>())
+        .collect();
     for animation in gltf.animations() {
         let on = named("animation", animation.name(), Some(animation.index()));
         for channel in animation.channels() {

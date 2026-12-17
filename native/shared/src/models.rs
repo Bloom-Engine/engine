@@ -695,6 +695,10 @@ pub struct AnimationData {
 pub struct SkeletonData {
     pub joints: Vec<JointData>,
     pub root_joints: Vec<usize>,
+    /// Joints from this one on are moving glTF nodes that carry meshes, no skin's bones
+    /// (models_gltf_skeleton.rs); at or past `joints.len()` for a skeleton without them. Their movement is
+    /// never taken for root motion.
+    pub rigid_from: usize,
 }
 
 pub use crate::anim_mixer::AnimMixer;

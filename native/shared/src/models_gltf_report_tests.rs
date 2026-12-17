@@ -114,7 +114,6 @@ fn skeletons_and_moving_nodes() {
     assert_eq!(
         parts(&json),
         [
-            "a second skeleton in node \"Second\" (the first one moves it, so it deforms wrongly)",
             "movement without a skeleton in node \"Door\" (it stands still)",
             "movement or scale keys that are not floats in animation \"Idle\" (left out)",
         ]

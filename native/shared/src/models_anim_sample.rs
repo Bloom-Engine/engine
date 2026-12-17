@@ -90,7 +90,8 @@ pub(super) fn sample_local_pose(
         }
     }
 
-    if strip_root && joint_count > 0 {
+    // (joint 0 of a file without skins is a moving node: its movement is the animation)
+    if strip_root && joint_count > 0 && skeleton.rigid_from > 0 {
         t[0] = skeleton.joints[0].rest_translation;
     }
     (t, r, s)
