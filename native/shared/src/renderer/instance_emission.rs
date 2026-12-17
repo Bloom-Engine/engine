@@ -90,6 +90,22 @@ fn hit_color(
     std::array::from_fn(|i| own[i] * mean[i])
 }
 
+/// A material's roughness and metalness for the path tracer's kernel. One given by specular and
+/// glossiness has its mean F0 in the metalness's place, as -(1 + F0) (`pt_f0`), unless a picture or
+/// a layer has more to say than the factors.
+pub(super) fn kernel_surface(material: &crate::scene::PbrMaterial) -> [f32; 2] {
+    match material.specular_glossiness_factor {
+        Some([r, g, b, glossiness])
+            if material.metallic_roughness_texture_idx == 0
+                && !material.layered_pbr.is_active() =>
+        {
+            let f0 = ((r + g + b) / 3.0).clamp(0.0, 1.0);
+            [(1.0 - glossiness).clamp(0.0, 1.0), -1.0 - f0]
+        }
+        _ => [material.roughness, material.metalness],
+    }
+}
+
 /// The instance's `geo.w`: the base colour picture in the low half, the emission picture in the high
 /// half, 0 for none. A picture past the kernel's table counts as none (white).
 pub(super) fn packed_pictures(base: u32, emission: u32) -> u32 {
@@ -194,6 +210,18 @@ mod tests {
         // past the kernel's table: the vertex colour is read, the picture is not
         let past = PT_MAX_TEXTURES as u32;
         assert_eq!(hit_color(color, flat, mean, past, true), [0.25; 3]);
+    }
+
+    #[test]
+    fn specular_and_glossiness_reach_the_kernel() {
+        let mut material = crate::scene::PbrMaterial::default();
+        assert_eq!(kernel_surface(&material), [0.8, 0.0]);
+        material.specular_glossiness_factor = Some([0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(kernel_surface(&material), [1.0, -1.0]);
+        material.specular_glossiness_factor = Some([0.25, 0.25, 0.25, 0.75]);
+        assert_eq!(kernel_surface(&material), [0.25, -1.25]);
+        material.metallic_roughness_texture_idx = 3;
+        assert_eq!(kernel_surface(&material), [0.8, 0.0]);
     }
 
     #[test]

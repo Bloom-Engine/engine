@@ -679,11 +679,10 @@ fn pt_layered_base_nee(
     }
     let specular = pt_layered_base_fresnel(vdh, full_alb, metal, material)
         * distribution * visibility * ndl;
-    let diffuse_albedo = full_alb * (1.0 - metal)
+    // As the raster's layered shader has it (layered_pbr_scene.rs).
+    let diffuse = full_alb * (1.0 - metal)
         * pt_dielectric_transmission(ndv, material)
-        * pt_dielectric_transmission(ndl, material);
-    let diffuse = diffuse_albedo
-        * burley_diffuse(ndl, ndv, max(dot(ldir, half), 0.0), rough) * ndl;
+        * pt_dielectric_transmission(ndl, material) * (ndl / 3.14159265);
     return diffuse + specular;
 }
 
@@ -885,18 +884,11 @@ fn pt_sample_layered_base(
         sqrt(max(0.0, 1.0 - sample.x)),
     );
     let n_dot_l = max(light_diffuse.z, 1e-4);
-    let half_raw = view_diffuse + light_diffuse;
-    var l_dot_h = 0.0;
-    if (dot(half_raw, half_raw) > 1e-8) {
-        l_dot_h = max(dot(light_diffuse, normalize(half_raw)), 0.0);
-    }
     let diffuse_albedo = base_color * (1.0 - metallic)
         * pt_dielectric_transmission(n_dot_v, material)
         * pt_dielectric_transmission(n_dot_l, material);
     out.dir = diffuse_basis * light_diffuse;
-    out.weight = diffuse_albedo
-        * burley_diffuse(n_dot_l, n_dot_v, l_dot_h, roughness)
-        * 3.14159265 / max(1.0 - specular_probability, 1e-6);
+    out.weight = diffuse_albedo / max(1.0 - specular_probability, 1e-6);
     if (u.cfg.x >= 2.0) {
         out.weight = min(out.weight, vec3<f32>(4.0));
     }

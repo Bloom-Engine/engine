@@ -10143,6 +10143,7 @@ impl Renderer {
                 );
             }
             let readable = runtime_texture_count != 0 && index_count != 0;
+            let kernel_surface = instance_emission::kernel_surface(&n.material);
             let (glow, glow_picture) =
                 self.instance_emission(e, n.material.emissive_texture_idx, readable);
             instance_data.push(InstanceGiDataCpu {
@@ -10172,8 +10173,8 @@ impl Renderer {
                     instance_emission::packed_pictures(n.material.texture_idx, glow_picture),
                 ],
                 mat_params: [
-                    n.material.roughness,
-                    n.material.metalness,
+                    kernel_surface[0],
+                    kernel_surface[1],
                     transport.transmission_weight,
                     transport.fresnel_pass,
                 ],

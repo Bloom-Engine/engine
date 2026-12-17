@@ -801,7 +801,7 @@ fn glow_against_the_closed_form(name: &str, traced: bool) {
 ///
 /// And as strongly as the closed form says: a matt floor sends up its colour times the sun's light over
 /// pi, and the wall takes the share of its view that the floor fills. The judge is a wall that glows with
-/// the result. Not for the path tracer, whose surfaces are not plain matt ones: it is printed.
+/// the result.
 #[test]
 fn traced_room_light_bounces_a_picture_as_its_linear_colour() {
     bounce_against_the_factor(
@@ -913,7 +913,7 @@ fn bounce_against_the_factor(name: &str, lights: &[&str]) {
         };
         eprintln!("bounce, {light}: closed form {form:.3?}");
         // One bounce; the light that goes back to the floor and up again adds about 3 %.
-        if light != "path tracer" && (0..3).any(|c| (judge[c] - form[c]).abs() > 0.03) {
+        if (0..3).any(|c| (judge[c] - form[c]).abs() > 0.03) {
             failures.push(format!(
                 "{light}: {judge:.3?}, not the closed form's {form:.3?}"
             ));
@@ -931,6 +931,69 @@ fn bounce_against_the_factor(name: &str, lights: &[&str]) {
             if (0..3).any(|c| (seen[c] - judge[c]).abs() > 0.02) {
                 failures.push(format!("{light}, {given}: {seen:.3?}, not {judge:.3?}"));
             }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A white surface under an even white sky gives back the sky: the path tracer's diffuse and highlight
+/// together take nothing. The sky is a large box that glows evenly, the judge a surface that glows as
+/// brightly itself. (With its former surface the path tracer gave back 0.61 to 0.77 of it.)
+#[test]
+fn path_tracer_white_surface_gives_back_an_even_sky() {
+    let name = "path_tracer_white_surface_gives_back_an_even_sky";
+    let _guard = lock_rt_goldens();
+    let sky = 0.4f32;
+    let seen = |roughness: f32, lit: bool| -> Option<f64> {
+        let mut eng = room_engine(name)?;
+        eng.renderer.set_traced_gi(false);
+        eng.renderer.set_env_intensity(0.0);
+        let mut plate = |min: [f32; 3], max: [f32; 3], color: f32, glow: f32| {
+            let node = eng.scene.create_node();
+            let (vertices, indices) = box_mesh(min, max);
+            eng.scene.update_geometry(node, vertices, indices);
+            eng.scene.set_material_color(node, color, color, color, 1.0);
+            eng.scene.set_material_pbr(node, roughness, 0.0);
+            eng.scene
+                .set_material_emissive_factor(node, glow, glow, glow);
+        };
+        if lit {
+            plate([-2.0, -0.1, -2.0], [2.0, 0.0, 2.0], 1.0, 0.0);
+            // six sides, each facing in
+            for axis in 0..3 {
+                for side in [-1.0f32, 1.0] {
+                    let (mut min, mut max) = ([-21.0f32; 3], [21.0f32; 3]);
+                    min[axis] = side * 20.5 - 0.5;
+                    max[axis] = side * 20.5 + 0.5;
+                    plate(min, max, 0.0, sky);
+                }
+            }
+            eng.renderer.set_path_tracing(1);
+        } else {
+            plate([-2.0, -0.1, -2.0], [2.0, 0.0, 2.0], 0.0, sky);
+        }
+        eng.renderer.set_manual_exposure(1.0);
+        let (w, h, picture) = render(&mut eng, 160, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            r.begin_mode_3d(0.0, 1.5, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 40.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+        });
+        let mean = centre_mean(w, h, &picture);
+        Some((mean[0] + mean[1] + mean[2]) / 3.0)
+    };
+    let mut failures = Vec::new();
+    for roughness in [0.5f32, 0.8, 1.0] {
+        let (Some(white), Some(glowing)) = (seen(roughness, true), seen(roughness, false)) else {
+            return;
+        };
+        eprintln!("white surface, roughness {roughness}: {white:.3}, the sky {glowing:.3}");
+        // On screen 0.97 to 1.00 of the light is at most 0.01 less.
+        if (white - glowing).abs() > 0.02 {
+            failures.push(format!(
+                "roughness {roughness}: {white:.3}, not {glowing:.3}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
