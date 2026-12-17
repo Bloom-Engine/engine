@@ -460,7 +460,10 @@ impl SceneGraph {
                     node.world_bounds_min[0],
                     node.world_bounds_min[1],
                     node.world_bounds_min[2],
-                    f32::from_bits(gpu_driven::draw_flags(node.material.double_sided, true)),
+                    f32::from_bits(
+                        gpu_driven::draw_flags(node.material.double_sided, true)
+                            | gpu_driven::leaf_flag(node.material.alpha_mode),
+                    ),
                 ],
                 bounds_max: [
                     node.world_bounds_max[0],
