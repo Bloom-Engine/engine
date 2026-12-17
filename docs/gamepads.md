@@ -1,0 +1,86 @@
+# Gamepads
+
+One contract on every platform: a game written against it runs unchanged on
+any pad the platform can read.
+
+## For games
+
+```ts
+import { GamepadButton, GamepadAxis, getGamepadAxisAt, isGamepadButtonPressedAt,
+         getGamepadButtonLabel, setGamepadDeadzone, isGamepadJustDisconnected,
+         gamepadRumbleAt } from "bloom/core";
+
+setGamepadDeadzone(0.15);                       // off (raw sticks) by default
+const x = getGamepadAxisAt(0, GamepadAxis.LEFT_X);
+if (isGamepadButtonPressedAt(0, GamepadButton.SOUTH)) jump();
+drawText("Press " + getGamepadButtonLabel(0, GamepadButton.SOUTH), …); // "A", "Cross", "B"
+if (isGamepadJustDisconnected(0)) pause();
+gamepadRumbleAt(0, 0.5, 0.5, 0.2);
+```
+
+- **Pads** 0..3. Pad 0 is also what the id-less calls (`getGamepadAxis`,
+  `isGamepadButtonDown`, …) read. A pad keeps its number while it stays
+  connected.
+- **Axes**: 0/1 left stick, 2/3 right stick (-1..1, x right, **y down
+  positive**), 4/5 left/right trigger (0..1).
+- **Buttons** are named by position, as on an Xbox pad:
+
+  | # | `GamepadButton` | Xbox | PlayStation | Nintendo |
+  |---|---|---|---|---|
+  | 0 | SOUTH | A | Cross | B |
+  | 1 | EAST | B | Circle | A |
+  | 2 | WEST | X | Square | Y |
+  | 3 | NORTH | Y | Triangle | X |
+  | 4 / 5 | LEFT/RIGHT_BUMPER | LB / RB | L1 / R1 | L / R |
+  | 6 | BACK | View | Create | Minus |
+  | 7 | START | Menu | Options | Plus |
+  | 8 / 9 | LEFT/RIGHT_STICK | LS / RS | L3 / R3 | LS / RS |
+  | 10–13 | DPAD_UP/DOWN/LEFT/RIGHT | | | |
+  | 14 | GUIDE | Xbox | PS | Home |
+  | 15 | MISC | Share | Touchpad click | Capture |
+
+  GUIDE and MISC are reported only where the platform lets a game read them.
+- **Kind** (`getGamepadKindAt`): `GAMEPAD_KIND_XBOX`, `_PLAYSTATION`,
+  `_NINTENDO`, `_OTHER`, `_REMOTE` (Apple TV remote), `_UNKNOWN`.
+- **Dead zone** (`setGamepadDeadzone`): radial, on both sticks of every pad,
+  rescaled so its edge reads 0. Triggers are never dead-zoned. Off by default,
+  so a game with its own dead zone (the shooter's is a player setting) is
+  unaffected.
+- **Connection edges**: `isGamepadJustConnected(pad)` /
+  `isGamepadJustDisconnected(pad)` are true for one frame. A pad that was
+  connected at launch reports connected on the first frame. Disconnecting
+  releases every held button, so `isGamepadButtonReleased` fires.
+
+`examples/gamepad-test` shows everything Bloom reads from every pad.
+
+## For platform backends
+
+A backend reports each pad once per poll through
+`InputState::set_pad(pad, Some(&PadFrame) | None)` (`native/shared/src/input.rs`):
+a `PadFrame` carries the kind, the six axes in the convention above and a
+`u16` with bit `n` set for button `n` (`input::BUTTON_*`). `set_pad` handles
+pad 0 versus pads 1..3, release-on-disconnect, and leaves injected input alone
+when there is no pad 0. Edges, dead zone and connection events then come from
+the shared code; a backend never computes them.
+
+Rumble: `pad_rumble_mut(pad)` returns the request `(low, high, seconds left)`;
+the backend drives the motors and counts `seconds` down.
+
+Pad numbers: a backend reading several kinds of source hands numbers out with
+`input::PadSlots` (lowest free number on connect, kept until disconnect), so a
+lone pad is pad 0 whatever it is.
+
+PlayStation pads from raw HID reports: `native/shared/src/hid_pads.rs` parses
+DualShock 4 / DualSense input reports (USB and Bluetooth) and builds their
+rumble reports, with no I/O, for any platform that can read HID
+(`native/windows/src/hid_pads.rs` does the Windows I/O).
+
+## Platform status
+
+| Platform | Source | Pads | Kind | Rumble |
+|---|---|---|---|---|
+| Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense) | 4 | yes | yes |
+| macOS / iOS / tvOS / visionOS | GameController | 4 | yes | partly |
+| Linux | `/dev/input/js0` | 1 | no | no |
+| Web | not read yet | – | – | – |
+| Android | not read yet | – | – | – |
