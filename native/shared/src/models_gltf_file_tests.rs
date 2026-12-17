@@ -442,3 +442,194 @@ fn pictures_that_are_not_there_are_named() {
         ]
     );
 }
+
+/// Column-major 4x4 matrices as a MAT4 accessor.
+fn matrices(file: &mut File, values: &[[[f32; 4]; 4]]) -> usize {
+    let bytes = values
+        .iter()
+        .flatten()
+        .flatten()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    file.add(bytes, 5126, "MAT4", values.len(), "")
+}
+
+fn near(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> bool {
+    a.iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .all(|(x, y)| (x - y).abs() < 1e-4)
+}
+
+fn posed(animation: &mut ModelAnimation, time: f32) {
+    let skeleton = Arc::clone(animation.skeleton.as_ref().expect("a skeleton"));
+    let pose = sample_local_pose(&skeleton, &animation.animations[0], time, true);
+    animation.apply_pose(&pose);
+}
+
+fn joint_named(animation: &ModelAnimation, name: &str) -> usize {
+    let skeleton = animation.skeleton.as_ref().expect("a skeleton");
+    let found: Vec<usize> = (0..skeleton.joints.len())
+        .filter(|&j| skeleton.joints[j].name == name)
+        .collect();
+    assert_eq!(found.len(), 1, "{name}: {found:?}");
+    found[0]
+}
+
+/// (a) A wheel on a frame turns a quarter round, and a sliding door moves: neither has a skin.
+/// Their nodes become joints whose world matrix follows the clip, the frame's place included;
+/// a node that moves and carries nothing does not.
+#[test]
+fn a_moving_node_with_a_mesh_is_a_joint_that_follows_the_clip() {
+    let mut file = File::default();
+    let positions = file.floats(&ROOF[..3]);
+    let times = file.floats(&[[0.0], [1.0]]);
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let turns = file.floats(&[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, half, half]]);
+    let slides = file.floats(&[[0.0; 3], [0.0, 0.0, 3.0]]);
+    let glb = file.glb(&format!(
+        r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions}}}}}]}}],
+        "nodes":[{{"name":"Frame","translation":[2,0,0],"children":[1]}},{{"name":"Wheel","mesh":0}},
+                 {{"name":"Door","mesh":0}},{{"name":"Empty"}}],
+        "animations":[{{"samplers":[{{"input":{times},"output":{turns}}},{{"input":{times},"output":{slides}}}],
+          "channels":[{{"sampler":0,"target":{{"node":1,"path":"rotation"}}}},
+                      {{"sampler":1,"target":{{"node":2,"path":"translation"}}}},
+                      {{"sampler":1,"target":{{"node":3,"path":"translation"}}}}]}}]"#
+    ));
+    let mut animation = load_gltf_animation(&glb).expect("animation");
+    {
+        let skeleton = animation.skeleton.as_ref().expect("a skeleton");
+        let names: Vec<&str> = skeleton.joints.iter().map(|j| j.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Frame", "Wheel", "Door"],
+            "the empty node is no joint"
+        );
+        assert_eq!(skeleton.rigid_from, 0);
+        assert_eq!(skeleton.root_joints, [0, 2]);
+    }
+    let (wheel, door) = (
+        joint_named(&animation, "Wheel"),
+        joint_named(&animation, "Door"),
+    );
+    let place = |x: f32, z: f32, turned: bool| -> [[f32; 4]; 4] {
+        let (c, s) = if turned { (0.0, 1.0) } else { (1.0, 0.0) };
+        [
+            [c, s, 0.0, 0.0],
+            [-s, c, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [x, 0.0, z, 1.0],
+        ]
+    };
+    posed(&mut animation, 0.0);
+    assert!(near(&animation.joint_world[wheel], &place(2.0, 0.0, false)));
+    posed(&mut animation, 1.0);
+    assert!(
+        near(&animation.joint_world[wheel], &place(2.0, 0.0, true)),
+        "{:?}",
+        animation.joint_world[wheel]
+    );
+    assert!(
+        near(&animation.joint_world[door], &place(0.0, 3.0, false)),
+        "the door's slide is no root motion: {:?}",
+        animation.joint_world[door]
+    );
+    // a rigid joint's skinning matrix is its world matrix
+    assert!(near(
+        &animation.joint_matrices[wheel],
+        &animation.joint_world[wheel]
+    ));
+}
+
+/// (b) Two skins share a bone with different inverse binds, and a third skin repeats the first's.
+/// The bone gets a second entry with its own bind and the same movement; the second mesh's vertex
+/// joints point at it; both deform as glTF says: the bone's world matrix times its skin's bind.
+#[test]
+fn two_skins_on_one_bone_each_keep_their_bind() {
+    let mut file = File::default();
+    let positions = file.floats(&ROOF[..3]);
+    let bones = file.bones(&[[0, 0, 0, 0]; 3]);
+    let weights = file.floats(&[[1.0, 0.0, 0.0, 0.0]; 3]);
+    let identity = mat4_identity();
+    let mut shifted = mat4_identity();
+    shifted[3] = [-1.0, 0.0, 0.0, 1.0];
+    let first_bind = matrices(&mut file, &[identity]);
+    let second_bind = matrices(&mut file, &[shifted]);
+    let times = file.floats(&[[0.0], [1.0]]);
+    let lifts = file.floats(&[[0.0; 3], [0.0, 3.0, 0.0]]);
+    let mesh = format!(
+        r#"{{"primitives":[{{"attributes":{{"POSITION":{positions},"JOINTS_0":{bones},"WEIGHTS_0":{weights}}}}}]}}"#
+    );
+    let glb = file.glb(&format!(
+        r#""meshes":[{mesh},{mesh}],
+        "nodes":[{{"name":"Bone"}},{{"mesh":0,"skin":0}},{{"mesh":1,"skin":1}},{{"mesh":1,"skin":2}}],
+        "skins":[{{"joints":[0],"inverseBindMatrices":{first_bind}}},
+                 {{"joints":[0],"inverseBindMatrices":{second_bind}}},
+                 {{"joints":[0],"inverseBindMatrices":{first_bind}}}],
+        "animations":[{{"samplers":[{{"input":{times},"output":{lifts}}}],
+          "channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}}]}}]"#
+    ));
+    let mut animation = load_gltf_animation(&glb).expect("animation");
+    {
+        let skeleton = animation.skeleton.as_ref().expect("a skeleton");
+        assert_eq!(skeleton.joints.len(), 2, "one entry a bind, not a skin");
+        assert!(near(&skeleton.joints[1].inverse_bind, &shifted));
+        assert_eq!(skeleton.root_joints, [0, 1]);
+    }
+    // not root motion: the bone is no rigid joint, but (strip_root false) its lift is read
+    let skeleton = Arc::clone(animation.skeleton.as_ref().unwrap());
+    let pose = sample_local_pose(&skeleton, &animation.animations[0], 1.0, false);
+    animation.apply_pose(&pose);
+    let mut lifted = mat4_identity();
+    lifted[3] = [0.0, 3.0, 0.0, 1.0];
+    assert!(near(&animation.joint_world[0], &lifted));
+    assert!(near(&animation.joint_world[1], &lifted), "the same bone");
+    assert!(near(&animation.joint_matrices[0], &lifted));
+    assert!(near(
+        &animation.joint_matrices[1],
+        &mat4_mul(&lifted, &shifted)
+    ));
+    for model in loaded(&glb) {
+        let first = model.meshes[0].vertices.to_vertices();
+        let second = model.meshes.last().unwrap().vertices.to_vertices();
+        assert_eq!(first[0].joints, [0.0; 4]);
+        assert_eq!(
+            second[0].joints,
+            [1.0, 1.0, 1.0, 1.0],
+            "the second skin's bone"
+        );
+    }
+}
+
+/// (c) One skin, listed out of node order, and nothing else moving: the joints are as they were
+/// (the skin's order, children in the file's order, a vertex's joints as written).
+#[test]
+fn one_skin_keeps_its_joint_numbers() {
+    let mut file = File::default();
+    let positions = file.floats(&ROOF[..3]);
+    let bones = file.bones(&[[1, 0, 0, 0]; 3]);
+    let weights = file.floats(&[[1.0, 0.0, 0.0, 0.0]; 3]);
+    let glb = file.glb(&format!(
+        r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions},"JOINTS_0":{bones},"WEIGHTS_0":{weights}}}}}]}}],
+        "nodes":[{{"name":"Hip","children":[1,2]}},{{"name":"Left"}},{{"name":"Right"}},{{"mesh":0,"skin":0}},
+                 {{"name":"Prop","mesh":0}}],
+        "skins":[{{"joints":[2,0,1]}}]"#
+    ));
+    let animation = load_gltf_animation(&glb).expect("animation");
+    let skeleton = animation.skeleton.as_ref().expect("a skeleton");
+    let names: Vec<&str> = skeleton.joints.iter().map(|j| j.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Right", "Hip", "Left"],
+        "a prop that does not move is no joint"
+    );
+    assert_eq!(skeleton.joints[1].children, [2, 0]);
+    assert_eq!(skeleton.root_joints, [1]);
+    assert_eq!(skeleton.rigid_from, 3);
+    for model in loaded(&glb) {
+        assert_eq!(
+            model.meshes[0].vertices.to_vertices()[0].joints,
+            [1.0, 0.0, 0.0, 0.0]
+        );
+    }
+}

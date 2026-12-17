@@ -39,6 +39,8 @@ pub use primitive::flat_corners;
 #[path = "models_gltf_report.rs"]
 mod report;
 pub use bake::require_source_geometry_hash;
+#[path = "models_gltf_skeleton.rs"]
+mod skeleton;
 #[path = "models_gltf_texture_io.rs"]
 mod texture_io;
 #[path = "models_gltf_texture_semantics.rs"]
@@ -499,6 +501,8 @@ fn import_gltf_with_textures(
 
     let morph_slots = morph::morph_slots(&gltf);
     let mut released_bounds = ([f32::MAX; 3], [f32::MIN; 3]);
+    // a skinned vertex's joints are its skin's: numbered as the file's skeleton (models_gltf_skeleton.rs)
+    let bones = skeleton::layout(&gltf, &buffer_data);
     for mesh in gltf.meshes() {
         let instances = mesh_instances[mesh.index()].clone();
         // Meshes reachable from no scene node would have no instances;
@@ -692,16 +696,9 @@ fn import_gltf_with_textures(
                         .map(|colors| multiply_rgba(colors[i], base_color))
                         .unwrap_or(base_color);
 
-                    let jv = if let Some(ref j) = joint_vals {
-                        [
-                            j[i][0] as f32,
-                            j[i][1] as f32,
-                            j[i][2] as f32,
-                            j[i][3] as f32,
-                        ]
-                    } else {
-                        [0.0; 4]
-                    };
+                    let jv = joint_vals
+                        .as_ref()
+                        .map_or([0.0; 4], |j| bones.vertex_joints(mesh.index(), j[i]));
                     let wv = if let Some(ref w) = weight_vals {
                         w[i]
                     } else {
@@ -1064,6 +1061,8 @@ fn load_gltf_staged_impl(
         (0..gltf.meshes().count()).map(|_| Vec::new()).collect();
 
     let morph_slots = morph::morph_slots(&gltf);
+    // a skinned vertex's joints are its skin's: numbered as the file's skeleton (models_gltf_skeleton.rs)
+    let bones = skeleton::layout(&gltf, &buffer_data);
     for mesh in gltf.meshes() {
         for primitive in mesh.primitives() {
             let reader = primitive.reader(|buf| buffer_data.get(buf.index()).map(|d| d.as_ref()));
@@ -1221,16 +1220,9 @@ fn load_gltf_staged_impl(
                     .as_ref()
                     .map(|colors| multiply_rgba(colors[i], base_color))
                     .unwrap_or(base_color);
-                let jv = if let Some(ref j) = joint_vals {
-                    [
-                        j[i][0] as f32,
-                        j[i][1] as f32,
-                        j[i][2] as f32,
-                        j[i][3] as f32,
-                    ]
-                } else {
-                    [0.0; 4]
-                };
+                let jv = joint_vals
+                    .as_ref()
+                    .map_or([0.0; 4], |j| bones.vertex_joints(mesh.index(), j[i]));
                 let wv = if let Some(ref w) = weight_vals {
                     w[i]
                 } else {
@@ -1374,6 +1366,8 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
         (0..gltf.meshes().count()).map(|_| Vec::new()).collect();
 
     let morph_slots = morph::morph_slots(&gltf);
+    // a skinned vertex's joints are its skin's: numbered as the file's skeleton (models_gltf_skeleton.rs)
+    let bones = skeleton::layout(&gltf, &buffer_data);
     for mesh in gltf.meshes() {
         for primitive in mesh.primitives() {
             let reader = primitive.reader(|buf| buffer_data.get(buf.index()).map(|d| d.as_ref()));
@@ -1432,16 +1426,9 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
             let mut vertices = Vec::with_capacity(positions.len());
             for i in 0..positions.len() {
                 let p = positions[i];
-                let jv = if let Some(ref j) = joint_vals {
-                    [
-                        j[i][0] as f32,
-                        j[i][1] as f32,
-                        j[i][2] as f32,
-                        j[i][3] as f32,
-                    ]
-                } else {
-                    [0.0; 4]
-                };
+                let jv = joint_vals
+                    .as_ref()
+                    .map_or([0.0; 4], |j| bones.vertex_joints(mesh.index(), j[i]));
                 let wv = if let Some(ref w) = weight_vals {
                     w[i]
                 } else {

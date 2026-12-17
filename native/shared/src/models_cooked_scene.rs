@@ -297,6 +297,8 @@ fn convert_animation(value: format::AnimationArchive) -> ModelAnimation {
                 .into_iter()
                 .map(|value| value as usize)
                 .collect(),
+            // (the archive keeps no rigid joints: every joint is a bone)
+            rigid_from: usize::MAX,
         })
     });
     let animations = Arc::new(

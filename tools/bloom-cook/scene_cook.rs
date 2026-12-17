@@ -9,7 +9,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// 3: emissive strength kept apart from the factor (scene format 3).
-pub(crate) const SCENE_RECIPE_VERSION: u32 = 3;
+/// 4: one skeleton for the file: every skin's bones, and moving nodes that carry meshes (a second
+/// skin's vertex joints renumbered).
+pub(crate) const SCENE_RECIPE_VERSION: u32 = 4;
 
 pub(crate) struct PreparedScene {
     pub(crate) archive: format::SceneArchive,

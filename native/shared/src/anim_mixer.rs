@@ -188,6 +188,7 @@ mod tests {
             skeleton: Some(Arc::new(SkeletonData {
                 joints: vec![joint(vec![1]), joint(vec![])],
                 root_joints: vec![0],
+                rigid_from: usize::MAX,
             })),
             animations: Arc::new(vec![slide(1), slide(0)]),
             ref_rest_rotations: None,

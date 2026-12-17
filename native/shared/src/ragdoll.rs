@@ -778,6 +778,7 @@ mod tests {
             SkeletonData {
                 joints,
                 root_joints: vec![0],
+                rigid_from: usize::MAX,
             },
             world,
         )
