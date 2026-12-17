@@ -679,10 +679,12 @@ pub(super) fn fabric_from_extras(
              metal (its map's blue channel is wear): set metallicFactor to 0"
         )
     });
+    let variation = |key: &str| cloth[key].as_f64().unwrap_or(0.0).clamp(0.0, 0.5) as f32;
     (
         Some(crate::models::MaterialFabric {
-            name: name.into(),
-            tile_m,
+            thread_width: variation("thread_width"),
+            thread_shade: variation("thread_shade"),
+            ..crate::models::MaterialFabric::new(name, tile_m)
         }),
         warning,
     )

@@ -139,10 +139,7 @@ fn cache_cloth(eng: &mut EngineState, handle: u64, wear: u8, metallic_factor: f3
                 .map(|(u, v)| [(u - 0.5) * 0.32, (v - 0.5) * 0.32])
                 .collect(),
         ),
-        fabric: Some(MaterialFabric {
-            name: "test_weave".into(),
-            tile_m: TILE_M,
-        }),
+        fabric: Some(MaterialFabric::new("test_weave", TILE_M)),
         indices: vec![0, 1, 2, 0, 2, 3],
         texture_idx: None,
         normal_texture_idx: None,

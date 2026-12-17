@@ -1423,6 +1423,8 @@ fn a_material_that_names_a_fabric_keeps_texcoord_1_and_the_fabric() {
             Some(crate::models::MaterialFabric {
                 name: "wool_tabby".into(),
                 tile_m: 0.04,
+                thread_width: 0.0,
+                thread_shade: 0.0,
             }),
             "{label}"
         );
@@ -1430,6 +1432,25 @@ fn a_material_that_names_a_fabric_keeps_texcoord_1_and_the_fabric() {
             mesh.secondary_tex_coords.as_deref(),
             Some(&[[0.2, 0.3], [0.8, 0.3], [0.2, 0.9]][..]),
             "{label}: a fabric's TEXCOORD_1 is kept exactly"
+        );
+    }
+    for (fields, expected) in [
+        (r#""thread_width":0.2,"thread_shade":0.16"#, [0.2, 0.16]),
+        (r#""thread_width":-1,"thread_shade":2"#, [0.0, 0.5]),
+        (r#""thread_width":1,"thread_shade":-0.1"#, [0.5, 0.0]),
+        (r#""thread_width":"wide","thread_shade":null"#, [0.0, 0.0]),
+        (r#""thread_shade":0.3"#, [0.0, 0.3]),
+    ] {
+        let glb = named(
+            &format!(r#"{{"cloth":{{"fabric":"wool_tabby","tile_m":0.04,{fields}}}}}"#),
+            true,
+        );
+        let model = load_gltf(&glb).unwrap();
+        let fabric = model.meshes[0].fabric.as_ref().unwrap();
+        assert_eq!(
+            [fabric.thread_width, fabric.thread_shade],
+            expected,
+            "{fields}"
         );
     }
     // an entry that cannot be used, and a fabric with no TEXCOORD_1 to lie in: no fabric, and

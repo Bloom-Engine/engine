@@ -8,7 +8,7 @@ use bloom_shared::renderer::fabric_layer::{FabricDesc, FabricFiles};
 use bloom_web_test_macro::test;
 
 /// A patch of 0.3 m of cloth in metres of cloth, its material asking for `fabric`.
-fn patch(eng: &mut EngineState, handle: u64, fabric: &str) {
+fn patch(eng: &mut EngineState, handle: u64, fabric: MaterialFabric) {
     let corner = |x: f32, y: f32| Vertex3D {
         position: [x, y, 0.0],
         normal: [0.0, 0.0, 1.0],
@@ -25,18 +25,14 @@ fn patch(eng: &mut EngineState, handle: u64, fabric: &str) {
     mesh.vertices = at.map(|(x, y)| corner(x, y)).to_vec().into();
     mesh.indices = vec![0, 1, 2, 0, 2, 3];
     mesh.secondary_tex_coords = Some(at.map(|(x, y)| [x, y]).to_vec());
-    mesh.fabric = Some(MaterialFabric {
-        name: fabric.into(),
-        tile_m: 0.02,
-    });
+    mesh.fabric = Some(fabric);
     mesh.roughness_factor = 0.8;
     mesh.double_sided = true;
     assert!(eng.renderer.cache_model_if_static(handle, &[mesh]));
 }
 
-/// The patch's picture, and how much its brightness varies over the middle of it (standard
-/// deviation over mean of the luminance).
-fn drawn(eng: &mut EngineState, handle: u64) -> (Vec<u8>, f64) {
+/// The patch's picture, mean brightness and contrast over the middle of it.
+fn drawn(eng: &mut EngineState, handle: u64) -> (Vec<u8>, f64, f64) {
     drawn_by(eng, handle, 3.0, &[])
 }
 
@@ -46,7 +42,7 @@ fn drawn_by(
     handle: u64,
     sun: f64,
     lamps: &[([f32; 3], f32)],
-) -> (Vec<u8>, f64) {
+) -> (Vec<u8>, f64, f64) {
     let (width, height, rgba) = render(eng, 2, |eng| {
         let r = &mut eng.renderer;
         r.begin_mode_3d(0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 24.0, 0.0);
@@ -80,11 +76,15 @@ fn drawn_by(
     }
     let mean = sum / count;
     let contrast = (squares / count - mean * mean).max(0.0).sqrt() / mean.max(1e-9);
-    (rgba, contrast)
+    (rgba, mean, contrast)
 }
 
 /// The fixture's fabric, "plain_weave", registered from its files.
 fn register(eng: &mut EngineState) {
+    register_with_tile(eng, 0.02);
+}
+
+fn register_with_tile(eng: &mut EngineState, tile_m: f64) {
     let folder = root().join("tests/fixtures/fabric");
     let file = |what: &str| {
         files::read_file(&folder.join(format!("plain_weave_{what}.png")))
@@ -92,8 +92,8 @@ fn register(eng: &mut EngineState) {
     };
     let (albedo, occlusion, roughness) = (file("albedo"), file("ao"), file("rough"));
     let (height, sheen, normal) = (file("height"), file("sheen"), file("normal"));
-    // 8 by 8 yarns on a tile of 2 cm, a plain weave (its repeat 2 by 2), a pale fuzz
-    let desc = FabricDesc::from_numbers(0.02, [8.0, 8.0], [2.0, 2.0], [0.8, 0.7, 0.6], 0.55);
+    // 8 by 8 yarns, a plain weave (its repeat 2 by 2), a pale fuzz
+    let desc = FabricDesc::from_numbers(tile_m, [8.0, 8.0], [2.0, 2.0], [0.8, 0.7, 0.6], 0.55);
     assert_eq!(
         eng.renderer.register_fabric_files(
             "plain_weave",
@@ -127,14 +127,14 @@ fn bare_engine() -> Option<EngineState> {
 fn fabric_from_files_shows_its_yarns() {
     let Some(mut eng) = bare_engine() else { return };
     eng.renderer.set_fabric_detail(2);
-    patch(&mut eng, 0x7001, "plain_weave");
-    patch(&mut eng, 0x7002, "another");
-    let (before, flat) = drawn(&mut eng, 0x7001);
-    let (other_before, _) = drawn(&mut eng, 0x7002);
+    patch(&mut eng, 0x7001, MaterialFabric::new("plain_weave", 0.02));
+    patch(&mut eng, 0x7002, MaterialFabric::new("another", 0.02));
+    let (before, _, flat) = drawn(&mut eng, 0x7001);
+    let (other_before, ..) = drawn(&mut eng, 0x7002);
 
     register(&mut eng);
-    let (after, woven) = drawn(&mut eng, 0x7001);
-    let (other_after, _) = drawn(&mut eng, 0x7002);
+    let (after, _, woven) = drawn(&mut eng, 0x7001);
+    let (other_after, ..) = drawn(&mut eng, 0x7002);
     let changed = before
         .chunks_exact(4)
         .zip(after.chunks_exact(4))
@@ -155,6 +155,68 @@ fn fabric_from_files_shows_its_yarns() {
     );
 }
 
+#[test]
+fn uneven_threads_keep_the_mean_brightness_of_the_fabric() {
+    let Some(mut eng) = bare_engine() else { return };
+    register(&mut eng);
+    let cloth = MaterialFabric::new("plain_weave", 0.02);
+    patch(&mut eng, 0x7001, cloth.clone());
+    patch(
+        &mut eng,
+        0x7002,
+        MaterialFabric {
+            thread_width: 0.0,
+            thread_shade: 0.0,
+            ..cloth.clone()
+        },
+    );
+    patch(
+        &mut eng,
+        0x7003,
+        MaterialFabric {
+            thread_width: 0.2,
+            thread_shade: 0.16,
+            ..cloth
+        },
+    );
+    for level in [0, 1, 2] {
+        eng.renderer.set_fabric_detail(level);
+        let (plain, ..) = drawn(&mut eng, 0x7001);
+        let (zero, mean, _) = drawn(&mut eng, 0x7002);
+        let (uneven, varied, _) = drawn(&mut eng, 0x7003);
+        assert!(plain == zero, "level {level}: zero changed the picture");
+        let changed = zero
+            .chunks_exact(4)
+            .zip(uneven.chunks_exact(4))
+            .filter(|(a, b)| a[..3] != b[..3])
+            .count();
+        println!("level {level}: {changed} pixels changed, brightness {mean:.3} to {varied:.3}");
+        assert!(
+            changed > (W * H / 4) as usize,
+            "level {level}: {changed} pixels changed"
+        );
+        assert!(
+            (varied - mean).abs() <= 0.03 * mean,
+            "level {level}: {mean} to {varied}"
+        );
+    }
+}
+
+#[test]
+fn thread_shade_still_shows_with_four_threads_per_pixel() {
+    let Some(mut eng) = bare_engine() else { return };
+    // A finer weave keeps the patch filling the picture.
+    register_with_tile(&mut eng, 0.001);
+    let mut cloth = MaterialFabric::new("plain_weave", 0.001);
+    patch(&mut eng, 0x7001, cloth.clone());
+    cloth.thread_shade = 0.16;
+    patch(&mut eng, 0x7002, cloth);
+    let (_, _, plain) = drawn(&mut eng, 0x7001);
+    let (_, _, shaded) = drawn(&mut eng, 0x7002);
+    println!("four threads per pixel: contrast {plain:.4} to {shaded:.4}");
+    assert!(shaded > plain + 0.005, "contrast {plain} to {shaded}");
+}
+
 /// A flame made of three lamps in one place lights cloth as one lamp of their strength does,
 /// beside a lamp from the other side about as strong as each of the three. (Where the three took
 /// both places among the strongest lights and the other took one of them a pixel further, the
@@ -163,13 +225,13 @@ fn fabric_from_files_shows_its_yarns() {
 fn lamps_in_one_place_light_cloth_as_one_lamp() {
     let Some(mut eng) = bare_engine() else { return };
     register(&mut eng);
-    patch(&mut eng, 0x7001, "plain_weave");
+    patch(&mut eng, 0x7001, MaterialFabric::new("plain_weave", 0.02));
     let (flame, other) = ([-0.8, 0.2, 0.4], [0.8, 0.1, 0.4]);
     for level in [2, 1] {
         eng.renderer.set_fabric_detail(level);
         for beside in [0.9, 1.1] {
-            let (one, _) = drawn_by(&mut eng, 0x7001, 0.0, &[(flame, 3.0), (other, beside)]);
-            let (three, _) = drawn_by(
+            let (one, ..) = drawn_by(&mut eng, 0x7001, 0.0, &[(flame, 3.0), (other, beside)]);
+            let (three, ..) = drawn_by(
                 &mut eng,
                 0x7001,
                 0.0,

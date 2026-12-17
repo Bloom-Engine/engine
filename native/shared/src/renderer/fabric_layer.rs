@@ -6,8 +6,8 @@
 //!
 //! A fabric is three textures with full mip chains: a colour multiplier with mean 1 (stored
 //! over a per-channel range, in an sRGB format) with the occlusion between the yarns in
-//! alpha; roughness, height and fuzz coverage packed; and the normals: each level holds the
-//! mean normal of the yarns under a texel and their spread about it along u and v, built
+//! alpha; roughness, height, fuzz coverage and the warp's share packed; and the normals.
+//! Each level holds the mean normal of the yarns under a texel and their spread along u and v, built
 //! here from the fabric's ordinary normal map (`normal_moment_mips`), so that a light on a
 //! pixel's worth of yarns is the mean of what each takes, at every distance. The variant is the scene shader with a few
 //! edits (`fabric_shader_source`) and shaders/common/fabric_layer.wgsl appended: no pass, and
@@ -59,6 +59,7 @@ pub struct FabricMaps<'a> {
     /// rgb: multiplier / range, sRGB encoded. a: occlusion between the yarns.
     pub colour: &'a [u8],
     /// r: roughness. g: height, 0 the deepest hollow. b: how much of the texel is fuzz.
+    /// Registration fills alpha from the normal map.
     pub packed: &'a [u8],
     /// Tangent space, +Y up, as glTF's.
     pub normal: &'a [u8],
@@ -82,6 +83,7 @@ pub enum FabricError {
 
 struct Fabric {
     tile_m: f32,
+    yarns: [f32; 2],
     repeats: [f32; 2],
     range: [f32; 3],
     mean_roughness: f32,
@@ -125,6 +127,7 @@ pub(super) struct FabricLayer {
     /// Material name endings whose cells are not moved (`set_fabric_material_shift`).
     unshifted: Vec<String>,
     layout: Option<gpu::BindGroupLayout>,
+    thread_shade: Option<gpu::TextureView>,
     /// Every form a frame can ask for, made when it is first asked for (`Renderer::fabric_pipeline`).
     pipelines: Option<[std::sync::OnceLock<MeshPipelines>; FORMS]>,
     /// `set_fabric_level_by_size(false)`.
@@ -184,6 +187,7 @@ struct FabricUniforms {
     seen_fuzz: [[f32; 4]; 8],
     seen_fuzz_turn: [[f32; 4]; 8],
     seen_sky: [f32; 8],
+    threads: [f32; 4],
 }
 
 fn srgb_to_linear(v: f32) -> f32 {
@@ -437,6 +441,55 @@ pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32
     out
 }
 
+/// A warp curves across u, a weft across v. Their shares follow how much the normals
+/// vary each way over a third of a yarn, across the tile's edges too.
+fn packed_with_warp(maps: &FabricMaps<'_>, yarns: [u32; 2]) -> Vec<u8> {
+    let size = maps.size as usize;
+    let [rx, ry] = yarns.map(|n| (size as f32 / (6.0 * n as f32)).round().max(1.0) as usize);
+    let count = ((2 * rx + 1) * (2 * ry + 1)) as f64;
+    let mut packed = maps.packed.to_vec();
+    // Keep column sums so even a wide window costs two rows per row of cloth.
+    let mut columns = vec![[0.0; 4]; size];
+    let add_row = |columns: &mut [[f64; 4]], row: usize, sign: f64| {
+        let start = (row % size) * size * 4;
+        for (sum, texel) in columns.iter_mut().zip(maps.normal[start..].chunks_exact(4)) {
+            // The scale cancels in the ratio, as does the sign of y in rows running down.
+            let (x, y) = (texel[0] as f64, texel[1] as f64);
+            sum[0] += sign * x;
+            sum[1] += sign * y;
+            sum[2] += sign * x * x;
+            sum[3] += sign * y * y;
+        }
+    };
+    for row in size - ry..size + ry {
+        add_row(&mut columns, row, 1.0);
+    }
+    for y in 0..size {
+        add_row(&mut columns, y + ry, 1.0);
+        let mut sum = [0.0; 4];
+        for col in size - rx..size + rx {
+            for c in 0..4 {
+                sum[c] += columns[col % size][c];
+            }
+        }
+        for x in 0..size {
+            for c in 0..4 {
+                sum[c] += columns[(x + rx) % size][c];
+            }
+            let [u, v, uu, vv] = sum.map(|s| s / count);
+            let (vx, vy) = (uu - u * u, vv - v * v);
+            // Below half a byte of spread there is little to tell the two apart.
+            let warp = if vx + vy <= 0.25 { 0.5 } else { vx / (vx + vy) };
+            packed[(y * size + x) * 4 + 3] = (warp * 255.0).round() as u8;
+            for c in 0..4 {
+                sum[c] -= columns[(x + size - rx) % size][c];
+            }
+        }
+        add_row(&mut columns, y + size - ry, -1.0);
+    }
+    packed
+}
+
 /// The normal map's mip chain, largest first, as the variant reads it: xy the mean normal's
 /// (the mean of the unit normals under the texel, so shorter than one where they disagree),
 /// zw the standard deviation of their x and y about it. A light on a pixel's worth of yarns
@@ -555,6 +608,7 @@ fn layout(device: &gpu::Device) -> gpu::BindGroupLayout {
             texture(13),
             sampler(14),
             uniform(15, gpu::ShaderStages::FRAGMENT),
+            texture(16),
         ],
     })
 }
@@ -564,14 +618,14 @@ fn upload(
     queue: &gpu::Queue,
     label: &'static str,
     format: gpu::TextureFormat,
-    size: u32,
+    [width, height]: [u32; 2],
     levels: &[&[u8]],
 ) -> gpu::TextureView {
     let texture = device.create_texture(&gpu::TextureDescriptor {
         label: Some(label),
         size: gpu::Extent3d {
-            width: size,
-            height: size,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: levels.len() as u32,
@@ -581,8 +635,11 @@ fn upload(
         usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    let bytes_per_texel = format.block_copy_size(None).unwrap();
     for (level, data) in levels.iter().enumerate() {
-        let edge = (size >> level).max(1);
+        let width = (width >> level).max(1);
+        let height = (height >> level).max(1);
+        debug_assert_eq!(data.len(), (width * height * bytes_per_texel) as usize);
         queue.write_texture(
             gpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -593,12 +650,12 @@ fn upload(
             data,
             gpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * edge),
-                rows_per_image: Some(edge),
+                bytes_per_row: Some(bytes_per_texel * width),
+                rows_per_image: Some(height),
             },
             gpu::Extent3d {
-                width: edge,
-                height: edge,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -669,7 +726,7 @@ impl Renderer {
         let packed = super::texture_store::build_rgba_mip_chain(
             maps.size,
             maps.size,
-            maps.packed,
+            &packed_with_warp(maps, desc.yarns),
             false,
             false,
             None,
@@ -698,7 +755,7 @@ impl Renderer {
                 &self.queue,
                 "fabric_colour",
                 gpu::TextureFormat::Rgba8UnormSrgb,
-                maps.size,
+                [maps.size; 2],
                 &colour,
             ),
             upload(
@@ -706,7 +763,7 @@ impl Renderer {
                 &self.queue,
                 "fabric_packed",
                 gpu::TextureFormat::Rgba8Unorm,
-                maps.size,
+                [maps.size; 2],
                 &chain_levels(&packed),
             ),
             upload(
@@ -714,7 +771,7 @@ impl Renderer {
                 &self.queue,
                 "fabric_normal",
                 gpu::TextureFormat::Rgba8Unorm,
-                maps.size,
+                [maps.size; 2],
                 &normal_levels,
             ),
         ];
@@ -745,6 +802,7 @@ impl Renderer {
             name.to_owned(),
             Fabric {
                 tile_m: desc.tile_m,
+                yarns: desc.yarns.map(|n| n as f32),
                 repeats,
                 range: desc.range,
                 mean_roughness: (mean_roughness as f32).max(0.01),
@@ -768,6 +826,7 @@ impl Renderer {
         );
         if self.fabric_layer.pipelines.is_none() {
             self.fabric_layer.layout = Some(layout(&self.device));
+            self.fabric_layer.thread_shade = Some(thread_shade::table(&self.device, &self.queue));
             self.fabric_layer.pipelines = Some(Default::default());
             self.fabric_layer.cold = true;
         }
@@ -950,6 +1009,12 @@ impl Renderer {
                     seen_fuzz: fabric.seen.fuzz[0],
                     seen_fuzz_turn: fabric.seen.fuzz[1],
                     seen_sky: fabric.seen.sky,
+                    threads: [
+                        mesh.asked.thread_width,
+                        mesh.asked.thread_shade,
+                        fabric.yarns[0],
+                        fabric.yarns[1],
+                    ],
                 }),
                 usage: gpu::BufferUsages::UNIFORM,
             });
@@ -1004,6 +1069,7 @@ impl Renderer {
                     binding: 15,
                     resource: uniform.as_entire_binding(),
                 },
+                texture(16, self.fabric_layer.thread_shade.as_ref()?),
             ],
         });
         Some((uniform, group))
@@ -1539,6 +1605,8 @@ pub(super) fn fabric_shader_source(base: &str, lamps: bool) -> String {
 mod files;
 #[path = "fabric_fuzz_fit.rs"]
 mod fuzz_fit;
+#[path = "fabric_thread_shade.rs"]
+mod thread_shade;
 #[path = "fabric_visible.rs"]
 mod visible;
 pub use files::FabricFiles;
@@ -1553,10 +1621,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_fabric_uniform_matches_the_shader() {
+        use std::mem::{align_of, offset_of, size_of};
+        let source = fabric_shader_source(SCENE_SHADER, false);
+        let module = gpu::naga::front::wgsl::parse_str(&source).unwrap();
+        let uniform = module
+            .types
+            .iter()
+            .map(|(_, ty)| ty)
+            .find(|ty| ty.name.as_deref() == Some("FabricUniforms"))
+            .unwrap();
+        let gpu::naga::TypeInner::Struct { members, span } = &uniform.inner else {
+            panic!("expected a uniform struct");
+        };
+        assert_eq!(align_of::<FabricUniforms>(), 16);
+        assert_eq!(size_of::<FabricUniforms>(), 976);
+        assert_eq!(*span as usize, size_of::<FabricUniforms>());
+        let offsets = [
+            offset_of!(FabricUniforms, tile),
+            offset_of!(FabricUniforms, range),
+            offset_of!(FabricUniforms, sheen),
+            offset_of!(FabricUniforms, sheen_albedo),
+            offset_of!(FabricUniforms, sheen_albedo) + 16,
+            offset_of!(FabricUniforms, relief),
+            offset_of!(FabricUniforms, sheen_a),
+            offset_of!(FabricUniforms, sheen_a) + 16,
+            offset_of!(FabricUniforms, sheen_b),
+            offset_of!(FabricUniforms, sheen_b) + 16,
+            offset_of!(FabricUniforms, sheen_far),
+            offset_of!(FabricUniforms, sheen_far_turn),
+            offset_of!(FabricUniforms, seen_base),
+            offset_of!(FabricUniforms, seen_base_turn),
+            offset_of!(FabricUniforms, seen_fuzz),
+            offset_of!(FabricUniforms, seen_fuzz_turn),
+            offset_of!(FabricUniforms, seen_sky),
+            offset_of!(FabricUniforms, seen_sky) + 16,
+            offset_of!(FabricUniforms, threads),
+        ];
+        assert_eq!(members.len(), offsets.len());
+        for (member, offset) in members.iter().zip(offsets) {
+            assert_eq!(member.offset as usize, offset, "{:?}", member.name);
+        }
+    }
+
+    #[test]
+    fn the_packed_map_finds_the_upper_yarn_from_its_curve() {
+        let size = 64;
+        let packed = [12, 34, 56, 255].repeat(size * size);
+        // Round warps on the left, round wefts on the right. Rows run down.
+        let mut normal = Vec::new();
+        for y in 0..size {
+            for x in 0..size {
+                let across = |i: usize| (i % 16) as f32 / 8.0 - 0.9375;
+                let (u, v) = if x < 32 {
+                    (across(x), 0.0)
+                } else {
+                    (0.0, -across(y))
+                };
+                let z = (1.0 - u * u - v * v).sqrt();
+                normal.extend([u, v, z].map(|n| ((n + 1.0) * 127.5).round() as u8));
+                normal.push(255);
+            }
+        }
+        let maps = FabricMaps {
+            size: size as u32,
+            colour: &packed,
+            packed: &packed,
+            normal: &normal,
+        };
+        let map = packed_with_warp(&maps, [4, 4]);
+        for (x, y, warp) in [(4, 8, 255), (27, 8, 255), (40, 4, 0), (40, 59, 0)] {
+            let at = (y * size + x) * 4;
+            assert_eq!(map[at..at + 4], [12, 34, 56, warp]);
+        }
+        let flat = packed_with_warp(
+            &FabricMaps {
+                normal: &packed,
+                ..maps
+            },
+            [4, 4],
+        );
+        assert!(flat.chunks_exact(4).all(|t| t[3] == 128));
+    }
+
+    #[test]
     fn the_variant_validates_on_every_scene_shader_with_and_without_the_prepass() {
-        // (textures, samplers) declared, without and with virtual shadows
-        let mut most = [[0usize; 2]; 2];
-        for shading in mobile_shading::every_scene_shader(SCENE_SHADER) {
+        let shaders = mobile_shading::every_scene_shader(SCENE_SHADER);
+        for (name, shading) in ["full", "mobile", "low tier"].into_iter().zip(shaders) {
+            let mut most = [[[0usize; 2]; 2]; 2];
             for clustered in [false, true] {
                 for virtual_shadows in [false, true] {
                     let base = specialized_scene_shader_source_from(
@@ -1588,10 +1740,10 @@ mod tests {
                             + fabric.matches("sum += shade_pbr_f0_lamp(").count();
                         assert!(lamps >= 2, "point and spot lights: {lamps}");
                         assert_eq!(fabric.matches("fn shade_pbr_f0_lamp(").count(), 1);
-                        for code in [
-                            fabric.clone(),
-                            blended_if_whole(&fabric),
-                            layered_pbr_scene::strip_prepassed_discard(&fabric),
+                        for (prepass, code) in [
+                            (false, fabric.clone()),
+                            (false, blended_if_whole(&fabric)),
+                            (true, layered_pbr_scene::strip_prepassed_discard(&fabric)),
                         ] {
                             let module = gpu::naga::front::wgsl::parse_str(&code)
                                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
@@ -1620,18 +1772,19 @@ mod tests {
                                     })
                                     .count()
                             };
-                            most[virtual_shadows as usize] = [
-                                most[virtual_shadows as usize][0].max(count(false)),
-                                most[virtual_shadows as usize][1].max(count(true)),
-                            ];
+                            let peak = &mut most[prepass as usize][virtual_shadows as usize];
+                            peak[0] = peak[0].max(count(false));
+                            peak[1] = peak[1].max(count(true));
                         }
                     }
                 }
             }
-        }
-        println!("fabric variant, most textures and samplers: {most:?}");
-        for [textures, samplers] in most {
-            assert!(textures <= 16 && samplers <= 16, "{most:?}");
+            for (prepass, counts) in [false, true].into_iter().zip(most) {
+                println!("fabric {name}, prepass {prepass}, most textures and samplers without and with virtual shadows: {counts:?}");
+                for [textures, samplers] in counts {
+                    assert!(textures <= 16 && samplers <= 16, "{counts:?}");
+                }
+            }
         }
     }
 
