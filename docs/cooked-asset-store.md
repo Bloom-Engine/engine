@@ -48,6 +48,28 @@ Logical IDs are relative slash-separated ASCII identifiers. Empty components,
 Dots within a component are preserved; `chair.v2` and `chair.v3` cannot map to
 the same manifest.
 
+### Texture arrays, outside the store
+
+```shell
+cargo run --release --manifest-path tools/bloom-cook/Cargo.toml -- \
+  texture-array out/terrain/albedo grass.png dirt.png rock.png
+
+cargo run --release --manifest-path tools/bloom-cook/Cargo.toml -- \
+  texture-array out/terrain/normal grass_n.png dirt_n.png rock_n.png --normal
+```
+
+`texture-array` writes the layers of one 2D array, with every mip, as two files: `albedo.bc7.ktx2`
+and `albedo.astc.ktx2`. Both are 4x4 blocks, a quarter of RGBA8's memory: six 2048 layers with mips
+take 32 MiB instead of 128. The order of the files is the order of the layers. `--linear` is for data
+that is no colour, `--normal` for normal maps, and `--family bc` or `--family astc` writes one file.
+
+Which file a device can use depends on its GPU: BC7 on Direct3D 12 and desktop GPUs, ASTC on Apple's
+mobile devices and most Android ones. A package for one platform can leave the other file out. **A web
+package must ship both:** the browser's device decides.
+
+The report gives each layer's error against its source: a signal-to-noise ratio, or for normals the
+angle between the stored and the decoded direction. The engine does not load these files yet.
+
 ### Store/cache location
 
 The final positional argument is the complete store and cache root. There is
