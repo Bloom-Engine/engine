@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_device_reads_the_file_it_samples_first() {
-        let (bc, astc) = ("ground.bc7.ktx2", "ground.astc.ktx2");
+        let (bc, astc) = ("ground.bc.ktx2", "ground.astc.ktx2");
         assert_eq!(files(BC, "ground"), [bc, astc]);
         assert_eq!(files(ASTC, "ground"), [astc, bc]);
         assert_eq!(files(BC | ASTC, "ground"), [bc, astc]);
