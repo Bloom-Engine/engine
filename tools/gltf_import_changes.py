@@ -7,6 +7,8 @@ specular or IOR values.
     python3 tools/gltf_import_changes.py <folder or file> ...
     python3 tools/gltf_import_changes.py --self-test
 
+STEP keys and mistimed movement are listed only where a bone moves differently by more than 0.001, or
+where the values cannot be read here.
 Reads .glb and .gltf files and changes nothing. Exit code 0, also when models are listed."""
 import json
 import os
@@ -51,8 +53,11 @@ def read(path):
     return json.loads(data[20:20 + size]), data[28 + size:]
 
 
-def keys_of(document, chunk, folder, index):
-    """The times at an accessor, or None when they cannot be read here."""
+SEEN = 0.001  # the least change of a position, a quaternion's part or a scale that counts
+
+
+def values_of(document, chunk, folder, index):
+    """The rows of a float accessor, or None when they cannot be read here."""
     accessor = document["accessors"][index]
     view = document.get("bufferViews", [])[accessor["bufferView"]] if "bufferView" in accessor else None
     if view is None or "sparse" in accessor or accessor["componentType"] != 5126:
@@ -64,12 +69,35 @@ def keys_of(document, chunk, folder, index):
             return None
         with open(path, "rb") as file:
             chunk = file.read()
+    parts = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}.get(accessor.get("type", "SCALAR"), 1)
     start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
-    stride = view.get("byteStride", 4)
+    stride = view.get("byteStride", 4 * parts)
     try:
-        return [struct.unpack_from("<f", chunk, start + i * stride)[0] for i in range(accessor["count"])]
+        return [struct.unpack_from(f"<{parts}f", chunk, start + i * stride) for i in range(accessor["count"])]
     except struct.error:
         return None
+
+
+def differ(a, b):
+    return any(abs(x - y) > SEEN for x, y in zip(a, b))
+
+
+def at(times, rows, time):
+    """The rows blended at a time."""
+    after = next((i for i, key in enumerate(times) if key > time), len(times))
+    if after == 0 or after == len(times):
+        return rows[0 if after == 0 else -1]
+    before, span = after - 1, times[after] - times[after - 1]
+    share = (time - times[before]) / span
+    return [x + (y - x) * share for x, y in zip(rows[before], rows[after])]
+
+
+def out_of_time(own, used, rows):
+    """Whether a movement read at the `used` times was seen to go another way than at its `own`."""
+    if None in (own, used, rows) or len(rows) != len(own) or len(used) < len(own):
+        return True
+    own, used = [time for time, in own], [time for time, in used][:len(own)]
+    return own != used and any(differ(at(own, rows, time), at(used, rows, time)) for time in own + used)
 
 
 def animations(document, chunk, folder, found):
@@ -77,7 +105,7 @@ def animations(document, chunk, folder, found):
     bones = set(skins[0]["joints"]) if skins else set()
     for animation in document.get("animations", []):
         name = animation.get("name", "")
-        times = {}
+        times, moves = {}, {}
         for channel in animation["channels"]:
             target = channel["target"]
             path = target["path"]
@@ -88,12 +116,16 @@ def animations(document, chunk, folder, found):
             if way == "CUBICSPLINE":
                 found.setdefault("curve", set()).add(name)
             elif way == "STEP":
-                found.setdefault("step", set()).add(name)
+                rows = values_of(document, chunk, folder, sampler["output"])
+                if rows is None or any(differ(a, b) for a, b in zip(rows, rows[1:])):
+                    found.setdefault("step", set()).add(name)
             if document["accessors"][sampler["output"]]["componentType"] != 5126:
                 found.setdefault("integer" if path == "rotation" else "left out", set()).add(name)
             times.setdefault(target["node"], {})[path] = sampler["input"]
+            if path == "translation":
+                moves[target["node"]] = sampler["output"], way
         count = lambda index: document["accessors"][index]["count"]
-        for paths in times.values():
+        for node, paths in times.items():
             if "translation" not in paths:
                 continue
             own = paths["translation"]
@@ -109,8 +141,9 @@ def animations(document, chunk, folder, found):
                 continue
             if used == own:
                 continue
-            a, b = (keys_of(document, chunk, folder, index) for index in (own, used))
-            if a is None or b is None or b[:len(a)] != a:
+            output, way = moves[node]
+            rows = None if way == "CUBICSPLINE" else values_of(document, chunk, folder, output)
+            if out_of_time(*(values_of(document, chunk, folder, index) for index in (own, used)), rows):
                 found.setdefault("times", set()).add(name)
 
 
@@ -220,6 +253,13 @@ def self_test():
                                      {"sampler": 2, "target": {"node": 9, "path": "scale"}}]}],
     }
     assert set(changes(bones, times)) == {"times", "integer", "step"}, changes(bones, times)
+    # with the positions at hand: standing still is not listed, nor is a step between equal values
+    for end, expected in ((0.0, {"integer"}), (1.0, {"times", "integer", "step"})):
+        moved = json.loads(json.dumps(bones))
+        moved["bufferViews"].append({"buffer": 0, "byteOffset": 20, "byteLength": 24})
+        moved["accessors"][2] = {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"}
+        seen = changes(moved, times + struct.pack("<6f", 0, 0, 0, end, 0, 0))
+        assert set(seen) == expected, (end, seen)
     bones["animations"][0]["samplers"][1]["input"] = 0
     assert set(changes(bones, times)) == {"integer", "step"}, changes(bones, times)
     lamp = {"name": "lamp", "emissiveFactor": [1, 1, 1],
