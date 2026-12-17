@@ -497,3 +497,118 @@ fn faces_that_lose_casters_together_are_redrawn_together() {
          from a fresh drawing"
     );
 }
+
+/// Column-major `a * b`.
+fn mul4(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut out = [[0.0f32; 4]; 4];
+    for c in 0..4 {
+        for r in 0..4 {
+            out[c][r] = (0..4).map(|k| a[k][r] * b[c][k]).sum();
+        }
+    }
+    out
+}
+
+/// A door leaf 0.1 m thick, 2 m high and 1.5 m wide, hinged at (1.5, 0, -0.75) and turned `yaw`
+/// radians about it: at 0 it stands in the plane x = 1.5 between the lamp and the room behind.
+fn door_leaf(yaw: f32) -> [[f32; 4]; 4] {
+    let leaf = placed(0.1, 2.0, 1.5, 0.0, 1.0, 0.75);
+    let (s, c) = yaw.sin_cos();
+    let mut turn = placed(1.0, 1.0, 1.0, 1.5, 0.0, -0.75);
+    turn[0] = [c, 0.0, -s, 0.0];
+    turn[2] = [s, 0.0, c, 0.0];
+    mul4(turn, leaf)
+}
+
+/// A door that swings open in a lamp's light (a static scene node moved by its transform) lets
+/// the lamp into the room behind it within a few frames of stopping, and shuts it out again as
+/// quickly: the face that held the shut leaf is drawn again, not kept until a rebuild comes round.
+#[test]
+fn a_door_that_opens_lets_the_lamp_in_within_a_few_frames() {
+    let _guard = lock_rt_goldens();
+    let Some((mut eng, _)) = try_engine_rt().expect("a high-tier GPU device") else {
+        eprintln!("skip: no high-tier GPU device");
+        return;
+    };
+    eng.renderer.set_shadows_enabled(true);
+    if !eng.renderer.set_local_light_shadows(2, 512)
+        || !eng.renderer.local_light_shadows_on_scene_models()
+    {
+        eprintln!("skip: no local-light shadows on scene models here");
+        return;
+    }
+    let mut add = |color: [f32; 4], transform: [[f32; 4]; 4]| {
+        let (vertices, indices) = cube_verts(0.5, color);
+        let node = eng.scene.create_node();
+        eng.scene.update_geometry(node, vertices, indices);
+        eng.scene.set_transform(node, transform);
+        node
+    };
+    add(
+        [0.5, 0.5, 0.5, 1.0],
+        placed(14.0, 0.2, 14.0, 0.0, -0.1, 0.0),
+    );
+    add([1.0, 0.1, 0.1, 1.0], placed(1.0, 1.0, 1.0, 3.0, 0.5, 0.0));
+    let door = add([0.4, 0.3, 0.2, 1.0], door_leaf(0.0));
+    let open = std::f32::consts::FRAC_PI_2;
+    let frame = |eng: &mut EngineState, yaw: f32| -> Vec<u8> {
+        eng.scene.set_transform(door, door_leaf(yaw));
+        render(eng, 1, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 40.0, 255.0);
+            r.begin_mode_3d(-1.0, 4.0, 6.0, 2.0, 0.5, 0.0, 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.02);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+            r.add_point_light_with_shadow(0.0, 1.5, 0.0, 10.0, 1.0, 1.0, 1.0, 12.0);
+        })
+        .2
+    };
+    let settle = |eng: &mut EngineState, yaw: f32| {
+        let mut last = Vec::new();
+        for _ in 0..40 {
+            last = frame(eng, yaw);
+        }
+        last
+    };
+    // The red box, found where the lamp lights it with the door open (maps drawn afresh).
+    let lit = settle(&mut eng, open);
+    let red: Vec<bool> = lit
+        .chunks_exact(4)
+        .map(|p| p[0] > p[1].max(p[2]).saturating_add(40))
+        .collect();
+    let (lit_red, pixels) = mean_where(&lit, &red);
+    assert!(
+        pixels > 200,
+        "the red box is not in the picture: {pixels} pixels"
+    );
+    assert!(eng.renderer.set_local_light_shadows(2, 256));
+    assert!(eng.renderer.set_local_light_shadows(2, 512));
+    let (shut_red, _) = mean_where(&settle(&mut eng, 0.0), &red);
+    assert!(
+        shut_red < lit_red - 10.0,
+        "the shut door does not shadow the box: {shut_red:.1} against {lit_red:.1} lit"
+    );
+    // Frames after the swing ends until the box is within `near` of where it ends up.
+    let swing = |eng: &mut EngineState, from: f32, to: f32, goal: f64| -> usize {
+        for k in 1..=30 {
+            frame(eng, from + (to - from) * k as f32 / 30.0);
+        }
+        (0..60)
+            .find(|_| (mean_where(&frame(eng, to), &red).0 - goal).abs() < 3.0)
+            .unwrap_or(60)
+    };
+    let opened = swing(&mut eng, 0.0, open, lit_red);
+    let shut = swing(&mut eng, open, 0.0, shut_red);
+    eprintln!(
+        "door: box {lit_red:.1} lit, {shut_red:.1} shut; lit {opened} frames after opening, dark \
+         {shut} after shutting"
+    );
+    assert!(
+        opened <= 6,
+        "the room stayed dark {opened} frames after the door opened"
+    );
+    assert!(
+        shut <= 6,
+        "the room stayed lit {shut} frames after the door shut"
+    );
+}
