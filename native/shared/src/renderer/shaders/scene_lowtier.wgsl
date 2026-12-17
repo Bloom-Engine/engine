@@ -13,7 +13,7 @@
 // `light_diffuse`, `light_f0`, `roughness`, and the canonical base-colour sample.
 fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     var n = normalize(in.normal);
-    set_strand_flow(in.world_pos, in.uv, n, material.uv_transforms[0].w);
+    set_strand_flow(in.world_pos, in.uv, n, in.tangent, material.uv_transforms[0].w);
     let optical_uv = eye_uv(in.uv, in, material.uv_transforms[1].w);
     let base_uv = material_uv(
         optical_uv, material.uv_transforms[0], material.uv_transforms[1],
