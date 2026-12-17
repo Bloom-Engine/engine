@@ -1385,7 +1385,11 @@ fn report_stats(stats: std::sync::Arc<render::AudioStats>) {
 }
 
 /// `BLOOM_MEM_STATS=1`: the process's physical memory footprint once a second
-/// (Apple platforms), to watch for growth.
+/// (Apple platforms), to watch for growth. Then where it is, as the kernel
+/// counts it: graphics (the GPU's own), cpu (the process's anonymous memory:
+/// its heap, decoded pictures and sound, the engine's and the game's own
+/// data), compressed (anonymous memory the system compressed) and external
+/// (file pages and memory others mapped in); then the engine's GPU counters.
 #[cfg(target_vendor = "apple")]
 pub fn report_memory() {
     #[repr(C)]
@@ -1437,9 +1441,13 @@ pub fn report_memory() {
             } == 0;
             if ok {
                 eprintln!(
-                    "bloom mem: footprint {} MB, graphics (device) {} MB{}",
+                    "bloom mem: footprint {} MB, graphics (device) {} MB, cpu {} MB, compressed \
+                     {} MB, external {} MB{}",
                     info.phys_footprint >> 20,
                     info.device >> 20,
+                    info.internal >> 20,
+                    info.compressed >> 20,
+                    info.external >> 20,
                     crate::app_services::memory_figures::log_line()
                 );
             }
