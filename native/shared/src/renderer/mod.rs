@@ -84,6 +84,7 @@ mod material_api;
 pub mod material_indirection;
 pub(crate) mod material_instancing;
 mod mobile_shading;
+mod model_cache;
 mod model_draw;
 mod model_material;
 mod model_rigid;
@@ -119,6 +120,7 @@ mod shaders;
 mod shadow_pass;
 pub(crate) mod shared_textures;
 mod skin_boundary;
+mod skin_lod;
 mod skin_profile;
 pub mod skin_scattering;
 mod sorted_transparency;
@@ -1507,6 +1509,7 @@ pub struct Renderer {
     // Cached model GPU buffers (static AND skinned — skinned VBs keep
     // raw bind-pose joint indices; the scene VS skins them per draw)
     model_gpu_cache: HashMap<u64, Option<Vec<GpuMesh>>>,
+    skin_lod: skin_lod::SkinLods,
     texture_streaming: texture_streaming::TextureStreaming,
     shared_textures: shared_textures::SharedTextures,
     /// Original model-mesh indices represented by a compact compatibility-only
@@ -8537,6 +8540,7 @@ impl Renderer {
             persistent_vb_3d_capacity: vb_3d_cap,
             persistent_ib_3d_capacity: ib_3d_cap,
             model_gpu_cache: HashMap::new(),
+            skin_lod: Default::default(),
             texture_streaming: Default::default(),
             shared_textures: Default::default(),
             #[cfg(feature = "models3d")]
@@ -12580,6 +12584,11 @@ impl Renderer {
     }
 
     pub fn begin_frame(&mut self) {
+        self.begin_frame_at(self.skin_lod.start.elapsed().as_secs_f64());
+    }
+
+    pub(crate) fn begin_frame_at(&mut self, time: f64) {
+        self.begin_skin_lod_frame(time);
         self.texture_streaming_tick();
         self.lighting_upload_tracker.begin_frame();
         self.cull_frame_stats.begin_frame();
@@ -14160,75 +14169,15 @@ impl Renderer {
         }
     }
 
-    // Cached model GPU buffers
-
-    /// Check if a model's GPU buffers are cached (or marked uncacheable).
-    pub fn is_model_in_cache(&self, handle_bits: u64) -> bool {
-        self.model_gpu_cache.contains_key(&handle_bits)
-    }
-
-    /// True if a cached model carries skin weights (recorded at cache
-    /// time by `cache_model_if_static`). Drives the FFI routing between
-    /// `draw_model_cached` and `draw_model_cached_skinned` without a
-    /// per-frame vertex rescan.
-    pub fn is_model_skinned(&self, handle_bits: u64) -> bool {
-        self.model_skinned.contains(&handle_bits)
-    }
-
-    /// Returns true if the model was cached successfully (static model).
-    /// Skinned models cache too — their VBs keep the RAW bind-pose joint
-    /// indices and the scene VS skins them via the per-draw uniform's
-    /// joint offset (see `draw_model_cached_skinned`). The name + bool
-    /// stay for the callers; skinned-ness is remembered separately so
-    /// the FFI can route to the skinned cached draw in O(1).
     #[cfg(feature = "models3d")]
-    pub fn cache_model_if_static<M>(&mut self, handle_bits: u64, meshes: &[M]) -> bool
-    where
-        M: std::borrow::Borrow<crate::models::MeshData>,
-    {
-        self.cache_model_if_static_with_transforms(handle_bits, meshes, &[])
-    }
-
-    #[cfg(feature = "models3d")]
-    pub fn cache_model_if_static_with_transforms<M>(
+    fn upload_placements(
         &mut self,
-        handle_bits: u64,
-        meshes: &[M],
+        meshes: &[&crate::models::MeshData],
         mesh_transforms: &[[[f32; 4]; 4]],
-    ) -> bool
-    where
-        M: std::borrow::Borrow<crate::models::MeshData>,
-    {
-        if let Some(entry) = self.model_gpu_cache.get(&handle_bits) {
-            return entry.is_some();
-        }
-        let meshes: Vec<&crate::models::MeshData> =
-            meshes.iter().map(std::borrow::Borrow::borrow).collect();
-
-        // Check if any vertex is skinned — cached alongside the meshes so
-        // per-frame draws don't rescan every vertex.
-        let is_skinned = meshes.iter().any(|m| m.vertices.any_skin());
-        if is_skinned {
-            self.model_skinned.insert(handle_bits);
-        }
-        if meshes
-            .iter()
-            .any(|mesh| mesh.alpha_mode == MaterialAlphaMode::Blend)
-        {
-            self.model_blended.insert(handle_bits);
-        }
-        if meshes
-            .iter()
-            .any(|mesh| mesh.alpha_mode == MaterialAlphaMode::Blend && mesh.layered_pbr.is_active())
-        {
-            self.model_layered_blended.insert(handle_bits);
-        }
-        if meshes.iter().any(|mesh| mesh.transmission.is_active()) {
-            self.model_refractive.insert(handle_bits);
-        }
-
+        is_skinned: bool,
+    ) -> Vec<GpuMesh> {
         let mut shared_static_geometry = std::collections::HashMap::new();
-        let gpu_meshes: Vec<GpuMesh> = meshes
+        meshes
             .iter()
             .enumerate()
             .map(|(mesh_index, mesh)| {
@@ -14246,14 +14195,8 @@ impl Renderer {
                 };
                 transmission.baked_thickness_scale *=
                     (axis_length(0) + axis_length(1) + axis_length(2)) / 3.0;
-                // Object-space AABB for per-pass frustum culling. Sentinel
-                // (min > max) when the mesh has no vertices.
-                let (mut local_min, mut local_max) = mesh.vertices.bounds();
-                let (joint_bounds, rigid_bounds) = if is_skinned {
-                    bounds::skinned_joint_bounds(&mesh.vertices)
-                } else {
-                    (Vec::new(), ([1.0; 3], [-1.0; 3]))
-                };
+                let ((local_min, local_max), joint_bounds, rigid_bounds) =
+                    model_cache::rest_bounds(mesh, is_skinned);
                 // whole vertices for the upload (the mesh keeps them compact)
                 let mut whole = mesh.vertices.to_vertices();
                 let strand_rows = (is_skinned
@@ -14263,10 +14206,6 @@ impl Renderer {
                 .flatten();
                 if let Some(rows) = strand_rows.as_ref() {
                     rows.fill_tangents(&mut whole);
-                }
-                if mesh.vertices.is_empty() {
-                    local_min = [1.0; 3];
-                    local_max = [-1.0; 3];
                 }
                 // Static geometry enters the shared arena once, eliminating one
                 // buffer pair per primitive and enabling indexed multi-draw.
@@ -14606,7 +14545,7 @@ impl Renderer {
                     } else {
                         None
                     },
-                    base_color_idx: base_color_idx as u32,
+                    base_color_idx,
                     metallic_factor: mesh.metallic_factor,
                     roughness_factor: mesh.roughness_factor,
                     material_id,
@@ -14615,11 +14554,7 @@ impl Renderer {
                     index_buffer_view_id,
                 }
             })
-            .collect();
-
-        self.model_gpu_cache.insert(handle_bits, Some(gpu_meshes));
-        self.register_model_morphs(handle_bits, &meshes);
-        true
+            .collect()
     }
 
     // 3D texture tracking

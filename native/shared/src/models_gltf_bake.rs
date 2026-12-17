@@ -213,10 +213,14 @@ pub(super) fn grow_bounds(
 pub(super) fn model_bounds(
     meshes: &[Arc<MeshData>],
     transforms: &[[[f32; 4]; 4]],
+    lod: &super::SkinLod,
 ) -> ([f32; 3], [f32; 3]) {
     let mut minimum = [f32::MAX; 3];
     let mut maximum = [f32::MIN; 3];
     for (index, mesh) in meshes.iter().enumerate() {
+        if lod.placements.get(index).is_some_and(|tag| !tag.visible(0)) {
+            continue;
+        }
         let transform = transforms
             .get(index)
             .copied()
@@ -275,7 +279,7 @@ mod tests {
         let mesh = Arc::new(one_vertex_mesh());
         let mut transform = crate::renderer::IDENTITY_MAT4;
         transform[3] = [10.0, -2.0, 4.0, 1.0];
-        let (minimum, maximum) = model_bounds(&[mesh], &[transform]);
+        let (minimum, maximum) = model_bounds(&[mesh], &[transform], &Default::default());
         assert_eq!(minimum, [11.0, 0.0, 7.0]);
         assert_eq!(maximum, minimum);
     }

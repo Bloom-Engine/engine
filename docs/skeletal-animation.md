@@ -9,6 +9,7 @@ Bloom Engine supports GPU-accelerated skeletal animation via glTF/GLB models wit
 - [TypeScript API](#typescript-api)
 - [Blender Export Pipeline](#blender-export-pipeline)
 - [Common Pitfalls](#common-pitfalls)
+- [Distance levels for skinned figures](#distance-levels-for-skinned-figures)
 - [Morph targets](#morph-targets)
 - [Key Engine Files](#key-engine-files)
 - [Debugging](#debugging)
@@ -404,6 +405,33 @@ See `scripts/export_mixamo_glb.py` for full documentation.
 - **Inverse Bind Matrices**: May contain 100x scale from Blender's cm-to-m conversion. The engine detects this and compensates (see `skin_vertex_scale` in `load_gltf_with_textures`).
 
 ---
+
+## Distance levels for skinned figures
+
+Put `extras.skin_lod` on a node in the active glTF scene. List the coarser levels in order, starting at level 1. Place each level mesh on its own scene node with the same skin as the figure.
+
+```json
+{
+  "extras": {
+    "skin_lod": [
+      { "mesh": 2, "from_m": 8, "picture_px": 1080, "vfov_deg": 60, "triangles": 9000, "replaces": [[0, 1], [1, 0]] },
+      { "mesh": 3, "from_m": 16, "picture_px": 1080, "vfov_deg": 60, "triangles": 3000, "replaces": [[0, 1], [1, 0]] }
+    ]
+  }
+}
+```
+
+Level 0 contains the original placements except meshes 2 and 3. At level 1, mesh 2 replaces every placement of primitive 1 of mesh 0 and primitive 0 of mesh 1. At level 2, mesh 3 replaces the same primitives. All other placements stay visible. Mesh and primitive indices are zero-based. Bloom takes the union of the node's `replaces` lists. Omit them to replace all primitives whose material carries `extras.cloth`. The triangle count is informative.
+
+The example targets 8 and 16 metres at a picture height of 1080 pixels and a vertical field of view of 60 degrees. Bloom compares pixels per metre at the figure's draw position with each threshold, `picture_px / (2 * from_m * tan(vfov_deg * π / 360))`. It switches to coarser geometry below 90% of a threshold and finer geometry above 110%, then holds the choice for half a second. If several nodes supply levels for one figure, use the same thresholds on each.
+
+| TypeScript control | Default | Effect |
+| --- | --- | --- |
+| `setSkinLodBias(value)` | 1 | Multiplies pixels per metre. Values below 1 switch sooner. |
+| `setSkinLodForce(level)` | -1 | Pins the camera and shadow cascades to the nearest uploaded level. Use -1 to resume automatic selection. |
+| `setSkinLodFirst(level)` | 0 | Skips finer placements when a model first enters the renderer cache. Call before the first draw. Existing caches and figures without levels are unaffected. |
+
+Rays use the finest uploaded level. Culling always uses the level 0 bounds, so keep the coarser silhouette inside them. CPU model data retains all levels. The renderer allocates geometry buffers and ray-scene copies only for the uploaded placements.
 
 ## Morph targets
 

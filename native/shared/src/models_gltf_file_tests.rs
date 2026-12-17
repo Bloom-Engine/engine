@@ -639,3 +639,73 @@ fn one_skin_keeps_its_joint_numbers() {
         );
     }
 }
+
+pub(crate) fn skin_lod_glb(explicit: Option<bool>) -> Vec<u8> {
+    use serde_json::json;
+    let mut file = File::default();
+    let bones = file.bones(&[[0; 4]; 3]);
+    let weights = file.floats(&[[1.0, 0.0, 0.0, 0.0]; 3]);
+    let delta = file.floats(&[[0., 0.1, 0.]; 3]);
+    let mut triangle = |width: f32, material: usize| {
+        let pos = file.floats(&[[0., 0., 0.], [width, 0., 0.], [0., 1., 0.]]);
+        json!({"attributes":{"POSITION":pos, "JOINTS_0":bones,"WEIGHTS_0":weights},
+            "targets":[{"POSITION":delta}], "material":material})
+    };
+    let mut root = json!({"children":[1,2,3,4]});
+    if let Some(pairs) = explicit {
+        let mut levels = json!([
+            {"mesh":1,"from_m":5,"picture_px":100,"vfov_deg":90,"triangles":1},
+            {"mesh":2,"from_m":10,"picture_px":100,"vfov_deg":90,"triangles":1}
+        ]);
+        if pairs {
+            levels[0]["replaces"] = json!([[0, 1]]);
+            levels[1]["replaces"] = json!([[0, 2]]);
+        }
+        root["extras"] = json!({"skin_lod":levels});
+    }
+    let parts = json!({
+        "scene":0, "scenes":[{"nodes":[0]}],
+        "nodes":[root,{"mesh":0,"skin":0},{"mesh":0,"skin":0},{"mesh":1,"skin":0},{"mesh":2,"skin":0}],
+        "skins":[{"joints":[0]}],
+        "materials":[{},{"extras":{"cloth":{"fabric":"linen","tile_m":1}}},{"alphaMode":"BLEND"}],
+        "meshes":[
+            {"primitives":[triangle(1.,0),triangle(2.,1),triangle(3.,0)]},
+            {"primitives":[triangle(4.,2)]},
+            {"primitives":[triangle(5.,1)]},
+            {"primitives":[triangle(1.,0)]}
+        ]
+    }).to_string();
+    file.glb(&parts[1..parts.len() - 1])
+}
+
+#[test]
+fn skin_lod_tags_repeated_placements_and_preserves_orphans() {
+    use SkinLodPlacement::{Always, Only};
+    for explicit in [None, Some(true), Some(false)] {
+        for model in loaded(&skin_lod_glb(explicit)) {
+            let Some(pairs) = explicit else {
+                assert!(model.skin_lod.thresholds.is_empty());
+                assert_eq!(model.skin_lod.placements, [Always; 9]);
+                assert_eq!(model.bbox_max[0], 5.0);
+                continue;
+            };
+            let third = if pairs { Only(0) } else { Always };
+            assert_eq!(model.skin_lod.thresholds, [10., 5.]);
+            assert_eq!(
+                model.skin_lod.placements,
+                [
+                    Always,
+                    Only(0),
+                    third,
+                    Always,
+                    Only(0),
+                    third,
+                    Only(1),
+                    Only(2),
+                    Always
+                ]
+            );
+            assert_eq!(model.bbox_max[0], 3.0);
+        }
+    }
+}

@@ -130,7 +130,7 @@ export function getGpuMemoryMb(what: number): number { return bloom_get_device_m
 export function getGpuMemoryHighestMb(what: number): number { return bloom_get_device_metric(40 + what); }
 
 /**
- * Model and node geometry held on the CPU, in MiB (setModelCpuGeometry(false) is what brings it down). It looks at every
+ * Model and node geometry held on the CPU in MiB, including cached skin copies for rays. It looks at every
  * model and node: for a readout, not for every frame. Call it after initWindow; -1 on the web and on a watch.
  */
 export function getCpuGeometryMb(): number { return bloom_get_device_metric(32); }

@@ -361,6 +361,9 @@ impl Renderer {
         scale: f32,
         tint: [f32; 4],
     ) {
+        let Some(mesh_idx) = self.skin_lod.cached_index(mesh_handle, mesh_idx) else {
+            return;
+        };
         let model = mat4_multiply(
             mat4_translate(IDENTITY_MAT4, position),
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
@@ -390,6 +393,9 @@ impl Renderer {
         mesh_idx: usize,
         dissolve: f32,
     ) {
+        let Some(mesh_idx) = self.skin_lod.cached_index(mesh_handle, mesh_idx) else {
+            return;
+        };
         let mvp = self.current_vp_matrix;
         self.material_system.submit_draw(
             &self.device,
@@ -435,6 +441,9 @@ impl Renderer {
         instance_count: u32,
         keep: f32,
     ) {
+        let Some(mesh_idx) = self.skin_lod.cached_index(mesh_handle, mesh_idx) else {
+            return;
+        };
         let model = IDENTITY_MAT4;
         let mvp = self.current_vp_matrix;
         self.material_system.submit_draw_instanced(

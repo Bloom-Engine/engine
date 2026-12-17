@@ -217,7 +217,7 @@ pub(super) struct MorphPass {
     instances: HashMap<(u64, u64, usize), MorphInstance>,
     /// In lockstep with `pending_skin_groups`: the morph state staged with
     /// each pose (`None` for a pose without morphs).
-    pending: Vec<Option<StagedMorph>>,
+    pending: Vec<(super::skin_lod::PoseKey, Option<StagedMorph>)>,
     /// The last staged pose has not had its weights yet.
     pose_open: bool,
     /// The morph state of the pose `take_staged_skin_offset` just popped.
@@ -372,9 +372,13 @@ impl MorphPass {
 
     /// A pose was staged (`pending_skin_groups.push`): keep step with it.
     #[inline]
-    pub(super) fn note_group(&mut self) {
-        self.pending.push(None);
+    pub(super) fn note_group(&mut self, key: super::skin_lod::PoseKey) {
+        self.pending.push((key, None));
         self.pose_open = true;
+    }
+
+    pub(super) fn next_pose_key(&self) -> Option<super::skin_lod::PoseKey> {
+        self.pending.first().map(|(key, _)| *key)
     }
 
     /// A pose was popped (`pending_skin_groups.remove(0)`): its morph state
@@ -384,7 +388,7 @@ impl MorphPass {
         self.current = if self.pending.is_empty() {
             None
         } else {
-            self.pending.remove(0)
+            self.pending.remove(0).1
         };
     }
 
@@ -448,8 +452,7 @@ impl MorphPass {
 }
 
 impl Renderer {
-    /// Upload a just-cached model's morph deltas and grow its meshes' rest
-    /// bounds by what the targets can move (so an open jaw is never culled).
+    /// Upload a just-cached model's morph deltas.
     /// Only skinned models morph: weights travel with the pose.
     #[cfg(feature = "models3d")]
     pub(super) fn register_model_morphs(
@@ -470,7 +473,7 @@ impl Renderer {
         }
         let compute = self.morph.compute;
         let mut gpu = Vec::with_capacity(meshes.len());
-        for (i, mesh) in meshes.iter().enumerate() {
+        for mesh in meshes {
             let Some(targets) = mesh
                 .morph
                 .as_ref()
@@ -479,15 +482,6 @@ impl Renderer {
                 gpu.push(None);
                 continue;
             };
-            if let Some(Some(cached)) = self.model_gpu_cache.get_mut(&handle) {
-                if let Some(c) = cached.get_mut(i) {
-                    targets.grow_bounds(&mut c.local_min, &mut c.local_max);
-                    for (lo, hi) in c.joint_bounds.iter_mut() {
-                        targets.grow_bounds(lo, hi);
-                    }
-                    targets.grow_bounds(&mut c.rigid_bounds.0, &mut c.rigid_bounds.1);
-                }
-            }
             let upload = |label, contents: &[u8]| {
                 self.device
                     .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -545,7 +539,7 @@ impl Renderer {
                 None => m.weights.extend_from_slice(weights),
             }
             m.weights.resize(offset + 2 * n, 0.0);
-            if let Some(last) = m.pending.last_mut() {
+            if let Some((_, last)) = m.pending.last_mut() {
                 *last = Some(StagedMorph {
                     key,
                     weights_offset: offset as u32,
@@ -568,6 +562,7 @@ impl Renderer {
         handle: u64,
         joint_offset: f32,
         mesh_count: usize,
+        selection: &super::skin_lod::Selection,
     ) -> Vec<f32> {
         let Some(staged) = self.morph.current.take() else {
             return Vec::new();
@@ -593,6 +588,9 @@ impl Renderer {
             let Some(mesh) = mesh else {
                 continue;
             };
+            if !selection.raster(i) && !selection.ray(i) {
+                continue;
+            }
             if !mesh.targets.needs_morph(current, previous) {
                 continue;
             }

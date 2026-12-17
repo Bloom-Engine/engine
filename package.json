@@ -3261,6 +3261,27 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_skin_lod_bias",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_skin_lod_force",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_skin_lod_first",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_blas_build_triangle_budget",
           "params": [
             "f64"
