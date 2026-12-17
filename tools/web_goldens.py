@@ -103,7 +103,7 @@ onmessage = async (m) => {
     // Bloom's own backend takes the device from the page, made before the engine starts.
     const own = WebAssembly.Module.imports(m.data.module).some((i) => i.module === "bloom_gpu");
     if (own) {
-      globalThis.__bloomGpu = await requestBloomGpu(null, { limits: "all" });  // what tests/golden_render.rs asks: every limit, no feature
+      globalThis.__bloomGpu = await requestBloomGpu(null, { limits: "all", features: ["texture-compression-bc", "texture-compression-astc"] });  // what tests/golden_render.rs asks
       globalThis.__bloomGpu.device.addEventListener("uncapturederror", (e) => post("line", { text: "gpu error: " + e.error.message.slice(0, 400) }));
     }
     if (m.data.count) {
