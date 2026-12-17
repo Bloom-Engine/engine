@@ -478,6 +478,8 @@ pub extern "C" fn bloom_init_window(
     }
 }
 
+mod hid_pads;
+
 /// The displays (NSScreen), which one the window is on, and moving it there.
 /// See `bloom_shared::display` for the surface this backs.
 mod monitors {
@@ -948,9 +950,10 @@ pub extern "C" fn bloom_begin_drawing() {
     if *POLL_PHYSICAL_PADS.get_or_init(|| {
         std::env::var("BLOOM_NO_PHYSICAL_PADS").as_deref() != Ok("1")
     }) {
-        bloom_shared::apple_pads::poll_pads(
+        bloom_shared::apple_pads::poll_pads_and(
             &mut engine().input,
             bloom_shared::apple_pads::Pad0Rule::FirstExtended,
+            hid_pads::poll,
         );
     }
 

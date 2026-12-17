@@ -6027,7 +6027,8 @@
             "CoreAudio",
             "AudioToolbox",
             "AVFoundation",
-            "GameController"
+            "GameController",
+            "IOKit"
           ],
           "libs": [
             "c++"
