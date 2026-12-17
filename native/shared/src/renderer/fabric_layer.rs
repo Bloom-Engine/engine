@@ -92,8 +92,7 @@ struct Fabric {
     sheen_fit: [[f32; 3]; 8],
     /// The spread of the whole tile's normals along u and v.
     relief: [f32; 2],
-    /// `far_fuzz` of the whole tile.
-    sheen_far: [[[f32; 4]; 8]; 2],
+    light: TileLight,
     seen: visible::VisibleYarns,
     views: [gpu::TextureView; 3],
 }
@@ -188,6 +187,10 @@ struct FabricUniforms {
     seen_fuzz_turn: [[f32; 4]; 8],
     seen_sky: [f32; 8],
     threads: [f32; 4],
+    level0_diffuse: [[f32; 4]; 8],
+    level0_diffuse_turn: [[f32; 4]; 8],
+    level0_fuzz: [[f32; 4]; 8],
+    level0_fuzz_turn: [[f32; 4]; 8],
 }
 
 fn srgb_to_linear(v: f32) -> f32 {
@@ -366,6 +369,42 @@ impl<'a> SheenLobe<'a> {
 /// fabric's lobe by view angle. The arithmetic is the shader's (fabric_layer.wgsl: fabric_facet, fabric_n_dot_l,
 /// fabric_sheen_lobe), with the dimming of facets on.
 pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32; 4]; 8]; 2] {
+    tile_light(mean, spread, fit).sheen_far
+}
+
+type LightTable = [[[f32; 4]; 8]; 2];
+
+struct TileLight {
+    sheen_far: LightTable,
+    level0_diffuse: LightTable,
+    level0_fuzz: LightTable,
+}
+
+// Sum before dividing so directions with little light carry little weight.
+#[derive(Default)]
+struct LightRatio {
+    summed: f64,
+    turned: f64,
+    plain: f64,
+}
+
+impl LightRatio {
+    fn add(&mut self, light: f32, plain: f32, turn: f64) {
+        self.summed += light as f64;
+        self.turned += light as f64 * turn;
+        self.plain += plain as f64;
+    }
+
+    fn write(self, table: &mut LightTable, i: usize, j: usize) {
+        if self.plain > 1e-9 {
+            table[0][i][j] = ((self.summed / self.plain) as f32).clamp(0.0, 4.0);
+            table[1][i][j] = ((2.0 * self.turned / self.plain) as f32).clamp(-4.0, 4.0);
+        }
+    }
+}
+
+// The same five facets give the extra fuzz at level 1 and the whole fuzz at level 0.
+fn tile_light(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> TileLight {
     use std::f32::consts::TAU;
     let sheen = SheenLobe::new(fit);
     let view_of = |cosine: f32| sheen.view_of(cosine);
@@ -394,12 +433,19 @@ pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32
         let angle = (turn as f32 + 0.5) / around as f32 * TAU;
         [sine * angle.cos(), sine * angle.sin(), cosine]
     };
-    let mut out = [[[0.0f32; 4]; 8]; 2];
+    let unchanged = [[[1.0; 4]; 8], [[0.0; 4]; 8]];
+    let mut out = TileLight {
+        sheen_far: [[[0.0; 4]; 8]; 2],
+        level0_diffuse: unchanged,
+        level0_fuzz: unchanged,
+    };
     for i in 0..8 {
         for j in 0..4 {
             let (view_cosine, light_cosine) =
                 ((1.0 - i as f32 / 7.0).max(0.02), j as f32 / 4.0 + 0.125);
             let (mut summed, mut turned, mut one) = (0.0f64, 0.0f64, 0.0f64);
+            let mut diffuse = LightRatio::default();
+            let mut fuzz = LightRatio::default();
             for turn_v in 0..around {
                 let v = direction(view_cosine, turn_v);
                 let views = facets.map(|(n, _)| view_of(dot3(n, v)));
@@ -412,9 +458,6 @@ pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32
                     let (cosine, by) = (dot3(m, l), 3f32.sqrt() * spread_l);
                     let whole = 2.0 / 3.0 * facet(cosine, z, l[2])
                         + (facet(cosine - by, z, l[2]) + facet(cosine + by, z, l[2])) / 6.0;
-                    if whole <= 1e-5 {
-                        continue;
-                    }
                     let sum: f32 = facets
                         .iter()
                         .zip(&views)
@@ -422,19 +465,31 @@ pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32
                             weight * facet(dot3(*n, l), n[2], l[2]) * lobe(*n, *view, v, l)
                         })
                         .sum();
-                    // (the shader multiplies by `whole`)
-                    let over = (sum - lobe(facets[0].0, mean_view, v, l) * whole) as f64;
                     let between =
                         (turn_l as f64 - turn_v as f64) / around as f64 * std::f64::consts::TAU;
+                    let turn = between.cos();
+                    let plain = dot3(facets[0].0, l).max(0.0);
+                    diffuse.add(whole, plain, turn);
+                    fuzz.add(sum, mean_view[3] / std::f32::consts::PI * plain, turn);
+                    if whole <= 1e-5 {
+                        continue;
+                    }
+                    // (the shader multiplies by `whole`)
+                    let over = (sum - lobe(facets[0].0, mean_view, v, l) * whole) as f64;
                     summed += over;
-                    turned += over * between.cos();
+                    turned += over * turn;
                     one += whole as f64;
                 }
             }
             if one > 1e-9 {
-                out[0][i][j] = ((summed / one) as f32).clamp(-64.0, 64.0);
+                out.sheen_far[0][i][j] = ((summed / one) as f32).clamp(-64.0, 64.0);
                 // (the first harmonic's weight is twice its mean product)
-                out[1][i][j] = ((2.0 * turned / one) as f32).clamp(-64.0, 64.0);
+                out.sheen_far[1][i][j] = ((2.0 * turned / one) as f32).clamp(-64.0, 64.0);
+            }
+            // A flat tile never needs the change from plain fuzz to the fitted lobe.
+            if spread[0] * spread[0] + spread[1] * spread[1] > 1e-6 {
+                diffuse.write(&mut out.level0_diffuse, i, j);
+                fuzz.write(&mut out.level0_fuzz, i, j);
             }
         }
     }
@@ -798,6 +853,8 @@ impl Renderer {
             0.2126 * desc.sheen[0] + 0.7152 * desc.sheen[1] + 0.0722 * desc.sheen[2],
             &sheen_fit,
         );
+        let mean = [whole[0] as f32 / 127.5 - 1.0, whole[1] as f32 / 127.5 - 1.0];
+        let relief = [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0];
         self.fabric_layer.fabrics.insert(
             name.to_owned(),
             Fabric {
@@ -814,12 +871,8 @@ impl Renderer {
                     desc.sheen_roughness,
                 ],
                 sheen_fit,
-                relief: [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
-                sheen_far: far_fuzz(
-                    [whole[0] as f32 / 127.5 - 1.0, whole[1] as f32 / 127.5 - 1.0],
-                    [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
-                    &sheen_fit,
-                ),
+                relief,
+                light: tile_light(mean, relief, &sheen_fit),
                 seen,
                 views,
             },
@@ -894,7 +947,8 @@ impl Renderer {
     /// How much of the light on the yarns is worked out, for every fabric: 2 (the default)
     /// sums the sun's light, specular and fuzz over the yarns' normals, on figures near enough for
     /// it to show (`set_fabric_level_by_size`); 1 sums the sun's light
-    /// alone and takes the fuzz of the mean normal; 0 lights the fabric's maps as any surface.
+    /// alone and takes the fuzz of the mean normal. At 0 the full shader uses the tile's
+    /// tables for the sun where a pixel covers several yarns.
     /// Where a point or spot light reaches the cloth, the two strongest lights at the pixel take
     /// the sun's place in this, and the rest are corrected by what it changed on those. The reduced shadings (mobile and low
     /// tier) read no normals: above level 0 they take the whole tile's figures for every pixel.
@@ -1002,8 +1056,8 @@ impl Renderer {
                     ],
                     sheen_a: fabric.sheen_fit.map(|at| at[0]),
                     sheen_b: fabric.sheen_fit.map(|at| at[1]),
-                    sheen_far: fabric.sheen_far[0],
-                    sheen_far_turn: fabric.sheen_far[1],
+                    sheen_far: fabric.light.sheen_far[0],
+                    sheen_far_turn: fabric.light.sheen_far[1],
                     seen_base: fabric.seen.base[0],
                     seen_base_turn: fabric.seen.base[1],
                     seen_fuzz: fabric.seen.fuzz[0],
@@ -1015,6 +1069,10 @@ impl Renderer {
                         fabric.yarns[0],
                         fabric.yarns[1],
                     ],
+                    level0_diffuse: fabric.light.level0_diffuse[0],
+                    level0_diffuse_turn: fabric.light.level0_diffuse[1],
+                    level0_fuzz: fabric.light.level0_fuzz[0],
+                    level0_fuzz_turn: fabric.light.level0_fuzz[1],
                 }),
                 usage: gpu::BufferUsages::UNIFORM,
             });
@@ -1635,7 +1693,7 @@ mod tests {
             panic!("expected a uniform struct");
         };
         assert_eq!(align_of::<FabricUniforms>(), 16);
-        assert_eq!(size_of::<FabricUniforms>(), 976);
+        assert_eq!(size_of::<FabricUniforms>(), 1488);
         assert_eq!(*span as usize, size_of::<FabricUniforms>());
         let offsets = [
             offset_of!(FabricUniforms, tile),
@@ -1657,10 +1715,23 @@ mod tests {
             offset_of!(FabricUniforms, seen_sky),
             offset_of!(FabricUniforms, seen_sky) + 16,
             offset_of!(FabricUniforms, threads),
+            offset_of!(FabricUniforms, level0_diffuse),
+            offset_of!(FabricUniforms, level0_diffuse_turn),
+            offset_of!(FabricUniforms, level0_fuzz),
+            offset_of!(FabricUniforms, level0_fuzz_turn),
         ];
         assert_eq!(members.len(), offsets.len());
         for (member, offset) in members.iter().zip(offsets) {
             assert_eq!(member.offset as usize, offset, "{:?}", member.name);
+        }
+    }
+
+    #[test]
+    fn a_flat_fabric_keeps_its_plain_light_at_level_zero() {
+        let light = tile_light([0.0; 2], [0.0; 2], &fuzz_fit(0.5));
+        for [level, turn] in [light.level0_diffuse, light.level0_fuzz] {
+            assert_eq!(level, [[1.0; 4]; 8]);
+            assert_eq!(turn, [[0.0; 4]; 8]);
         }
     }
 
