@@ -1064,6 +1064,23 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
         ("irradiance * light_diffuse * (vec3<f32>(1.0) - env_brdf) * occlusion",
          "irradiance * (light_diffuse * (vec3<f32>(1.0) - env_brdf) + fabric_sheen_ambient()) * occlusion"),
     ];
+    // Where each of the two looks up how much of the sky its surface reflects.
+    const SKY_REFLECTION: [&[(&str, &str)]; 2] = [
+        &[(
+            "vec2<f32>(n_dot_v_ibl, roughness)).rg;",
+            "vec2<f32>(fabric_sky_cosine(n_dot_v_ibl), fabric_sky_roughness())).rg;",
+        )],
+        &[
+            (
+                "let rc = roughness * c0 + c1;",
+                "let rc = fabric_sky_roughness() * c0 + c1;",
+            ),
+            (
+                "exp2(-9.28 * n_dot_v))",
+                "exp2(-9.28 * fabric_sky_cosine(n_dot_v)))",
+            ),
+        ],
+    ];
     let with_mr = base.contains(MR_SAMPLE);
     let full = base.contains(SHEET);
     let mr = if with_mr {
@@ -1099,6 +1116,13 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
             .find(|(from, _)| source.contains(from))
             .expect("fabric layer: the diffuse environment term");
         source = replace_once(&source, ambient.0, ambient.1);
+        let reflection = SKY_REFLECTION
+            .iter()
+            .find(|edits| source.contains(edits[0].0))
+            .expect("fabric layer: the sky's reflection");
+        for (from, to) in *reflection {
+            source = replace_once(&source, from, to);
+        }
     }
     if full {
         source = replace_once(
