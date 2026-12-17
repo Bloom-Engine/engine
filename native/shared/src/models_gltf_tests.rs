@@ -648,6 +648,30 @@ fn standard_slot_transforms_normal_scale_and_occlusion_strength_are_read() {
     );
     assert_eq!(params.normal_scale, 0.6);
     assert_eq!(params.occlusion_strength, 0.3);
+    // Nothing here is left unfollowed.
+    assert!(unsupported_material_extension_diagnostics(&document, "a").is_empty());
+    let other_set = br#"{
+        "asset":{"version":"2.0"},
+        "extensionsUsed":["KHR_texture_transform","KHR_materials_pbrSpecularGlossiness"],
+        "images":[{"uri":"a.png"}],
+        "textures":[{"source":0}],
+        "materials":[{
+            "name":"m",
+            "pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":1}},
+            "occlusionTexture":{"index":0,"extensions":{"KHR_texture_transform":{"texCoord":1}}},
+            "extensions":{"KHR_materials_pbrSpecularGlossiness":{"diffuseTexture":{"index":0,
+                "extensions":{"KHR_texture_transform":{"scale":[2.0,2.0]}}}}}
+        }]
+    }"#;
+    let document = gltf::Gltf::from_slice(other_set).unwrap();
+    assert_eq!(
+        unsupported_material_extension_diagnostics(&document, "a"),
+        [
+            "glTF asset \"a\", material \"m\": the base colour texture's coordinate set 1 is not followed",
+            "glTF asset \"a\", material \"m\": the occlusion texture's coordinate set 1 is not followed",
+            "glTF asset \"a\", material \"m\": the specular-glossiness diffuse texture's transform is not followed",
+        ]
+    );
     let plain = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"materials":[{}]}"#).unwrap();
     assert_eq!(
         standard_texture_params(&plain.materials().next().unwrap()),
