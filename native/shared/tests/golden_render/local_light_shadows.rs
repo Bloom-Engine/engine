@@ -303,8 +303,8 @@ fn a_skinned_caster_past_the_first_joint_page_shadows_from_a_local_light() {
 }
 
 /// Two shadowed lamps share the turns to redraw a cube face. Near lamp A a
-/// box comes and goes (gone whenever the rebuild clock comes round, so A's
-/// face asks for a redraw on every turn); near lamp B a
+/// box comes and goes (gone each time its face may be rebuilt, so A's face
+/// asks for a redraw on every turn); near lamp B a
 /// box is taken away once. When the turns went in slot order, A's face took
 /// every one and B kept the shadow of the box that was gone, for ever. B must
 /// come out as a cube drawn afresh from the final scene draws it.
@@ -347,8 +347,8 @@ fn a_face_waiting_for_its_redraw_gets_its_turn() {
             // Three frames there, three gone: a caster is only taken for a
             // mover on the frame it appears, so from its second frame it is
             // in the face's drawing, and gone it asks for a redraw. Six
-            // frames divide the rebuild clock's 30, so it is gone each time
-            // the clock comes round. It stays for the last frames of every
+            // frames divide the 30 between two rebuilds of a face, so it is
+            // gone each time the face may be rebuilt. It stays for the last frames of every
             // shot, so the pictures agree about it.
             eng.scene.set_visible(
                 blinking,
@@ -367,7 +367,7 @@ fn a_face_waiting_for_its_redraw_gets_its_turn() {
 
     let before = shoot(&mut eng, 90, true);
     eng.scene.set_visible(taken, false);
-    // Four turns of the rebuild clock and a half: B's face must have had one.
+    // Four and a half rebuild spacings: B's face must have had its turn.
     let after = shoot(&mut eng, 140, true);
     // The reference: maps made anew (another size and back), every face
     // drawn from the final scene.
@@ -412,5 +412,88 @@ fn a_face_waiting_for_its_redraw_gets_its_turn() {
         off < 3.0 && stale * 20 < pixels,
         "lamp B kept the shadow of a box that is gone: {off:.1} of 255 from a fresh drawing, \
          {stale} of {pixels} pixels nearer the old picture"
+    );
+}
+
+/// Something big goes at once (a door opens, a cart leaves): every face that
+/// saw it must be right within a few frames, not one face per rebuild
+/// spacing. Four boxes stand round one lamp, one in each side face; all four
+/// are taken away together.
+#[test]
+fn faces_that_lose_casters_together_are_redrawn_together() {
+    let Some((mut eng, _)) = try_engine_rt().expect("a high-tier GPU device") else {
+        eprintln!("skip: no high-tier GPU device");
+        return;
+    };
+    eng.renderer.set_shadows_enabled(true);
+    if !eng.renderer.set_local_light_shadows(1, 256) {
+        eprintln!("skip: this device does not carry local-light shadows");
+        return;
+    }
+    if !eng.renderer.local_light_shadows_on_scene_models() {
+        eprintln!("skip: the scene shader does not sample local-light shadows here");
+        return;
+    }
+    let mut add = |transform: [[f32; 4]; 4]| {
+        let (vertices, indices) = cube_verts(0.5, [0.6, 0.6, 0.6, 1.0]);
+        let node = eng.scene.create_node();
+        eng.scene.update_geometry(node, vertices, indices);
+        eng.scene.set_transform(node, transform);
+        node
+    };
+    add(placed(20.0, 0.2, 20.0, 0.0, -0.1, 0.0));
+    let boxes = [
+        add(placed(0.6, 1.0, 0.6, 1.5, 0.5, 0.0)),
+        add(placed(0.6, 1.0, 0.6, -1.5, 0.5, 0.0)),
+        add(placed(0.6, 1.0, 0.6, 0.0, 0.5, 1.5)),
+        add(placed(0.6, 1.0, 0.6, 0.0, 0.5, -1.5)),
+    ];
+    let shoot = |eng: &mut EngineState, frames: u32| {
+        render(eng, frames, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 40.0, 255.0);
+            r.begin_mode_3d(0.0, 8.0, 7.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.02);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+            r.add_point_light_with_shadow(0.0, 1.5, 0.0, 6.0, 1.0, 1.0, 1.0, 12.0);
+        })
+        .2
+    };
+    let before = shoot(&mut eng, 60);
+    for node in boxes {
+        eng.scene.set_visible(node, false);
+    }
+    let after = shoot(&mut eng, 8);
+    assert!(eng.renderer.set_local_light_shadows(1, 512));
+    assert!(eng.renderer.set_local_light_shadows(1, 256));
+    let reference = shoot(&mut eng, 40);
+
+    let changed: Vec<usize> = (0..before.len() / 4)
+        .filter(|&i| (0..3).any(|c| before[i * 4 + c].abs_diff(reference[i * 4 + c]) > 24))
+        .collect();
+    let off = changed
+        .iter()
+        .map(|&i| {
+            (0..3)
+                .map(|c| f64::from(after[i * 4 + c].abs_diff(reference[i * 4 + c])))
+                .sum::<f64>()
+                / 3.0
+        })
+        .sum::<f64>()
+        / changed.len().max(1) as f64;
+    eprintln!(
+        "faces redrawn together: {} pixels changed with the boxes; 8 frames later they are \
+         {off:.1} of 255 from a fresh drawing",
+        changed.len()
+    );
+    assert!(
+        changed.len() > 400,
+        "taking the boxes away changed only {} pixels",
+        changed.len()
+    );
+    assert!(
+        off < 3.0,
+        "8 frames after the boxes went the lamp still shows their shadows: {off:.1} of 255 \
+         from a fresh drawing"
     );
 }
