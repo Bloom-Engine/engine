@@ -439,6 +439,7 @@ fn render_the_reference_cases() {
         let handle = if case["patch"] == "flat" { 1 } else { 2 };
         let a = number(&case["sun_from_normal_deg"]).to_radians();
         let distance = number(&case["camera_distance_m"]);
+        let lamps = case["lamps"].as_u64().unwrap_or(0) as usize;
         // (and at the far distance the cloth moved a third of a pixel to the side, as one frame
         // of a slow pan, on the cylinder slid round it: `<case>_pan.pfm`)
         let pixel = 2.0 * distance * (fov.to_radians() / 2.0).tan() / width as f32;
@@ -462,13 +463,18 @@ fn render_the_reference_cases() {
                     255.0,
                     255.0,
                     255.0,
-                    if lamp { 0.0 } else { sun as f64 },
+                    if lamp || lamps > 0 { 0.0 } else { sun as f64 },
                 );
-                if lamp {
-                    // (far off, so that the patch has the sun's even light from the sun's side)
+                // (far off, so that the patch has the sun's even light; one stands on the sun's
+                // side, more in a ring round the camera's axis and share the sun's strength)
+                let count = if lamps > 0 { lamps } else { lamp as usize };
+                for i in 0..count {
                     let fall = 1.0 - 20.0f32 / 4000.0;
-                    let (x, z) = (20.0 * a.sin(), 20.0 * a.cos());
-                    r.add_point_light(x, 0.0, z, 4000.0, 1.0, 1.0, 1.0, sun / (fall * fall));
+                    let round = i as f32 / count as f32 * std::f32::consts::TAU;
+                    let out = 20.0 * a.sin();
+                    let (x, y, z) = (out * round.cos(), out * round.sin(), 20.0 * a.cos());
+                    let strength = sun / (fall * fall) / count as f32;
+                    r.add_point_light(x, y, z, 4000.0, 1.0, 1.0, 1.0, strength);
                 }
                 // (the sky is the environment below: it gives the specular light as well)
                 r.set_ambient_light(255.0, 255.0, 255.0, 0.0);

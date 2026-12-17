@@ -186,13 +186,17 @@ for case in spec["cases"]:
         scene.cycles.dicing_rate = 0.5
 
     a = math.radians(case["sun_from_normal_deg"])
-    sun = bpy.data.lights.new("sun", "SUN")
-    sun.energy = spec["sun"]["irradiance_linear"]
-    sun.angle = math.radians(spec["sun"]["angular_diameter_deg"])
-    sun_ob = bpy.data.objects.new("sun", sun)
-    # (a sun shines along its own -z: turned about y so that the direction to it is (sin a, 0, cos a))
-    sun_ob.rotation_euler = (0.0, a, 0.0)
-    scene.collection.objects.link(sun_ob)
+    # (a case's "lamps": that many suns in a ring round the camera's axis, sharing the one's strength)
+    count = case.get("lamps", 1)
+    for i in range(count):
+        sun = bpy.data.lights.new("sun", "SUN")
+        sun.energy = spec["sun"]["irradiance_linear"] / count
+        sun.angle = math.radians(spec["sun"]["angular_diameter_deg"])
+        sun_ob = bpy.data.objects.new("sun", sun)
+        # (a sun shines along its own -z: turned about y so that the direction to it is (sin a, 0, cos a),
+        # then about z to its place in the ring)
+        sun_ob.rotation_euler = (0.0, a, 2.0 * math.pi * i / count)
+        scene.collection.objects.link(sun_ob)
 
     world = bpy.data.worlds.new("sky")
     world.use_nodes = True

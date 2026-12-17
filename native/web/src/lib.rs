@@ -49,6 +49,19 @@ impl gpu::rwh::HasDisplayHandle for WebDisplay {
 // Window
 // ============================================================
 
+/// Besides the console, the reason goes to the page: bloom_glue.js shows it when the engine fails
+/// to start.
+fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let payload = info.payload();
+    let reason = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| info.to_string());
+    let _ = js_sys::Reflect::set(&js_sys::global(), &"__bloomPanic".into(), &reason.into());
+    console_error_panic_hook::hook(info);
+}
+
 /// Returns 1.0 once `ENGINE` has been populated by the async wgpu setup, 0.0
 /// before then. Non-panicking — safe to call at any time. Used by the JS
 /// orchestrator to gate Perry boot until the engine is actually usable.
@@ -75,8 +88,8 @@ pub fn bloom_attach_native(_handle: f64, _width: f64, _height: f64) -> f64 {
 
 #[wasm_bindgen]
 pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) {
-    // Set up panic hook for better error messages in the browser console
-    console_error_panic_hook::set_once();
+    // A panic says why in the browser console and on the page.
+    std::panic::set_hook(Box::new(report_panic));
 
     // Idempotent: once an init is in flight (or done), later calls are no-ops.
     // Perry's main() typically calls initWindow after the JS orchestrator has
@@ -129,9 +142,9 @@ pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) 
             .await
             .expect("No WebGPU/WebGL adapter found");
 
-        // BC and ASTC (cooked textures upload compressed), and timestamps on Bloom's backend
-        // (render_settings.rs).
-        let required_features = render_settings::device_features(adapter.features());
+        // All that the page's device has: bloom_glue.js makes it and names the features, so that
+        // list is the only one. A second list here once differed from it, and no game started.
+        let required_features = adapter.features();
         // On GL, `Limits::default()` is unsatisfiable: WebGL2 has no compute, so
         // `max_compute_workgroups_per_dimension` is 0 against a default request of
         // 65535 and device creation fails outright. Ask that backend for exactly what

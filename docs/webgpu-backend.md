@@ -100,8 +100,8 @@ wgpu's WebGPU in the same browser.
    `bloom_gpu`, given by one JavaScript file. Generated bindings build every descriptor across the
    boundary, one call per field, which costs 8 to 17 % of a frame's recording.
 3. **Timestamps, read later.** The backend offers `TIMESTAMP_QUERY` when the page's device has
-   "timestamp-query" (`bloom_glue.js` asks for it; `native/web` asks the device for it on this backend
-   only, `render_settings.rs::device_features`). Query sets, a pass's timestamp writes and
+   "timestamp-query" (`bloom_glue.js` asks for it, and `native/web` takes every feature the page's
+   device has, so the glue's list is the only one). Query sets, a pass's timestamp writes and
    `resolve_query_set` go to the browser's own; the period is 1 ns. The two reads that mapped, polled and
    read at once now do it a frame or more later in a browser, where a poll cannot wait: the GPU
    profiler (`profiler.rs`) copies each frame's timestamps into a ring of three readback buffers and
