@@ -97,6 +97,7 @@ impl MorphSlots {
     pub(super) fn read<'a, 's, F>(
         &self,
         reader: &gltf::mesh::Reader<'a, 's, F>,
+        corners: &super::primitive::Corners,
         vertices: &[Vertex3D],
         skin_vertex_scale: f32,
         mesh_index: usize,
@@ -116,9 +117,9 @@ impl MorphSlots {
             if slot == u32::MAX {
                 continue;
             }
-            let positions: Option<Vec<[f32; 3]>> = positions.map(|i| i.collect());
-            let normals: Option<Vec<[f32; 3]>> = normals.map(|i| i.collect());
-            let tangents: Option<Vec<[f32; 3]>> = tangents.map(|i| i.collect());
+            let positions: Option<Vec<[f32; 3]>> = positions.map(|i| corners.each(i.collect()));
+            let normals: Option<Vec<[f32; 3]>> = normals.map(|i| corners.each(i.collect()));
+            let tangents: Option<Vec<[f32; 3]>> = tangents.map(|i| corners.each(i.collect()));
             any = true;
             builder.add_target(
                 slot,

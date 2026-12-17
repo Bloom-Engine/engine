@@ -29,47 +29,39 @@ fn a_plain_model_has_nothing_to_report() {
         "cameras":[{"type":"perspective","perspective":{"yfov":1.0,"znear":0.1}}],
         "materials":[{"extensions":{
             "KHR_materials_iridescence":{"iridescenceFactor":1.0},
-            "KHR_materials_emissive_strength":{"emissiveStrength":1.0}}}],
+            "KHR_materials_emissive_strength":{"emissiveStrength":10.0}}}],
         "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"material":0}]}]"#,
     );
     assert!(parts(&json).is_empty(), "{:?}", parts(&json));
 }
 
 #[test]
-fn meshes_name_what_is_drawn_wrongly() {
+fn only_points_and_lines_are_not_drawn() {
     let json = file(
         &[POSITIONS, NORMALS],
         r#""meshes":[
             {"name":"Wire","primitives":[{"attributes":{"POSITION":0},"mode":1}]},
             {"name":"Strip","primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"mode":5}]},
-            {"name":"Rock","primitives":[{"attributes":{"POSITION":0}}]},
-            {"primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0}}]}]"#,
+            {"name":"Rock","primitives":[{"attributes":{"POSITION":0}}]}]"#,
     );
     assert_eq!(
         parts(&json),
-        [
-            "points or lines in mesh \"Wire\" (drawn as stray triangles)",
-            "triangle strips or fans in mesh \"Strip\" (drawn as separate triangles, so most are wrong)",
-            "missing normals in mesh \"Rock\", mesh #3 (lit as if every face pointed up)",
-        ]
+        ["points or lines in mesh \"Wire\" (not drawn)"]
     );
 }
 
 #[test]
 fn materials_are_gathered_under_one_part() {
-    let lamp = |name: &str| {
-        format!(
-            r#"{{"name":"{name}","extensions":{{"KHR_materials_emissive_strength":{{"emissiveStrength":10.0}}}}}}"#
-        )
-    };
-    let lamps: Vec<String> = ["A", "B", "C", "D", "E"].map(lamp).into();
+    let sign =
+        |name: &str| format!(r#"{{"name":"{name}","extensions":{{"KHR_materials_unlit":{{}}}}}}"#);
+    let signs: Vec<String> = ["A", "B", "C", "D", "E"].map(sign).into();
     let json = format!(
-        r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_materials_emissive_strength"],"materials":[{}]}}"#,
-        lamps.join(",")
+        r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_materials_unlit"],"materials":[{}]}}"#,
+        signs.join(",")
     );
     assert_eq!(
         parts(&json),
-        ["KHR_materials_emissive_strength in material \"A\", material \"B\", material \"C\" and 2 more (it glows with strength 1)"]
+        ["KHR_materials_unlit in material \"A\", material \"B\", material \"C\" and 2 more (it is lit like any other)"]
     );
 }
 
@@ -100,20 +92,22 @@ fn skeletons_and_moving_nodes() {
     let moves = r#"{"bufferView":3,"componentType":5126,"count":2,"type":"VEC3"}"#;
     let turns =
         r#"{"bufferView":4,"componentType":5122,"normalized":true,"count":2,"type":"VEC4"}"#;
+    let sizes =
+        r#"{"bufferView":5,"componentType":5122,"normalized":true,"count":2,"type":"VEC3"}"#;
     // Nodes: 0 and 1 are bones; 2 wears them; 3 wears the same bones through another skin; 4 wears
     // others; 5 is a door that moves; 6 moves and shows nothing.
     let json = file(
-        &[POSITIONS, NORMALS, times, moves, turns],
+        &[POSITIONS, NORMALS, times, moves, turns, sizes],
         r#""nodes":[{"name":"Hip"},{"name":"Other"},{"mesh":0,"skin":0},{"mesh":0,"skin":1},
                 {"name":"Second","mesh":0,"skin":2},{"name":"Door","mesh":0},{"name":"Empty"}],
             "skins":[{"joints":[0]},{"joints":[0]},{"joints":[1]}],
             "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}],
             "animations":[{"name":"Idle",
                 "samplers":[{"input":2,"output":3},{"input":2,"output":4},
-                            {"input":2,"output":3,"interpolation":"STEP"}],
+                            {"input":2,"output":3,"interpolation":"STEP"},{"input":2,"output":5}],
                 "channels":[{"sampler":0,"target":{"node":5,"path":"translation"}},
                             {"sampler":0,"target":{"node":6,"path":"translation"}},
-                            {"sampler":0,"target":{"node":0,"path":"scale"}},
+                            {"sampler":3,"target":{"node":0,"path":"scale"}},
                             {"sampler":1,"target":{"node":0,"path":"rotation"}},
                             {"sampler":2,"target":{"node":0,"path":"translation"}}]}]"#,
     );
@@ -122,8 +116,7 @@ fn skeletons_and_moving_nodes() {
         [
             "a second skeleton in node \"Second\" (the first one moves it, so it deforms wrongly)",
             "movement without a skeleton in node \"Door\" (it stands still)",
-            "keys stored as integers in animation \"Idle\" (wrong poses)",
-            "STEP keys in animation \"Idle\" (poses blend instead of jumping)",
+            "movement or scale keys that are not floats in animation \"Idle\" (left out)",
         ]
     );
 }

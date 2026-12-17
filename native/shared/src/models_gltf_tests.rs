@@ -37,6 +37,9 @@ fn minimal_triangle_glb_with_node_scale(material: &str, node_scale: Option<[f32;
             binary.extend_from_slice(&value.to_le_bytes());
         }
     }
+    for value in [0.0_f32, 0.0, 1.0].repeat(3) {
+        binary.extend_from_slice(&value.to_le_bytes());
+    }
     for index in [0_u16, 1, 2] {
         binary.extend_from_slice(&index.to_le_bytes());
     }
@@ -73,7 +76,8 @@ fn minimal_triangle_glb_with_node_scale(material: &str, node_scale: Option<[f32;
             "bufferViews":[
                 {{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962}},
                 {{"buffer":0,"byteOffset":36,"byteLength":48,"target":34962}},
-                {{"buffer":0,"byteOffset":84,"byteLength":6,"target":34963}}
+                {{"buffer":0,"byteOffset":120,"byteLength":6,"target":34963}},
+                {{"buffer":0,"byteOffset":84,"byteLength":36,"target":34962}}
             ],
             "accessors":[
                 {{
@@ -85,11 +89,12 @@ fn minimal_triangle_glb_with_node_scale(material: &str, node_scale: Option<[f32;
                     "max":[1,1,0]
                 }},
                 {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC4"}},
-                {{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}}
+                {{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}},
+                {{"bufferView":3,"componentType":5126,"count":3,"type":"VEC3"}}
             ],
             "materials":[{material}],
             "meshes":[{{"primitives":[{{
-                "attributes":{{"POSITION":0,"TANGENT":1}},
+                "attributes":{{"POSITION":0,"TANGENT":1,"NORMAL":3}},
                 "indices":2,
                 "material":0
             }}]}}]
@@ -670,7 +675,6 @@ fn standard_slot_transforms_normal_scale_and_occlusion_strength_are_read() {
         [
             "texture coordinate set 1 of the base colour map in material \"m\" (set 0 is used, so the map sits in the wrong place)",
             "texture coordinate set 1 of the occlusion map in material \"m\" (set 0 is used, so the map sits in the wrong place)",
-            "the specular-glossiness diffuse map's transform in material \"m\" (the map has the wrong scale or place)",
         ]
     );
     let plain = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"materials":[{}]}"#).unwrap();

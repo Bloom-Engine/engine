@@ -25,10 +25,16 @@ mod animation;
 use animation::animation_from;
 #[path = "models_gltf_bake.rs"]
 mod bake;
+#[path = "models_gltf_keys.rs"]
+mod keys;
 #[path = "models_gltf_morph.rs"]
 mod morph;
 #[path = "models_gltf_parse.rs"]
 mod parse;
+pub use parse::parse_gltf_document;
+#[path = "models_gltf_primitive.rs"]
+mod primitive;
+pub use primitive::flat_corners;
 #[path = "models_gltf_report.rs"]
 mod report;
 pub use bake::require_source_geometry_hash;
@@ -148,11 +154,12 @@ fn read_accessor_f32(
 /// parsed file, not cloned (a clone was a third copy of the file at the peak
 /// of a load). Inline base64 buffers are decoded; an external `.bin` next to
 /// the file is read from `base_dir` (with `strict`, a missing one fails the
-/// load; otherwise it is an empty buffer).
+/// load; otherwise it is an empty buffer, and either is said).
 fn take_buffers<'a>(
     gltf: &mut gltf::Gltf,
     glb_bin: Option<&'a [u8]>,
     base_dir: Option<&std::path::Path>,
+    source_label: Option<&str>,
     strict: bool,
 ) -> Option<Vec<Cow<'a, [u8]>>> {
     let mut bin: Option<Cow<'a, [u8]>> = match glb_bin {
@@ -164,17 +171,20 @@ fn take_buffers<'a>(
         let bytes: Cow<'a, [u8]> = match buffer.source() {
             gltf::buffer::Source::Bin => bin.take().unwrap_or_default(),
             gltf::buffer::Source::Uri(uri) => Cow::Owned({
-                if let Some(encoded) = uri.strip_prefix("data:application/octet-stream;base64,") {
+                let inline = uri.strip_prefix("data:");
+                if let Some((_, encoded)) = inline.and_then(|uri| uri.split_once(";base64,")) {
                     let mut decoded = Vec::new();
                     let _ = base64_decode(encoded, &mut decoded);
                     decoded
-                } else if let Some(dir) = base_dir {
-                    match std::fs::read(dir.join(uri)) {
-                        Ok(bytes) => bytes,
-                        Err(_) if strict => return None,
-                        Err(_) => Vec::new(),
-                    }
+                } else if let Some(bytes) =
+                    base_dir.and_then(|dir| std::fs::read(dir.join(uri)).ok())
+                {
+                    bytes
                 } else {
+                    report::missing_buffer(source_label, uri);
+                    if strict {
+                        return None;
+                    }
                     Vec::new()
                 }
             }),
@@ -185,13 +195,17 @@ fn take_buffers<'a>(
 }
 
 pub fn load_gltf_animation(data: &[u8]) -> Option<ModelAnimation> {
-    animation_of(data, None)
+    animation_of(data, None, None)
 }
 
-fn animation_of(data: &[u8], source_label: Option<&str>) -> Option<ModelAnimation> {
+fn animation_of(
+    data: &[u8],
+    base_dir: Option<&std::path::Path>,
+    source_label: Option<&str>,
+) -> Option<ModelAnimation> {
     let (mut gltf, glb_bin) = parse::parse_borrowed(data, source_label)?;
     report::report(&gltf, source_label);
-    let buffer_data = take_buffers(&mut gltf, glb_bin, None, false)?;
+    let buffer_data = take_buffers(&mut gltf, glb_bin, base_dir, source_label, false)?;
     animation_from(&gltf, &buffer_data)
 }
 
@@ -203,7 +217,7 @@ pub fn load_gltf_animation_file(path: &std::path::Path) -> Option<ModelAnimation
         return anim;
     }
     let label = path.display().to_string();
-    animation_of(&std::fs::read(path).ok()?, Some(&label))
+    animation_of(&std::fs::read(path).ok()?, path.parent(), Some(&label))
 }
 
 pub(super) fn load_gltf_with_textures(
@@ -229,7 +243,7 @@ fn import_gltf_with_textures(
     report::report(&gltf, source_label);
 
     // Get buffer data
-    let buffer_data = take_buffers(&mut gltf, glb_bin, base_dir, false)?;
+    let buffer_data = take_buffers(&mut gltf, glb_bin, base_dir, source_label, false)?;
     let source_geometry_sha256 = complete_geometry_source_hash(data, &gltf, &buffer_data);
 
     // Pre-walk materials to identify which image indices are normal
@@ -379,6 +393,7 @@ fn import_gltf_with_textures(
             renderer.flush_import_uploads(slot);
         }
     }
+    report::missing_pictures(&gltf, &texture_indices, base_dir, source_label);
 
     // Detect armature scale for skinned meshes.
     // Blender FBX imports set armature scale to 0.01 (cm→m conversion).
@@ -518,37 +533,30 @@ fn import_gltf_with_textures(
                 }
                 let reader =
                     primitive.reader(|buf| buffer_data.get(buf.index()).map(|d| d.as_ref()));
-                let positions: Vec<[f32; 3]> = match reader.read_positions() {
-                    Some(iter) => iter.collect(),
-                    None => continue,
+                let Some(shape) = primitive::Shape::read(&primitive, &reader) else {
+                    continue;
                 };
-                let normals: Vec<[f32; 3]> = reader
-                    .read_normals()
-                    .map(|iter| iter.collect())
-                    .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
+                let primitive::Shape {
+                    positions,
+                    normals,
+                    tangents,
+                    indices,
+                    joints: joint_vals,
+                    weights: weight_vals,
+                    corners,
+                } = shape;
                 let tex_coords: Vec<[f32; 2]> = reader
                     .read_tex_coords(0)
-                    .map(|iter| iter.into_f32().collect())
+                    .map(|iter| corners.each(iter.into_f32().collect()))
                     .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
-                // Tangents (vec4: xyz = tangent, w = bitangent sign ±1).
-                // If absent, we leave them as zero so the shader knows to
-                // skip normal-map perturbation for this mesh.
-                let tangents: Vec<[f32; 4]> = reader
-                    .read_tangents()
-                    .map(|iter| iter.map(sanitize_imported_tangent).collect())
-                    .unwrap_or_else(|| vec![[0.0; 4]; positions.len()]);
-                let joint_vals: Option<Vec<[u16; 4]>> =
-                    reader.read_joints(0).map(|iter| iter.into_u16().collect());
-                let weight_vals: Option<Vec<[f32; 4]>> =
-                    reader.read_weights(0).map(|iter| iter.into_f32().collect());
                 // Get vertex colors if available
                 let vert_colors: Option<Vec<[f32; 4]>> = reader
                     .read_colors(0)
-                    .map(|iter| iter.into_rgba_f32().collect());
+                    .map(|iter| corners.each(iter.into_rgba_f32().collect()));
 
                 let mat = primitive.material();
                 let pbr = mat.pbr_metallic_roughness();
-                let emissive_factor = mat.emissive_factor();
+                let emissive_factor = material_import::emission(&mat);
                 let transmission =
                     match transmission_from_material(&mat, Some(texture_indices.as_slice())) {
                         Ok(value) => value,
@@ -577,7 +585,7 @@ fn import_gltf_with_textures(
                     || {
                         reader
                             .read_tex_coords(1)
-                            .map(|iter| iter.into_f32().collect())
+                            .map(|iter| corners.each(iter.into_f32().collect()))
                     },
                 );
                 // (a fabric without its coordinates cannot be drawn as one)
@@ -722,11 +730,13 @@ fn import_gltf_with_textures(
                         tangent: tangents[i],
                     });
                 }
-                let indices: Vec<u32> = match reader.read_indices() {
-                    Some(iter) => iter.into_u32().collect(),
-                    None => (0..positions.len() as u32).collect(),
-                };
-                let morph = morph_slots.read(&reader, &vertices, skin_vertex_scale, mesh.index());
+                let morph = morph_slots.read(
+                    &reader,
+                    &corners,
+                    &vertices,
+                    skin_vertex_scale,
+                    mesh.index(),
+                );
                 let source = Arc::new(MeshData {
                     material_name: mat.name().map(std::sync::Arc::from),
                     vertices: vertices.into(),
@@ -841,7 +851,7 @@ fn load_gltf_staged_impl(
     let (mut gltf, glb_bin) = parse::parse_borrowed(data, source_label)?;
     report::report(&gltf, source_label);
 
-    let buffer_data = take_buffers(&mut gltf, glb_bin, base_dir, true)?;
+    let buffer_data = take_buffers(&mut gltf, glb_bin, base_dir, source_label, true)?;
     let source_geometry_sha256 = complete_geometry_source_hash(data, &gltf, &buffer_data);
 
     // Pre-walk materials for the image indices used as normal maps — they
@@ -980,6 +990,7 @@ fn load_gltf_staged_impl(
             )
         }));
     }
+    report::missing_pictures(&gltf, &texture_indices, base_dir, source_label);
 
     // Detect armature scale (same logic as load_gltf_with_textures)
     let skin_vertex_scale: f32 = {
@@ -1045,33 +1056,29 @@ fn load_gltf_staged_impl(
     for mesh in gltf.meshes() {
         for primitive in mesh.primitives() {
             let reader = primitive.reader(|buf| buffer_data.get(buf.index()).map(|d| d.as_ref()));
-            let positions: Vec<[f32; 3]> = match reader.read_positions() {
-                Some(iter) => iter.collect(),
-                None => continue,
+            let Some(shape) = primitive::Shape::read(&primitive, &reader) else {
+                continue;
             };
-            let normals: Vec<[f32; 3]> = reader
-                .read_normals()
-                .map(|iter| iter.collect())
-                .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
+            let primitive::Shape {
+                positions,
+                normals,
+                tangents,
+                indices,
+                joints: joint_vals,
+                weights: weight_vals,
+                corners,
+            } = shape;
             let tex_coords: Vec<[f32; 2]> = reader
                 .read_tex_coords(0)
-                .map(|iter| iter.into_f32().collect())
+                .map(|iter| corners.each(iter.into_f32().collect()))
                 .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
-            let tangents: Vec<[f32; 4]> = reader
-                .read_tangents()
-                .map(|iter| iter.map(sanitize_imported_tangent).collect())
-                .unwrap_or_else(|| vec![[0.0; 4]; positions.len()]);
-            let joint_vals: Option<Vec<[u16; 4]>> =
-                reader.read_joints(0).map(|iter| iter.into_u16().collect());
-            let weight_vals: Option<Vec<[f32; 4]>> =
-                reader.read_weights(0).map(|iter| iter.into_f32().collect());
             let vert_colors: Option<Vec<[f32; 4]>> = reader
                 .read_colors(0)
-                .map(|iter| iter.into_rgba_f32().collect());
+                .map(|iter| corners.each(iter.into_rgba_f32().collect()));
 
             let mat = primitive.material();
             let pbr = mat.pbr_metallic_roughness();
-            let emissive_factor = mat.emissive_factor();
+            let emissive_factor = material_import::emission(&mat);
             let transmission =
                 match transmission_from_material(&mat, Some(texture_indices.as_slice())) {
                     Ok(value) => value,
@@ -1097,7 +1104,7 @@ fn load_gltf_staged_impl(
                 || {
                     reader
                         .read_tex_coords(1)
-                        .map(|iter| iter.into_f32().collect())
+                        .map(|iter| corners.each(iter.into_f32().collect()))
                 },
             );
             // (a fabric without its coordinates cannot be drawn as one)
@@ -1240,11 +1247,13 @@ fn load_gltf_staged_impl(
                     tangent: tangents[i],
                 });
             }
-            let indices: Vec<u32> = match reader.read_indices() {
-                Some(iter) => iter.into_u32().collect(),
-                None => (0..positions.len() as u32).collect(),
-            };
-            let morph = morph_slots.read(&reader, &vertices, skin_vertex_scale, mesh.index());
+            let morph = morph_slots.read(
+                &reader,
+                &corners,
+                &vertices,
+                skin_vertex_scale,
+                mesh.index(),
+            );
             source_meshes[mesh.index()].push((
                 primitive.index() as u32,
                 MeshData {
@@ -1349,7 +1358,7 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
     report::report(&gltf, None);
 
     // Get buffer data (for .glb, embedded; for .gltf, inline base64)
-    let buffer_data = take_buffers(&mut gltf, glb_bin, None, false)?;
+    let buffer_data = take_buffers(&mut gltf, glb_bin, None, None, false)?;
     let source_geometry_sha256 = complete_geometry_source_hash(data, &gltf, &buffer_data);
 
     let mut source_meshes: Vec<Vec<(u32, MeshData)>> =
@@ -1360,28 +1369,22 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
         for primitive in mesh.primitives() {
             let reader = primitive.reader(|buf| buffer_data.get(buf.index()).map(|d| d.as_ref()));
 
-            let positions: Vec<[f32; 3]> = match reader.read_positions() {
-                Some(iter) => iter.collect(),
-                None => continue,
+            let Some(shape) = primitive::Shape::read(&primitive, &reader) else {
+                continue;
             };
-
-            let normals: Vec<[f32; 3]> = reader
-                .read_normals()
-                .map(|iter| iter.collect())
-                .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
-
+            let primitive::Shape {
+                positions,
+                normals,
+                tangents,
+                indices,
+                joints: joint_vals,
+                weights: weight_vals,
+                corners,
+            } = shape;
             let tex_coords: Vec<[f32; 2]> = reader
                 .read_tex_coords(0)
-                .map(|iter| iter.into_f32().collect())
+                .map(|iter| corners.each(iter.into_f32().collect()))
                 .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
-            let tangents: Vec<[f32; 4]> = reader
-                .read_tangents()
-                .map(|iter| iter.map(sanitize_imported_tangent).collect())
-                .unwrap_or_else(|| vec![[0.0; 4]; positions.len()]);
-            let joint_vals: Option<Vec<[u16; 4]>> =
-                reader.read_joints(0).map(|iter| iter.into_u16().collect());
-            let weight_vals: Option<Vec<[f32; 4]>> =
-                reader.read_weights(0).map(|iter| iter.into_f32().collect());
 
             // Material base color. The plain CPU-only loader intentionally
             // leaves texture runtime IDs empty, but it must still preserve
@@ -1411,7 +1414,7 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
                 || {
                     reader
                         .read_tex_coords(1)
-                        .map(|iter| iter.into_f32().collect())
+                        .map(|iter| corners.each(iter.into_f32().collect()))
                 },
             );
             // (a fabric without its coordinates cannot be drawn as one)
@@ -1448,12 +1451,7 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
                 });
             }
 
-            let indices: Vec<u32> = match reader.read_indices() {
-                Some(iter) => iter.into_u32().collect(),
-                None => (0..positions.len() as u32).collect(),
-            };
-
-            let morph = morph_slots.read(&reader, &vertices, 1.0, mesh.index());
+            let morph = morph_slots.read(&reader, &corners, &vertices, 1.0, mesh.index());
             source_meshes[mesh.index()].push((
                 primitive.index() as u32,
                 MeshData {
@@ -1798,6 +1796,9 @@ fn specular_glossiness_texture_selection(
 #[cfg(test)]
 #[path = "models_gltf_tests.rs"]
 mod alpha_mode_tests;
+#[cfg(test)]
+#[path = "models_gltf_file_tests.rs"]
+mod file_tests;
 
 /// Reference: Khronos glTF sample specGloss→metallicRoughness
 /// converter (https://github.com/KhronosGroup/glTF/pull/1355).
