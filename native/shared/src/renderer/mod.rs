@@ -112,7 +112,6 @@ pub use pt_dyn_still::{take_skins_cut, take_skins_kept};
 mod ray_scene_budget;
 mod ray_scene_switch;
 pub use ray_scene_budget::blas_pending;
-pub use ray_scene_switch::RAY_SCENE_KEEP_FRAMES;
 pub mod fabric_layer;
 mod pt_dynamic_skin;
 mod pt_geometry;
@@ -1093,8 +1092,8 @@ pub struct Renderer {
     pub blas_budget_game: u32,
     /// `set_ray_scene` (ray_scene_switch.rs).
     ray_scene_allowed: bool,
-    /// Frames since the ray scene was last wanted (ray_scene_switch.rs).
-    ray_scene_unwanted_frames: u32,
+    /// Whether the ray scene has been traced since it was last allowed (ray_scene_switch.rs).
+    ray_scene_traced: bool,
     /// Capacity the CURRENT tlas object was created with. The dynamic
     /// (skinned) instance count grows mid-run when waves spawn, so the
     /// TLAS must be recreated when the total exceeds what it was built
@@ -8339,7 +8338,7 @@ impl Renderer {
             blas_build_triangle_budget: 0,
             blas_budget_game: 0,
             ray_scene_allowed: true,
-            ray_scene_unwanted_frames: 0,
+            ray_scene_traced: false,
             tlas_created_cap: 0,
             tlas_built_version: 0,
             tlas_instance_data_buffer: None,

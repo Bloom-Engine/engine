@@ -1,14 +1,14 @@
-//! Whether the ray scene (every mesh's BLAS, and the TLAS) is kept: only while something traces it,
-//! and the game allows it (`set_ray_scene`). See `scene/ray_scene.rs`.
+//! Whether the ray scene (every mesh's BLAS, and the TLAS) is kept. See `scene/ray_scene.rs`.
+//!
+//! - Nothing is built until something traces it (SSGI or the path tracer on a ray-query device):
+//!   a level loaded with SSGI off makes no BLAS.
+//! - Once built, it stays when they go off (night, indoors): the static meshes' BLASes cost memory
+//!   but nothing a frame. What does cost a frame stops: the skinned meshes leave it (their pool is
+//!   freed) and the TLAS is not rebuilt. Coming back is one TLAS build.
+//! - `setRayScene(false)` frees all of it, for a game that knows memory is short; nothing is built
+//!   again until it is allowed and traced again. The BLAS and TLAS bytes are in `BLOOM_MEM_STATS`.
 
 use super::Renderer;
-
-/// Frames a built ray scene is kept after its last reader went off (about 5 s at 60 fps), so a
-/// game that turns SSGI off for a moment, or back and forth at dusk, does not pay for every
-/// mesh's BLAS again each time. Coming back after it was freed costs what a load does: every mesh's
-/// BLAS rebuilt at the build budget (`setBlasBuildTriangleBudget`), while the traces see a TLAS
-/// that fills over those frames. `setRayScene(false)` frees at once.
-pub const RAY_SCENE_KEEP_FRAMES: u32 = 300;
 
 impl Renderer {
     /// Whether the game allows the ray scene (true, the default). False keeps every mesh's BLAS and
@@ -17,10 +17,13 @@ impl Renderer {
     /// false where the device has no ray queries.
     pub fn set_ray_scene(&mut self, allowed: bool) -> bool {
         self.ray_scene_allowed = allowed;
+        if !allowed {
+            self.ray_scene_traced = false;
+        }
         self.hw_rt_enabled
     }
 
-    /// Whether the ray scene is kept this frame: a ray-query device, the game allows it, and SSGI
+    /// Whether the ray scene is traced this frame: a ray-query device, the game allows it, and SSGI
     /// (whose traced GI and probes read it) or the path tracer is on. The frame plan rebuilds the
     /// acceleration structures under the same condition (graph/frame_plan.rs, `accel_rebuild`).
     pub fn ray_scene_wanted(&self) -> bool {
@@ -33,21 +36,17 @@ impl Renderer {
         self.ray_scene_wanted()
     }
 
-    /// Before the scene is prepared: tell it, and free the TLAS when the ray scene goes.
+    /// Before the scene is prepared: tell it whether meshes get BLASes, and free what is not kept.
     pub(super) fn sync_ray_scene(&mut self, scene: &mut crate::scene::SceneGraph) {
         let wanted = self.ray_scene_wanted();
-        // a ray scene that was built and traced outlives its readers a while; one never built
-        // (a level loaded with SSGI off) is not made at all
-        let keep = !wanted
-            && self.ray_scene_allowed
-            && self.tlas.is_some()
-            && self.ray_scene_unwanted_frames < RAY_SCENE_KEEP_FRAMES;
-        self.ray_scene_unwanted_frames = if wanted {
-            0
-        } else {
-            self.ray_scene_unwanted_frames.saturating_add(1)
-        };
-        let kept = wanted || keep;
+        self.ray_scene_traced |= wanted;
+        if !wanted && !self.pt_dyn_blas.is_empty() {
+            // the skinned meshes cost a frame: re-skinned and refitted
+            self.pt_dyn_pool.clear();
+            self.pt_dyn_uploaded_layout = Vec::new();
+            self.pt_dyn_blas.clear();
+        }
+        let kept = self.ray_scene_traced && self.ray_scene_allowed;
         if !scene.set_ray_scene(&self.device, kept) || kept {
             return;
         }
@@ -59,9 +58,5 @@ impl Renderer {
         self.card_light_hw_bg_cache = None;
         self.card_light_coherent = false;
         self.pt_bg = [None, None];
-        // the skinned meshes' BLASes and their pool windows
-        self.pt_dyn_pool.clear();
-        self.pt_dyn_uploaded_layout = Vec::new();
-        self.pt_dyn_blas.clear();
     }
 }

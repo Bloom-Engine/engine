@@ -1,10 +1,10 @@
-//! The ray scene (a BLAS for each mesh, and the TLAS) is kept only while something traces it: SSGI
-//! or the path tracer on a ray-query device, and the game allows it (`setRayScene`), and a while
-//! after, so a moment off costs nothing. Skips without a ray-query device.
+//! The ray scene (a BLAS for each mesh, and the TLAS) is built only once something traces it: SSGI
+//! or the path tracer on a ray-query device, and the game allows it (`setRayScene`). Once built it
+//! stays when they go off; only `setRayScene(false)` frees it. Skips without a ray-query device.
 
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
-use bloom_shared::renderer::{Renderer, Vertex3D, RAY_SCENE_KEEP_FRAMES};
+use bloom_shared::renderer::{Renderer, Vertex3D};
 
 const SIZE: u32 = 96;
 
@@ -71,7 +71,7 @@ fn kept(eng: &EngineState, node: f64) -> (bool, bool) {
 }
 
 #[test]
-fn the_ray_scene_is_kept_only_while_something_traces_it() {
+fn the_ray_scene_is_built_once_traced_and_freed_on_request() {
     let Some(mut eng) = try_engine() else {
         eprintln!("no ray-query device: skipped");
         return;
@@ -90,18 +90,20 @@ fn the_ray_scene_is_kept_only_while_something_traces_it() {
     assert_eq!(kept(&eng, node), (true, true), "SSGI on: not built");
     assert_eq!(bloom_shared::renderer::blas_pending(), 0);
 
-    // off for a moment: kept, and back without a rebuild
+    // SSGI off (night): the meshes' BLASes and the TLAS stay, so coming back is one TLAS build
     eng.renderer.set_ssgi_enabled(false);
-    frames(&mut eng, 2);
-    assert_eq!(kept(&eng, node), (true, true), "freed at once");
+    frames(&mut eng, 10);
+    assert_eq!(kept(&eng, node), (true, true), "freed with SSGI off");
     eng.renderer.set_ssgi_enabled(true);
     frames(&mut eng, 1);
     assert_eq!(kept(&eng, node), (true, true));
+    assert_eq!(
+        bloom_shared::renderer::blas_pending(),
+        0,
+        "rebuilt on coming back"
+    );
 
-    eng.renderer.set_ssgi_enabled(false);
-    frames(&mut eng, RAY_SCENE_KEEP_FRAMES as usize + 1);
-    assert_eq!(kept(&eng, node), (false, false), "SSGI off: not freed");
-
+    // the game says no: all of it goes, and stays gone while SSGI is on
     assert!(eng.renderer.set_ray_scene(false));
     eng.renderer.set_ssgi_enabled(true);
     frames(&mut eng, 3);
@@ -112,7 +114,20 @@ fn the_ray_scene_is_kept_only_while_something_traces_it() {
     );
     assert!(!eng.renderer.ray_scene_wanted());
 
+    // allowed again: nothing until something traces it
+    eng.renderer.set_ssgi_enabled(false);
     eng.renderer.set_ray_scene(true);
     frames(&mut eng, 3);
-    assert_eq!(kept(&eng, node), (true, true), "allowed again: not built");
+    assert_eq!(
+        kept(&eng, node),
+        (false, false),
+        "built with nothing tracing it"
+    );
+    eng.renderer.set_ssgi_enabled(true);
+    frames(&mut eng, 3);
+    assert_eq!(
+        kept(&eng, node),
+        (true, true),
+        "allowed and traced: not built"
+    );
 }

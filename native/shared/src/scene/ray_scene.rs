@@ -1,10 +1,10 @@
-//! Whether the scene's meshes have their BLASes, the ray scene's part of each mesh's memory.
+//! Whether the scene's meshes get BLASes, the ray scene's part of each mesh's memory.
 //!
 //! A BLAS takes its memory when it is created, before it is built, and only the hardware traces
-//! read it (SSGI on a ray-query device, traced GI, the path tracer). The renderer says each frame
-//! whether one of them runs (`Renderer::ray_scene_wanted`). While none does, no mesh gets a BLAS
-//! and those it had are freed. When one starts, every mesh gets its BLAS again and they are built
-//! a few a frame, as after a load; the traces take their fallback until the TLAS is there.
+//! read it (SSGI on a ray-query device, traced GI, the path tracer). The renderer decides
+//! (`renderer/ray_scene_switch.rs`): none until something traces the scene, kept from then on, all
+//! freed when the game says no. When they come back, every mesh gets its BLAS again and they are
+//! built a few a frame, as after a load; the traces take their fallback until the TLAS is there.
 
 use super::{IndexBuffer, SceneGraph, SceneNode};
 use crate::gpu;

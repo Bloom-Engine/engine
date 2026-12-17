@@ -8,11 +8,11 @@ declare function bloom_set_ray_scene(on: number): number;
 /**
  * Whether the engine may keep the ray scene: an acceleration structure for every mesh and the
  * TLAS, which hardware SSGI, traced GI (setTracedGi) and the path tracer read. True, the default:
- * the engine keeps it only while one of those is on and frees it when they go off. False keeps
- * it out even then: SSGI takes its screen-space trace, traced GI does nothing and the path tracer
- * does not run. Call it before loading a level so the memory is never taken: on a phone with ray
- * queries a large level's ray scene is over a gigabyte. Returns true where the device has ray
- * queries.
+ * nothing is built until one of those is on; once built it stays when they go off (only the
+ * skinned meshes leave it), so turning SSGI back on is one TLAS build. False frees it and keeps it
+ * out: SSGI takes its screen-space trace, traced GI does nothing and the path tracer does not run.
+ * On a phone with ray queries a large level's ray scene is over a gigabyte (the blas line of
+ * BLOOM_MEM_STATS). Returns true where the device has ray queries.
  */
 export function setRayScene(on: boolean): boolean {
   return bloom_set_ray_scene(on ? 1 : 0) !== 0;
