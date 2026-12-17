@@ -7,7 +7,7 @@
 //! crate's validator (1.4) calls them missing data, so a face rig with a
 //! target that leaves the teeth alone failed to load at all, silently. When
 //! every validation error is of that kind, or a required extension that the loader
-//! reads and the crate does not know, the document is taken without
+//! reads and the crate refuses, the document is taken without
 //! validation; the crate yields no reader for such an accessor, which every
 //! loader already treats as "nothing" (zero deltas). Anything else is still
 //! rejected, now with a line saying why.
@@ -68,15 +68,18 @@ pub fn parse_gltf_document(data: &[u8]) -> Result<gltf::Gltf, gltf::Error> {
     }
 }
 
-/// Extensions a file may require although the gltf crate does not know them: the loader reads them.
+/// Extensions that the loader reads and the gltf crate refuses when a file requires them: it does not
+/// know them, or (specular and volume, in 1.4.1) reads them and leaves them out of its own list.
 /// (A file that requires any other is refused, as the crate does.) One that the loader learns to read
 /// is added here and leaves models_gltf_report.rs.
-const ALSO_READ: [&str; 5] = [
+const ALSO_READ: [&str; 7] = [
     "KHR_materials_anisotropy",
     "KHR_materials_clearcoat",
     "KHR_materials_emissive_strength",
     "KHR_materials_iridescence",
     "KHR_materials_sheen",
+    "KHR_materials_specular",
+    "KHR_materials_volume",
 ];
 
 /// True when every error is an accessor without a bufferView (a zero accessor) or a required

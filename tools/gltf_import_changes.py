@@ -15,12 +15,12 @@ import sys
 
 NOW_ACCEPTED = {
     "KHR_materials_anisotropy", "KHR_materials_clearcoat", "KHR_materials_emissive_strength",
-    "KHR_materials_iridescence", "KHR_materials_sheen",
+    "KHR_materials_iridescence", "KHR_materials_sheen", "KHR_materials_specular", "KHR_materials_volume",
 }
-# Those and the ones the gltf crate knew already.
+# Those and the ones the gltf crate accepted already.
 ACCEPTED = NOW_ACCEPTED | {
-    "KHR_materials_ior", "KHR_materials_pbrSpecularGlossiness", "KHR_materials_specular",
-    "KHR_materials_transmission", "KHR_materials_volume", "KHR_texture_transform",
+    "KHR_materials_ior", "KHR_materials_pbrSpecularGlossiness", "KHR_materials_transmission",
+    "KHR_texture_transform",
 }
 WHAT = {
     "loads": "loads now; it was refused (it requires an extension the engine reads)",

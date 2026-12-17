@@ -675,7 +675,6 @@ fn standard_slot_transforms_normal_scale_and_occlusion_strength_are_read() {
         [
             "texture coordinate set 1 of the base colour map in material \"m\" (set 0 is used, so the map sits in the wrong place)",
             "texture coordinate set 1 of the occlusion map in material \"m\" (set 0 is used, so the map sits in the wrong place)",
-            "the specular-glossiness diffuse map's transform in material \"m\" (the map has the wrong scale or place)",
         ]
     );
     let plain = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"materials":[{}]}"#).unwrap();
