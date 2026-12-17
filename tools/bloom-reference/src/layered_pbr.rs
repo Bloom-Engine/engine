@@ -368,10 +368,16 @@ fn eval_iridescence_sensitivity(optical_path_difference_nm: f32, shift: Vec3) ->
         * (-4.5282e9 * phase_squared).exp();
     xyz /= 1.0685e-7;
 
+    xyz_to_linear_rgb(xyz)
+}
+
+/// CIE XYZ to linear Rec.709. Khronos' sample writes the matrix by columns, as GLSL does; taken for
+/// rows it was transposed here and in both shaders, and the film's colours were wrong.
+fn xyz_to_linear_rgb(xyz: Vec3) -> Vec3 {
     Vec3::new(
-        3.240_454_2 * xyz.x - 0.969_266 * xyz.y + 0.055_643_4 * xyz.z,
-        -1.537_138_5 * xyz.x + 1.876_010_8 * xyz.y - 0.204_025_9 * xyz.z,
-        -0.498_531_4 * xyz.x + 0.041_556 * xyz.y + 1.057_225_2 * xyz.z,
+        3.240_454_2 * xyz.x - 1.537_138_5 * xyz.y - 0.498_531_4 * xyz.z,
+        -0.969_266 * xyz.x + 1.876_010_8 * xyz.y + 0.041_556 * xyz.z,
+        0.055_643_4 * xyz.x - 0.204_025_9 * xyz.y + 1.057_225_2 * xyz.z,
     )
 }
 
@@ -593,11 +599,24 @@ impl HighlightShares {
 /// One entry of the table, by the visible-normal sampler: `F * G2/G1` without F, split by Schlick's
 /// power into what belongs to F0 and what to F90.
 fn highlight_share(n_dot_v: f32, perceptual_roughness: f32) -> [f32; 2] {
+    integrate_highlight(n_dot_v, perceptual_roughness, 64, 128, |v_dot_h| {
+        let grazing = (1.0 - v_dot_h).powi(5);
+        [1.0 - grazing, grazing]
+    })
+}
+
+/// The highlight's share of an even white sky, for a pair of Fresnel terms by the half angle.
+fn integrate_highlight(
+    n_dot_v: f32,
+    perceptual_roughness: f32,
+    rows: u32,
+    columns: u32,
+    fresnel: impl Fn(f32) -> [f32; 2],
+) -> [f32; 2] {
     let n_dot_v = n_dot_v.max(1e-4);
     let view = Vec3::new((1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v);
     let alpha = perceptual_roughness * perceptual_roughness;
     let g1 = smith_g1(n_dot_v, alpha);
-    let (rows, columns) = (64, 128);
     let mut sum = [0.0f32; 2];
     for row in 0..rows {
         for column in 0..columns {
@@ -609,9 +628,9 @@ fn highlight_share(n_dot_v: f32, perceptual_roughness: f32) -> [f32; 2] {
             let n_dot_l = reflect(-view, half).z;
             if n_dot_l > 0.0 && g1 > 0.0 {
                 let weight = v_smith(n_dot_v, n_dot_l, alpha) * 4.0 * n_dot_v * n_dot_l / g1;
-                let grazing = (1.0 - view.dot(half).clamp(0.0, 1.0)).powi(5);
-                sum[0] += weight * (1.0 - grazing);
-                sum[1] += weight * grazing;
+                let terms = fresnel(view.dot(half).clamp(0.0, 1.0));
+                sum[0] += weight * terms[0];
+                sum[1] += weight * terms[1];
             }
         }
     }
@@ -643,6 +662,67 @@ pub fn matt_diffuse(
     let light = left(table.share(n_dot_l, perceptual_roughness));
     let mean = left(table.mean(perceptual_roughness));
     view * light / (mean.max(1e-4) * std::f32::consts::PI)
+}
+
+/// [`matt_diffuse`] below a thin film, whose Fresnel is no mix of an F0 and an F90: the shares of this
+/// one material, kept for the last materials asked for. By its strongest colour, like the rest.
+fn matt_diffuse_below_film(material: LayeredMaterial, n_dot_l: f32, n_dot_v: f32) -> f32 {
+    const KEPT: usize = 8;
+    struct Film {
+        key: [u32; 8],
+        by_view: [f32; SHARE_VIEWS],
+        mean: f32,
+    }
+    thread_local! {
+        static FILMS: std::cell::RefCell<std::collections::VecDeque<Film>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let f0 = material.dielectric_f0();
+    let key = [
+        material.base.perceptual_roughness,
+        material.specular_factor,
+        f0.x,
+        f0.y,
+        f0.z,
+        material.iridescence_factor,
+        material.iridescence_ior,
+        material.iridescence_thickness_nm,
+    ]
+    .map(f32::to_bits);
+    let share = |by_view: &[f32; SHARE_VIEWS], n_dot: f32| {
+        let (at, past) = table_place(n_dot.max(0.0).sqrt(), SHARE_VIEWS);
+        by_view[at] + (by_view[at + 1] - by_view[at]) * past
+    };
+    FILMS.with_borrow_mut(|films| {
+        if !films.iter().any(|film| film.key == key) {
+            let by_view = std::array::from_fn(|column| {
+                let root = column as f32 / (SHARE_VIEWS - 1) as f32;
+                integrate_highlight(
+                    root * root,
+                    material.base.perceptual_roughness,
+                    32,
+                    64,
+                    |v_dot_h| [1.0 - material.dielectric_transmission(v_dot_h), 0.0],
+                )[0]
+            });
+            let steps = 512;
+            let mean: f32 = (0..steps)
+                .map(|step| {
+                    let n_dot = (step as f32 + 0.5) / steps as f32;
+                    2.0 * share(&by_view, n_dot) * n_dot / steps as f32
+                })
+                .sum();
+            films.truncate(KEPT - 1);
+            films.push_front(Film { key, by_view, mean });
+        }
+        let film = films
+            .iter()
+            .find(|film| film.key == key)
+            .expect("just kept");
+        let left = |share: f32| (1.0 - share).clamp(0.0, 1.0);
+        left(share(&film.by_view, n_dot_v)) * left(share(&film.by_view, n_dot_l))
+            / (left(film.mean).max(1e-4) * std::f32::consts::PI)
+    })
 }
 
 /// Evaluate the version-1 base layer for one view/light pair.
@@ -790,11 +870,7 @@ pub fn evaluate_layered_brdf_with_tangent(
         // Khronos specifies max(R,G,B) for colored dielectric Fresnel so the
         // diffuse complement cannot create an inverse color.
         let diffuse_factor = if material.has_iridescence() {
-            // A thin film's Fresnel is no mix of an F0 and an F90, so the table
-            // does not apply: the light crosses the interface twice instead.
-            // Reciprocal and bounded, but a little too dark.
-            material.dielectric_transmission(n_dot_v) * material.dielectric_transmission(n_dot_l)
-                / std::f32::consts::PI
+            matt_diffuse_below_film(material, n_dot_l, n_dot_v)
         } else {
             matt_diffuse(
                 n_dot_l,
@@ -1230,6 +1306,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Below a thin film too, for the colour that the film reflects most at that view; the others may
+    /// miss what the film takes from them.
+    #[test]
+    fn white_below_a_thin_film_keeps_its_light() {
+        for (film_ior, thickness) in [(1.3, 400.0), (1.3, 200.0), (1.8, 300.0), (2.0, 550.0)] {
+            for roughness in [0.3, 0.6, 1.0] {
+                let film = LayeredMaterial {
+                    iridescence_factor: 1.0,
+                    iridescence_ior: film_ior,
+                    iridescence_thickness_nm: thickness,
+                    ..LayeredMaterial::from_base(BaseMaterial {
+                        base_color: Vec3::ONE,
+                        metallic: 0.0,
+                        perceptual_roughness: roughness,
+                    })
+                };
+                for n_dot_v in [0.15, 0.4, 0.7, 1.0] {
+                    let reflected = integrate_layered_white_furnace(film, n_dot_v, 96, 192);
+                    assert!(
+                        (0.9..=1.01).contains(&reflected.max_element()),
+                        "film {film_ior}, {thickness} nm, roughness {roughness}, \
+                         view {n_dot_v}: {reflected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The white point of Rec.709 (D65) is white.
+    #[test]
+    fn xyz_matrix_keeps_white_white() {
+        let white = xyz_to_linear_rgb(Vec3::new(0.950_47, 1.0, 1.088_83));
+        assert!(white.abs_diff_eq(Vec3::ONE, 1e-3), "{white:?}");
     }
 
     /// The light of a sunlit floor on a wall beside it, against the textbook's form factor of a

@@ -722,8 +722,7 @@ fn build_iridescence_report() -> IridescenceContractReport {
         model: "version-3 layered PBR + KHR_materials_iridescence",
         spectral_integration: "Belcour/Barla Fourier sensitivity, orders 0 through 2",
         interfaces: "air / dielectric thin film / dielectric-or-approximated-conductor base",
-        diffuse_complement:
-            "reciprocal view/light transmission from max-channel blended dielectric Fresnel, 1/pi",
+        diffuse_complement: "what the max-channel film highlight leaves over, at view and light",
         inactive_path: "factor zero or thickness zero is exactly the version-3 evaluator",
         color_space: "linear Rec.709, bounded to physical reflectance [0,1]",
         furnace_integration:
