@@ -13,7 +13,7 @@ pub(crate) use web_time::Instant;
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
 pub mod app_services;
-/// Pads 1..=3 from GameController (local multiplayer); pad 0 stays per platform.
+/// Every pad from GameController.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pads;
 // Built on macOS too, where nothing calls it, so that its tests run there.
@@ -75,6 +75,8 @@ pub mod models;
 #[cfg(feature = "models3d")]
 pub mod models_async;
 pub mod morph_targets;
+/// Each platform's raw pad values as the one `PadFrame` (mapping only, no I/O).
+pub mod pad_maps;
 pub mod particles;
 pub mod picking;
 pub mod postfx;

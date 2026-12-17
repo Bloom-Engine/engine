@@ -4,11 +4,12 @@ use bloom_shared::gpu;
 use bloom_shared::renderer::Renderer;
 use bloom_shared::string_header::{alloc_perry_string, str_from_header};
 
-use std::os::unix::io::RawFd;
 use std::sync::OnceLock;
 
+#[cfg(target_os = "linux")]
+mod joystick;
+
 static mut ENGINE: OnceLock<EngineState> = OnceLock::new();
-static mut GAMEPAD_FD: RawFd = -1;
 
 fn engine() -> &'static mut EngineState {
     unsafe { ENGINE.get_mut().expect("Engine not initialized") }
@@ -777,71 +778,12 @@ pub extern "C" fn bloom_window_should_close() -> f64 {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn poll_linux_gamepad() {
-    unsafe {
-        // Try to open gamepad if not already
-        if GAMEPAD_FD < 0 {
-            let path = b"/dev/input/js0\0";
-            // Open non-blocking
-            GAMEPAD_FD = libc::open(
-                path.as_ptr() as *const libc::c_char,
-                libc::O_RDONLY | libc::O_NONBLOCK,
-            );
-            if GAMEPAD_FD >= 0 {
-                engine().input.gamepad_available = true;
-                engine().input.gamepad_axis_count = 6;
-            }
-        }
-        if GAMEPAD_FD < 0 {
-            return;
-        }
-
-        // Linux joystick event structure
-        #[repr(C)]
-        struct JsEvent {
-            time: u32,
-            value: i16,
-            event_type: u8,
-            number: u8,
-        }
-
-        loop {
-            let mut event = std::mem::zeroed::<JsEvent>();
-            let n = libc::read(
-                GAMEPAD_FD,
-                &mut event as *mut _ as *mut libc::c_void,
-                std::mem::size_of::<JsEvent>(),
-            );
-            if n != std::mem::size_of::<JsEvent>() as isize {
-                break;
-            }
-
-            let type_masked = event.event_type & 0x7f; // strip JS_EVENT_INIT
-            if type_masked == 1 {
-                // Button
-                let idx = event.number as usize;
-                if event.value != 0 {
-                    engine().input.set_gamepad_button_down(idx);
-                } else {
-                    engine().input.set_gamepad_button_up(idx);
-                }
-            } else if type_masked == 2 {
-                // Axis
-                let idx = event.number as usize;
-                let value = event.value as f32 / 32767.0;
-                engine().input.set_gamepad_axis(idx, value);
-            }
-        }
-    }
-}
-
 #[no_mangle]
 pub extern "C" fn bloom_begin_drawing() {
     #[cfg(target_os = "linux")]
     {
         x11_impl::poll_events();
-        poll_linux_gamepad();
+        joystick::poll(&mut engine().input);
         // Apply Q2 cursor shape — mirrors macOS NSCursor calls in its
         // event loop. set_cursor_shape just stores the value; the X11
         // cursor only changes when we actually call XDefineCursor.

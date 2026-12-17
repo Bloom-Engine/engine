@@ -268,7 +268,7 @@ pub struct InputState {
     pub gamepad_axis_count: usize,
     /// What family the connected pad is, for drawing the right button
     /// glyphs: one of the `GAMEPAD_KIND_*` values. 0 where the platform
-    /// cannot say (Linux, Android, web).
+    /// cannot say (Android, web).
     pub gamepad_kind: u8,
     /// EN-031 rumble: (low-frequency motor, high-frequency motor, seconds
     /// left), all 0 = motors off. The FFI writes this; each platform's input

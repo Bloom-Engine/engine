@@ -1158,7 +1158,6 @@ fn rumble_wanted(input: &mut bloom_shared::input::InputState, pad: usize, dt: f3
 
 #[cfg(windows)]
 fn poll_gamepads() {
-    use bloom_shared::input::*;
     use windows::Win32::UI::Input::XboxController::*;
     let eng = engine();
     let dt = eng.delta_time as f32;
@@ -1182,45 +1181,11 @@ fn poll_gamepads() {
         let Some(pad) = slots.claim(PadSource::XInput(xi)) else { continue };
 
         let gp = &state.Gamepad;
-        let normalize = |v: i16| -> f32 {
-            if v > 0 {
-                v as f32 / 32767.0
-            } else {
-                v as f32 / 32768.0
-            }
-        };
-        const BUTTONS: [(u16, usize); 14] = [
-            (0x1000, BUTTON_SOUTH),
-            (0x2000, BUTTON_EAST),
-            (0x4000, BUTTON_WEST),
-            (0x8000, BUTTON_NORTH),
-            (0x0100, BUTTON_LEFT_BUMPER),
-            (0x0200, BUTTON_RIGHT_BUMPER),
-            (0x0020, BUTTON_BACK),
-            (0x0010, BUTTON_START),
-            (0x0040, BUTTON_LEFT_STICK),
-            (0x0080, BUTTON_RIGHT_STICK),
-            (0x0001, BUTTON_DPAD_UP),
-            (0x0002, BUTTON_DPAD_DOWN),
-            (0x0004, BUTTON_DPAD_LEFT),
-            (0x0008, BUTTON_DPAD_RIGHT),
-        ];
-        // XInput only speaks to Xbox-layout pads. Y is down-positive.
-        let mut frame = PadFrame {
-            kind: GAMEPAD_KIND_XBOX,
-            axes: [
-                normalize(gp.sThumbLX),
-                -normalize(gp.sThumbLY),
-                normalize(gp.sThumbRX),
-                -normalize(gp.sThumbRY),
-                gp.bLeftTrigger as f32 / 255.0,
-                gp.bRightTrigger as f32 / 255.0,
-            ],
-            buttons: 0,
-        };
-        for &(mask, idx) in BUTTONS.iter() {
-            frame.set_button(idx, gp.wButtons.0 & mask != 0);
-        }
+        let frame = bloom_shared::pad_maps::xinput_frame(
+            gp.wButtons.0,
+            [gp.sThumbLX, gp.sThumbLY, gp.sThumbRX, gp.sThumbRY],
+            [gp.bLeftTrigger, gp.bRightTrigger],
+        );
         eng.input.set_pad(pad, Some(&frame));
 
         // EN-031 — rumble. Only push a new XInputSetState when the commanded
