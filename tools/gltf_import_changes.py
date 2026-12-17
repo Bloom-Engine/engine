@@ -328,7 +328,8 @@ def self_test():
     for attributes, expected in (({}, set()), ({"TEXCOORD_1": 2}, {"occlusion"}),
                                  ({"TEXCOORD_1": 2, "JOINTS_0": 3}, set())):
         mesh = {"primitives": [{"attributes": {"NORMAL": 1, **attributes}, "material": 0}]}
-        assert set(changes({"materials": [placed], "meshes": [mesh]})) == expected, attributes
+        walls = {"textures": [{"source": 0}], "materials": [placed], "meshes": [mesh]}
+        assert set(changes(walls)) == expected, attributes
     assert set(changes({"extensionsRequired": ["KHR_draco_mesh_compression"]})) == {"refused"}
     assert changes({"meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]}]}) == {}
     plain = {"KHR_materials_specular": {"specularColorFactor": [1, 1, 1]}, "KHR_materials_ior": {"ior": 1.5}}
