@@ -121,7 +121,7 @@ export {
   loadModelAnimation, instantiateAnimation, updateModelAnimation, createMesh,
   setAmbientLight, setDirectionalLight, setJointTest,
   setProceduralSky, setSunDirection,
-  loadModelAsync, isModelReady, modelLoadProgress, setModelUploadBudget, stageModels, stageModelsSync, commitModel,
+  loadModelAsync, raiseModelTextures, modelTexturesReady, releaseModelTextures, isModelReady, modelLoadProgress, setModelUploadBudget, stageModels, stageModelsSync, commitModel,
 } from './models/index';
 
 export type { DrawCubeOpts, ProceduralSkyOptions } from './models/index';

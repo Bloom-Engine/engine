@@ -32,7 +32,8 @@ export function setCoverWarmupFrames(unchanged: number, changed: number): boolea
 
 /**
  * Budgets while covered: triangles of new BLAS admitted a frame, streamed texture chains put in place a frame
- * (2 otherwise), bytes of streamed texture data written a frame. 0 keeps that budget as it is.
+ * (0: by bytes, 32 MB a frame while covered and 8 MB otherwise), bytes of streamed texture data written a frame, a
+ * larger chain over several. 0 keeps that budget as it is.
  */
 export function setCoverBudgets(blasTriangles: number, textureChains: number, textureBytes: number): boolean {
   return bloom_set_cover_budgets(blasTriangles, textureChains, textureBytes) !== 0;
