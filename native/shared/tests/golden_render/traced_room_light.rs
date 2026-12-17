@@ -686,7 +686,6 @@ fn traced_room_light_has_the_colour_of_the_glow() {
 
 /// The same through the probes, which read the mesh cards.
 #[test]
-#[ignore = "the probes lose light near the camera: issue 662"]
 fn probe_room_light_has_the_colour_of_the_glow() {
     glow_against_the_closed_form("probe_room_light_has_the_colour_of_the_glow", false);
 }
@@ -809,7 +808,6 @@ fn traced_room_light_bounces_a_picture_as_its_linear_colour() {
 
 /// The same through the probes, which read the mesh cards.
 #[test]
-#[ignore = "the probes give this wall no light: issue 662"]
 fn probe_room_light_bounces_a_picture_as_its_linear_colour() {
     bounce_against_the_factor(
         "probe_room_light_bounces_a_picture_as_its_linear_colour",
