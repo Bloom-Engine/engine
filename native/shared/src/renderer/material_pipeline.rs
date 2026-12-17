@@ -479,7 +479,7 @@ enum TranslucentReactiveSource {
 /// A pipeline ready to receive draws. Owns only the `RenderPipeline`;
 /// the layouts are borrowed from the shared `MaterialAbiLayouts`.
 pub struct MaterialPipeline {
-    /// One per vertex format (vertex_formats.rs): 64-byte static meshes and
+    /// One per vertex format (vertex_formats.rs): packed static meshes and
     /// 96-byte skinned ones draw through the same material.
     pub pipeline: super::vertex_formats::MeshPipelinePair,
     pub(crate) reactive_pipeline: Option<super::vertex_formats::MeshPipelinePair>,

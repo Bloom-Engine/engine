@@ -288,7 +288,7 @@ pub fn map_texture_array_format(code: u32) -> gpu::TextureFormat {
 pub struct MaterialSystem {
     pub layouts: MaterialAbiLayouts,
     pub(super) pipeline_creation_count: u64,
-    /// Zero joints/weights for 64-byte static meshes (vertex_formats.rs).
+    /// Zero joints/weights for static meshes (vertex_formats.rs).
     pub(super) skin_zero: gpu::Buffer,
 
     // Compiled pipelines, indexed by MaterialHandle (1-based; 0 = invalid).
