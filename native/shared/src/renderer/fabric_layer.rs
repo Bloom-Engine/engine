@@ -167,7 +167,7 @@ impl FabricLayer {
     }
 }
 
-#[repr(C)]
+#[repr(C, align(16))]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct FabricUniforms {
     tile: [f32; 4],
@@ -180,7 +180,9 @@ struct FabricUniforms {
     sheen_far: [[f32; 4]; 8],
     sheen_far_turn: [[f32; 4]; 8],
     seen_base: [[f32; 4]; 8],
+    seen_base_turn: [[f32; 4]; 8],
     seen_fuzz: [[f32; 4]; 8],
+    seen_fuzz_turn: [[f32; 4]; 8],
     seen_sky: [f32; 8],
 }
 
@@ -943,8 +945,10 @@ impl Renderer {
                     sheen_b: fabric.sheen_fit.map(|at| at[1]),
                     sheen_far: fabric.sheen_far[0],
                     sheen_far_turn: fabric.sheen_far[1],
-                    seen_base: fabric.seen.base,
-                    seen_fuzz: fabric.seen.fuzz,
+                    seen_base: fabric.seen.base[0],
+                    seen_base_turn: fabric.seen.base[1],
+                    seen_fuzz: fabric.seen.fuzz[0],
+                    seen_fuzz_turn: fabric.seen.fuzz[1],
                     seen_sky: fabric.seen.sky,
                 }),
                 usage: gpu::BufferUsages::UNIFORM,

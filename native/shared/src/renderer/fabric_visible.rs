@@ -14,16 +14,15 @@
 use super::{facet_share, SheenLobe};
 use std::f32::consts::TAU;
 
-/// Factors by the view's cosine to the cloth (rows, at 1 - n.v = 0, 1/7 .. 1). Those on a light
-/// are `a + b n.l + (c + d n.l) t`, t the cosine of the angle between the view and the light round
-/// the cloth's normal: worked out at four cosines of the light, and the line through them by how
-/// much light each brings.
+/// Factors by the view's cosine to the cloth (rows, at 1 - n.v = 0, 1/7 .. 1) and the light's
+/// (columns, at 1/8, 3/8, 5/8, 7/8). The first table gives the level, the second what to add
+/// times the cosine of the angle between view and light round the normal.
 #[derive(Clone, Copy, Debug)]
 pub struct VisibleYarns {
     /// On the diffuse light of a light.
-    pub base: [[f32; 4]; 8],
+    pub base: [[[f32; 4]; 8]; 2],
     /// On its fuzz.
-    pub fuzz: [[f32; 4]; 8],
+    pub fuzz: [[[f32; 4]; 8]; 2],
     /// On the fuzz under light from all around, and on what the fuzz takes from the base.
     pub sky: [f32; 8],
 }
@@ -31,25 +30,10 @@ pub struct VisibleYarns {
 impl VisibleYarns {
     /// A fabric without relief.
     pub const FLAT: Self = Self {
-        base: [[1.0, 0.0, 0.0, 0.0]; 8],
-        fuzz: [[1.0, 0.0, 0.0, 0.0]; 8],
+        base: [[[1.0; 4]; 8], [[0.0; 4]; 8]],
+        fuzz: [[[1.0; 4]; 8], [[0.0; 4]; 8]],
         sky: [1.0; 8],
     };
-}
-
-/// The line `a + b x` through `values` at `at`, each weighted.
-fn line(at: [f32; 4], values: [f64; 4], weights: [f64; 4]) -> [f32; 2] {
-    let total: f64 = weights.iter().sum();
-    if total <= 1e-12 {
-        return [0.0, 0.0];
-    }
-    let mean = |of: &dyn Fn(usize) -> f64| (0..4).map(|j| weights[j] * of(j)).sum::<f64>() / total;
-    let x = mean(&|j| at[j] as f64);
-    let y = mean(&|j| values[j]);
-    let xx = mean(&|j| (at[j] as f64 - x).powi(2));
-    let xy = mean(&|j| (at[j] as f64 - x) * (values[j] - y));
-    let slope = if xx > 1e-9 { xy / xx } else { 0.0 };
-    [(y - slope * x) as f32, slope as f32]
 }
 
 /// The directions round the normal.
@@ -147,7 +131,8 @@ pub fn visible_yarns(
         .iter()
         .fold((f32::MAX, f32::MIN), |(l, t), v| (l.min(*v), t.max(*v)));
     // (far enough for the lowest ray asked about, a twentieth above the cloth's plane)
-    let reach = ((high - low) * 20.0).max(8.0).min(edge as f32);
+    // A low ray may first meet a yarn several tiles away.
+    let reach = ((high - low) * 20.0).max(8.0).min((4 * edge) as f32);
     let turn = |k: usize| (k as f32 + 0.5) / AROUND as f32 * TAU;
 
     let taken = SAMPLED.min(edge);
@@ -298,33 +283,33 @@ pub fn visible_yarns(
                 }
             }
         }
-        let at = [0, 1, 2, 3].map(|j| j as f32 / 4.0 + 0.125);
-        for (c, table) in [&mut out.base, &mut out.fuzz].into_iter().enumerate() {
-            let weight = [0, 1, 2, 3].map(|j: usize| sums[j][2][c]);
-            if weight.iter().all(|w| *w <= 1e-9) {
-                continue;
-            }
-            // The factor `level + turned t` that brings the smooth cloth's light nearest the seen
-            // yarns' over the directions round the normal (t: the cosine between view and light
-            // there). The smooth light turns with t itself, the fuzz strongly: that is not the
-            // factor's.
-            let (mut level, mut turned) = ([0.0f64; 4], [0.0f64; 4]);
+        for (c, [levels, turns]) in [&mut out.base, &mut out.fuzz].into_iter().enumerate() {
             for j in 0..4 {
-                let [q0, q1, s0, s1, s2] = [0, 1, 2, 3, 4].map(|k: usize| sums[j][k][c]);
+                let [q0, q1, s0, s1, s2] = sums[j].map(|pair| pair[c]);
                 if s0 <= 1e-9 {
                     continue;
                 }
+                // The smooth cloth's light turns with t too, the fuzz strongly. Fit the two
+                // parts of the factor together, and refit one when the other meets a bound.
                 let det = s0 * s2 - s1 * s1;
-                if det > 1e-6 * s0 * s0 {
-                    level[j] = ((q0 * s2 - q1 * s1) / det).clamp(0.0, 4.0);
-                    turned[j] = ((q1 * s0 - q0 * s1) / det).clamp(-2.0, 2.0);
+                let (mut level, mut turned) = if det > 1e-6 * s0 * s0 {
+                    ((q0 * s2 - q1 * s1) / det, (q1 * s0 - q0 * s1) / det)
                 } else {
-                    level[j] = (q0 / s0).clamp(0.0, 4.0);
+                    ((q0 / s0).clamp(0.0, 4.0), 0.0)
+                };
+                if !(0.0..=4.0).contains(&level) {
+                    level = level.clamp(0.0, 4.0);
+                    turned = (q1 - level * s1) / s2;
                 }
+                // Neither side of the light (t = -1 or 1) may give a negative factor.
+                if turned.abs() > level {
+                    turned = turned.clamp(-level, level);
+                    level = ((q0 - turned * s1) / s0).clamp(0.0, 4.0);
+                    turned = turned.clamp(-level, level);
+                }
+                levels[i][j] = level as f32;
+                turns[i][j] = turned as f32;
             }
-            let [a, b] = line(at, level, weight);
-            let [c, d] = line(at, turned, weight);
-            table[i] = [a, b, c, d];
         }
         if sky[1] > 1e-9 {
             out.sky[i] = ((sky[0] / sky[1]) as f32).clamp(0.0, 2.0);
@@ -337,9 +322,8 @@ pub fn visible_yarns(
 mod tests {
     use super::*;
 
-    /// Round yarns along v, `rise` high for a half width of one, 16 texels wide, over 64 texels.
-    fn yarns(rise: f32) -> (Vec<u8>, Vec<u8>) {
-        let size = 64;
+    /// Round yarns along v, `rise` high for a half width of one, 16 texels wide.
+    fn yarns(size: usize, rise: f32) -> (Vec<u8>, Vec<u8>) {
         let (mut packed, mut normal) = (Vec::new(), Vec::new());
         for t in 0..size * size {
             let across = ((t % size % 16) as f32 + 0.5) / 8.0 - 1.0;
@@ -355,7 +339,7 @@ mod tests {
     }
 
     fn seen(rise: f32) -> VisibleYarns {
-        let (packed, normal) = yarns(rise);
+        let (packed, normal) = yarns(64, rise);
         let fit = super::super::fuzz_fit(0.5);
         visible_yarns(64, |_| 1.0, &packed, &normal, 0.2, 0.5, &fit)
     }
@@ -379,12 +363,32 @@ mod tests {
     #[test]
     fn nearly_flat_yarns_change_nothing() {
         let out = seen(0.01);
-        for row in out.base.iter().chain(&out.fuzz) {
-            let [a, b, c, d] = *row;
-            for light in [0.125, 0.875] {
-                for turn in [-1.0, 1.0] {
-                    let factor = a + b * light + (c + d * light) * turn;
-                    assert!((factor - 1.0).abs() < 0.05, "{row:?}");
+        for [levels, turns] in [out.base, out.fuzz] {
+            for (level, turned) in levels.into_iter().zip(turns) {
+                for j in 0..4 {
+                    for t in [-1.0, 1.0] {
+                        let factor = level[j] + turned[j] * t;
+                        assert!((factor - 1.0).abs() < 0.05, "{level:?} {turned:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn raised_yarns_give_no_negative_light_from_either_side() {
+        // The narrow fuzz lobe turns strongly enough to take the fit below zero.
+        let (packed, normal) = yarns(16, 0.5);
+        let fit = super::super::fuzz_fit(0.2);
+        let out = visible_yarns(16, |_| 1.0, &packed, &normal, 0.2, 0.5, &fit);
+        for [levels, turns] in [out.base, out.fuzz] {
+            for (level, turned) in levels.into_iter().zip(turns) {
+                for j in 0..4 {
+                    assert!((0.0..=4.0).contains(&level[j]));
+                    assert!(
+                        level[j] - turned[j] >= 0.0 && level[j] + turned[j] >= 0.0,
+                        "{level:?} {turned:?}"
+                    );
                 }
             }
         }
@@ -397,34 +401,33 @@ mod tests {
         let fit = super::super::fuzz_fit(0.5);
         let out = visible_yarns(64, |_| 1.0, &packed, &flat, 0.2, 0.5, &fit);
         assert_eq!(out.base, VisibleYarns::FLAT.base);
+        assert_eq!(out.fuzz, VisibleYarns::FLAT.fuzz);
         assert_eq!(out.sky, VisibleYarns::FLAT.sky);
     }
 
+    // A light at cosine 0.5 lies halfway between the middle columns.
+    fn middle(row: [f32; 4]) -> f32 {
+        (row[1] + row[2]) * 0.5
+    }
+
     /// Seen at a shallow angle from the light's side, raised yarns show their lit sides: brighter
-    /// than from the other side. Their
-    /// fuzz under the sky is weaker than seen from straight above.
+    /// than from the other side. Their fuzz under the sky is weaker than seen from straight above.
     #[test]
     fn raised_yarns_seen_from_the_lights_side_are_brighter() {
         let out = seen(1.0);
-        let base = |row: usize, light: f32, turn: f32| {
-            let [a, b, c, d] = out.base[row];
-            a + b * light + (c + d * light) * turn
-        };
-        assert!(base(5, 0.5, 1.0) > 1.1, "{:?}", out.base[5]);
-        assert!(
-            base(5, 0.5, 1.0) > base(5, 0.5, -1.0) + 0.2,
-            "{:?}",
-            out.base[5]
-        );
+        let level = middle(out.base[0][5]);
+        let turned = middle(out.base[1][5]);
+        assert!(level + turned > 1.1, "{level} {turned}");
+        assert!(level + turned > level - turned + 0.2, "{level} {turned}");
         assert!(out.sky[3] < 0.8 * out.sky[0], "{:?}", out.sky);
         // seen from straight above there are no sides
-        assert!(out.base[0][2].abs() < 0.05 && out.base[0][3].abs() < 0.1);
+        assert!(out.base[1][0].iter().all(|t| t.abs() < 0.05));
     }
 
     /// The height map has no unit: the normal map's slopes give it one.
     #[test]
     fn the_relief_takes_its_height_from_the_normals() {
-        let turned = |v: VisibleYarns| v.base[5][2] + 0.5 * v.base[5][3];
+        let turned = |v: VisibleYarns| middle(v.base[1][5]);
         assert!(turned(seen(1.0)) > 1.5 * turned(seen(0.3)));
     }
 }

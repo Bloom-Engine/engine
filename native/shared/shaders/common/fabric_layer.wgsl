@@ -30,11 +30,12 @@ struct FabricUniforms {
     sheen_far: array<vec4<f32>, 8>,
     // and how that turns with the cosine of the angle between view and light round the normal
     sheen_far_turn: array<vec4<f32>, 8>,
-    // What raised yarns seen at an angle make of the smooth cloth's light (fabric_visible.rs): the
-    // factors on a light's diffuse part and on its fuzz, at the tables' eight angles, each
-    // x + y n.l + (z + w n.l) times the cosine of the angle between view and light round the normal,
+    // What raised yarns make of a light's diffuse part and its fuzz (fabric_visible.rs),
+    // at the same angles and with the same turn as sheen_far,
     seen_base: array<vec4<f32>, 8>,
+    seen_base_turn: array<vec4<f32>, 8>,
     seen_fuzz: array<vec4<f32>, 8>,
+    seen_fuzz_turn: array<vec4<f32>, 8>,
     // and on the fuzz under light from all around, at the tables' eight angles.
     seen_sky_lo: vec4<f32>,
     seen_sky_hi: vec4<f32>,
@@ -394,7 +395,6 @@ struct FabricAt {
     between_rows: f32,
     by_light: vec4<f32>,
     turn: f32,
-    n_dot_l: f32,
 };
 fn fabric_at(l: vec3<f32>) -> FabricAt {
     let x = clamp(1.0 - dot(fabric_under, fabric_view), 0.0, 1.0) * 7.0;
@@ -411,7 +411,7 @@ fn fabric_at(l: vec3<f32>) -> FabricAt {
     // its cosine 7/8, the turn goes to none there, where its sign changes)
     let turn = dot(on_cloth_v, on_cloth_l) * inverseSqrt(max(dot(on_cloth_v, on_cloth_v), 1e-8))
         * min(inverseSqrt(max(dot(on_cloth_l, on_cloth_l), 1e-8)), 2.0655911);
-    return FabricAt(row, x - f32(row), by_light, turn, n_dot_l);
+    return FabricAt(row, x - f32(row), by_light, turn);
 }
 
 // The fuzz lobe below the highest level: `lobe`, the mean normal's, and what the yarn sides add
@@ -430,10 +430,12 @@ fn fabric_far_fuzz(at: FabricAt, lobe: f32) -> f32 {
 fn fabric_seen(at: FabricAt) -> vec2<f32> {
     // (the reduced shadings read no normals and take the whole tile's figures: left as they were)
     if (!FABRIC_NORMAL) { return vec2<f32>(1.0); }
-    let by = vec4<f32>(1.0, at.n_dot_l, at.turn, at.turn * at.n_dot_l);
-    let seen = vec2<f32>(
-        dot(mix(fabric.seen_base[at.row], fabric.seen_base[at.row + 1u], at.between_rows), by),
-        dot(mix(fabric.seen_fuzz[at.row], fabric.seen_fuzz[at.row + 1u], at.between_rows), by));
+    let base = mix(fabric.seen_base[at.row], fabric.seen_base[at.row + 1u], at.between_rows);
+    let base_turn = mix(fabric.seen_base_turn[at.row], fabric.seen_base_turn[at.row + 1u], at.between_rows);
+    let fuzz = mix(fabric.seen_fuzz[at.row], fabric.seen_fuzz[at.row + 1u], at.between_rows);
+    let fuzz_turn = mix(fabric.seen_fuzz_turn[at.row], fabric.seen_fuzz_turn[at.row + 1u], at.between_rows);
+    let seen = vec2<f32>(dot(base + base_turn * at.turn, at.by_light),
+                         dot(fuzz + fuzz_turn * at.turn, at.by_light));
     return mix(vec2<f32>(1.0), max(seen, vec2<f32>(0.0)), fabric_raised);
 }
 fn fabric_seen_sky(n: vec3<f32>) -> f32 {
@@ -455,7 +457,10 @@ fn fabric_lobes(l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, spec
     let mean_normal_specular = specular * fabric_kept;
     if (FABRIC_DETAIL < 1) { return mean_normal_specular + fabric_plain_fuzz; }
     let at = fabric_at(l);
-    let seen = fabric_seen(at);
+    let cloth = dot(fabric_under, l);
+    // Light from behind reads the first column, but must gain nothing from the yarns.
+    let factors = fabric_seen(at);
+    let seen = select(factors, min(factors, vec2<f32>(1.0)), cloth <= 0.0);
     fabric_base_seen = seen.x;
     var coarse = vec3<f32>(0.0);
     if (FABRIC_BLEND || !fabric_facets || whole <= 1e-5) {
@@ -463,7 +468,6 @@ fn fabric_lobes(l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, spec
             + fabric.sheen.rgb * (fabric_sheen_weight * seen.y * fabric_far_fuzz(at, fabric_sheen_lobe(fabric_mean_n, fabric_mean_x, fabric_mean_view, l)));
         if (!fabric_facets || whole <= 1e-5) { return coarse; }
     }
-    let cloth = dot(fabric_under, l);
     var fuzz = 0.0;
     var mirror = 0.0;
     for (var i = 0; i < 5; i++) {
