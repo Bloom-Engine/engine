@@ -363,6 +363,61 @@ impl MeshPipelines {
     }
 }
 
+/// A scene-shader pipeline set and its twin with a leaf's diffuse transmission compiled in
+/// (`override BLOOM_LEAF`, renderer/shaders/core.rs). The terms cost a fifth of the main pass on
+/// pixels that are no leaf, so only a cut-out material's draws take the twin (`get_leaf`). It
+/// derefs to the plain set: everything else draws as before.
+pub struct LeafPipelines {
+    plain: MeshPipelines,
+    leaf: MeshPipelines,
+}
+
+impl LeafPipelines {
+    /// Both sets of `desc`, whose fragment stage is the scene shader (it must declare
+    /// `BLOOM_LEAF`), its constants none or the lean surface's only.
+    pub(crate) fn lazy(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
+        const LEAF: &[(&str, f64)] = &[("BLOOM_LEAF", 1.0)];
+        const LEAN_LEAF: &[(&str, f64)] = &[("BLOOM_DETAILED_SURFACE", 0.0), ("BLOOM_LEAF", 1.0)];
+        let mut leaf = desc.clone();
+        let fragment = leaf
+            .fragment
+            .as_mut()
+            .expect("a scene pipeline's fragment stage");
+        fragment.compilation_options.constants = match fragment.compilation_options.constants {
+            [] => LEAF,
+            [("BLOOM_DETAILED_SURFACE", _)] => LEAN_LEAF,
+            other => unreachable!("constants a leaf twin does not know: {other:?}"),
+        };
+        Self {
+            plain: MeshPipelines::lazy(device, desc),
+            leaf: MeshPipelines::lazy(device, &leaf),
+        }
+    }
+
+    /// The pipeline for `layout`: the leaf twin for a cut-out material's draw.
+    pub fn get_leaf(&self, layout: VertexLayout, leaf: bool) -> &LazyRenderPipeline {
+        if leaf {
+            self.leaf.get(layout)
+        } else {
+            self.plain.get(layout)
+        }
+    }
+
+    /// Prewarm handles of both sets: a tree's first frame does not wait for its pipeline.
+    pub(crate) fn warm_handles(&self) -> Vec<WarmHandle> {
+        let mut handles = self.plain.warm_handles();
+        handles.extend(self.leaf.warm_handles());
+        handles
+    }
+}
+
+impl std::ops::Deref for LeafPipelines {
+    type Target = MeshPipelines;
+    fn deref(&self) -> &MeshPipelines {
+        &self.plain
+    }
+}
+
 /// A pipeline for each layout of a descriptor that is created now, in the
 /// caller's error scope (a game material's, whose errors the caller reports),
 /// for the layout most meshes take (`VertexLayout::arena()`), and on first

@@ -717,12 +717,14 @@ impl Renderer {
                                         wmax,
                                     );
                                 let fine = self.fabric_fine(cmd.uniform_slot);
+                                // (a cut-out material: the pipeline with the leaf's transmission)
+                                let leaf = mesh.alpha_mode == MaterialAlphaMode::Mask;
                                 let key = (
                                     layered_material.is_some(),
                                     layered_uv1,
                                     mesh.skin_mask.is_some(),
                                     (fabric.is_some(), lamps, fine > 0.0, fine >= 1.0),
-                                    tiled,
+                                    (tiled, leaf),
                                     draw.layout,
                                 );
                                 if current_cached_pipeline != Some(key) {
@@ -755,7 +757,9 @@ impl Renderer {
                                             tiles[usize::from(cached_prepassed)].get(draw.layout),
                                         );
                                     } else {
-                                        pass.set_pipeline(base_cached_pipeline.get(draw.layout));
+                                        pass.set_pipeline(
+                                            base_cached_pipeline.get_leaf(draw.layout, leaf),
+                                        );
                                     }
                                     current_cached_pipeline = Some(key);
                                 }

@@ -615,10 +615,11 @@ impl super::Renderer {
                 &self.scene_depth_pipeline,
                 &self.scene_depth_opaque_pipeline,
                 &self.scene_node_depth_pipeline,
-                &self.scene_pipeline,
             ] {
                 wanted.extend(pipelines.warm_handles());
             }
+            // (and their leaf twins: a tree's first frame does not wait)
+            wanted.extend(self.scene_pipeline.warm_handles());
             // the depth-equal pipelines only draw after a prepass that drew (scene_pass.rs)
             if super::scene_pass::depth_prepass_draws_default() {
                 for pipelines in [

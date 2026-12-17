@@ -99,8 +99,8 @@ pub(super) fn variants<T>(
 }
 
 pub(super) struct SurfacePasses {
-    pub(super) opaque: MeshPipelines,
-    pub(super) prepassed: MeshPipelines,
+    pub(super) opaque: super::vertex_formats::LeafPipelines,
+    pub(super) prepassed: super::vertex_formats::LeafPipelines,
     pub(super) transparent: MeshPipelines,
     pub(super) double_sided: MeshPipelines,
     pub(super) compose: LazyRenderPipeline,
