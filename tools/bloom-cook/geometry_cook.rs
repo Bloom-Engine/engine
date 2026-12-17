@@ -925,11 +925,15 @@ mod tests {
             std::fs::write(&path, document.to_string()).unwrap();
             let source = load_geometry_source(&path);
             let _ = std::fs::remove_file(&path);
-            source.map(|source| source.source_primitives)
+            source.map(|_| ()).unwrap_err()
         };
-        assert_eq!(requires("KHR_materials_sheen"), Ok(0));
-        assert_eq!(requires("KHR_materials_emissive_strength"), Ok(0));
-        assert!(requires("KHR_draco_mesh_compression").is_err());
+        // (read, and then there is nothing in it to cook)
+        for extension in ["KHR_materials_sheen", "KHR_materials_emissive_strength"] {
+            let error = requires(extension);
+            assert!(error.contains("no mesh primitives"), "{extension}: {error}");
+        }
+        let error = requires("KHR_draco_mesh_compression");
+        assert!(error.starts_with("parse "), "{error}");
     }
 
     #[test]
