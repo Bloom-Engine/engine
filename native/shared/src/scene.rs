@@ -1172,7 +1172,7 @@ impl SceneGraph {
             if !node.visible
                 || node.vertex_count() == 0
                 || node.index_count() == 0
-                || !node.readable("the software light field")
+                || !node.readable("bounced light without ray queries (the software light field)")
                 || (exclude_physical_transmission && node.material.has_gi_transmission())
             {
                 continue;
