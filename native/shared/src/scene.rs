@@ -62,6 +62,8 @@ pub struct PbrMaterial {
     pub normal_scale: [f32; 2],
     /// Strength mixed onto the sampled occlusion channel.
     pub occlusion_strength: f32,
+    /// A leaf's diffuse transmission share (`MaterialTextureParams::leaf_through`).
+    pub leaf_through: Option<[f32; 3]>,
 }
 
 impl Default for PbrMaterial {
@@ -88,6 +90,7 @@ impl Default for PbrMaterial {
                 StandardMaterialTextureSlot::COUNT],
             normal_scale: [1.0, 1.0],
             occlusion_strength: 1.0,
+            leaf_through: None,
         }
     }
 }
@@ -658,6 +661,7 @@ struct SceneMaterialKey {
     textures: [u32; 5],
     texture_transforms: [u32; StandardMaterialTextureSlot::COUNT * 8],
     texture_strengths: [u32; 3],
+    leaf_through: [u32; 3],
 }
 
 #[derive(Copy, Clone)]
@@ -2605,6 +2609,7 @@ impl SceneGraph {
                             node.material.texture_transforms,
                             node.material.normal_scale,
                             node.material.occlusion_strength,
+                            node.material.leaf_through,
                         );
                         let bind_group = renderer.create_scene_material_bg(
                             node.material.texture_idx,
@@ -2665,6 +2670,7 @@ impl SceneGraph {
                         node.material.texture_transforms,
                         node.material.normal_scale,
                         node.material.occlusion_strength,
+                        node.material.leaf_through,
                     );
                     let bg = renderer.create_scene_material_bg(
                         node.material.texture_idx,

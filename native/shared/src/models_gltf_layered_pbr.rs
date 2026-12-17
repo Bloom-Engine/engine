@@ -7,6 +7,26 @@ use crate::models::{
     MaterialLayeredPbr, MaterialTextureBinding, MaterialTextureParams, MaterialTextureTransform,
 };
 
+/// KHR_materials_diffuse_transmission as a leaf's share: the extension mixes reflection and
+/// transmission, `(1 - f) * base` and `f * colour * base`; the engine keeps the base colour as the
+/// reflection, so the share is `f * colour / (1 - f)` (held at the most that keeps their sum at 1 by
+/// the shader). Its texture is not read.
+fn diffuse_transmission(material: &gltf::Material<'_>) -> Option<[f32; 3]> {
+    let extension = material.extension_value("KHR_materials_diffuse_transmission")?;
+    let factor = extension
+        .get("diffuseTransmissionFactor")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let colour = extension
+        .get("diffuseTransmissionColorFactor")
+        .and_then(serde_json::Value::as_array)
+        .filter(|values| values.len() == 3)
+        .map(|values| std::array::from_fn(|c| values[c].as_f64().unwrap_or(1.0) as f32))
+        .unwrap_or([1.0f32; 3]);
+    Some(colour.map(|c| (factor * c / (1.0 - factor).max(1e-3)).clamp(0.0, 1e3)))
+}
+
 /// The standard slots' UV transforms (KHR_texture_transform), the normal map's scale and the
 /// occlusion map's strength, as the material authors them. A transform's own texCoord is not
 /// followed: the standard slots sample TEXCOORD_0.
@@ -78,6 +98,7 @@ pub(super) fn standard_texture_params(material: &gltf::Material<'_>) -> Material
         ],
         normal_scale: normal.map_or(1.0, |info| info.scale()),
         occlusion_strength: occlusion.map_or(1.0, |info| info.strength()),
+        leaf_through: diffuse_transmission(material),
     }
 }
 

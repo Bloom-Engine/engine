@@ -1798,6 +1798,8 @@ pub struct Renderer {
     detailed_surface: bool,
     alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
+    /// Leaf transmission set by a material's name suffix (`set_leaf_material_profile`).
+    leaf_profiles: Vec<(String, Option<[f32; 3]>)>,
     skin_profiles: skin_profile::SkinProfiles,
     fabric_layer: fabric_layer::FabricLayer,
     skin_scattering: skin_scattering::SkinScattering,
@@ -8700,6 +8702,7 @@ impl Renderer {
                 composite: composite_pipeline_full,
             },
             surface_profiles: Default::default(),
+            leaf_profiles: Vec::new(),
             skin_profiles: Default::default(),
             fabric_layer: Default::default(),
             skin_scattering,
@@ -12210,6 +12213,7 @@ impl Renderer {
             crate::models::StandardMaterialTextureSlot::COUNT],
         normal_scale: [f32; 2],
         occlusion_strength: f32,
+        leaf_through: Option<[f32; 3]>,
     ) -> gpu::Buffer {
         use crate::gpu::util::DeviceExt;
         let uniforms = SceneMaterialUniforms::new(
@@ -12223,6 +12227,7 @@ impl Renderer {
             texture_transforms,
             normal_scale,
             occlusion_strength,
+            leaf_through,
         );
         self.device
             .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -14384,6 +14389,7 @@ impl Renderer {
                     mesh.texture_params.transforms,
                     [mesh.texture_params.normal_scale; 2],
                     mesh.texture_params.occlusion_strength,
+                    self.leaf_share(mesh),
                 );
                 let material_bg = self.create_scene_material_bg(
                     base_color_idx,

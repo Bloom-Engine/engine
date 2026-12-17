@@ -66,7 +66,11 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     }
 
     let v = normalize(lighting.camera_pos.xyz - in.world_pos);
+    set_leaf(alpha_cutoff, metallic, in.sheet,
+             vec3<f32>(material.uv_transforms[4].w, material.uv_transforms[5].w, material.uv_transforms[6].w),
+             base_color);
     var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;
+    lit += lighting.ambient.rgb * lighting.ambient.a * base_color * leaf_through;
     if (lighting.probe_origin.w > 0.0) {
         lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse;
     }
@@ -75,12 +79,10 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let direct_shadow = mix(0.03, 1.0, shadow_factor);
     let legacy_dir = normalize(lighting.light_dir.xyz);
     if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
-        // Foliage: wrap diffuse plus transmission, no specular (as the other shadings).
-        let wrap = 0.45;
-        let ndl_wrap = clamp((dot(n, legacy_dir) + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0, 1.0);
-        let trans = pow(max(dot(v, -legacy_dir), 0.0), 3.0) * 0.85;
-        lit += base_color * lighting.light_color.rgb * lighting.light_dir.w
-             * (ndl_wrap / PI + trans) * direct_shadow;
+        // A cut-out: Lambert on the sun's side, a leaf's transmission from the other (as core.rs).
+        let ndl = dot(n, legacy_dir);
+        lit += light_diffuse / PI * (max(ndl, 0.0) + leaf_through * max(-ndl, 0.0))
+             * lighting.light_color.rgb * lighting.light_dir.w * direct_shadow;
     } else {
         lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,
                             lighting.light_dir.w, light_diffuse, light_f0, roughness)

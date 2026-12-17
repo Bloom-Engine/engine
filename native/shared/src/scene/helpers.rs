@@ -196,6 +196,8 @@ pub(super) fn scene_material_key(material: &PbrMaterial) -> SceneMaterialKey {
             material.normal_scale[1].to_bits(),
             material.occlusion_strength.to_bits(),
         ],
+        leaf_through: crate::models::MaterialTextureParams::leaf_lanes(material.leaf_through)
+            .map(f32::to_bits),
     }
 }
 

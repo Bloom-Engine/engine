@@ -74,6 +74,17 @@ pub struct MaterialTextureParams {
     pub transforms: [MaterialTextureAffineTransform; StandardMaterialTextureSlot::COUNT],
     pub normal_scale: f32,
     pub occlusion_strength: f32,
+    /// A leaf's diffuse transmission as a share of its base colour per linear RGB channel
+    /// (KHR_materials_diffuse_transmission, `set_leaf_material_profile`); `None`: the engine's
+    /// default for a cut-out non-metal (the scene shader's `set_leaf`).
+    pub leaf_through: Option<[f32; 3]>,
+}
+
+impl MaterialTextureParams {
+    /// The leaf share as the material uniform holds it (rows 4 to 6, lane w): negative for none.
+    pub fn leaf_lanes(leaf: Option<[f32; 3]>) -> [f32; 3] {
+        leaf.map_or([-1.0; 3], |t| t.map(|c| c.max(0.0)))
+    }
 }
 
 impl Default for MaterialTextureParams {
@@ -83,6 +94,7 @@ impl Default for MaterialTextureParams {
                 StandardMaterialTextureSlot::COUNT],
             normal_scale: 1.0,
             occlusion_strength: 1.0,
+            leaf_through: None,
         }
     }
 }
