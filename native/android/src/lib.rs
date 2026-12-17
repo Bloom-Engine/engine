@@ -1,4 +1,5 @@
 mod device_check;
+mod pads;
 
 use bloom_shared::audio::{parse_mp3, parse_ogg, parse_wav};
 use bloom_shared::engine::EngineState;
@@ -638,6 +639,7 @@ fn apply_touch(eng: &mut EngineState, action: i32, x: f64, y: f64, pointer_index
 #[no_mangle]
 pub extern "C" fn bloom_begin_drawing() {
     android_frame_sync();
+    pads::poll(&mut engine().input);
     engine().begin_frame();
 }
 

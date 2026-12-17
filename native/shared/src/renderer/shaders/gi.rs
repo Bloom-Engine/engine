@@ -15,7 +15,7 @@ struct CaptureParams {
     ortho_vp: mat4x4<f32>,
     // Mesh's base_color_factor (xyz) + `has_base_texture` flag (w).
     base_color: vec4<f32>,
-    // Mesh's emissive_factor (xyz) + `has_emissive_texture` flag (w).
+    // Mesh's emissive_factor, scaled to fit (xyz) + `has_emissive_texture` flag (w).
     emissive: vec4<f32>,
 };
 
@@ -110,9 +110,8 @@ fn fs_main(
 
     var out: FsOut;
     out.albedo = vec4<f32>(albedo, normal_oct.x);
-    // Rgba8UnormSrgb clamps emissive at 1.0 per channel; that's fine
-    // for Sponza-scale lanterns. Pre-divide by EMISSIVE_SCALE at write
-    // and multiply back at sample if HDR emissive becomes necessary.
+    // The texture holds 0 to 1. The factor of a stronger lamp comes divided by its largest channel,
+    // and every reader multiplies by that number (emission_scale in card_capture_pass.rs).
     out.emissive = vec4<f32>(
         clamp(emissive, vec3<f32>(0.0), vec3<f32>(1.0)),
         normal_oct.y,
@@ -506,7 +505,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ndotup = max(dot(n_ws, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
     let sky = u.sky_color.xyz * ndotup;
 
-    let lit = albedo * (direct + sky) + emissive;
+    let lit = albedo * (direct + sky) + emissive * slot_m.aabb_min.w;
     textureStore(radiance_out, vec2<i32>(px), vec4<f32>(lit, 1.0));
 }
 ";
@@ -719,7 +718,8 @@ fn cs_main(
             let direct = u.sun_color.xyz * ndotl * visibility / 3.14159265;
             let ndotup = max(dot(n_ws, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
             let sky = u.sky_color.xyz * ndotup;
-            let lit = albedo_sample.rgb * (direct + sky) + emissive_sample.rgb;
+            let lit = albedo_sample.rgb * (direct + sky)
+                + emissive_sample.rgb * slot_m.aabb_min.w;
             textureStore(radiance_out, vec2<i32>(px), vec4<f32>(lit, 1.0));
         }
     }
@@ -1055,7 +1055,7 @@ fn hw_bake_shade_hit(
         let direct = u.sun_color.xyz * ndotl * hw_bake_sun_visibility() / 3.14159265;
         let ndotup = max(dot(hit_n, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
         let sky = u.sky_color.xyz * ndotup;
-        return albedo * (direct + sky) + emissive;
+        return albedo * (direct + sky) + emissive * inst.card_slot.w;
     }
     let hit_n = inst.normal_ws;
     let ndotl = max(dot(hit_n, u.sun_dir.xyz), 0.0);

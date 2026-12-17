@@ -843,7 +843,7 @@ fn hw_gi_shade_hit(
             0.0,
         );
         let albedo = albedo_sample.rgb;
-        let emissive = emissive_sample.rgb;
+        let emissive = emissive_sample.rgb * inst.card_slot.w;
         // Card capture stores the rasterized triangle normal beside the two
         // already-fetched material samples. This avoids the former card-face
         // proxy, which could turn wall detail into an up-facing sun receiver.

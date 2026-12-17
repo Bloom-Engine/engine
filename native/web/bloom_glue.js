@@ -83,7 +83,8 @@ export async function bootBloomGame() {
   if (bloom.bloomOwnGpu) {
     const { requestBloomGpu } = await import('./pkg/bloom_gpu.js');
     const gpu = await requestBloomGpu(document.getElementById('bloom-canvas'), {
-      // What native/web/src/lib.rs asks of its device; the engine refuses a device that differs.
+      // The features the engine uses where the adapter has them: the engine takes the device as it is
+      // made here. The limits must be those native/web/src/lib.rs asks for.
       features: ['texture-compression-bc', 'texture-compression-astc', 'timestamp-query'],
       limits: ['maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxTextureArrayLayers'],
     });
@@ -156,6 +157,8 @@ export async function bootBloomGame() {
   bloom.bloom_init_window(w, h, 0, 0);
   const deadline = performance.now() + 15000;
   while (bloom.bloom_is_initialized() < 0.5) {
+    // Set by the engine's panic hook: the reason now, not a timeout later.
+    if (globalThis.__bloomPanic) throw new Error('the renderer did not start: ' + globalThis.__bloomPanic);
     if (performance.now() > deadline) {
       throw new Error(
         'WebGPU device setup timed out. Check chrome://gpu — a WebGPU adapter '

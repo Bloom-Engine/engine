@@ -586,3 +586,70 @@ fn traced_room_light_camera_cut_settles() {
         "the light does not settle within 30 frames of a camera cut: {settled_at:?}"
     );
 }
+
+/// A lamp under the ceiling of the shut room, the only light in it. Eight times the emission at an
+/// eighth of the exposure must light the room the same: the mesh cards once kept emission in 0..1,
+/// so a lamp of strength 8 looked bright and lit the room like strength 1.
+///
+/// With the probes (`set_traced_gi` off), which read the cards. The path tracer's kernel does not: a
+/// hit there gives the material's base colour times the mean of its emission, so nothing at all for
+/// this lamp, whose base colour is black. No sky and no sun, as the forward pass would light the
+/// shut room with its sky.
+///
+/// Writes the room at one exposure with both strengths, for the eye: `strength-1.png` and
+/// `strength-8.png` in the directory it prints.
+#[test]
+fn traced_room_light_follows_the_strength_of_a_lamp() {
+    let name = "traced_room_light_follows_the_strength_of_a_lamp";
+    let _guard = lock_rt_goldens();
+    let dir = golden_artifact_dir(name);
+    files::create_dir_all(&dir).expect("create the picture directory");
+    let dark_frame = |eng: &mut EngineState, exposure: f32, frames: u32| {
+        eng.renderer.set_manual_exposure(exposure);
+        render(eng, frames, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            let (e, a) = (INSIDE.eye, INSIDE.at);
+            r.begin_mode_3d(e[0], e[1], e[2], a[0], a[1], a[2], 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+        })
+    };
+    let mut light = Vec::new();
+    for strength in [1.0f32, 8.0] {
+        // (an engine each, so that nothing of one lamp is left in the other's history)
+        let Some(mut eng) = room_engine(name) else {
+            return;
+        };
+        eng.renderer.set_traced_gi(false);
+        eng.renderer.set_env_intensity(0.0);
+        add_plaza(&mut eng);
+        add_room(&mut eng, 0.0, true, true);
+        let lamp = add_box(&mut eng, [-0.6, 2.7, -0.6], [0.6, 2.8, 0.6], 0.0);
+        eng.scene
+            .set_material_emissive_factor(lamp, strength, strength, strength);
+        let (w, h, picture) = dark_frame(&mut eng, 2.0 / strength, 96);
+        let mean = centre_mean(w, h, &picture);
+        light.push((mean[0] + mean[1] + mean[2]) / 3.0);
+        let (w, h, picture) = dark_frame(&mut eng, 1.0, 8);
+        let file = dir.join(format!("strength-{strength}.png"));
+        files::save_buffer(&file, &picture, w, h, image::ColorType::Rgba8)
+            .expect("write the picture");
+    }
+    eprintln!(
+        "lamp in a shut room: strength 1 gives {:.4}, strength 8 at an eighth of the exposure \
+         {:.4}; pictures in {}",
+        light[0],
+        light[1],
+        dir.display()
+    );
+    assert!(
+        light[0] > 0.01,
+        "the lamp does not light the room: {light:?}"
+    );
+    let ratio = light[1] / light[0];
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "the room does not follow the lamp: {light:?}, ratio {ratio:.3}"
+    );
+}

@@ -27,6 +27,17 @@ fn diffuse_transmission(material: &gltf::Material<'_>) -> Option<[f32; 3]> {
     Some(colour.map(|c| (factor * c / (1.0 - factor).max(1e-3)).clamp(0.0, 1e3)))
 }
 
+/// The texture a material takes its base colour from: for one with specular and glossiness only, the
+/// diffuse texture.
+fn base_color_info<'a>(material: &gltf::Material<'a>) -> Option<gltf::texture::Info<'a>> {
+    let pbr = material.pbr_metallic_roughness();
+    pbr.base_color_texture().or_else(|| {
+        material
+            .pbr_specular_glossiness()
+            .and_then(|spec_gloss| spec_gloss.diffuse_texture())
+    })
+}
+
 /// The standard slots' UV transforms (KHR_texture_transform), the normal map's scale and the
 /// occlusion map's strength, as the material authors them. A transform's own texCoord is not
 /// followed: the standard slots sample TEXCOORD_0.
@@ -72,10 +83,7 @@ pub(super) fn standard_texture_params(material: &gltf::Material<'_>) -> Material
     let occlusion = material.occlusion_texture();
     MaterialTextureParams {
         transforms: [
-            affine(
-                pbr.base_color_texture()
-                    .and_then(|info| info.texture_transform()),
-            ),
+            affine(base_color_info(material).and_then(|info| info.texture_transform())),
             from_json(
                 normal
                     .as_ref()

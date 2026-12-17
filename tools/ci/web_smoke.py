@@ -68,6 +68,16 @@ const requestDevice = GPUAdapter.prototype.requestDevice;
 GPUAdapter.prototype.requestDevice = async function(...args) {
   const device = await requestDevice.apply(this, args);
   globalThis.__bloomSmokeDevice = device;
+  // A feature more than this adapter may have, and one the engine does not use: a real GPU's device
+  // has more than the hosted runner's, and that must not keep the engine from starting.
+  Object.defineProperty(device, "features", { value: new Set([...device.features, "depth-clip-control"]) });
+  if (location.search === "?refused") {
+    // For the check of the error page below: a device the engine must refuse.
+    const limits = {};
+    for (const name in device.limits) limits[name] = device.limits[name];
+    limits.maxSampledTexturesPerShaderStage = 1;
+    Object.defineProperty(device, "limits", { value: limits });
+  }
   return device;
 };
 </script>
@@ -76,6 +86,7 @@ import { bootBloomGame } from "./bloom_glue.js";
 try {
   await window.__bloomReady;
   const bloom = await bootBloomGame();
+  if (location.search === "?refused") throw new Error("the engine took a device it must refuse");
   const device = globalThis.__bloomSmokeDevice;
   if (!device) throw new Error("Bloom did not request a WebGPU device");
   const helmetResponse = await fetch("./DamagedHelmet.glb");
@@ -191,6 +202,19 @@ try {
       capabilities: JSON.parse(bloom.bloom_get_renderer_capabilities()),
     };
   };
+  // This page again, with a device the engine refuses: it must say why, not that it timed out.
+  const refused = document.createElement("iframe");
+  refused.src = "./index.html?refused";
+  document.body.append(refused);
+  let reason;
+  for (let tries = 0; tries < 300 && !reason; tries += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    reason = refused.contentDocument?.documentElement?.dataset.bloomError;
+  }
+  if (!reason?.includes("not the one the engine asks for")) {
+    throw new Error("a refused device was reported as: " + reason);
+  }
+  refused.remove();
   document.documentElement.dataset.bloomFrame =
     "direct-2d-clear-rgba-32-112-224-255";
   document.documentElement.dataset.bloomSmoke = "pass";

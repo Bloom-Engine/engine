@@ -103,8 +103,13 @@ rumble reports, with no I/O, for any platform that can read HID
 | tvOS / visionOS | GameController, remotes too | 4 | yes | no |
 | Linux | `/dev/input/js0` | 1 | from its name | no |
 | Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | no |
-| Android | not read yet: only injected input | – | – | – |
+| Android | key and motion events, once the game's Activity passes them on (below) | 4 | from the vendor id | no |
 
+- **Android**: the engine side is ready but has never run with a pad. The events
+  arrive in the game's own Activity, so each game copies
+  `docs/android/BloomGamepads.kt` and follows the two steps at its top. Without
+  that no pad is read, and B on a pad acts as Back. MISC is the DualShock 4's
+  touchpad click only.
 - **Apple**: GUIDE and MISC are not read. Until December 2026 the d-pad was
   12–15 there; a game that uses those numbers must switch to the names.
 - **Linux** maps by the kernel's button and axis codes, not by the driver's

@@ -7,7 +7,7 @@ use bloom_web_test_macro::test;
 
 // A test of Bloom's own WebGPU backend only (its error text), declared here because
 // golden_render.rs is at its line limit.
-#[cfg(feature = "webgpu-backend")]
+#[cfg(bloom_webgpu)]
 #[path = "pipeline_error.rs"]
 mod pipeline_error;
 

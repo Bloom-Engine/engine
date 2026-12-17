@@ -338,6 +338,212 @@ fn eave_edge(eng: &mut EngineState) -> (u32, f32) {
     (width, step)
 }
 
+/// How far the shadow edge of a head cloth strays from a straight line, in
+/// pixels (the worst row). A face-like slab, and 3 cm in front of it a sheet with
+/// a slanted edge, both skinned, seen from 0.8 m at 0.22 mm a pixel: the
+/// penumbra (0.3 mm) is narrower than the tile's texel, which the sun's slant
+/// stretches on the slab, so the filter alone hides the texels' staircase.
+fn cloth_edge_stray(eng: &mut EngineState) -> f32 {
+    const FACE: u64 = 0xC4A2_0005;
+    const CLOTH: u64 = 0xC4A2_0006;
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [-0.25, 0.0, -0.2],
+        [0.25, 1.7, 0.0],
+    );
+    cache_boxes(eng, FACE, vertices, indices);
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [-0.2, 1.5, 0.03],
+        [0.0, 1.65, 0.032],
+    );
+    for v in vertices.iter_mut().filter(|v| v.position[0] > -0.01) {
+        v.position[0] += (v.position[1] - 1.5) * 0.3;
+    }
+    cache_boxes(eng, CLOTH, vertices, indices);
+    // (its blocks beside the cloth are not the shadow's)
+    eng.renderer.set_ssao_enabled(false);
+    for i in 0..4 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(77.0, 102.0, 153.0, 255.0);
+        r.begin_mode_3d(0.08, 1.57, 0.8, 0.08, 1.57, 0.0, 0.0, 1.0, 0.0, 8.0, 0.0);
+        r.set_directional_light(-0.9, 0.3, 0.6, 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
+        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(FACE, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
+        r.draw_model_cached_skinned(CLOTH, [0.0; 3], 1.0, [0.2, 0.2, 0.6, 1.0]);
+        r.screenshot_requested = i == 3;
+        eng.end_frame();
+    }
+    let (_, _, rgba) = eng.renderer.screenshot_data.take().expect("no screenshot");
+    if let Some(directory) = std::env::var_os("BLOOM_KEEP_CHARACTER_TILES") {
+        let path = std::path::Path::new(&directory).join("character-tiles-cloth.png");
+        image::save_buffer(&path, &rgba, W, H, image::ColorType::Rgba8).unwrap();
+    }
+    // the edge's place in each row, from the lit side inward, between pixels
+    let edges: Vec<(f32, f32)> = (80..H - 80)
+        .map(|y| {
+            let lit = luma(&rgba, W - 4, y);
+            let half = 0.85 * lit;
+            let x = (1..W - 4)
+                .rev()
+                .find(|&x| luma(&rgba, x, y) < half)
+                .unwrap_or_else(|| panic!("row {y}: no shadow"));
+            let (a, b) = (luma(&rgba, x, y), luma(&rgba, x + 1, y));
+            (y as f32, x as f32 + (half - a) / (b - a))
+        })
+        .collect();
+    let n = edges.len() as f32;
+    let (my, mx) = edges
+        .iter()
+        .fold((0.0, 0.0), |m, e| (m.0 + e.0 / n, m.1 + e.1 / n));
+    let (num, den) = edges.iter().fold((0.0, 0.0), |s, e| {
+        (s.0 + (e.0 - my) * (e.1 - mx), s.1 + (e.0 - my).powi(2))
+    });
+    edges
+        .iter()
+        .map(|e| (e.1 - mx - (e.0 - my) * num / den).abs())
+        .fold(0.0, f32::max)
+}
+
+/// Where the cloth's shadow edge (`cloth_edge_stray`'s scene, already cached) crosses the height of
+/// 1.57 m on the face, in metres along x, seen from `eye` toward the face with a view of `fov`
+/// degrees: the edge's rows unprojected onto the face's plane and fitted with a line.
+fn cloth_edge_at(eng: &mut EngineState, eye: [f32; 3], fov: f32) -> f32 {
+    const FACE: u64 = 0xC4A2_0005;
+    const CLOTH: u64 = 0xC4A2_0006;
+    let target = [0.08f32, 1.57, 0.0];
+    for i in 0..2 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(77.0, 102.0, 153.0, 255.0);
+        r.begin_mode_3d(
+            eye[0], eye[1], eye[2], target[0], target[1], target[2], 0.0, 1.0, 0.0, fov, 0.0,
+        );
+        r.set_directional_light(-0.9, 0.3, 0.6, 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
+        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(FACE, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
+        r.draw_model_cached_skinned(CLOTH, [0.0; 3], 1.0, [0.2, 0.2, 0.6, 1.0]);
+        r.screenshot_requested = i == 1;
+        eng.end_frame();
+    }
+    let (_, _, rgba) = eng.renderer.screenshot_data.take().expect("no screenshot");
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let norm = |a: [f32; 3]| {
+        let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        [a[0] / l, a[1] / l, a[2] / l]
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let f = norm(sub(target, eye));
+    let r = norm(cross(f, [0.0, 1.0, 0.0]));
+    let u = cross(r, f);
+    let t = (fov.to_radians() * 0.5).tan();
+    // the edge in each middle row, from the lit side inward, onto the face's plane (z = 0)
+    let points: Vec<(f32, f32)> = (H / 2 - 40..H / 2 + 40)
+        .map(|y| {
+            let lit = luma(&rgba, W - 4, y);
+            let half = 0.85 * lit;
+            let x = (1..W - 4)
+                .rev()
+                .find(|&x| luma(&rgba, x, y) < half)
+                .unwrap_or_else(|| panic!("row {y}: no shadow"));
+            let (a, b) = (luma(&rgba, x, y), luma(&rgba, x + 1, y));
+            let px = x as f32 + (half - a) / (b - a);
+            let (nx, ny) = (
+                (px + 0.5) / W as f32 * 2.0 - 1.0,
+                1.0 - (y as f32 + 0.5) / H as f32 * 2.0,
+            );
+            let d: [f32; 3] = std::array::from_fn(|c| f[c] + nx * t * r[c] + ny * t * u[c]);
+            let s = -eye[2] / d[2];
+            (eye[1] + s * d[1], eye[0] + s * d[0])
+        })
+        .collect();
+    let n = points.len() as f32;
+    let (my, mx) = points
+        .iter()
+        .fold((0.0, 0.0), |m, p| (m.0 + p.0 / n, m.1 + p.1 / n));
+    let (num, den) = points.iter().fold((0.0, 0.0), |s, p| {
+        (s.0 + (p.0 - my) * (p.1 - mx), s.1 + (p.0 - my).powi(2))
+    });
+    mx + (1.57 - my) * num / den
+}
+
+/// How far the cloth's shadow edge moves on the face, in millimetres, from one frame to the next
+/// (the most) while the camera orbits 12 degrees and while it backs off from 0.8 to 1.2 m.
+fn edge_crawl(eng: &mut EngineState) -> (f32, f32) {
+    let most = |at: Vec<f32>| {
+        at.windows(2)
+            .map(|w| (w[1] - w[0]).abs() * 1000.0)
+            .fold(0.0, f32::max)
+    };
+    let orbit = (0..25)
+        .map(|i| {
+            let a = (-6.0 + 0.5 * i as f32).to_radians();
+            cloth_edge_at(eng, [0.08 + 0.8 * a.sin(), 1.57, 0.8 * a.cos()], 8.0)
+        })
+        .collect();
+    let zoom = (0..25)
+        .map(|i| cloth_edge_at(eng, [0.08, 1.57, 0.8 + 0.4 * i as f32 / 24.0], 8.0))
+        .collect();
+    (most(orbit), most(zoom))
+}
+
+/// A hat above the face and out of the picture, between the sun and the face: its shadow on the
+/// face is dark. The light share in the shadow's band against the face's lit part below it.
+fn hat_out_of_view(eng: &mut EngineState) -> f32 {
+    const FACE: u64 = 0xC4A2_0005;
+    const HAT: u64 = 0xC4A2_0008;
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [-0.2, 1.75, 0.05],
+        [0.3, 1.8, 0.25],
+    );
+    cache_boxes(eng, HAT, vertices, indices);
+    for i in 0..4 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(77.0, 102.0, 153.0, 255.0);
+        // about 11 cm of the face in view, from 1.51 to 1.63 m: the hat is above it
+        r.begin_mode_3d(0.08, 1.57, 0.8, 0.08, 1.57, 0.0, 0.0, 1.0, 0.0, 8.0, 0.0);
+        // the sun above and in front: the hat's shadow falls about 25 cm lower, on 1.5 to 1.6 m
+        r.set_directional_light(0.0, 0.6, 0.8, 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
+        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(FACE, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
+        r.draw_model_cached_skinned(HAT, [0.0; 3], 1.0, [0.3, 0.2, 0.1, 1.0]);
+        r.screenshot_requested = i == 3;
+        eng.end_frame();
+    }
+    let (_, _, rgba) = eng.renderer.screenshot_data.take().expect("no screenshot");
+    if let Some(directory) = std::env::var_os("BLOOM_KEEP_CHARACTER_TILES") {
+        let path = std::path::Path::new(&directory).join("character-tiles-hat.png");
+        image::save_buffer(&path, &rgba, W, H, image::ColorType::Rgba8).unwrap();
+    }
+    let band = |y0: u32, y1: u32| {
+        let values: Vec<f32> = (y0..y1)
+            .flat_map(|y| (W / 4..W * 3 / 4).map(move |x| (x, y)))
+            .map(|(x, y)| luma(&rgba, x, y))
+            .collect();
+        values.iter().sum::<f32>() / values.len() as f32
+    };
+    // the shadow's band near the top of the picture, against the lit face at its bottom
+    band(H / 8, H * 3 / 8) / band(H * 7 / 8, H - 4)
+}
+
 #[test]
 fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     assert!(bloom_shared::character_shadows::store_capacity(2));
@@ -500,5 +706,37 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     assert!(
         width >= 19 && step < 0.09,
         "the eave's soft edge is cut off: {width} px, step {step:.2}"
+    );
+
+    // A cloth over a face in a close-up: its shadow's edge is a line, not steps.
+    let stray = cloth_edge_stray(&mut eng);
+    eprintln!("cloth: the shadow's edge strays {stray:.2} px from a line");
+    // (Metal: 4.6 px with the tile fitted to the whole character, 1.4 fitted to the part in view)
+    assert!(
+        stray < 2.2,
+        "the cloth's shadow edge shows the tile's texels: {stray:.2} px off a line"
+    );
+
+    // The tile follows the part in view: a moving camera must not make the shadow crawl.
+    let (orbit, zoom) = edge_crawl(&mut eng);
+    eprintln!(
+        "cloth: the edge moves at most {orbit:.2} mm a frame in an orbit, {zoom:.2} in a zoom"
+    );
+    // (Metal: 0.07 and 0.02 mm with the tile fitted to the view, 0.01 to the whole character;
+    // a picture pixel is 0.22 mm on the face, the tile's texel about 0.3: its size changes in steps
+    // and its origin snaps to whole texels)
+    assert!(
+        orbit < 0.2 && zoom < 0.2,
+        "the cloth's shadow crawls as the camera moves: {orbit:.2} and {zoom:.2} mm a frame"
+    );
+
+    // A caster out of the picture still shadows what is in it.
+    let hat = hat_out_of_view(&mut eng);
+    eprintln!("hat out of view: its shadow's band has {hat:.2} of the lit face's light");
+    // (Metal: 0.68 in 8-bit values, sky and ambient light left in the shadow; without the hat
+    // in the tile the band is lit, as the face below it)
+    assert!(
+        hat < 0.8,
+        "the hat out of view does not shadow the face: {hat:.2}"
     );
 }

@@ -1217,7 +1217,7 @@ pub(super) struct CardLightParams {
 pub(super) struct CardSlotMetaCpu {
     /// xyz = world-space card-face normal, w = signed axis (0..6 as f32).
     pub(super) normal_ws: [f32; 4],
-    /// Object-space AABB min (xyz) + padding (w).
+    /// Object-space AABB min (xyz); w = what the card's emission texture is multiplied by.
     pub(super) aabb_min: [f32; 4],
     /// Object-space AABB max (xyz) + padding (w).
     pub(super) aabb_max: [f32; 4],
@@ -1289,8 +1289,8 @@ pub(super) struct InstanceGiDataCpu {
     /// Ticket 013 — card slot for textured hit shading.
     /// `card_slot.xy` = atlas slot coord (0..CARD_SLOTS_PER_ROW).
     /// `card_slot.z` = dominant axis (0=X, 1=Y, 2=Z).
-    /// `card_slot.w` = flag (1.0 = card captured, 0.0 = no card → fall
-    /// back to `albedo` flat value).
+    /// `card_slot.w` = 0 for no card (fall back to the flat `albedo`); for a card, what its
+    /// emission texture is multiplied by, at least 1 (card_capture_pass.rs). Test it with > 0.5.
     pub(super) card_slot: [f32; 4],
     /// Object-space AABB min (xyz) + transmission absorption R (w). The HW paths
     /// transform hits into object space (hit.world_to_object) and
