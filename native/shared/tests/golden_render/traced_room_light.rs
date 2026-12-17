@@ -586,3 +586,51 @@ fn traced_room_light_camera_cut_settles() {
         "the light does not settle within 30 frames of a camera cut: {settled_at:?}"
     );
 }
+
+/// A lamp under the ceiling of the shut room, the only light in it. Eight times the emission at an
+/// eighth of the exposure must light the room the same: the mesh cards once kept emission in 0..1,
+/// so a lamp of strength 8 looked bright and lit the room like strength 1.
+///
+/// Writes the room at one exposure with both strengths, for the eye: `strength-1.png` and
+/// `strength-8.png` in the directory it prints.
+#[test]
+fn traced_room_light_follows_the_strength_of_a_lamp() {
+    let name = "traced_room_light_follows_the_strength_of_a_lamp";
+    let _guard = lock_rt_goldens();
+    let dir = golden_artifact_dir(name);
+    files::create_dir_all(&dir).expect("create the picture directory");
+    let sun = sun_toward(SUN_ELEVATION_DEG, 0.0);
+    let mut light = Vec::new();
+    for strength in [1.0f32, 8.0] {
+        // (an engine each, so that nothing of one lamp is left in the other's history)
+        let Some(mut eng) = room_engine(name) else {
+            return;
+        };
+        add_plaza(&mut eng);
+        add_room(&mut eng, 0.0, true, true);
+        let lamp = add_box(&mut eng, [-0.6, 2.7, -0.6], [0.6, 2.8, 0.6], 0.0);
+        eng.scene
+            .set_material_emissive_factor(lamp, strength, strength, strength);
+        light.push(measure(&mut eng, INSIDE, sun, 2.0 / strength, 96));
+        let (w, h, picture) = frame(&mut eng, INSIDE, sun, 1.0, 8);
+        let file = dir.join(format!("strength-{strength}.png"));
+        files::save_buffer(&file, &picture, w, h, image::ColorType::Rgba8)
+            .expect("write the picture");
+    }
+    eprintln!(
+        "lamp in a shut room: strength 1 gives {:.4}, strength 8 at an eighth of the exposure \
+         {:.4}; pictures in {}",
+        light[0],
+        light[1],
+        dir.display()
+    );
+    assert!(
+        light[0] > 0.01,
+        "the lamp does not light the room: {light:?}"
+    );
+    let ratio = light[1] / light[0];
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "the room does not follow the lamp: {light:?}, ratio {ratio:.3}"
+    );
+}
