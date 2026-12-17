@@ -5,9 +5,8 @@ use super::{vertex_formats, Renderer, VertexLayout, CARD_SLOTS_PER_ROW, CARD_SLO
 use crate::gpu;
 
 /// What a card's emission is divided by to fit its 8-bit texture, and multiplied by where the texture
-/// is read: the largest channel, and 1 for anything that fits. `CARD_CAPTURE_WGSL` computes the same
-/// from its factor. It also marks a captured card in `InstanceGiDataCpu::card_slot`, so it is never
-/// below 1.
+/// is read: the largest channel, and 1 for anything that fits. It also marks a captured card in
+/// `InstanceGiDataCpu::card_slot`, so it is never below 1.
 pub(super) fn emission_scale(emissive: [f32; 3]) -> f32 {
     let largest = emissive[0].max(emissive[1]).max(emissive[2]);
     if largest.is_finite() {
@@ -15,6 +14,12 @@ pub(super) fn emission_scale(emissive: [f32; 3]) -> f32 {
     } else {
         1.0
     }
+}
+
+/// The emission that `CARD_CAPTURE_WGSL` writes: divided here, so that the shader needs no scale.
+pub(super) fn stored_emission(emissive: [f32; 3]) -> [f32; 3] {
+    let scale = emission_scale(emissive);
+    emissive.map(|channel| channel / scale)
 }
 
 /// A card face as the card-lighting pass needs it. `axis`: 0 to 5 for +X, -X, +Y, -Y, +Z, -Z.
@@ -164,7 +169,7 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::{card_slot_meta, emission_scale};
+    use super::{card_slot_meta, emission_scale, stored_emission};
 
     #[test]
     fn only_emission_above_one_is_scaled() {
@@ -173,6 +178,8 @@ mod tests {
         assert_eq!(emission_scale([2.0, 10.0, 0.5]), 10.0);
         assert_eq!(emission_scale([f32::INFINITY, 1.0, 1.0]), 1.0);
         assert_eq!(emission_scale([f32::NAN, 1.0, 1.0]), 1.0);
+        assert_eq!(stored_emission([0.0, 1.0, 0.5]), [0.0, 1.0, 0.5]);
+        assert_eq!(stored_emission([2.0, 8.0, 0.5]), [0.25, 1.0, 0.0625]);
     }
 
     #[test]

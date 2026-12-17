@@ -9588,10 +9588,11 @@ impl Renderer {
                 let ortho_vp = build_card_ortho_v2(axis, bmin, bmax);
                 let bc_w = if has_tex { 1.0 } else { 0.0 };
                 let em_w = if has_em { 1.0 } else { 0.0 };
+                let em = card_capture_pass::stored_emission(em_factor);
                 let params = CardCaptureParams {
                     ortho_vp,
                     base_color: [bc[0], bc[1], bc[2], bc_w],
-                    emissive: [em_factor[0], em_factor[1], em_factor[2], em_w],
+                    emissive: [em[0], em[1], em[2], em_w],
                 };
                 // Every axis/material capture is encoded into this same command
                 // buffer. Queue writes become visible before submission runs,

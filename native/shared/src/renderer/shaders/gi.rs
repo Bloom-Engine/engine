@@ -15,7 +15,7 @@ struct CaptureParams {
     ortho_vp: mat4x4<f32>,
     // Mesh's base_color_factor (xyz) + `has_base_texture` flag (w).
     base_color: vec4<f32>,
-    // Mesh's emissive_factor (xyz) + `has_emissive_texture` flag (w).
+    // Mesh's emissive_factor, scaled to fit (xyz) + `has_emissive_texture` flag (w).
     emissive: vec4<f32>,
 };
 
@@ -110,11 +110,10 @@ fn fs_main(
 
     var out: FsOut;
     out.albedo = vec4<f32>(albedo, normal_oct.x);
-    // The texture holds 0 to 1. A stronger lamp is divided by its largest channel here, and every
-    // reader multiplies by the same number (emission_scale in card_capture_pass.rs).
-    let scale = max(max(u.emissive.r, u.emissive.g), max(u.emissive.b, 1.0));
+    // The texture holds 0 to 1. The factor of a stronger lamp comes divided by its largest channel,
+    // and every reader multiplies by that number (emission_scale in card_capture_pass.rs).
     out.emissive = vec4<f32>(
-        clamp(emissive / scale, vec3<f32>(0.0), vec3<f32>(1.0)),
+        clamp(emissive, vec3<f32>(0.0), vec3<f32>(1.0)),
         normal_oct.y,
     );
     return out;

@@ -166,7 +166,7 @@ mod ray_query_variant_tests {
     /// A card's emission is stored divided by its scale: each shader that reads it multiplies.
     #[test]
     fn every_reader_of_card_emission_scales_it_back() {
-        assert!(CARD_CAPTURE_WGSL.contains("clamp(emissive / scale,"));
+        assert!(CARD_CAPTURE_WGSL.contains("clamp(emissive, vec3<f32>(0.0), vec3<f32>(1.0))"));
         assert!(CARD_LIGHT_WGSL.contains("emissive * slot_m.aabb_min.w"));
         assert!(CARD_LIGHT_HW_WGSL.contains("emissive_sample.rgb * slot_m.aabb_min.w"));
         assert!(WSRC_BAKE_HW_WGSL.contains("emissive * inst.card_slot.w"));
