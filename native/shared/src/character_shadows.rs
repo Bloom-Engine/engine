@@ -171,6 +171,25 @@ pub fn fit_tile(
     size: u32,
     previous: Option<&TileFit>,
 ) -> TileFit {
+    fit_points(
+        light_dir,
+        &box_corners(bounds_min, bounds_max),
+        size,
+        previous,
+    )
+}
+
+fn box_corners(lo: [f32; 3], hi: [f32; 3]) -> [[f32; 3]; 8] {
+    std::array::from_fn(|i| std::array::from_fn(|a| if i >> a & 1 == 1 { hi[a] } else { lo[a] }))
+}
+
+/// As [`fit_tile`], to the points a tile must hold.
+fn fit_points(
+    light_dir: [f32; 3],
+    points: &[[f32; 3]],
+    size: u32,
+    previous: Option<&TileFit>,
+) -> TileFit {
     let d = normalize3(light_dir);
     let up_hint = if d[1].abs() > 0.99 {
         [1.0f32, 0.0, 0.0]
@@ -187,13 +206,19 @@ pub fn fit_tile(
         d[2] * right[0] - d[0] * right[2],
         d[0] * right[1] - d[1] * right[0],
     ];
-    let center: [f32; 3] = std::array::from_fn(|c| 0.5 * (bounds_min[c] + bounds_max[c]));
-    let half: [f32; 3] = std::array::from_fn(|c| 0.5 * (bounds_max[c] - bounds_min[c]).max(0.0));
-    // the box's half-extent along each light-space axis
-    let extent = |axis: [f32; 3]| -> f32 {
-        half[0] * axis[0].abs() + half[1] * axis[1].abs() + half[2] * axis[2].abs()
+    // the points' middle and half-extent along each light-space axis
+    let span = |axis: [f32; 3]| {
+        let (lo, hi) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            let x = dot3(*p, axis);
+            (lo.min(x), hi.max(x))
+        });
+        (0.5 * (lo + hi), 0.5 * (hi - lo).max(0.0))
     };
-    let need = extent(right).max(extent(ortho_up)) + FIT_PAD;
+    let ((mid_x, half_x), (mid_y, half_y), (mid_d, depth_half)) =
+        (span(right), span(ortho_up), span(d));
+    let center: [f32; 3] =
+        std::array::from_fn(|c| right[c] * mid_x + ortho_up[c] * mid_y + d[c] * mid_d);
+    let need = half_x.max(half_y) + FIT_PAD;
     let stepped = (need / FIT_STEP).ceil() * FIT_STEP;
     let radius = match previous {
         Some(p)
@@ -209,7 +234,6 @@ pub fn fit_tile(
     let dx = (ls_x / texel).floor() * texel - ls_x;
     let dy = (ls_y / texel).floor() * texel - ls_y;
     let snapped: [f32; 3] = std::array::from_fn(|c| center[c] + dx * right[c] + dy * ortho_up[c]);
-    let depth_half = extent(d);
     let back = depth_half + TILE_REACH;
     let far = depth_half + 1.0;
     let eye: [f32; 3] = std::array::from_fn(|c| snapped[c] + d[c] * back);
@@ -221,6 +245,93 @@ pub fn fit_tile(
         texel,
         light_dir,
     }
+}
+
+/// The corners of the part of a box a camera sees (`camera_vp`, depth 0 to 1): of the box's faces
+/// clipped to the view, and of the view's faces clipped to the box. None where it sees none.
+///
+/// A tile fitted to them puts its texels where the picture is: in a close-up of a face the visible
+/// part of the character is a tenth of it, and a whole-character tile's texel, stretched by a low
+/// sun's slant on the skin, showed as steps of about 5 mm (issue 570).
+pub fn visible_corners(lo: [f32; 3], hi: [f32; 3], camera_vp: &[[f32; 4]; 4]) -> Vec<[f32; 3]> {
+    let row = |r: usize| {
+        [
+            camera_vp[0][r],
+            camera_vp[1][r],
+            camera_vp[2][r],
+            camera_vp[3][r],
+        ]
+    };
+    let mix =
+        |a: [f32; 4], b: [f32; 4], s: f32| -> [f32; 4] { std::array::from_fn(|i| a[i] + s * b[i]) };
+    let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+    let view_planes = [
+        mix(r3, r0, 1.0),
+        mix(r3, r0, -1.0),
+        mix(r3, r1, 1.0),
+        mix(r3, r1, -1.0),
+        r2,
+        mix(r3, r2, -1.0),
+    ];
+    let box_planes: [[f32; 4]; 6] = std::array::from_fn(|i| {
+        let (axis, upper) = (i / 2, i % 2 == 1);
+        let mut plane = [0.0; 4];
+        plane[axis] = if upper { -1.0 } else { 1.0 };
+        plane[3] = if upper { hi[axis] } else { -lo[axis] };
+        plane
+    });
+    // the six faces of a cube of eight corners (bit a of a corner's index: its side on axis a)
+    const FACES: [[usize; 4]; 6] = [
+        [0, 2, 6, 4],
+        [1, 3, 7, 5],
+        [0, 1, 5, 4],
+        [2, 3, 7, 6],
+        [0, 1, 3, 2],
+        [4, 5, 7, 6],
+    ];
+    let mut out = Vec::new();
+    let mut clip_faces = |corners: &[[f32; 3]; 8], planes: &[[f32; 4]; 6]| {
+        for face in FACES {
+            let mut polygon: Vec<[f32; 3]> = face.iter().map(|&i| corners[i]).collect();
+            for plane in planes {
+                polygon = clip_polygon(&polygon, *plane);
+            }
+            out.extend(polygon);
+        }
+    };
+    clip_faces(&box_corners(lo, hi), &view_planes);
+    if let Some(inverse) = invert(camera_vp) {
+        let view_corners: [[f32; 3]; 8] = std::array::from_fn(|i| {
+            let ndc = [
+                if i & 1 == 1 { 1.0 } else { -1.0 },
+                if i & 2 == 2 { 1.0 } else { -1.0 },
+                if i & 4 == 4 { 1.0 } else { 0.0 },
+                1.0,
+            ];
+            let p: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| inverse[c][r] * ndc[c]).sum());
+            std::array::from_fn(|a| p[a] / p[3])
+        });
+        clip_faces(&view_corners, &box_planes);
+    }
+    out
+}
+
+/// The part of a convex polygon on the side of `plane` where `n . p + w >= 0`.
+fn clip_polygon(polygon: &[[f32; 3]], plane: [f32; 4]) -> Vec<[f32; 3]> {
+    let side = |p: &[f32; 3]| plane[0] * p[0] + plane[1] * p[1] + plane[2] * p[2] + plane[3];
+    let mut out = Vec::with_capacity(polygon.len() + 1);
+    for (i, a) in polygon.iter().enumerate() {
+        let b = &polygon[(i + 1) % polygon.len()];
+        let (sa, sb) = (side(a), side(b));
+        if sa >= 0.0 {
+            out.push(*a);
+        }
+        if (sa >= 0.0) != (sb >= 0.0) {
+            let t = sa / (sa - sb);
+            out.push(std::array::from_fn(|c| a[c] + t * (b[c] - a[c])));
+        }
+    }
+    out
 }
 
 /// The receiver bounds of a tile: the character's bounds; the margin beyond them
@@ -425,6 +536,7 @@ impl CharacterShadows {
         casters: &[Caster],
         light_dir: [f32; 3],
         camera_pos: [f32; 3],
+        camera_vp: Option<&[[f32; 4]; 4]>,
         size: u32,
     ) -> Vec<TilePlan> {
         if self.active == 0 {
@@ -468,7 +580,15 @@ impl CharacterShadows {
         let mut plans = Vec::with_capacity(characters.len());
         for (key, lo, hi) in characters {
             let previous = self.fits.iter().find(|(k, _)| *k == key).map(|(_, f)| f);
-            let fit = fit_tile(light_dir, lo, hi, size, previous);
+            // Fitted to the part of the character the camera sees; to all of it where it sees none.
+            let seen = camera_vp
+                .map(|vp| visible_corners(lo, hi, vp))
+                .unwrap_or_default();
+            let fit = if seen.is_empty() {
+                fit_tile(light_dir, lo, hi, size, previous)
+            } else {
+                fit_points(light_dir, &seen, size, previous)
+            };
             let planes = crate::scene::extract_frustum_planes(&fit.vp);
             let tile_casters: Vec<usize> = casters
                 .iter()
@@ -714,6 +834,74 @@ pub(crate) fn scene_shader(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A camera at `eye` looking at `at` with a vertical field of `fov` degrees, square.
+    fn camera(eye: [f32; 3], at: [f32; 3], fov: f32) -> [[f32; 4]; 4] {
+        let view = crate::renderer::mat4_look_at(eye, at, [0.0, 1.0, 0.0]);
+        let proj = crate::renderer::mat4_perspective(fov.to_radians(), 1.0, 0.05, 100.0);
+        crate::renderer::mat4_multiply(proj, view)
+    }
+
+    fn extent(points: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
+        points
+            .iter()
+            .fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+                (
+                    std::array::from_fn(|a| lo[a].min(p[a])),
+                    std::array::from_fn(|a| hi[a].max(p[a])),
+                )
+            })
+    }
+
+    #[test]
+    fn a_close_up_sees_a_small_part_of_a_character() {
+        let (lo, hi) = ([-0.25, 0.0, -0.2], [0.25, 1.7, 0.0]);
+        // From 0.8 m in front of the face, 8 degrees: about 11 cm across at the face.
+        let vp = camera([0.0, 1.57, 0.8], [0.0, 1.57, 0.0], 8.0);
+        let (min, max) = extent(&visible_corners(lo, hi, &vp));
+        assert!(
+            max[1] - min[1] < 0.2 && max[0] - min[0] < 0.2,
+            "{min:?} {max:?}"
+        );
+        assert!(min[1] > 1.4 && max[1] < 1.75, "{min:?} {max:?}");
+        // and its tile's texel is a fraction of the whole character's
+        let sun = [-0.9, 0.3, 0.6];
+        let whole = fit_tile(sun, lo, hi, 2048, None);
+        let seen = fit_points(sun, &visible_corners(lo, hi, &vp), 2048, None);
+        assert!(
+            seen.texel < 0.4 * whole.texel,
+            "{} against {}",
+            seen.texel,
+            whole.texel
+        );
+    }
+
+    #[test]
+    fn a_whole_character_in_view_and_one_out_of_it() {
+        let (lo, hi) = ([-0.25, 0.0, -0.2], [0.25, 1.7, 0.0]);
+        let vp = camera([0.0, 0.85, 6.0], [0.0, 0.85, 0.0], 40.0);
+        let (min, max) = extent(&visible_corners(lo, hi, &vp));
+        for a in 0..3 {
+            assert!(
+                (min[a] - lo[a]).abs() < 1e-4 && (max[a] - hi[a]).abs() < 1e-4,
+                "{min:?} {max:?}"
+            );
+        }
+        // the same fit as from the box
+        let sun = [-0.9, 0.3, 0.6];
+        let from_box = fit_tile(sun, lo, hi, 2048, None);
+        let from_points = fit_points(sun, &visible_corners(lo, hi, &vp), 2048, None);
+        assert_eq!(from_box.radius, from_points.radius);
+        let behind = camera([0.0, 0.85, 6.0], [0.0, 0.85, 12.0], 40.0);
+        assert!(visible_corners(lo, hi, &behind).is_empty());
+        // the camera inside the box, looking out through its side
+        let inside = camera([0.0, 1.0, -0.1], [0.0, 1.0, 5.0], 40.0);
+        let (min, max) = extent(&visible_corners(lo, hi, &inside));
+        assert!(
+            max[2] <= hi[2] + 1e-4 && min[2] >= -0.1 - 1e-3,
+            "{min:?} {max:?}"
+        );
+    }
 
     #[test]
     fn the_shader_holds_as_many_tiles_as_the_engine() {

@@ -1765,10 +1765,15 @@ impl Renderer {
                 // which needs the same direction.
                 let cascade_dir =
                     crate::character_shadows::light_dir_of(&self.shadow_map.light_vps[0]);
+                let camera_vp = mat4_multiply(
+                    self.current_proj_matrix_unjittered,
+                    self.current_view_matrix,
+                );
                 let plans = self.character_shadows.plan(
                     &casters,
                     cascade_dir,
                     self.current_camera_pos,
+                    Some(&camera_vp),
                     crate::shadows::cascade_map_size(),
                 );
                 let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
