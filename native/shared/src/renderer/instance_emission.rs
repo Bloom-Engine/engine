@@ -222,6 +222,13 @@ mod tests {
         assert_eq!(kernel_surface(&material), [0.25, -1.25]);
         material.metallic_roughness_texture_idx = 3;
         assert_eq!(kernel_surface(&material), [0.8, 0.0]);
+        // Never with an active layer: the layered shader mixes by the plain metalness.
+        material.metallic_roughness_texture_idx = 0;
+        material.metalness = 0.4;
+        material.layered_pbr.clearcoat_authored = true;
+        material.layered_pbr.clearcoat_factor = 1.0;
+        assert!(material.layered_pbr.is_active());
+        assert_eq!(kernel_surface(&material), [0.8, 0.4]);
     }
 
     #[test]
