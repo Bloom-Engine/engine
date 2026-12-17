@@ -934,6 +934,18 @@ export function loadTextureArray(path: string): number {
   return bloom_load_texture_array(path as any);
 }
 
+declare function bloom_set_texture_array_anisotropy(samples: number): number;
+
+/// How many samples a material's texture arrays take where their footprint is
+/// longer than it is wide, as on ground seen at a low angle: 1, 2, 4, 8 or 16.
+/// More keeps such ground sharp in the distance and costs GPU time there.
+///
+/// `setQualityPreset` sets it (see docs/quality-presets.md), so call this
+/// after it. Without a preset it is 1. Returns false where it does nothing.
+export function setTextureArrayAnisotropy(samples: number): boolean {
+  return bloom_set_texture_array_anisotropy(samples) !== 0;
+}
+
 /// EN-014 — link a texture-array handle to a material at one of three
 /// slots: `TEXTURE_ARRAY_ALBEDO` (binding 14), `TEXTURE_ARRAY_NORMAL`
 /// (binding 15), `TEXTURE_ARRAY_MR` (binding 16). Pass `array = 0` to

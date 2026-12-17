@@ -13,6 +13,11 @@ together:
 | High | 0.85 | On | Catmull-Rom | 0.45 | Medium + SSR, SSGI, subtle chromatic aberration |
 | Ultra | 1.00 | On | Native | 0.85 | Full effect stack |
 
+The presets also set how many samples a material's texture arrays (terrain layers) take along a
+footprint that is longer than it is wide, so that ground stays sharp at a low angle: 1 for Off and
+Low, 4 for Medium, 8 for High and 16 for Ultra. On a low-class mobile GPU and in a browser every
+preset has 1. `setTextureArrayAnisotropy()` overrides it.
+
 `setQualityPreset()` applies the row as one operation. Call individual setters
 afterward to override it:
 

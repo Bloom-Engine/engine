@@ -53,6 +53,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_material_params_scratch',
   'bloom_set_material_reflection_probe',
   'bloom_set_material_texture_array',
+  'bloom_set_texture_array_anisotropy',
   'bloom_set_material_shading_model',
   'bloom_set_material_probe_visible',
   'bloom_set_material_foliage',

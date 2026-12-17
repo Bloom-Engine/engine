@@ -7,6 +7,10 @@
 use super::*;
 use crate::gpu;
 
+#[cfg(test)]
+#[path = "array_anisotropy_tests.rs"]
+mod array_anisotropy_tests;
+
 impl Renderer {
     /// Read-only capability, limit, residency, and diagnostic report for the
     /// material indirection backend selected from the actual wgpu device.
@@ -553,6 +557,20 @@ impl Renderer {
             format,
             mip_levels,
         )
+    }
+
+    /// How many samples a material's texture arrays take along a footprint that is longer than it is
+    /// wide, as that of ground seen at a low angle: 1 (the default), 2, 4, 8 or 16; a number between
+    /// takes the next lower one. One sample blurs such ground in the distance. The quality presets
+    /// set it (quality_preset.rs). Only the arrays: a model's own textures have their own sampler.
+    pub fn set_texture_array_anisotropy(&mut self, samples: u32) {
+        let samples = 1u16 << samples.clamp(1, 16).ilog2();
+        let links = self
+            .material_system
+            .set_array_anisotropy(&self.device, samples);
+        for (material, slot, array) in links {
+            self.set_material_texture_array(material, slot, array);
+        }
     }
 
     /// The files of the cooked texture array `name`, in the order this device wants them.

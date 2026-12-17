@@ -1,6 +1,6 @@
 {
   "native/shared/src/physics_jolt.rs": 3858,
-  "native/shared/src/renderer/material_system.rs": 2298,
+  "native/shared/src/renderer/material_system.rs": 2080,
   "native/shared/src/renderer/mod.rs": 14649,
   "native/shared/src/scene.rs": 2778,
   "native/shared/tests/golden_render.rs": 2228,
