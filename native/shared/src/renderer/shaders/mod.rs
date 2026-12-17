@@ -246,6 +246,11 @@ mod ray_query_variant_tests {
         assert!(SSGI_PROBE_TEMPORAL_WGSL.contains("current_integrated_shared"));
         assert!(SSGI_PROBE_TEMPORAL_WGSL.contains("u.confidence.x < 0.5"));
         assert!(SSGI_PROBE_TEMPORAL_WGSL.contains("mean_luminance * 5.0"));
+        assert!(SSGI_PROBE_TEMPORAL_WGSL
+            .contains("u.confidence.x < 0.5 && ray_luminance > solid_angle_cap"));
+        for source in [SSGI_PROBE_TRACE_HW_WGSL, WSRC_BAKE_HW_WGSL] {
+            assert_eq!(source.matches("card_axis_at_hit(").count(), 1);
+        }
         assert!(SSGI_PROBE_TEMPORAL_WGSL.contains("concentrated for this sampling density"));
         assert!(!SSGI_PROBE_TEMPORAL_WGSL.contains("spatially_filter_current_sample"));
         assert_eq!(
