@@ -85,7 +85,8 @@ instead: the same rules, except that a remote gives pad 0 up to a full pad and
 takes it back when no full pad is left.
 
 Mapping: `native/shared/src/pad_maps.rs` turns raw values into a `PadFrame` for
-Apple, XInput, Linux and the web, with no I/O, so it is tested without a pad. A new
+Apple, XInput, Linux and the web (`pad_maps_hid.rs`: for a pad read element by
+element over HID), with no I/O, so it is tested without a pad. A new
 backend puts its mapping there, with a test that names every button. One more
 test there checks that the names in `src/core/pads.ts` are `input::BUTTON_*`.
 
@@ -99,7 +100,8 @@ rumble reports, with no I/O, for any platform that can read HID
 | Platform | Source | Pads | Kind | Rumble |
 |---|---|---|---|---|
 | Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense) | 4 | yes | yes |
-| macOS / iOS | GameController | 4 | yes | iOS: pad 0, as taps of the phone |
+| macOS | GameController + HID (pads it leaves out, below) | 4 | yes | no |
+| iOS | GameController | 4 | yes | pad 0, as taps of the phone |
 | tvOS / visionOS | GameController, remotes too | 4 | yes | no |
 | Linux | `/dev/input/js0` | 1 | from its name | no |
 | Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | no |
@@ -110,7 +112,24 @@ rumble reports, with no I/O, for any platform that can read HID
   `docs/android/BloomGamepads.kt` and follows the two steps at its top. Without
   that no pad is read, and B on a pad acts as Back. MISC is the DualShock 4's
   touchpad click only.
-- **Apple**: GUIDE and MISC are not read. Until December 2026 the d-pad was
+- **macOS, pads GameController leaves out**: some pads are listed by the system's
+  HID layer but never turn up in GameController (an 8BitDo Ultimate 2C Wired on
+  macOS 27, though GameController says it supports it). Those are read over HID
+  (`native/macos/src/hid_pads.rs`), two seconds after they appear without
+  GameController listing them, and given back the moment it does, so no pad
+  counts twice. A GCController doesn't say which device it stands for, so the two
+  lists are matched by name, then kind, then number of pads.
+  The layout comes from SDL's database of known pads
+  (`native/shared/assets/gamepads/macos_mappings.txt`, zlib licence, notice
+  inside); an unknown gamepad gets the common layout, and an unknown joystick is
+  left alone. GUIDE is read here. Rumble is not.
+  **Permissions:** opening a HID device can make macOS ask the player for "Input
+  Monitoring". The engine opens only a pad that GameController leaves out, so
+  nobody else is asked. If the player refuses, the pad stays silent and the log
+  says where to allow it. A sandboxed app (the Mac App Store) also needs the
+  entitlements `com.apple.security.device.usb` and, for wireless pads,
+  `com.apple.security.device.bluetooth`.
+- **Apple**: GUIDE and MISC are not read through GameController. Until December 2026 the d-pad was
   12–15 there; a game that uses those numbers must switch to the names.
 - **Linux** maps by the kernel's button and axis codes, not by the driver's
   order. A device that reports joystick codes (`BTN_TRIGGER` and up) instead of

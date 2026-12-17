@@ -23,8 +23,8 @@ fn packed_record_is_exactly_one_rg32uint_texel() {
     assert!(report.starts_with("{\"format\":\"rg32uint\""));
     assert!(report.contains("\"native_1080p_bytes\":16588800"));
     assert!(report.contains("\"required_feature\":\"primitive-index\""));
-    // The arena's 64-byte static vertices (vertex_formats.rs).
-    assert!(report.contains("\"vertex_stride_bytes\":64"));
+    // The arena's 40-byte static vertices (vertex_formats.rs).
+    assert!(report.contains("\"vertex_stride_bytes\":40"));
     assert!(report.contains("\"shipping_enabled\":false"));
 }
 
@@ -79,8 +79,8 @@ fn shared_reconstruction_header_parses_and_keeps_the_cpu_abi_constants() {
         RECONSTRUCTION_WGSL.contains("const BLOOM_VISIBILITY_FRONT_FACE_BIT: u32 = 0x80000000u")
     );
     assert!(RECONSTRUCTION_WGSL.contains("fn bloom_perspective_barycentrics("));
-    assert!(GEOMETRY_WGSL.contains("const BLOOM_VERTEX3D_WORDS: u32 = 16u"));
-    assert_eq!(std::mem::size_of::<super::super::StaticVertex3D>(), 16 * 4);
+    assert!(GEOMETRY_WGSL.contains("const BLOOM_VERTEX3D_WORDS: u32 = 10u"));
+    assert_eq!(std::mem::size_of::<super::super::StaticVertex3D>(), 10 * 4);
     assert_eq!(std::mem::size_of::<Vertex3D>(), 96);
 }
 
@@ -143,12 +143,15 @@ fn large_vertex_arenas_split_at_aligned_storage_binding_boundaries() {
     let mut limits = gpu::Limits::downlevel_defaults();
     limits.max_storage_buffer_binding_size = 128 * 1024 * 1024;
     limits.min_storage_buffer_offset_alignment = 256;
-    // The arena's 64-byte static vertices: windows of lcm(64, 256) bytes.
+    // The arena's 40-byte static vertices: windows of lcm(40, 256) bytes.
     let vertex_stride = std::mem::size_of::<super::super::StaticVertex3D>() as u64;
-    let used_bytes = 2_607_393 * vertex_stride;
+    // More than one window holds (2.6 million filled two at 64 bytes a vertex).
+    let used_bytes = 4_000_000 * vertex_stride;
     let ranges = visibility_vertex_binding_ranges(&limits, 256 * 1024 * 1024, used_bytes);
-    assert_eq!(ranges[0], (0, 134_217_728));
-    assert_eq!(ranges[1], (134_217_728, used_bytes - 134_217_728));
+    // 128 MiB rounded down to whole vertices that also end on a binding's alignment, 1280 bytes.
+    let window = 134_216_960;
+    assert_eq!(ranges[0], (0, window));
+    assert_eq!(ranges[1], (window, used_bytes - window));
     assert_eq!(ranges[2], (0, vertex_stride));
     assert!(ranges
         .iter()
@@ -156,6 +159,14 @@ fn large_vertex_arenas_split_at_aligned_storage_binding_boundaries() {
     assert!(ranges
         .iter()
         .all(|&(offset, _)| offset % u64::from(limits.min_storage_buffer_offset_alignment) == 0));
+    // No vertex lies across two windows.
+    assert!(ranges
+        .iter()
+        .all(|&(offset, size)| offset % vertex_stride == 0 && size % vertex_stride == 0));
+    // What fits in one window is not split.
+    let small = 2_607_393 * vertex_stride;
+    let ranges = visibility_vertex_binding_ranges(&limits, 256 * 1024 * 1024, small);
+    assert_eq!(ranges, [(0, small), (0, vertex_stride), (0, vertex_stride)]);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -506,8 +517,8 @@ fn gpu_pulls_shared_geometry_and_reconstructs_every_vertex_lane() {
         },
         Vertex3D {
             position: [-0.2, -1.6, 2.0],
-            normal: [1.1, 1.2, 1.3],
-            color: [1.4, 1.5, 1.6, 1.7],
+            normal: [-0.9, 0.45, -0.25],
+            color: [0.013, 0.15, 0.36, 1.0],
             uv: [1.8, 1.9],
             joints: [5.0, 6.0, 7.0, 8.0],
             weights: [0.4, 0.3, 0.2, 0.1],
@@ -515,8 +526,8 @@ fn gpu_pulls_shared_geometry_and_reconstructs_every_vertex_lane() {
         },
         Vertex3D {
             position: [-2.0, 3.2, 4.0],
-            normal: [2.1, 2.2, 2.3],
-            color: [2.4, 2.5, 2.6, 2.7],
+            normal: [1.0, -1.0, 0.0],
+            color: [0.0, 0.95, 0.06, 0.27],
             uv: [2.8, 2.9],
             joints: [9.0, 10.0, 11.0, 12.0],
             weights: [0.25, 0.25, 0.25, 0.25],
@@ -706,17 +717,21 @@ fn cs_main() {
             usage: gpu::BufferUsages::STORAGE,
         })
     };
-    // The arena stores 64-byte static vertices: every lane but joints and
+    // The arena stores packed static vertices: every lane but joints and
     // weights, which decode as the zeros an unskinned vertex holds.
     let vertex_buffer = make_storage(
         "visibility_shared_geometry_oracle_vertices",
-        &super::super::VertexLayout::Static64.encode(&vertices),
+        &super::super::VertexLayout::Static.encode(&vertices),
     );
     let expected_vertices: Vec<Vertex3D> = vertices[1..]
         .iter()
         .map(|v| Vertex3D {
             joints: [0.0; 4],
             weights: [0.0; 4],
+            // the tangent as its 8 bits give it back
+            tangent: super::super::StaticVertex3D::from_vertex(v)
+                .tangent
+                .map(|value| f32::from(value) / 127.0),
             ..*v
         })
         .collect();
@@ -800,8 +815,17 @@ fn cs_main() {
 
     let output_bytes = readback(&device, &readback_buffer);
     let output: &[u32] = bytemuck::cast_slice(&output_bytes);
-    let expected_raw: &[u32] = bytemuck::cast_slice(&expected_vertices);
-    assert_eq!(&output[..72], expected_raw);
+    let decoded: &[f32] = bytemuck::cast_slice(&output[..72]);
+    let stored: &[f32] = bytemuck::cast_slice(&expected_vertices);
+    for (lane, (actual, expected)) in decoded.iter().zip(stored).enumerate() {
+        // half a step of a 16-bit normal, and the last bit of the GPU's division
+        assert!(
+            (actual - expected).abs() <= 1.6e-5,
+            "vertex {} lane {}: GPU {actual}, stored {expected}",
+            lane / 24,
+            lane % 24
+        );
+    }
 
     let clip = [
         [-0.9, -0.8, 0.5, 1.0],
@@ -815,7 +839,7 @@ fn cs_main() {
             source[lane] * bary[0] + source[24 + lane] * bary[1] + source[48 + lane] * bary[2];
         let actual = f32::from_bits(output[72 + lane]);
         assert!(
-            (actual - expected).abs() <= 2.0e-5,
+            (actual - expected).abs() <= 4.0e-5,
             "interpolated Vertex3D lane {lane}: GPU {actual}, CPU {expected}"
         );
     }

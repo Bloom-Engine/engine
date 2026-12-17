@@ -21,6 +21,18 @@ pub fn bloom_set_model_cpu_geometry(_keep: f64) -> f64 {
     0.0
 }
 
+/// Nothing streams on the web: a model's textures are whole from the start.
+#[wasm_bindgen]
+pub fn bloom_raise_model_textures(_handle: f64, _max_dim: f64) -> f64 {
+    0.0
+}
+#[wasm_bindgen]
+pub fn bloom_model_textures_ready(_handle: f64) -> f64 {
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_release_model_textures(_handle: f64) {}
+
 /// Models come as bytes on the web (as `bloom_load_model`): nothing loads by path.
 #[wasm_bindgen]
 pub fn bloom_load_model_async(_path: f64) -> f64 {

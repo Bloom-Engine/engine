@@ -1528,6 +1528,9 @@ declare function bloom_stage_model(path: number): number;
 declare function bloom_commit_model(handle: number): number;
 declare function bloom_load_model_async(path: number): number;
 declare function bloom_is_model_ready(handle: number): number;
+declare function bloom_raise_model_textures(handle: number, maxDim: number): number;
+declare function bloom_model_textures_ready(handle: number): number;
+declare function bloom_release_model_textures(handle: number): void;
 declare function bloom_model_load_progress(handle: number): number;
 declare function bloom_set_model_upload_budget(megabytes: number): number;
 
@@ -1560,6 +1563,30 @@ export function loadModelAsync(path: string): Model {
   // the counts are not known yet (a file loaded before is in at once: then they are)
   if (handle !== 0 && bloom_is_model_ready(handle) !== 0) { return makeModel(handle); }
   return { handle: handle, meshCount: 0, materialCount: 0, transform: [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] };
+}
+
+/**
+ * With texture streaming on (setTextureStreaming): bring this model's textures in now, before a close shot of it, and
+ * keep them until releaseModelTextures, shown or not. `maxDim` is the larger side in texels they go to at most (0:
+ * their full size). Without it a texture is raised only once the camera is there, and a face is soft for a moment.
+ *
+ * Call it when the game knows of the shot, a second or two ahead, and ask modelTexturesReady. A call for a model that
+ * has one already changes its size. It goes ahead of what the screen asks for, within the streaming budget: if that
+ * can't hold them, they come as sharp as fits and the log says so once. False for a model that isn't in yet, and where
+ * nothing streams (the web); without streaming the textures are whole and it does nothing.
+ */
+export function raiseModelTextures(model: Model, maxDim: number): boolean {
+  return bloom_raise_model_textures(model.handle, maxDim) !== 0;
+}
+
+/** Whether the textures of raiseModelTextures are in, or as sharp as the budget allows. True without a raise. */
+export function modelTexturesReady(model: Model): boolean {
+  return bloom_model_textures_ready(model.handle) !== 0;
+}
+
+/** Ends raiseModelTextures: the model's textures follow the camera again. unloadModel does it too. */
+export function releaseModelTextures(model: Model): void {
+  bloom_release_model_textures(model.handle);
 }
 
 /** Whether the model is in: true for any loaded model, false while loadModelAsync loads it, and for a failed or

@@ -1203,6 +1203,28 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_raise_model_textures",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_model_textures_ready",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_release_model_textures",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_load_model_async",
           "params": [
             "string"
@@ -6034,7 +6056,8 @@
             "CoreAudio",
             "AudioToolbox",
             "AVFoundation",
-            "GameController"
+            "GameController",
+            "IOKit"
           ],
           "libs": [
             "c++"

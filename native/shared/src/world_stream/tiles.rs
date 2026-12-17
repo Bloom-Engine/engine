@@ -502,7 +502,7 @@ impl WorldStream {
                         .model
                         .meshes
                         .iter()
-                        .map(|mesh| (mesh.vertices.len() * 64 + mesh.indices.len() * 4) as u64)
+                        .map(|mesh| (mesh.vertices.len() * 40 + mesh.indices.len() * 4) as u64)
                         .sum::<u64>();
                     entry.triangles += part
                         .model
@@ -537,7 +537,7 @@ impl WorldStream {
                     entry.density_keys.push(key);
                 }
                 entry.triangles += mesh.indices.len() as u64 / 3;
-                entry.mesh_bytes += (mesh.vertices.len() * 64 + mesh.indices.len() * 4) as u64;
+                entry.mesh_bytes += (mesh.vertices.len() * 40 + mesh.indices.len() * 4) as u64;
                 let node = scene.create_node_hidden();
                 // A stand-in casts the sun's shadow like the level it stands
                 // for (the cascades cull what they do not reach): a far wall's

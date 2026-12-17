@@ -18,10 +18,12 @@
 //! have to be: a mesh's texture coordinates per metre and its distance from
 //! the camera give the texels one screen pixel covers, and so the level
 //! (`needed_level`). A texture takes the sharpest level asked of it. Once a
-//! frame the scheduler raises the texture furthest below what it was asked
-//! for and, when the budget is full, first lowers the ones that have held
-//! more than anyone asked for the longest. A texture nothing asked for goes
-//! back to its floor only under that pressure, so looking away costs nothing.
+//! frame the scheduler raises the textures furthest below what was asked of
+//! them and, when the budget is full, makes room from the ones out of sight
+//! the longest (`texture_streaming_plan.rs`). A texture nothing asked for
+//! gives levels back only under that pressure, so looking away costs nothing.
+//! A game can ask for a model's textures before anything shows them
+//! (`texture_raise.rs`).
 //!
 //! Stage 3 takes the file off the frame: the scheduler only asks, a worker
 //! thread reads and parses the levels, and a later frame uploads them. Where
@@ -41,6 +43,7 @@
 //! transmission or layered-PBR extensions have further bind groups; their
 //! textures are made whole and not streamed (`pin_special_material_textures`).
 
+use super::texture_streaming_plan as plan;
 use crate::gpu;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -54,16 +57,19 @@ use crate::compressed_texture::CompressedImage;
 pub(crate) const FLOOR_DIM: u32 = 256;
 /// How many textures the test driver raises in one frame.
 const RAISES_PER_FRAME: usize = 2;
-/// How many reads the scheduler starts in one frame. They run on a worker.
-const SCHEDULED_RAISES_PER_FRAME: usize = 2;
-/// How many finished reads are uploaded in one frame.
+/// Bytes of finished reads uploaded in one frame: the one that crosses it is
+/// the last. While the scene is covered nobody sees a long frame.
+const UPLOAD_BYTES_PER_FRAME: u64 = 8 << 20;
+const COVERED_UPLOAD_BYTES_PER_FRAME: u64 = 32 << 20;
+/// And as many chains at most: each one also rebuilds bind groups.
+const MOST_UPLOADS_PER_FRAME: usize = 16;
+/// What `set_texture_streaming_uploads_per_frame` calls the default.
 const UPLOADS_PER_FRAME: usize = 2;
-/// Reads in flight at once: more would only queue behind the disk and commit
-/// the budget to demand that may have moved on.
-const READS_IN_FLIGHT: usize = 4;
-/// Ticks a texture has to hold more than it is asked for before the
-/// scheduler may take it back (two seconds at 60 Hz).
-const SURPLUS_TICKS_BEFORE_LOWERING: u32 = 120;
+/// Bytes of reads in flight: more would only queue behind the disk and commit
+/// the budget to demand that may have moved on. They are in memory until
+/// they are uploaded.
+const READ_BYTES_IN_FLIGHT: u64 = 32 << 20;
+const COVERED_READ_BYTES_IN_FLIGHT: u64 = 64 << 20;
 /// Default budget for streamed textures, in megabytes.
 const DEFAULT_BUDGET_MB: u64 = 384;
 /// Levels of margin: ask for one level sharper than the estimate, which
@@ -152,92 +158,6 @@ fn distance_to_box(point: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
     sum.sqrt()
 }
 
-/// What the scheduler does this tick: `(slot, level)` to set, lowerings first.
-/// `entries`: slot, resident level, wanted level, ticks in surplus, and the
-/// chain's bytes from each level down.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn plan_tick(
-    entries: &[(u32, u32, u32, u32, &[u64])],
-    budget: u64,
-    raises: usize,
-) -> Vec<(u32, u32)> {
-    plan_tick_trimmed(entries, budget, raises, 0)
-}
-
-/// How many textures a tick lowers for being in surplus past `trim` ticks.
-const TRIMS_PER_TICK: usize = 2;
-
-/// [`plan_tick`], and with `trim` above 0 the textures that have held more
-/// than was asked for that many ticks are lowered whether or not the budget
-/// is full (a few a tick, longest in surplus first).
-pub(crate) fn plan_tick_trimmed(
-    entries: &[(u32, u32, u32, u32, &[u64])],
-    budget: u64,
-    raises: usize,
-    trim: u32,
-) -> Vec<(u32, u32)> {
-    let bytes = |chain: &[u64], level: u32| chain.get(level as usize).copied().unwrap_or(0);
-    let mut resident: u64 = entries.iter().map(|e| bytes(e.4, e.1)).sum();
-    // Those holding more than asked, longest first: what pressure takes back.
-    let mut spare: Vec<&(u32, u32, u32, u32, &[u64])> = entries
-        .iter()
-        .filter(|e| e.2 > e.1 && e.3 >= SURPLUS_TICKS_BEFORE_LOWERING)
-        .collect();
-    spare.sort_by(|a, b| b.3.cmp(&a.3).then(a.0.cmp(&b.0)));
-    let mut spare = spare.into_iter();
-    // Those holding less than asked, the largest shortfall first.
-    let mut short: Vec<&(u32, u32, u32, u32, &[u64])> =
-        entries.iter().filter(|e| e.2 < e.1).collect();
-    short.sort_by(|a, b| (b.1 - b.2).cmp(&(a.1 - a.2)).then(a.0.cmp(&b.0)));
-    let mut plan = Vec::new();
-    let mut lower_one = |resident: &mut u64, plan: &mut Vec<(u32, u32)>| -> bool {
-        let Some(e) = spare.next() else {
-            return false;
-        };
-        *resident -= bytes(e.4, e.1) - bytes(e.4, e.2);
-        plan.push((e.0, e.2));
-        true
-    };
-    while resident > budget {
-        if !lower_one(&mut resident, &mut plan) {
-            break;
-        }
-    }
-    if trim > 0 {
-        let mut old: Vec<&(u32, u32, u32, u32, &[u64])> = entries
-            .iter()
-            .filter(|e| e.2 > e.1 && e.3 >= trim && !plan.iter().any(|p| p.0 == e.0))
-            .collect();
-        old.sort_by(|a, b| b.3.cmp(&a.3).then(a.0.cmp(&b.0)));
-        for e in old.into_iter().take(TRIMS_PER_TICK) {
-            resident -= bytes(e.4, e.1) - bytes(e.4, e.2);
-            plan.push((e.0, e.2));
-        }
-    }
-    for e in short.into_iter().take(raises) {
-        // The sharpest level the budget has room for, making room if it can.
-        let mut level = e.2;
-        loop {
-            let cost = bytes(e.4, level) - bytes(e.4, e.1);
-            if resident + cost <= budget {
-                break;
-            }
-            if lower_one(&mut resident, &mut plan) {
-                continue;
-            }
-            level += 1;
-            if level >= e.1 {
-                break;
-            }
-        }
-        if level < e.1 {
-            resident += bytes(e.4, level) - bytes(e.4, e.1);
-            plan.push((e.0, level));
-        }
-    }
-    plan
-}
-
 /// Where a streamed texture's KTX2 bytes are: a byte range of a file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct StreamSource {
@@ -246,18 +166,18 @@ pub(crate) struct StreamSource {
     pub length: u64,
 }
 
-struct StreamedTexture {
+pub(super) struct StreamedTexture {
     source: StreamSource,
     /// The largest level resident now (0 = the whole chain).
-    resident_level: u32,
+    pub(super) resident_level: u32,
     /// The level the texture was created at and never goes below.
-    floor_level: u32,
+    pub(super) floor_level: u32,
     is_normal: bool,
     srgb: bool,
     /// Bytes of the chain from each level down (`chain_bytes[0]` = all of it).
-    chain_bytes: Vec<u64>,
+    pub(super) chain_bytes: Vec<u64>,
     /// The larger side of level 0, in texels.
-    full_dim: u32,
+    pub(super) full_dim: u32,
     /// The sharpest level anything on screen asked for since the last tick;
     /// `u32::MAX` when nothing did.
     wanted: u32,
@@ -265,9 +185,13 @@ struct StreamedTexture {
     planned: u32,
     /// The level a read in flight will give it; the scheduler leaves the
     /// texture alone until that read has come back.
-    pending: Option<u32>,
+    pub(super) pending: Option<u32>,
     /// Ticks in a row the texture has held more than was asked for.
     surplus_ticks: u32,
+    /// Ticks since something on screen asked for it.
+    unseen_ticks: u32,
+    /// The level the game asked for (texture_raise.rs), shown or not.
+    pub(super) asked: Option<u32>,
 }
 
 /// The bytes of `image`'s chain from each level down.
@@ -299,7 +223,7 @@ pub(crate) static UPLOAD_DETAIL: [std::sync::atomic::AtomicU64; 2] = [
 pub(crate) struct TextureStreaming {
     /// The file being imported, set by the model loader round its work.
     current_source: Option<PathBuf>,
-    entries: HashMap<u32, StreamedTexture>,
+    pub(super) entries: HashMap<u32, StreamedTexture>,
     /// Slots given another texture since the scene last rebuilt its material
     /// bind groups (`take_replaced_textures`).
     replaced: Vec<u32>,
@@ -321,19 +245,21 @@ pub(crate) struct TextureStreaming {
     /// The largest side a streamed texture is ever raised to, in texels (0:
     /// its full size). The device's ceiling: the source may be authored far
     /// larger than a phone has memory or pixels for.
-    ceiling_dim: u32,
+    pub(super) ceiling_dim: u32,
     /// Bytes of texture data handed to the GPU in one frame (0: each level
     /// chain whole on the frame its read comes back, the default). An 8K
     /// chain is 40 MB; written in one frame it is a stall. With a limit the
     /// new texture is filled a band of block rows at a time over as many
     /// frames as it takes and put in its slot when it is whole.
     upload_bytes: usize,
-    /// Level chains put in their slots a frame without an upload limit (0:
-    /// `UPLOADS_PER_FRAME`, the default). Raised while the scene is covered
-    /// (`set_cover_budgets`).
+    /// Level chains put in their slots a frame without an upload limit (0, the
+    /// default: by bytes, `UPLOAD_BYTES_PER_FRAME`). Set while the scene is
+    /// covered (`set_cover_budgets`).
     uploads_per_frame: usize,
     /// The texture being filled (`upload_bytes`).
     uploading: Option<Upload>,
+    /// What the game asked to be raised (texture_raise.rs).
+    pub(super) raises: super::texture_raise::Raises,
     /// Bytes of level chains handed to the GPU since launch (the hitch line
     /// reports a frame's share).
     uploaded_total: u64,
@@ -620,6 +546,8 @@ impl Renderer {
                     planned: prepared.level,
                     pending: None,
                     surplus_ticks: 0,
+                    unseen_ticks: 0,
+                    asked: None,
                 },
             );
         }
@@ -686,6 +614,8 @@ impl Renderer {
                 planned: level,
                 pending: None,
                 surplus_ticks: 0,
+                unseen_ticks: 0,
+                asked: None,
             },
         );
         Some(index)
@@ -750,8 +680,9 @@ impl Renderer {
         true
     }
 
-    /// Put the level chains the worker has finished reading into their slots,
-    /// at most `UPLOADS_PER_FRAME` of them: the upload is on the frame. With
+    /// Put the level chains the worker has finished reading into their slots, up
+    /// to the frame's bytes (or the chains a game set): the upload is on the
+    /// frame. With
     /// an upload limit (`set_texture_streaming_upload_bytes`) instead that
     /// many bytes a frame, a chain larger than it over several frames.
     fn finish_level_reads(&mut self) {
@@ -760,7 +691,17 @@ impl Renderer {
             self.finish_level_reads_sliced(budget);
             return;
         }
-        for _ in 0..self.texture_streaming_uploads_per_frame() {
+        let covered = self.scene_covered();
+        let (chains, bytes) = match self.texture_streaming.uploads_per_frame {
+            0 if covered => (MOST_UPLOADS_PER_FRAME, COVERED_UPLOAD_BYTES_PER_FRAME),
+            0 => (MOST_UPLOADS_PER_FRAME, UPLOAD_BYTES_PER_FRAME),
+            chains => (chains, u64::MAX),
+        };
+        let before = self.texture_streaming.uploaded_total;
+        for _ in 0..chains {
+            if self.texture_streaming.uploaded_total - before >= bytes {
+                return;
+            }
             let Some(done) = self
                 .texture_streaming
                 .reader
@@ -1300,64 +1241,67 @@ impl Renderer {
         if self.texture_streaming.entries.is_empty() {
             return;
         }
-        for entry in self.texture_streaming.entries.values_mut() {
-            // Nothing on screen showed it: it could go back to its floor.
-            let wanted = entry.wanted.min(entry.floor_level);
+        let streaming = &mut self.texture_streaming;
+        streaming.raises.ask(&mut streaming.entries);
+        for entry in streaming.entries.values_mut() {
+            entry.unseen_ticks = if entry.wanted == u32::MAX {
+                entry.unseen_ticks.saturating_add(1)
+            } else {
+                0
+            };
+            // Nothing showed it: it could go back to its floor.
+            let mut wanted = entry.wanted.min(entry.floor_level);
             entry.wanted = u32::MAX;
+            if let Some(asked) = entry.asked {
+                wanted = wanted.min(asked);
+            }
             if wanted > entry.resident_level {
                 entry.surplus_ticks = entry.surplus_ticks.saturating_add(1);
             } else {
                 entry.surplus_ticks = 0;
             }
-            // `wanted` is read back by the plan below through this field.
             entry.planned = wanted;
         }
-        let plan = {
-            let view: Vec<(u32, u32, u32, u32, &[u64])> = self
-                .texture_streaming
-                .entries
-                .iter()
-                .map(|(&slot, e)| {
-                    // A texture with a read in flight counts as what it will
-                    // be, and asks for nothing more until the read is back.
-                    let level = e.pending.unwrap_or(e.resident_level);
-                    let wanted = if e.pending.is_some() {
-                        level
-                    } else {
-                        e.planned
-                    };
-                    (
-                        slot,
-                        level,
-                        wanted,
-                        e.surplus_ticks,
-                        e.chain_bytes.as_slice(),
-                    )
-                })
-                .collect();
-            let in_flight = view
-                .iter()
-                .zip(self.texture_streaming.entries.values())
-                .filter(|(_, e)| e.pending.is_some())
-                .count();
-            let raises = SCHEDULED_RAISES_PER_FRAME.min(READS_IN_FLIGHT.saturating_sub(in_flight));
-            plan_tick_trimmed(
-                &view,
-                self.texture_streaming.budget.unwrap_or_else(budget_bytes),
-                raises,
-                self.texture_streaming.trim_ticks,
-            )
-        };
-        // Lowerings are reads too. The plan puts each one before the raise it
-        // makes room for, so cutting it short leaves a plan that still holds.
-        let in_flight = self
-            .texture_streaming
+        let in_flight: u64 = streaming
             .entries
             .values()
-            .filter(|e| e.pending.is_some())
-            .count();
-        let room = READS_IN_FLIGHT.saturating_sub(in_flight);
-        for (slot, level) in plan.into_iter().take(room) {
+            .filter_map(|e| e.chain_bytes.get(e.pending? as usize))
+            .sum();
+        let most = if self.scene_cover.covered() {
+            COVERED_READ_BYTES_IN_FLIGHT
+        } else {
+            READ_BYTES_IN_FLIGHT
+        };
+        let plan = {
+            let entries: Vec<plan::Entry<'_>> = streaming
+                .entries
+                .iter()
+                .map(|(&slot, e)| plan::Entry {
+                    slot,
+                    // A texture with a read in flight counts as what it will be, and is left
+                    // alone until the read is back.
+                    level: e.pending.unwrap_or(e.resident_level),
+                    wanted: e.planned,
+                    surplus: e.surplus_ticks,
+                    unseen: e.unseen_ticks,
+                    asked: e.asked.is_some(),
+                    busy: e.pending.is_some(),
+                    chain: &e.chain_bytes,
+                })
+                .collect();
+            plan::plan(
+                &entries,
+                plan::Limits {
+                    budget: streaming.budget.unwrap_or_else(budget_bytes),
+                    read: most.saturating_sub(in_flight),
+                    idle: in_flight == 0,
+                    trim: streaming.trim_ticks,
+                },
+            )
+        };
+        let settled = plan.is_empty() && in_flight == 0;
+        streaming.raises.settle(settled, &streaming.entries);
+        for (slot, level) in plan {
             if !self.request_texture_resident_level(slot, level) {
                 self.forget_streamed_texture(slot); // unreadable: leave it as it is
             }
@@ -1476,35 +1420,7 @@ mod tests {
     }
 
     #[test]
-    fn the_scheduler_raises_the_worst_shortfall_and_lowers_only_under_pressure() {
-        let chain: Vec<u64> = vec![1000, 250, 60, 15];
-        let c = chain.as_slice();
-        // slot, resident, wanted, surplus ticks, chain
-        let plenty = 10_000;
-        // room for everything: the larger shortfall goes first, nothing is lowered
-        let entries = [(1, 3, 2, 0, c), (2, 3, 0, 0, c), (3, 0, 3, 500, c)];
-        assert_eq!(plan_tick(&entries, plenty, 1), vec![(2, 0)]);
-        // no room: the texture that has held too much for long is taken back first
-        let entries = [(2, 3, 0, 0, c), (3, 0, 3, 500, c)];
-        assert_eq!(plan_tick(&entries, 1015, 1), vec![(3, 3), (2, 0)]);
-        // a surplus too recent to touch: the raise settles for what fits
-        let entries = [(2, 3, 0, 0, c), (3, 0, 3, 5, c)];
-        assert_eq!(plan_tick(&entries, 1300, 1), vec![(2, 1)]);
-        // nothing fits at all: nothing happens
-        assert_eq!(plan_tick(&entries, 1015, 1), vec![]);
-        // over budget with nothing asked for: the long-held surplus goes
-        let entries = [(3, 0, 3, 500, c), (4, 0, 0, 0, c)];
-        assert_eq!(plan_tick(&entries, 1500, 1), vec![(3, 3)]);
-    }
-
-    #[test]
-    fn a_trim_lowers_old_surplus_without_pressure_and_a_ceiling_caps_the_level() {
-        let chain = [1000u64, 250, 60, 15];
-        // slot 3 has held level 0 while only level 2 was asked, for 300 ticks
-        let entries = [(2u32, 1, 1, 0, &chain[..]), (3, 0, 2, 300, &chain[..])];
-        assert_eq!(plan_tick_trimmed(&entries, 1 << 30, 1, 0), vec![]);
-        assert_eq!(plan_tick_trimmed(&entries, 1 << 30, 1, 240), vec![(3, 2)]);
-        assert_eq!(plan_tick_trimmed(&entries, 1 << 30, 1, 400), vec![]);
+    fn a_ceiling_caps_the_level() {
         assert_eq!(ceiling_level(8192, 0), 0);
         assert_eq!(ceiling_level(8192, 2048), 2);
         assert_eq!(ceiling_level(1024, 2048), 0);

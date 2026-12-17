@@ -6,7 +6,7 @@
 
 use crate::gpu::memory::{self, Kind};
 use crate::models::{MeshData, ModelManager};
-use crate::renderer::Vertex3D;
+use crate::renderer::{Vertex3D, VertexLayout};
 use crate::scene::SceneGraph;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
@@ -98,4 +98,27 @@ pub fn cpu_geometry_bytes(models: &ModelManager, scene: &SceneGraph) -> u64 {
         }
     }
     bytes as u64
+}
+
+/// Bytes of the vertex buffers of meshes without a skin that are in the 96-byte layout all the same, as
+/// a value doesn't fit the packed one (renderer/vertex_formats.rs). Near 0 unless a game's meshes have
+/// colours above 1. Looks at every model and node, like `cpu_geometry_bytes`; a model that is only
+/// drawn with `drawModel` counts when its geometry is on the GPU alone.
+pub fn wide_static_bytes(models: &ModelManager, scene: &SceneGraph) -> u64 {
+    let mut wide = std::collections::HashMap::new();
+    for (_, model) in models.models.iter() {
+        for mesh in &model.meshes {
+            if let Some(geometry) = mesh.gpu_only() {
+                if geometry.layout == VertexLayout::Full96 {
+                    wide.insert(Arc::as_ptr(mesh) as usize, geometry.vertex_count as u64);
+                }
+            }
+        }
+    }
+    for (_, node) in scene.nodes.iter() {
+        if node.gpu_vb.is_some() && node.gpu_vb_layout == VertexLayout::Full96 && !node.any_skin() {
+            wide.insert(node.geometry_identity(), u64::from(node.gpu_vertex_count));
+        }
+    }
+    wide.values().sum::<u64>() * VertexLayout::Full96.stride()
 }

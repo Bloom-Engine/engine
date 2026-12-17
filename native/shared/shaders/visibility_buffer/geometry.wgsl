@@ -1,20 +1,16 @@
-// Bloom shared-geometry storage ABI for visibility shading — version 2.
+// Bloom shared-geometry storage ABI for visibility shading, version 3.
 //
-// The shared static-geometry arena holds unskinned meshes only, as the
-// tightly packed 64-byte StaticVertex3D (renderer/vertex_formats.rs):
-// position, normal, color, uv, tangent. WGSL storage structs give vec3 values
-// 16-byte alignment, so spelling the record with native vec3 fields would
-// silently read the wrong offsets. Four vec4<u32> lanes preserve the exact
-// 16-word byte layout and are decoded explicitly. Joints and weights are not
-// stored: they are zero for every arena vertex, as the 96-byte record held.
+// The shared static-geometry arena holds unskinned meshes only, as the 40-byte
+// StaticVertex3D (renderer/vertex_formats.rs): position 3 x f32, normal
+// 4 x snorm16, tangent 4 x snorm8, color 4 x unorm16, uv 2 x f32. WGSL storage
+// structs give vec3 and vec4 values 16-byte alignment, so the record is ten
+// words, decoded explicitly as the vertex fetch decodes them. Joints and
+// weights are not stored: they are zero for every arena vertex.
 
-const BLOOM_VERTEX3D_WORDS: u32 = 16u;
+const BLOOM_VERTEX3D_WORDS: u32 = 10u;
 
 struct BloomPackedVertex3D {
-    words_0: vec4<u32>,
-    words_1: vec4<u32>,
-    words_2: vec4<u32>,
-    words_3: vec4<u32>,
+    words: array<u32, 10>,
 };
 
 struct BloomVertex3D {
@@ -29,17 +25,13 @@ struct BloomVertex3D {
 
 fn bloom_decode_vertex3d(packed: BloomPackedVertex3D) -> BloomVertex3D {
     return BloomVertex3D(
-        bitcast<vec3<f32>>(packed.words_0.xyz),
-        bitcast<vec3<f32>>(vec3<u32>(
-            packed.words_0.w,
-            packed.words_1.x,
-            packed.words_1.y,
-        )),
-        bitcast<vec4<f32>>(vec4<u32>(packed.words_1.zw, packed.words_2.xy)),
-        bitcast<vec2<f32>>(packed.words_2.zw),
+        bitcast<vec3<f32>>(vec3<u32>(packed.words[0], packed.words[1], packed.words[2])),
+        vec3<f32>(unpack2x16snorm(packed.words[3]), unpack2x16snorm(packed.words[4]).x),
+        vec4<f32>(unpack2x16unorm(packed.words[6]), unpack2x16unorm(packed.words[7])),
+        bitcast<vec2<f32>>(vec2<u32>(packed.words[8], packed.words[9])),
         vec4<f32>(0.0),
         vec4<f32>(0.0),
-        bitcast<vec4<f32>>(packed.words_3),
+        unpack4x8snorm(packed.words[5]),
     );
 }
 

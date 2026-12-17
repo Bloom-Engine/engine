@@ -228,7 +228,7 @@ pub(crate) struct VisibilityBufferRuntime {
     enabled: bool,
     disabled_reason: &'static str,
     /// Draws the shared arena, in its vertex format (vertex_formats.rs),
-    /// with `skin_zero` as the zero joints/weights of the 64-byte one.
+    /// with `skin_zero` as the zero joints/weights of the static one.
     raster_pipeline: Option<(gpu::RenderPipeline, gpu::Buffer)>,
     reconstruct_pipeline: Option<gpu::ComputePipeline>,
     reconstruct_layout: Option<gpu::BindGroupLayout>,
@@ -258,7 +258,7 @@ fn visibility_vertex_binding_ranges(
     buffer_bytes: u64,
     used_bytes: u64,
 ) -> [(u64, u64); VISIBILITY_VERTEX_SEGMENTS] {
-    // The arena's records (geometry.wgsl): 64-byte static vertices.
+    // The arena's records (geometry.wgsl): packed static vertices.
     let vertex_stride = std::mem::size_of::<super::StaticVertex3D>() as u64;
     let binding_alignment = u64::from(limits.min_storage_buffer_offset_alignment).max(1);
     let segment_alignment =
@@ -331,9 +331,9 @@ impl VisibilityBufferRuntime {
             runtime.disabled_reason = "gpu-driven-unavailable";
             return runtime;
         }
-        // geometry.wgsl reads the arena as 64-byte static vertices (the
+        // geometry.wgsl reads the arena as packed static vertices (the
         // 96-byte fallback is OpenGL's, which has no primitive index anyway).
-        if super::VertexLayout::arena() != super::VertexLayout::Static64 {
+        if super::VertexLayout::arena() != super::VertexLayout::Static {
             runtime.disabled_reason = "static-vertex-layout-unavailable";
             return runtime;
         }
