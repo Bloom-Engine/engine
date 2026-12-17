@@ -80,6 +80,7 @@ pub mod models_async;
 pub mod morph_targets;
 /// Each platform's raw pad values as the one `PadFrame` (mapping only, no I/O).
 pub mod pad_maps;
+pub mod pad_maps_hid;
 pub mod particles;
 pub mod picking;
 pub mod postfx;

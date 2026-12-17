@@ -45,15 +45,21 @@ unsafe fn value(input: *const AnyObject) -> f32 {
 }
 
 unsafe fn product_kind(controller: *const AnyObject) -> u8 {
-    let category: *const AnyObject = msg_send![controller, productCategory];
-    if category.is_null() {
-        return classify_gamepad("");
+    classify_gamepad(&text(msg_send![controller, productCategory]))
+}
+
+/// An NSString's text; "" for none.
+unsafe fn text(string: *const AnyObject) -> String {
+    if string.is_null() {
+        return String::new();
     }
-    let utf8: *const std::ffi::c_char = msg_send![category, UTF8String];
+    let utf8: *const std::ffi::c_char = msg_send![string, UTF8String];
     if utf8.is_null() {
-        return classify_gamepad("");
+        return String::new();
     }
-    classify_gamepad(&std::ffi::CStr::from_ptr(utf8).to_string_lossy())
+    std::ffi::CStr::from_ptr(utf8)
+        .to_string_lossy()
+        .into_owned()
 }
 
 unsafe fn extended(controller: *const AnyObject) -> *const AnyObject {
@@ -100,23 +106,47 @@ unsafe fn read_frame(pad: ApplePad, kind: u8) -> PadFrame {
 /// Read every pad into `input`. Call once a frame, before `begin_frame` (the
 /// edges are taken there).
 pub fn poll_pads(input: &mut InputState, rule: Pad0Rule) {
+    poll_pads_and(input, rule, |_| Vec::new());
+}
+
+/// A pad that GameController doesn't hand out, read by the platform crate.
+pub struct OtherPad {
+    /// Its own for as long as the pad is connected.
+    pub id: u32,
+    pub frame: PadFrame,
+}
+
+/// `poll_pads` with pads of another source, which share the numbers. `others` gets the name and the kind of
+/// each full pad GameController lists.
+pub fn poll_pads_and(
+    input: &mut InputState,
+    rule: Pad0Rule,
+    others: impl FnOnce(&[(String, u8)]) -> Vec<OtherPad>,
+) {
     unsafe {
-        let Some(gc_cls) = AnyClass::get(c"GCController") else {
-            return;
+        let controllers: Option<Retained<AnyObject>> = match AnyClass::get(c"GCController") {
+            Some(gc_cls) => msg_send![gc_cls, controllers],
+            None => None,
         };
-        let controllers: Option<Retained<AnyObject>> = msg_send![gc_cls, controllers];
-        let Some(controllers) = controllers else {
-            return;
+        let count: usize = match &controllers {
+            Some(controllers) => msg_send![&**controllers, count],
+            None => 0,
         };
-        let count: usize = msg_send![&*controllers, count];
         let mut connected: Vec<ApplePad> = Vec::new();
+        let mut listed: Vec<(String, u8)> = Vec::new();
         for i in 0..count {
-            let c: *const AnyObject = msg_send![&*controllers, objectAtIndex: i];
+            let Some(controllers) = &controllers else {
+                break;
+            };
+            let c: *const AnyObject = msg_send![&**controllers, objectAtIndex: i];
             if c.is_null() {
                 continue;
             }
             // A full pad has the remote's profile too, so this one is asked first.
             let is_extended = !extended(c).is_null();
+            if is_extended {
+                listed.push((text(msg_send![c, vendorName]), product_kind(c)));
+            }
             if is_extended || (rule == Pad0Rule::FirstExtendedElseMicro && !micro(c).is_null()) {
                 connected.push(ApplePad {
                     id: c as usize,
@@ -125,7 +155,18 @@ pub fn poll_pads(input: &mut InputState, rule: Pad0Rule) {
             }
         }
 
+        // A controller's id is its address, which is even; another pad's is odd.
+        let others = others(&listed);
+        let id_of = |other: &OtherPad| other.id as usize * 2 + 1;
+        connected.extend(others.iter().map(|other| ApplePad {
+            id: id_of(other),
+            extended: true,
+        }));
+
         NUMBERS.report(input, &connected, |number, pad, new| {
+            if let Some(other) = others.iter().find(|other| id_of(other) == pad.id) {
+                return other.frame;
+            }
             if new {
                 KINDS[number] = product_kind(pad.id as *const AnyObject);
             }
