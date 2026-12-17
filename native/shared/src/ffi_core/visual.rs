@@ -403,6 +403,15 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_ray_scene  [source: shared]: whether every mesh's BLAS and the TLAS may be
+        // kept (renderer/ray_scene_switch.rs). 1 on a ray-query device, 0 elsewhere.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_ray_scene(on: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_ray_scene", move || {
+                f64::from(u8::from(engine().renderer.set_ray_scene(on != 0.0)))
+            })
+        }
+
         #[no_mangle]
         pub extern "C" fn bloom_set_traced_gi(on: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_traced_gi", move || {

@@ -1,8 +1,22 @@
-// How fast new meshes join the ray scene (re-exported by ../index).
-// Engine side: native/shared/src/renderer/ray_scene_budget.rs.
+// Whether the ray scene is kept, and how fast new meshes join it (re-exported by ../index).
+// Engine side: native/shared/src/renderer/ray_scene_switch.rs and ray_scene_budget.rs.
 
 declare function bloom_set_blas_build_triangle_budget(triangles: number): number;
 declare function bloom_blas_pending(): number;
+declare function bloom_set_ray_scene(on: number): number;
+
+/**
+ * Whether the engine may keep the ray scene: an acceleration structure for every mesh and the
+ * TLAS, which hardware SSGI, traced GI (setTracedGi) and the path tracer read. True, the default:
+ * the engine keeps it only while one of those is on and frees it when they go off. False keeps
+ * it out even then: SSGI takes its screen-space trace, traced GI does nothing and the path tracer
+ * does not run. Call it before loading a level so the memory is never taken: on a phone with ray
+ * queries a large level's ray scene is over a gigabyte. Returns true where the device has ray
+ * queries.
+ */
+export function setRayScene(on: boolean): boolean {
+  return bloom_set_ray_scene(on ? 1 : 0) !== 0;
+}
 
 /**
  * Triangles of new meshes admitted to the ray scene (their acceleration structures built) a frame.

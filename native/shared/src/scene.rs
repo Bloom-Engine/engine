@@ -589,6 +589,8 @@ pub struct SceneGraph {
     /// `prepare()` time. Off on non-RT adapters (web, most Android,
     /// Intel integrated GPUs) so the cost is never paid there.
     pub hw_rt_enabled: bool,
+    /// Whether meshes get BLASes now (scene/ray_scene.rs).
+    pub(crate) ray_scene: bool,
     /// Monotonic counter bumped when any change that would require a
     /// TLAS rebuild lands — geometry upload, transform, visibility
     /// toggle, node add/destroy. The renderer compares against its
@@ -678,6 +680,7 @@ impl SceneGraph {
             // on the first frame and forces an initial render.
             shadow_version: 1,
             hw_rt_enabled: false,
+            ray_scene: true,
             tlas_version: 1,
             geometry_version: 1,
             pending_blas_builds: Vec::new(),
@@ -1613,6 +1616,7 @@ impl SceneGraph {
         // Borrow splits so we can push to `pending_blas_builds` while
         // iterating `nodes` mutably.
         let hw_rt = self.hw_rt_enabled;
+        let build_blas = hw_rt && self.ray_scene;
         let pending_blas = &mut self.pending_blas_builds;
         let pending_cards = &mut self.pending_card_captures;
         let pending_sdf = &mut self.pending_sdf_bakes;
@@ -2031,27 +2035,23 @@ impl SceneGraph {
                         }
                     }
 
-                    if node.render_layer == 0 && !node.no_ray_scene && hw_rt && !reused_resources {
-                        // BLAS creation only on HW-RT adapters.
-                        let size_desc = gpu::BlasTriangleGeometrySizeDescriptor {
-                            vertex_format: gpu::VertexFormat::Float32x3,
-                            vertex_count: node.gpu_vertex_count,
-                            index_format: node.gpu_ib.as_ref().map(IndexBuffer::format),
-                            index_count: Some(node.gpu_index_count),
-                            flags: gpu::AccelerationStructureGeometryFlags::OPAQUE,
-                        };
-                        node.blas = Some(device.create_blas(
-                            &gpu::CreateBlasDescriptor {
-                                label: Some("scene_node_blas"),
-                                flags: gpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                                update_mode: gpu::AccelerationStructureUpdateMode::Build,
-                            },
-                            gpu::BlasGeometrySizeDescriptors::Triangles {
-                                descriptors: vec![size_desc],
-                            },
-                        ));
+                    if node.render_layer == 0
+                        && !node.no_ray_scene
+                        && build_blas
+                        && (!reused_resources || node.blas.is_none())
+                    {
+                        node.blas = Some(ray_scene::node_blas(device, node));
                         node.blas_ready = false;
                         pending_blas.push(handle);
+                        // shared geometry kept while the ray scene was off has none yet
+                        if let Some(cached) = node
+                            .gpu_resource_key
+                            .filter(|_| reused_resources)
+                            .and_then(|key| shared_gpu_resources.get_mut(&key))
+                        {
+                            cached.blas = node.blas.clone();
+                            cached.blas_ready = false;
+                        }
 
                         // Per-mesh SDF textures are not sampled by any
                         // shipping trace path. Keep the implementation for
@@ -2993,6 +2993,7 @@ mod late_attach;
 mod materials;
 mod node_vertices;
 mod pbr_material;
+mod ray_scene;
 mod residency;
 mod shared_mesh;
 use helpers::*;

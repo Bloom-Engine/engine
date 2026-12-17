@@ -2451,6 +2451,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_ray_scene",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_traced_gi",
           "params": ["f64"],
           "returns": "f64"

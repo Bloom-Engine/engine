@@ -110,6 +110,7 @@ mod pt_dyn_pool;
 mod pt_dyn_still;
 pub use pt_dyn_still::{take_skins_cut, take_skins_kept};
 mod ray_scene_budget;
+mod ray_scene_switch;
 pub use ray_scene_budget::blas_pending;
 pub mod fabric_layer;
 mod pt_dynamic_skin;
@@ -1089,6 +1090,8 @@ pub struct Renderer {
     pub blas_build_triangle_budget: u32,
     /// The game's budget (`ray_scene_budget.rs`), in force while no streamed world is open.
     pub blas_budget_game: u32,
+    /// `set_ray_scene` (ray_scene_switch.rs).
+    ray_scene_allowed: bool,
     /// Capacity the CURRENT tlas object was created with. The dynamic
     /// (skinned) instance count grows mid-run when waves spawn, so the
     /// TLAS must be recreated when the total exceeds what it was built
@@ -8332,6 +8335,7 @@ impl Renderer {
             tlas_max_instances: 1024,
             blas_build_triangle_budget: 0,
             blas_budget_game: 0,
+            ray_scene_allowed: true,
             tlas_created_cap: 0,
             tlas_built_version: 0,
             tlas_instance_data_buffer: None,
@@ -9426,7 +9430,7 @@ impl Renderer {
     /// Whether path tracing can run at all on this device: it needs the
     /// same hardware ray query + TLAS the Lumen HW trace uses.
     pub fn pt_supported(&self) -> bool {
-        self.hw_rt_enabled
+        self.hw_rt_enabled && self.ray_scene_allowed
     }
 
     /// Whether the current frame should path-trace instead of running
@@ -10532,7 +10536,7 @@ impl Renderer {
             if n.visible
                 && n.render_layer == 0
                 && !n.no_ray_scene
-                && if self.hw_rt_enabled {
+                && if self.ray_scene_wanted() {
                     n.blas.is_some()
                         && (n.blas_ready
                             || n.blas_geometry_key()
@@ -10618,7 +10622,7 @@ impl Renderer {
 
         // Everything below this point is HW-ray-tracing-specific
         // (TLAS build + BLAS batch). On SW adapters we're done.
-        if !self.hw_rt_enabled {
+        if !self.ray_scene_wanted() {
             self.tlas_built_version = scene.tlas_version;
             return;
         }
