@@ -73,7 +73,8 @@ declare function bloom_set_fabric_facet_shading(on: number): number;
  * `_sheen.png` and `_normal.png`: square, a power of two, all one size, one tile of `tileMetres` each.
  * `yarnsU`/`yarnsV` are the yarns on the tile and `weaveRepeatU`/`weaveRepeatV` the yarns in one repeat of the weave;
  * the repeat must divide the yarns, because each tile-sized cell is moved by whole repeats so that the tile does not
- * show. The sheen colour (0..1) and roughness are the fuzz of the fibres.
+ * show. The sheen colour (0..1) and roughness are the fuzz of the fibres. The fuzz's shape comes from published data
+ * under the Apache License 2.0: a game that ships the engine must include THIRD_PARTY_NOTICES.md.
  * Returns false, with a line in the log, when the description or a file is refused. On the web the page fetches the six files. */
 export function registerFabric(name: string, filePrefix: string, tileMetres: number, yarnsU: number, yarnsV: number,
   weaveRepeatU: number, weaveRepeatV: number, sheenRed: number, sheenGreen: number, sheenBlue: number, sheenRoughness: number): boolean {

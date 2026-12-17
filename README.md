@@ -282,6 +282,10 @@ translations as authoritative documentation.
 - [App Store (watchOS)](https://apps.apple.com/us/app/bloom-jump-watch/id6779528549) — Apple Watch
 - [Google Play](https://play.google.com/store/apps/details?id=com.bloom.jump) — Android
 
+## Licence
+
+The engine is under the [MIT licence](LICENSE). It contains data from others under the Apache License 2.0: a game that ships the engine must include [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the licence text it names.
+
 ## Links
 
 - [bloomengine.dev](https://bloomengine.dev)
