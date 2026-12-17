@@ -522,3 +522,112 @@ fn linux_unknown_numbers_and_codes_do_nothing() {
     let f = p.frame();
     assert_eq!((f.buttons, f.axes), (0, [0.0; 6]));
 }
+
+// --- Web -----------------------------------------------------------------------
+
+#[test]
+fn web_every_button_has_its_number() {
+    let expected = [
+        Some(BUTTON_SOUTH),
+        Some(BUTTON_EAST),
+        Some(BUTTON_WEST),
+        Some(BUTTON_NORTH),
+        Some(BUTTON_LEFT_BUMPER),
+        Some(BUTTON_RIGHT_BUMPER),
+        None, // the triggers are axes
+        None,
+        Some(BUTTON_BACK),
+        Some(BUTTON_START),
+        Some(BUTTON_LEFT_STICK),
+        Some(BUTTON_RIGHT_STICK),
+        Some(BUTTON_DPAD_UP),
+        Some(BUTTON_DPAD_DOWN),
+        Some(BUTTON_DPAD_LEFT),
+        Some(BUTTON_DPAD_RIGHT),
+        Some(BUTTON_GUIDE),
+        Some(BUTTON_MISC),
+        None,
+    ];
+    for (index, button) in expected.into_iter().enumerate() {
+        let mut buttons = [(false, 0.0); 19];
+        buttons[index] = (true, 1.0);
+        let f = web_frame(PS, &buttons, &[0.0; 4]);
+        assert_eq!(held(&f), button.into_iter().collect::<Vec<_>>());
+    }
+    let mut buttons = [(false, 0.0); 18];
+    buttons[17] = (true, 1.0);
+    assert_eq!(web_frame(GAMEPAD_KIND_OTHER, &buttons, &[]).buttons, 0);
+}
+
+#[test]
+fn web_axes_and_triggers() {
+    let mut buttons = [(false, 0.0); 17];
+    buttons[6] = (false, 0.25);
+    buttons[7] = (true, 1.0);
+    let f = web_frame(PS, &buttons, &[0.5, 1.0, -0.5, -1.0]);
+    assert_eq!(f.axes, [0.5, 1.0, -0.5, -1.0, 0.25, 1.0]);
+    assert_eq!(f.buttons, 0);
+    // A pad with fewer controls than the layout.
+    assert_eq!(web_frame(PS, &[], &[0.5]).axes[..2], [0.5, 0.0]);
+}
+
+#[test]
+fn web_pad_kinds() {
+    for (id, kind) in [
+        (
+            "Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)",
+            GAMEPAD_KIND_PLAYSTATION,
+        ),
+        ("054c-0ce6-Wireless Controller", GAMEPAD_KIND_PLAYSTATION),
+        ("54c-ce6-Wireless Controller", GAMEPAD_KIND_PLAYSTATION),
+        (
+            "Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)",
+            GAMEPAD_KIND_NINTENDO,
+        ),
+        ("045e-0b13-Controller", GAMEPAD_KIND_XBOX),
+        (
+            "Xbox 360 Controller (XInput STANDARD GAMEPAD)",
+            GAMEPAD_KIND_XBOX,
+        ),
+        ("xinput", GAMEPAD_KIND_XBOX),
+        ("810-3-USB Gamepad", GAMEPAD_KIND_OTHER),
+        ("", GAMEPAD_KIND_UNKNOWN),
+    ] {
+        assert_eq!(web_pad_kind(id), kind, "{id}");
+    }
+}
+
+#[test]
+fn web_a_lost_pad_is_reported_even_when_replaced_at_its_index() {
+    let (mut web, mut inp) = (WebPads::new(), InputState::new());
+    let mut poll = |web: &mut WebPads, indices: &[u32], buttons: u16| {
+        let frame = PadFrame {
+            kind: PS,
+            axes: [0.0; 6],
+            buttons,
+        };
+        let pads: Vec<_> = indices.iter().map(|i| (*i, frame)).collect();
+        inp.end_frame();
+        web.report(&mut inp, &pads);
+        inp.begin_frame();
+        [
+            inp.is_gamepad_available_at(0),
+            inp.gamepad_connected_at(0),
+            inp.gamepad_disconnected_at(0),
+            inp.gamepad_button_released_at(0, BUTTON_SOUTH),
+        ]
+    };
+    // Index 2: a lone pad is pad 0 whatever the browser calls it.
+    let held = 1 << BUTTON_SOUTH;
+    assert_eq!(poll(&mut web, &[2], held), [true, true, false, false]);
+    assert_eq!(poll(&mut web, &[2], held), [true, false, false, false]);
+    // Another pad is at the same index by the next frame.
+    web.disconnected(2);
+    assert_eq!(poll(&mut web, &[2], 0), [false, false, true, true]);
+    assert_eq!(poll(&mut web, &[2], 0), [true, true, false, false]);
+    // Gone from the list, with no event.
+    assert_eq!(poll(&mut web, &[], 0), [false, false, true, false]);
+    // An event for a pad that never had a number changes nothing.
+    web.disconnected(7);
+    assert_eq!(poll(&mut web, &[7], 0), [true, true, false, false]);
+}

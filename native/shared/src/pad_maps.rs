@@ -433,6 +433,112 @@ impl LinuxPad {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Web: the Gamepad API's "standard" layout
+// ---------------------------------------------------------------------------
+
+/// The family of a pad from `Gamepad.id`, whose format is the browser's own:
+/// Chrome "Name (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)", Firefox
+/// "054c-0ce6-Name". The USB vendor decides where there is one: a DualShock 4
+/// calls itself just "Wireless Controller".
+pub fn web_pad_kind(id: &str) -> u8 {
+    let lower = id.to_ascii_lowercase();
+    let vendor = match lower.split_once("vendor: ") {
+        Some((_, rest)) => rest.split([' ', ')']).next(),
+        None => lower.split_once('-').map(|(first, _)| first),
+    };
+    match vendor.map(|v| v.trim_start_matches('0')) {
+        Some("54c") => GAMEPAD_KIND_PLAYSTATION,
+        Some("45e") => GAMEPAD_KIND_XBOX,
+        Some("57e") => GAMEPAD_KIND_NINTENDO,
+        _ => classify_gamepad(id),
+    }
+}
+
+/// A pad whose `mapping` is "standard": (pressed, value) of each button and
+/// the axes, as the browser lists them. Its axes are ours already, y down.
+pub fn web_frame(kind: u8, buttons: &[(bool, f32)], axes: &[f32]) -> PadFrame {
+    let axis = |i: usize| axes.get(i).copied().unwrap_or(0.0);
+    let trigger = |i: usize| buttons.get(i).map_or(0.0, |b| b.1);
+    let mut f = PadFrame {
+        kind,
+        axes: [axis(0), axis(1), axis(2), axis(3), trigger(6), trigger(7)],
+        buttons: 0,
+    };
+    for (index, button) in [
+        (0, BUTTON_SOUTH),
+        (1, BUTTON_EAST),
+        (2, BUTTON_WEST),
+        (3, BUTTON_NORTH),
+        (4, BUTTON_LEFT_BUMPER),
+        (5, BUTTON_RIGHT_BUMPER),
+        (8, BUTTON_BACK),
+        (9, BUTTON_START),
+        (10, BUTTON_LEFT_STICK),
+        (11, BUTTON_RIGHT_STICK),
+        (12, BUTTON_DPAD_UP),
+        (13, BUTTON_DPAD_DOWN),
+        (14, BUTTON_DPAD_LEFT),
+        (15, BUTTON_DPAD_RIGHT),
+        (16, BUTTON_GUIDE),
+        (17, BUTTON_MISC),
+    ] {
+        // 17 is past the standard layout. Chromium puts the touchpad, Capture
+        // and Share there on these three families, and other things on others.
+        let known = index < 17
+            || matches!(
+                kind,
+                GAMEPAD_KIND_PLAYSTATION | GAMEPAD_KIND_NINTENDO | GAMEPAD_KIND_XBOX
+            );
+        f.set_button(button, known && buttons.get(index).is_some_and(|b| b.0));
+    }
+    f
+}
+
+/// The browser's pads by `Gamepad.index`. A browser gives a freed index to the
+/// next pad, so between two frames one pad can replace another at the same
+/// index; the page's `gamepaddisconnected` event tells the two apart.
+pub struct WebPads {
+    slots: PadSlots<u32>,
+    lost: Vec<u32>,
+}
+
+impl WebPads {
+    pub const fn new() -> Self {
+        Self {
+            slots: PadSlots::new(),
+            lost: Vec::new(),
+        }
+    }
+
+    /// From `gamepaddisconnected`: reported in the next poll.
+    pub fn disconnected(&mut self, index: u32) {
+        self.lost.push(index);
+    }
+
+    /// One poll: every standard pad the browser lists, by index.
+    pub fn report(&mut self, input: &mut InputState, pads: &[(u32, PadFrame)]) {
+        self.slots.begin_poll();
+        let mut gone = Vec::new();
+        for index in self.slots.owners().iter().flatten() {
+            if self.lost.contains(index) || !pads.iter().any(|(i, _)| i == index) {
+                gone.push(*index);
+            }
+        }
+        self.lost.clear();
+        for index in gone {
+            if let Some(number) = self.slots.release(&index) {
+                input.set_pad(number, None);
+            }
+        }
+        for (index, frame) in pads {
+            if let Some(number) = self.slots.claim(*index) {
+                input.set_pad(number, Some(frame));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "pad_maps_tests.rs"]
 mod tests;
