@@ -469,7 +469,8 @@ fn v_smith(n_dot_v: f32, n_dot_l: f32, alpha: f32) -> f32 {
 
 // The surface is the raster's (shade_pbr_f0 in core.rs): a matt diffuse that gives
 // back what the highlight does not take, (1 - F) base (1 - metal) / pi, and a GGX
-// highlight. A white one under an even white sky gives back 0.97 to 1.00. (It
+// highlight. A white one under an even white sky gives back 0.97 to 1.00, and at
+// flat views, as the raster does, somewhat more: 1.09 at roughness 0.5. (It
 // was a Burley diffuse with a factor for rough surfaces and two transmissions
 // before: 0.61 to 0.77, so each bounce lost a third of the light.)
 //
