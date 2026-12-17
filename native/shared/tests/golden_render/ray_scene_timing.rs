@@ -131,17 +131,10 @@ fn the_ray_scenes_rebuild_is_booked_to_itself() {
         eprintln!("skip: no high-tier GPU device");
         return;
     };
-    // Each pass's own time: the frame graph waits for the GPU after every node, so nothing runs
-    // beside the builds. (With completion shares on a loaded GPU, the refit running beside the
+    // Each pass's own time: this engine's frame graph waits for the GPU after every node, so
+    // nothing runs beside the builds (other engines of the process are left as they are). (With completion shares on a loaded GPU, the refit running beside the
     // depth and Hi-Z passes slowed them by 0 to 9 ms a round, and the test failed one run in two.)
-    struct Serial;
-    impl Drop for Serial {
-        fn drop(&mut self) {
-            bloom_shared::profiler::set_serial_passes(None);
-        }
-    }
-    bloom_shared::profiler::set_serial_passes(Some(true));
-    let _serial = Serial;
+    eng.profiler.set_serial_passes(Some(true));
     eng.renderer.set_shadows_enabled(false);
     cache_grid(&mut eng);
     let mut clock = 0.0;

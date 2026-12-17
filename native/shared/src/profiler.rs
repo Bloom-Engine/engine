@@ -70,6 +70,8 @@ struct Readback {
 pub struct Profiler {
     pub enabled: bool,
     pub gpu_enabled: bool,
+    /// This engine's [`serial_passes`], where set (`set_serial_passes`).
+    serial: Option<bool>,
 
     open_cpu: HashMap<&'static str, CpuSample>,
     frame: Vec<FrameSample>,
@@ -232,26 +234,8 @@ fn use_completion_shares() -> bool {
 /// takes the overlap between passes away and lets caches and clocks cool between them: its rows
 /// are for comparing backends, not budgets. Off, one cached flag a frame.
 pub fn serial_passes() -> bool {
-    match SERIAL.load(std::sync::atomic::Ordering::Relaxed) {
-        2 => true,
-        1 => false,
-        _ => {
-            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            *ON.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").is_ok_and(|v| v == "serial"))
-        }
-    }
-}
-
-/// `Some(on)` forces [`serial_passes`] on or off whatever the environment says; `None` gives it
-/// back to the environment. For a test that times one pass's own work (`ray_scene_timing`).
-static SERIAL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-pub fn set_serial_passes(on: Option<bool>) {
-    let value = match on {
-        None => 0,
-        Some(false) => 1,
-        Some(true) => 2,
-    };
-    SERIAL.store(value, std::sync::atomic::Ordering::Relaxed);
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").is_ok_and(|v| v == "serial"))
 }
 
 /// Submits what `encoder` holds, waits until the GPU has done it, and leaves a new encoder in
@@ -378,6 +362,7 @@ impl Profiler {
         Self {
             enabled: false,
             gpu_enabled: false,
+            serial: None,
             open_cpu: HashMap::new(),
             frame: Vec::new(),
             rolling: HashMap::new(),
@@ -447,6 +432,18 @@ impl Profiler {
         }
         self.timestamp_period_ns = queue.get_timestamp_period();
         self.gpu_enabled = true;
+    }
+
+    /// Whether this engine's frame graph waits for the GPU after each node ([`serial_passes`]).
+    pub fn serial_passes(&self) -> bool {
+        self.serial.unwrap_or_else(serial_passes)
+    }
+
+    /// `Some(on)` sets [`Profiler::serial_passes`] for this engine alone, whatever the environment
+    /// says; `None` gives it back to the environment. For a test that times one pass's own work
+    /// (`ray_scene_timing`) while other engines run in the same process.
+    pub fn set_serial_passes(&mut self, on: Option<bool>) {
+        self.serial = on;
     }
 
     pub fn set_enabled(&mut self, on: bool) {
