@@ -39,6 +39,7 @@ WHAT = {
     "lamp": "glows with the strength in the file now; it was 1. Check lamps made brighter by hand",
     "occlusion": "has an occlusion map on the second texture coordinates: in its place now; such a mesh is "
                  "drawn by the layered shader, which costs more",
+    "edge": "not followed: a texture that should clamp or mirror repeats, where its coordinates leave 0 to 1",
     "diffuse": "the diffuse map of a specular-glossiness material has its transform now",
 }
 
@@ -69,7 +70,7 @@ def values_of(document, chunk, folder, index):
             return None
         with open(path, "rb") as file:
             chunk = file.read()
-    parts = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}.get(accessor.get("type", "SCALAR"), 1)
+    parts = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}.get(accessor.get("type", "SCALAR"), 1)
     start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
     stride = view.get("byteStride", 4 * parts)
     try:
@@ -147,6 +148,45 @@ def animations(document, chunk, folder, found):
                 found.setdefault("times", set()).add(name)
 
 
+def pictures_of(material):
+    """The texture slots of a material, the layers' too."""
+    for key, value in material.items():
+        if isinstance(value, dict):
+            if key.endswith("Texture") and "index" in value:
+                yield value
+            else:
+                yield from pictures_of(value)
+
+
+def edges(document, chunk, folder, found):
+    """Textures with another edge than repeating, on meshes whose coordinates pass it."""
+    samplers = document.get("samplers", [])
+    textures = document.get("textures", [])
+    materials = document.get("materials", [])
+    for mesh in document.get("meshes", []):
+        for primitive in mesh["primitives"]:
+            if "material" not in primitive:
+                continue
+            material = materials[primitive["material"]]
+            for slot in pictures_of(material):
+                texture = textures[slot["index"]]
+                sampler = samplers[texture["sampler"]] if "sampler" in texture else {}
+                ways = sampler.get("wrapS", 10497), sampler.get("wrapT", 10497)
+                if ways == (10497, 10497):
+                    continue
+                transform = slot.get("extensions", {}).get("KHR_texture_transform", {})
+                coords = f"TEXCOORD_{transform.get('texCoord', slot.get('texCoord', 0))}"
+                if coords not in primitive["attributes"]:
+                    continue
+                rows = values_of(document, chunk, folder, primitive["attributes"][coords])
+                (x, y), (w, h) = transform.get("offset", (0, 0)), transform.get("scale", (1, 1))
+                # (a turned picture, or coordinates that cannot be read here, counts)
+                if rows is None or transform.get("rotation") or any(
+                        way != 10497 and not -SEEN <= value * size + start <= 1 + SEEN
+                        for row in rows for way, value, size, start in zip(ways, row, (w, h), (x, y))):
+                    found.setdefault("edge", set()).add(material.get("name", ""))
+
+
 def changes(document, chunk=b"", folder="."):
     """{part: names of where it is used}"""
     found = {}
@@ -184,6 +224,7 @@ def changes(document, chunk=b"", folder="."):
         if not own and "KHR_texture_transform" in diffuse.get("extensions", {}):
             found.setdefault("diffuse", set()).add(material.get("name", ""))
     animations(document, chunk, folder, found)
+    edges(document, chunk, folder, found)
     return found
 
 
@@ -276,6 +317,13 @@ def self_test():
     }
     assert set(changes(rest)) == {"loads", "lamp", "diffuse", "flat", "strip", "lines", "bones"}, changes(rest)
     assert changes(rest)["lamp"] == {"lamp 10"}
+    for far, way, expected in ((1.0, 33071, set()), (2.0, 33071, {"edge"}), (2.0, 10497, set())):
+        sign = {"samplers": [{"wrapS": way}], "textures": [{"source": 0, "sampler": 0}],
+                "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+                "buffers": [{"byteLength": 16}], "bufferViews": [{"buffer": 0, "byteLength": 16}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 2, "type": "VEC2"}],
+                "meshes": [{"primitives": [{"attributes": {"NORMAL": 1, "TEXCOORD_0": 0}, "material": 0}]}]}
+        assert set(changes(sign, struct.pack("<4f", 0, 0, far, 1))) == expected, (far, way)
     placed = {"name": "wall", "occlusionTexture": {"index": 0, "texCoord": 1}}
     for attributes, expected in (({}, set()), ({"TEXCOORD_1": 2}, {"occlusion"}),
                                  ({"TEXCOORD_1": 2, "JOINTS_0": 3}, set())):
