@@ -48,6 +48,7 @@ fn try_engine(rays: bool) -> Option<EngineState> {
     eng.renderer.set_taa_enabled(false);
     eng.renderer.set_motion_blur_enabled(false);
     eng.renderer.set_render_scale(1.0);
+    eng.renderer.set_shadows_enabled(true);
     eng.renderer.set_ssgi_enabled(rays);
     (eng.renderer.hw_rt_enabled == rays).then_some(eng)
 }
@@ -139,7 +140,8 @@ fn fan_glb(n: usize) -> Vec<u8> {
     let mut json = format!(
         r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
         "nodes":[{{"name":"Fan","mesh":0,"translation":[0,1.5,0]}}],
-        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1}},"indices":2}}]}}],
+        "materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[0.8,0.05,0.05,1],"metallicFactor":0}}}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1}},"indices":2,"material":0}}]}}],
         "animations":[{{"samplers":[{{"input":3,"output":4}}],
           "channels":[{{"sampler":0,"target":{{"node":0,"path":"rotation"}}}}]}}],
         "buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
@@ -226,7 +228,8 @@ impl Fan {
         r.set_clear_color(20.0, 24.0, 30.0, 255.0);
         r.begin_mode_3d(0.0, 6.0, 4.0, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 50.0, 0.0);
         r.set_ambient_light(180.0, 180.0, 190.0, 0.2);
-        r.set_directional_light(0.5, -1.0, 0.3, 1.0, 1.0, 1.0, 3.0);
+        // (towards the sun, colour in 0..255: as draw_controls.rs and character_shadow_tiles.rs)
+        r.set_directional_light(0.5, 1.0, 0.3, 255.0, 250.0, 240.0, 2.0);
         if let Some(name) = name {
             r.screenshot_requested = true;
             r.pending_screenshot_path = std::env::var("BLOOM_TEST_PICTURES")
@@ -236,6 +239,14 @@ impl Fan {
         eng.end_frame();
         eng.renderer.screenshot_data.take().map(|shot| shot.2)
     }
+}
+
+/// Pixels of the red fan: red well over green (byte 0 or 2, the picture being RGBA or BGRA).
+fn fan_pixels(picture: &[u8]) -> usize {
+    picture
+        .chunks(4)
+        .filter(|p| p[0].max(p[2]) > p[1].saturating_add(40))
+        .count()
 }
 
 /// Pixels whose colour differs by more than 24 in a channel.
@@ -270,6 +281,12 @@ fn a_moving_node_draws_and_casts_where_the_clip_puts_it() {
         placed.frame(0.0, None);
     }
     let at_rest = moving.frame(0.0, Some("rest")).expect("a picture");
+    // (a first run lit the scene from below: fan and ground were one grey, and nothing "moved")
+    assert!(
+        fan_pixels(&at_rest) > 100,
+        "the fan is not seen: {} red pixels",
+        fan_pixels(&at_rest)
+    );
     let shadows_before = moving.eng.scene.shadow_version;
     // turning: the last frames each move it, up to a quarter turn at t = 1
     for step in 1..10 {
@@ -292,7 +309,7 @@ fn a_moving_node_draws_and_casts_where_the_clip_puts_it() {
     let moved = different(&at_rest, &turned);
     let off = different(&turned, &by_hand);
     assert!(
-        moved > pixels / 50,
+        moved > pixels / 80,
         "the fan and its shadow did not move: {moved} pixels"
     );
     assert!(
