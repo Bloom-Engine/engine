@@ -132,7 +132,7 @@ setting the bar. ([full design rationale](docs/design-api.md))
 | watchOS | SwiftUI Canvas (2D) + SceneKit (3D) | Digital Crown + taps ([docs](docs/watchos-target.md)) |
 | visionOS | Metal | Spatial input |
 | Android | Vulkan / OpenGL ES | Touch |
-| **Web** | **WebGPU / WebGL** | **Keyboard + mouse + touch** |
+| **Web** | **WebGPU / WebGL** | **Keyboard + mouse + touch + gamepad** |
 
 ## Architecture
 

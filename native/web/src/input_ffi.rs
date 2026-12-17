@@ -3,7 +3,10 @@
 //! listeners. Split from lib.rs (2000-line file policy).
 
 use crate::engine;
+use bloom_shared::pad_maps::{web_frame, web_pad_kind, WebPads};
+use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
 // ============================================================
 // Input - Keyboard
@@ -343,8 +346,51 @@ pub fn bloom_gamepad_rumble(low: f64, high: f64, seconds: f64) {
     ];
 }
 
-// Several pads: pad 0 is the id-less state above; the browser's other pads are
-// not read yet, so pads 1..3 report unavailable.
+thread_local! {
+    static PADS: RefCell<WebPads> = const { RefCell::new(WebPads::new()) };
+}
+
+/// From the page's `gamepaddisconnected` event (bloom_glue.js).
+#[wasm_bindgen]
+pub fn bloom_web_pad_disconnected(index: f64) {
+    PADS.with(|pads| pads.borrow_mut().disconnected(index as u32));
+}
+
+/// Reads the browser's pads, before `begin_frame`. Only those with the
+/// "standard" mapping: the others' buttons have no known place. The browser
+/// lists none until the player has pressed a button, and refuses with an
+/// exception where a frame's permissions policy forbids gamepads.
+pub(crate) fn poll_pads() {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let mut frames = Vec::new();
+    if let Ok(list) = window.navigator().get_gamepads() {
+        for entry in list.iter() {
+            if entry.is_null() || entry.is_undefined() {
+                continue;
+            }
+            let pad: web_sys::Gamepad = entry.unchecked_into();
+            if !pad.connected() || pad.mapping() != web_sys::GamepadMappingType::Standard {
+                continue;
+            }
+            let mut buttons = Vec::new();
+            for button in pad.buttons().iter() {
+                let button: web_sys::GamepadButton = button.unchecked_into();
+                buttons.push((button.pressed(), button.value() as f32));
+            }
+            let mut axes = Vec::new();
+            for axis in pad.axes().iter() {
+                axes.push(axis.as_f64().unwrap_or(0.0) as f32);
+            }
+            let frame = web_frame(web_pad_kind(&pad.id()), &buttons, &axes);
+            frames.push((pad.index(), frame));
+        }
+    }
+    PADS.with(|pads| pads.borrow_mut().report(&mut engine().input, &frames));
+}
+
+// Several pads: pad 0 is the id-less state above.
 #[wasm_bindgen]
 pub fn bloom_get_gamepad_count() -> f64 {
     engine().input.gamepad_count() as f64

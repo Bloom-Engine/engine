@@ -325,6 +325,8 @@ pub struct MaterialSystem {
     _default_white_tex: gpu::Texture,
     _default_white_view: gpu::TextureView,
     _default_sampler: gpu::Sampler,
+    /// For the arrays of `set_material_texture_array` (binding 17).
+    array_sampler: texture_arrays::ArraySampler,
     /// EN-011 — 1×1 black texture bound at @group(2) @binding(12) for
     /// materials that don't have a planar reflection probe linked.
     /// Lets shaders unconditionally `textureSample(planar_reflection_tex,
@@ -890,6 +892,7 @@ impl MaterialSystem {
             _default_white_tex: default_white_tex,
             _default_white_view: default_white_view,
             _default_sampler: default_sampler,
+            array_sampler: texture_arrays::ArraySampler::new(device, 1),
             _default_black_tex: default_black_tex,
             default_black_view,
             _default_array_tex: default_array_tex,
@@ -1124,102 +1127,10 @@ impl MaterialSystem {
                 usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            // EN-012 — resolve the per-material factors UBO so a
-            // material that previously called `set_shading_model` /
-            // `set_foliage` keeps its custom factors at binding 10
-            // when user_params is later set on it.
-            let factors_buf: &gpu::Buffer = self
-                .material_factors_buffers
-                .get(idx)
-                .and_then(|b| b.as_ref())
-                .unwrap_or(&self._default_material_factors_buffer);
-            // EN-014 BUG FIX: this used to hardcode the 1×1 stub array on
-            // bindings 14/15/16, so setting user params AFTER linking a texture
-            // array silently unbound the array — the material kept sampling the
-            // stub and every fetch came back empty. Nothing errored; the pixels
-            // simply never appeared. Resolve the links like every other
-            // BG-build path does.
-            let [albedo_view, normal_view, mr_view] = self.resolve_array_views(idx);
-            let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
-                label: Some("material_per_material_bg_user"),
-                layout: &self.layouts.per_material,
-                entries: &[
-                    gpu::BindGroupEntry {
-                        binding: 0,
-                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 1,
-                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 2,
-                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 3,
-                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 4,
-                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 5,
-                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 6,
-                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 7,
-                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 8,
-                        resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 9,
-                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 10,
-                        resource: factors_buf.as_entire_binding(),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 11,
-                        resource: buf.as_entire_binding(),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 12,
-                        resource: gpu::BindingResource::TextureView(&self.default_black_view),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 13,
-                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 14,
-                        resource: gpu::BindingResource::TextureView(albedo_view),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 15,
-                        resource: gpu::BindingResource::TextureView(normal_view),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 16,
-                        resource: gpu::BindingResource::TextureView(mr_view),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 17,
-                        resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                    },
-                ],
-            });
             self.material_params_buffers[idx] = Some(buf);
-            self.material_per_material_bgs[idx] = Some(bg);
+            // The factors and the array links stay: the rebuild resolves them.
+            let probe_view = self.default_black_view.clone();
+            self.rebuild_per_material_bg(device, idx, &probe_view);
         }
 
         // Pad short writes to 256 B so write_buffer doesn't read past `params`.
@@ -1288,111 +1199,7 @@ impl MaterialSystem {
         }
         self.material_reflection_probe[idx] = Some(probe_handle);
 
-        // Resolve binding 11 — per-material UBO if one's been
-        // allocated, else the shared zero-init default.
-        let user_params_buf: &gpu::Buffer = self
-            .material_params_buffers
-            .get(idx)
-            .and_then(|b| b.as_ref())
-            .unwrap_or(&self._default_user_params_buffer);
-
-        // EN-012 — resolve binding 10 to the per-material factors UBO
-        // when one's been allocated by `set_shading_model` /
-        // `set_foliage`. Otherwise the reflection-probe rebind would
-        // silently revert a foliage-flagged material back to the
-        // default factors at binding 10.
-        let factors_buf: &gpu::Buffer = self
-            .material_factors_buffers
-            .get(idx)
-            .and_then(|b| b.as_ref())
-            .unwrap_or(&self._default_material_factors_buffer);
-
-        // EN-014 — resolve binding 14/15/16 from any per-material
-        // texture-array links so a probe-bound material doesn't lose
-        // its splat layers when the BG gets rebuilt.
-        let [albedo_view, normal_view, mr_view] = self.resolve_array_views(idx);
-
-        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("material_per_material_bg_reflection"),
-            layout: &self.layouts.per_material,
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 2,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 3,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 4,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 5,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 6,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 7,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 8,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 9,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 10,
-                    resource: factors_buf.as_entire_binding(),
-                },
-                gpu::BindGroupEntry {
-                    binding: 11,
-                    resource: user_params_buf.as_entire_binding(),
-                },
-                // EN-011 — probe's color view + a filtering sampler.
-                gpu::BindGroupEntry {
-                    binding: 12,
-                    resource: gpu::BindingResource::TextureView(probe_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 13,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                // EN-014 — resolved texture arrays + shared sampler.
-                gpu::BindGroupEntry {
-                    binding: 14,
-                    resource: gpu::BindingResource::TextureView(albedo_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 15,
-                    resource: gpu::BindingResource::TextureView(normal_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 16,
-                    resource: gpu::BindingResource::TextureView(mr_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 17,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-            ],
-        });
-        self.material_per_material_bgs[idx] = Some(bg);
+        self.rebuild_per_material_bg(device, idx, probe_view);
         Ok(())
     }
 
@@ -1612,7 +1419,7 @@ impl MaterialSystem {
                 },
                 gpu::BindGroupEntry {
                     binding: 17,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
+                    resource: gpu::BindingResource::Sampler(&self.array_sampler.sampler),
                 },
             ],
         });
@@ -1736,106 +1543,7 @@ impl MaterialSystem {
         self.material_texture_arrays[idx][slot as usize] = link;
         self.sync_gpu_material_record(idx);
 
-        // Rebuild the per-material BG. Resolve user_params from
-        // existing state so we don't clobber EN-005 links.
-        while self.material_params_buffers.len() <= idx {
-            self.material_params_buffers.push(None);
-            self.material_per_material_bgs.push(None);
-        }
-        let user_params_buf: &gpu::Buffer = self
-            .material_params_buffers
-            .get(idx)
-            .and_then(|b| b.as_ref())
-            .unwrap_or(&self._default_user_params_buffer);
-        // EN-012 — preserve any per-material MaterialFactors UBO
-        // across an EN-014 array rebind.
-        let factors_buf: &gpu::Buffer = self
-            .material_factors_buffers
-            .get(idx)
-            .and_then(|b| b.as_ref())
-            .unwrap_or(&self._default_material_factors_buffer);
-
-        let [albedo_view, normal_view, mr_view] = self.resolve_array_views(idx);
-
-        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("material_per_material_bg_array"),
-            layout: &self.layouts.per_material,
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 2,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 3,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 4,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 5,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 6,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 7,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 8,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 9,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 10,
-                    resource: factors_buf.as_entire_binding(),
-                },
-                gpu::BindGroupEntry {
-                    binding: 11,
-                    resource: user_params_buf.as_entire_binding(),
-                },
-                gpu::BindGroupEntry {
-                    binding: 12,
-                    resource: gpu::BindingResource::TextureView(probe_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 13,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 14,
-                    resource: gpu::BindingResource::TextureView(albedo_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 15,
-                    resource: gpu::BindingResource::TextureView(normal_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 16,
-                    resource: gpu::BindingResource::TextureView(mr_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 17,
-                    resource: gpu::BindingResource::Sampler(&self._default_sampler),
-                },
-            ],
-        });
-        self.material_per_material_bgs[idx] = Some(bg);
+        self.rebuild_per_material_bg(device, idx, probe_view);
     }
 
     /// EN-014 — accessor for `material_reflection_probe[idx]`. The

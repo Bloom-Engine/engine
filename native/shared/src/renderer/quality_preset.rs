@@ -26,6 +26,8 @@ struct QualityPresetConfig {
     skin_contact_taps: u32,
     /// How much of the light on a fabric's yarns is worked out (`set_fabric_detail`).
     fabric_detail: u32,
+    /// Samples along a long footprint in a material's texture arrays (`set_texture_array_anisotropy`).
+    array_anisotropy: u32,
     chromatic_aberration: f32,
 }
 
@@ -47,6 +49,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             skin_scattering: false,
             skin_contact_taps: 24,
             fabric_detail: 0,
+            array_anisotropy: 1,
             chromatic_aberration: 0.0,
         },
         1 => QualityPresetConfig {
@@ -65,6 +68,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             skin_scattering: false,
             skin_contact_taps: 24,
             fabric_detail: 0,
+            array_anisotropy: 1,
             chromatic_aberration: 0.0,
         },
         2 => QualityPresetConfig {
@@ -83,6 +87,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             skin_scattering: false,
             skin_contact_taps: 24,
             fabric_detail: 0,
+            array_anisotropy: 4,
             chromatic_aberration: 0.0,
         },
         3 => QualityPresetConfig {
@@ -101,6 +106,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             skin_scattering: true,
             skin_contact_taps: 12,
             fabric_detail: 1,
+            array_anisotropy: 8,
             chromatic_aberration: 0.002,
         },
         _ => QualityPresetConfig {
@@ -124,6 +130,7 @@ fn quality_preset_config(preset: u32) -> QualityPresetConfig {
             skin_scattering: true,
             skin_contact_taps: 24,
             fabric_detail: 2,
+            array_anisotropy: 16,
             chromatic_aberration: 0.003,
         },
     }
@@ -181,6 +188,11 @@ fn device_profile(mut config: QualityPresetConfig, class: GpuClass) -> QualityPr
         config.ssao = false;
         config.ssr = false;
         config.ssgi = false;
+        config.array_anisotropy = 1;
+    }
+    // Not measured in a browser yet: a game can ask for more there.
+    if cfg!(target_arch = "wasm32") {
+        config.array_anisotropy = 1;
     }
     config
 }
@@ -447,6 +459,7 @@ impl Renderer {
         self.set_skin_scattering_enabled(config.skin_scattering);
         self.set_skin_contact_taps(config.skin_contact_taps);
         self.set_fabric_detail(config.fabric_detail);
+        self.set_texture_array_anisotropy(config.array_anisotropy);
         self.set_chromatic_aberration(config.chromatic_aberration);
     }
 }
@@ -488,6 +501,7 @@ mod tests {
             let low = device_profile(tier, GpuClass::Low);
             assert_eq!(low.composite_sharpen, 0.0);
             assert!(!low.ssao && !low.ssr && !low.ssgi);
+            assert_eq!(low.array_anisotropy, 1);
             assert_eq!(
                 (low.taa, low.shadows, low.bloom),
                 (tier.taa, tier.shadows, tier.bloom)

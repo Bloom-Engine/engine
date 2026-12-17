@@ -130,6 +130,10 @@ impl<K: PartialEq> PadSlots<K> {
         self.owners[i] = Some(key);
         Some(i)
     }
+    /// Who has each pad number.
+    pub fn owners(&self) -> &[Option<K>; MAX_GAMEPADS] {
+        &self.owners
+    }
     /// Frees `key`'s pad number and returns it.
     pub fn release(&mut self, key: &K) -> Option<usize> {
         let i = self.owners.iter().position(|o| o.as_ref() == Some(key))?;
@@ -283,7 +287,7 @@ pub struct InputState {
     pub gamepad_axis_count: usize,
     /// What family the connected pad is, for drawing the right button
     /// glyphs: one of the `GAMEPAD_KIND_*` values. 0 where the platform
-    /// cannot say (Android, web).
+    /// cannot say (Android).
     pub gamepad_kind: u8,
     /// EN-031 rumble: (low-frequency motor, high-frequency motor, seconds
     /// left), all 0 = motors off. The FFI writes this; each platform's input

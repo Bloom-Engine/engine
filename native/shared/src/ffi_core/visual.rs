@@ -663,6 +663,15 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_texture_array_anisotropy(samples: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_texture_array_anisotropy", move || {
+                engine()
+                    .renderer
+                    .set_texture_array_anisotropy(samples.clamp(1.0, 16.0) as u32);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_fabric_facet_shading(on: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_fabric_facet_shading", move || {
                 engine().renderer.set_fabric_facet_shading(on != 0.0);
