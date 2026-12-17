@@ -8,7 +8,7 @@ any pad the platform can read.
 ```ts
 import { GamepadButton, GamepadAxis, getGamepadAxisAt, isGamepadButtonPressedAt,
          getGamepadButtonLabel, setGamepadDeadzone, isGamepadJustDisconnected,
-         gamepadRumbleAt } from "bloom/core";
+         gamepadRumbleAt } from "@bloomengine/engine/core";
 
 setGamepadDeadzone(0.15);                       // off (raw sticks) by default
 const x = getGamepadAxisAt(0, GamepadAxis.LEFT_X);
