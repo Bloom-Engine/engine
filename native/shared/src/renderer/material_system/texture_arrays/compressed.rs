@@ -237,6 +237,10 @@ fn upload(
     texture
 }
 
+#[cfg(all(test, feature = "image-extras"))]
+#[path = "normal_xy_tests.rs"]
+mod normal_xy_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,7 +289,7 @@ mod tests {
                 bits.to_le_bytes().to_vec()
             }
             // A void extent: one colour, 16 bits a channel.
-            BlockFormat::Astc { .. } => {
+            _ => {
                 let mut out = vec![0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
                 for channel in [grey, grey, grey, 255] {
                     out.extend_from_slice(&[channel, channel]);
@@ -406,7 +410,7 @@ mod tests {
     }
 
     #[cfg(feature = "image-extras")]
-    fn adapter() -> Option<gpu::Adapter> {
+    pub(super) fn adapter() -> Option<gpu::Adapter> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
             ..crate::gpu_env::descriptor()

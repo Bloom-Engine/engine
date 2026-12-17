@@ -31,6 +31,8 @@ pub enum BlockFormat {
     Astc { width: u8, height: u8 },
     /// BC7 (4×4 blocks).
     Bc7,
+    /// BC5: red and green only (4×4 blocks).
+    Bc5,
 }
 
 /// Vulkan format numbers of the supported ASTC footprints (UNORM; +1 = sRGB).
@@ -50,6 +52,7 @@ const ASTC_VK_FORMATS: [(u32, u8, u8); 14] = [
     (181, 12, 10),
     (183, 12, 12),
 ];
+const BC5_VK_FORMAT: u32 = 141;
 const BC7_VK_FORMAT: u32 = 145;
 
 impl BlockFormat {
@@ -57,6 +60,9 @@ impl BlockFormat {
     pub fn from_vk_format(value: u32) -> Option<(Self, bool)> {
         if value == BC7_VK_FORMAT || value == BC7_VK_FORMAT + 1 {
             return Some((Self::Bc7, value != BC7_VK_FORMAT));
+        }
+        if value == BC5_VK_FORMAT {
+            return Some((Self::Bc5, false));
         }
         ASTC_VK_FORMATS
             .iter()
@@ -72,10 +78,12 @@ impl BlockFormat {
             })
     }
 
-    /// The Vulkan format number, in its UNORM or sRGB flavour.
+    /// The Vulkan format number, in its UNORM or sRGB flavour. BC5 has no sRGB one.
     pub fn vk_format(self, srgb: bool) -> Option<u32> {
         let base = match self {
             Self::Bc7 => BC7_VK_FORMAT,
+            Self::Bc5 if !srgb => BC5_VK_FORMAT,
+            Self::Bc5 => return None,
             Self::Astc { width, height } => {
                 ASTC_VK_FORMATS
                     .iter()
@@ -90,7 +98,7 @@ impl BlockFormat {
     pub fn block_size(self) -> (u32, u32) {
         match self {
             Self::Astc { width, height } => (u32::from(width), u32::from(height)),
-            Self::Bc7 => (4, 4),
+            Self::Bc7 | Self::Bc5 => (4, 4),
         }
     }
 
@@ -104,7 +112,7 @@ impl BlockFormat {
     pub fn required_feature(self) -> gpu::Features {
         match self {
             Self::Astc { .. } => gpu::Features::TEXTURE_COMPRESSION_ASTC,
-            Self::Bc7 => gpu::Features::TEXTURE_COMPRESSION_BC,
+            Self::Bc7 | Self::Bc5 => gpu::Features::TEXTURE_COMPRESSION_BC,
         }
     }
 
@@ -113,6 +121,7 @@ impl BlockFormat {
     pub fn texture_format(self) -> Option<gpu::TextureFormat> {
         let block = match self {
             Self::Bc7 => return Some(gpu::TextureFormat::Bc7RgbaUnorm),
+            Self::Bc5 => return Some(gpu::TextureFormat::Bc5RgUnorm),
             Self::Astc { width, height } => match (width, height) {
                 (4, 4) => gpu::AstcBlock::B4x4,
                 (5, 4) => gpu::AstcBlock::B5x4,
@@ -153,7 +162,7 @@ impl BlockFormat {
     /// How the file of a cooked array of this family ends, after the name the game gives.
     pub fn file_suffix(self) -> &'static str {
         match self {
-            Self::Bc7 => ".bc.ktx2",
+            Self::Bc7 | Self::Bc5 => ".bc.ktx2",
             Self::Astc { .. } => ".astc.ktx2",
         }
     }
@@ -185,7 +194,8 @@ impl CompressedImage {
     /// the full size: the shape only, with one empty level per level.
     pub fn from_ktx2_from(bytes: &[u8], first_level: u32) -> Option<Self> {
         let file = read_ktx2(bytes)?;
-        if file.layers > 1 {
+        // BC5 has two channels: the readers of a 2D texture want four.
+        if file.layers > 1 || file.format == BlockFormat::Bc5 {
             return None;
         }
         let shape_only = first_level == u32::MAX;
@@ -236,7 +246,7 @@ struct Ktx2<'a> {
     levels: Vec<&'a [u8]>,
 }
 
-/// `None` for anything that is not a 2D ASTC or BC7 texture, or an array of them, without
+/// `None` for anything that is not a 2D texture of a [`BlockFormat`], or an array of them, without
 /// supercompression, or whose levels are truncated.
 fn read_ktx2(bytes: &[u8]) -> Option<Ktx2<'_>> {
     if !is_ktx2(bytes) {
@@ -295,27 +305,32 @@ fn write_ktx2(
     if level_count == 0 {
         return None;
     }
-    // Data format descriptor: one basic block with a single 128-bit sample.
-    let mut dfd = Vec::with_capacity(44);
-    dfd.extend_from_slice(&44u32.to_le_bytes());
+    // Data format descriptor: one basic block, a sample per coded part: (bit offset, bits, channel).
+    let (model, samples): (u8, &[(u16, u8, u8)]) = match format {
+        BlockFormat::Astc { .. } => (162, &[(0, 128, 0)]),
+        BlockFormat::Bc7 => (134, &[(0, 128, 0)]),
+        BlockFormat::Bc5 => (132, &[(0, 64, 0), (64, 64, 1)]),
+    };
+    let basic_bytes = 24 + 16 * samples.len() as u16;
+    let mut dfd = Vec::with_capacity(60);
+    dfd.extend_from_slice(&(4 + u32::from(basic_bytes)).to_le_bytes());
     dfd.extend_from_slice(&0u32.to_le_bytes()); // Khronos vendor, basic descriptor
     dfd.extend_from_slice(&2u16.to_le_bytes()); // KDF 1.3
-    dfd.extend_from_slice(&40u16.to_le_bytes()); // block size: 24 + one sample
-    dfd.push(match format {
-        BlockFormat::Astc { .. } => 162,
-        BlockFormat::Bc7 => 134,
-    });
+    dfd.extend_from_slice(&basic_bytes.to_le_bytes());
+    dfd.push(model);
     dfd.push(1); // BT.709 primaries
     dfd.push(if srgb { 2 } else { 1 });
     dfd.push(0); // straight alpha
     dfd.extend_from_slice(&[(block_width - 1) as u8, (block_height - 1) as u8, 0, 0]);
     dfd.extend_from_slice(&[16, 0, 0, 0, 0, 0, 0, 0]); // bytes per plane
-    dfd.extend_from_slice(&0u16.to_le_bytes()); // bit offset
-    dfd.push(127); // bit length - 1
-    dfd.push(0); // channel: RGBA
-    dfd.extend_from_slice(&[0, 0, 0, 0]); // sample position
-    dfd.extend_from_slice(&0u32.to_le_bytes());
-    dfd.extend_from_slice(&u32::MAX.to_le_bytes());
+    for (offset, bits, channel) in samples {
+        dfd.extend_from_slice(&offset.to_le_bytes());
+        dfd.push(bits - 1);
+        dfd.push(*channel);
+        dfd.extend_from_slice(&[0, 0, 0, 0]); // sample position
+        dfd.extend_from_slice(&0u32.to_le_bytes());
+        dfd.extend_from_slice(&u32::MAX.to_le_bytes());
+    }
 
     let level_index_offset = 80usize;
     let dfd_offset = level_index_offset + level_count * 24;
@@ -431,22 +446,27 @@ impl CompressedArray {
     }
 }
 
-/// The blocks of one image as RGBA8.
+/// The blocks of one image as RGBA8, with what a GPU gives for the channels BC5 lacks: no blue,
+/// opaque.
 #[cfg(feature = "image-extras")]
 fn decode_blocks(format: BlockFormat, width: u32, height: u32, blocks: &[u8]) -> Option<Vec<u8>> {
-    match format {
-        BlockFormat::Bc7 => image_dds::Surface {
+    let bc = |image_format| {
+        image_dds::Surface {
             width,
             height,
             depth: 1,
             layers: 1,
             mipmaps: 1,
-            image_format: image_dds::ImageFormat::BC7RgbaUnorm,
+            image_format,
             data: blocks,
         }
         .decode_rgba8()
         .ok()
-        .map(|surface| surface.data),
+        .map(|surface| surface.data)
+    };
+    match format {
+        BlockFormat::Bc7 => bc(image_dds::ImageFormat::BC7RgbaUnorm),
+        BlockFormat::Bc5 => bc(image_dds::ImageFormat::BC5RgUnorm),
         BlockFormat::Astc {
             width: block_width,
             height: block_height,
@@ -645,6 +665,34 @@ mod tests {
             Some((BlockFormat::Bc7, true))
         );
         assert_eq!(BlockFormat::from_vk_format(37), None);
+    }
+
+    #[test]
+    fn a_two_channel_array_has_no_blue_and_is_no_2d_texture() {
+        // Both ends of red 200, of green 60, and every texel takes the first.
+        let block = vec![200, 200, 0, 0, 0, 0, 0, 0, 60, 60, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            BlockFormat::from_vk_format(141),
+            Some((BlockFormat::Bc5, false))
+        );
+        let mut array = CompressedArray {
+            format: BlockFormat::Bc5,
+            width: 4,
+            height: 4,
+            srgb: false,
+            layers: 1,
+            levels: vec![block; 3],
+        };
+        let bytes = array.to_ktx2().expect("serialises");
+        assert!(CompressedImage::from_ktx2(&bytes).is_none());
+        let parsed = CompressedArray::from_ktx2(&bytes).expect("parses");
+        assert_eq!(parsed.levels, array.levels);
+        for (level, texels) in [(0, 16), (1, 4), (2, 1)] {
+            let rgba = parsed.decode_rgba8(level, 0).expect("decodes");
+            assert_eq!(rgba, [200, 60, 0, 255].repeat(texels), "level {level}");
+        }
+        array.srgb = true;
+        assert!(array.to_ktx2().is_none(), "there is no sRGB BC5");
     }
 
     #[test]
