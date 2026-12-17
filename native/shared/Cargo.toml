@@ -99,6 +99,11 @@ naga = { version = "29", features = ["glsl-in", "wgsl-in", "wgsl-out"] }
 log = "0.4"
 raw-window-handle = "0.6"
 fontdue = "0.9"
+# Text whose letters join, stack or run right to left: text_shaping.rs. rustybuzz 0.14 shares
+# fontdue's ttf-parser 0.21; unicode-script is the version it uses itself.
+rustybuzz = "0.14"
+unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
+unicode-script = "0.5"
 libc = "0.2"
 # min_const_generics: Pod for arrays of any length (renderer/types.rs).
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
