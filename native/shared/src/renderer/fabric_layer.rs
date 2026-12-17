@@ -120,6 +120,8 @@ pub(super) struct FabricLayer {
     layout: Option<gpu::BindGroupLayout>,
     /// By `[a lamp reaches the cloth][prepassed]`.
     pipelines: Option<[[MeshPipelines; 2]; 2]>,
+    /// They were made since the last frame, and nothing has started compiling them.
+    cold: bool,
     /// `set_fabric_facet_shading(false)`.
     facets_unshaded: bool,
     /// How far below the whole the light on the yarns is worked out (`set_fabric_detail`).
@@ -129,6 +131,20 @@ pub(super) struct FabricLayer {
 impl FabricLayer {
     pub(super) fn pipeline(&self, lamps: bool, prepassed: bool) -> &MeshPipelines {
         &self.pipelines.as_ref().expect("registered fabric")[lamps as usize][prepassed as usize]
+    }
+
+    /// Once after the pipelines were made: what to compile in the background, so that neither the
+    /// first garment nor the first lamp near one waits for it.
+    pub(super) fn to_warm(&mut self) -> Vec<super::lazy_pipeline::WarmHandle> {
+        if !std::mem::take(&mut self.cold) {
+            return Vec::new();
+        }
+        let prepassed = super::scene_pass::depth_prepass_draws_default();
+        // (cloth is skinned: the full vertex layout alone)
+        let full = super::vertex_formats::VertexLayout::Full96;
+        [false, true]
+            .map(|lamps| self.pipeline(lamps, prepassed).get(full).warm_handle())
+            .into()
     }
 }
 
@@ -695,6 +711,7 @@ impl Renderer {
         if self.fabric_layer.pipelines.is_none() {
             self.fabric_layer.layout = Some(layout(&self.device));
             self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+            self.fabric_layer.cold = true;
         }
         self.rebind_fabrics();
         Ok(())
@@ -728,6 +745,7 @@ impl Renderer {
             self.fabric_layer.facets_unshaded = !on;
             if self.fabric_layer.pipelines.is_some() {
                 self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+                self.fabric_layer.cold = true;
             }
         }
     }
@@ -744,6 +762,7 @@ impl Renderer {
             self.fabric_layer.detail_below = below;
             if self.fabric_layer.pipelines.is_some() {
                 self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+                self.fabric_layer.cold = true;
             }
         }
     }
