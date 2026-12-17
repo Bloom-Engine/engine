@@ -17,6 +17,7 @@ import os
 import sys
 
 import bpy
+import numpy as np
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 if len(argv) < 3:
@@ -181,6 +182,7 @@ for case in spec["cases"]:
 
     ob = add_patch(case["patch"])
     ob.data.materials.append(cloth_material())
+    finer = 1
     if displaced:
         mod = ob.modifiers.new("subdivide", "SUBSURF")
         mod.subdivision_type = "SIMPLE"
@@ -191,7 +193,17 @@ for case in spec["cases"]:
         else:
             scene.cycles.feature_set = "EXPERIMENTAL"
             ob.cycles.use_adaptive_subdivision = True
-        scene.cycles.dicing_rate = 0.5
+        # (pieces of an eighth of a millimetre whatever the distance: cut by the pixel, the relief of
+        # a far picture would be coarser than a yarn. Cycles cuts no finer than a tenth of a pixel, so
+        # a far picture is rendered larger and averaged down)
+        pixels_per_metre = spec["image"]["width"] / (
+            2.0 * case["camera_distance_m"] * math.tan(math.radians(spec["camera"]["fov_y_deg"]) / 2.0))
+        rate = 0.000125 * pixels_per_metre
+        finer = max(1, math.ceil(0.1 / rate))
+        scene.render.resolution_x *= finer
+        scene.render.resolution_y *= finer
+        scene.cycles.samples = max(16, scene.cycles.samples // (finer * finer))
+        scene.cycles.dicing_rate = min(0.5, rate * finer)
 
     a = math.radians(case["sun_from_normal_deg"])
     # (a case's "lamps": that many suns in a ring round the camera's axis, sharing the one's strength)
@@ -224,4 +236,15 @@ for case in spec["cases"]:
 
     scene.render.filepath = os.path.join(outdir, case["name"] + ".exr")
     bpy.ops.render.render(write_still=True)
+    if finer > 1:
+        big = bpy.data.images.load(scene.render.filepath)
+        w, h = big.size
+        pixels = np.empty(w * h * 4, np.float32)
+        big.pixels.foreach_get(pixels)
+        small = pixels.reshape(h // finer, finer, w // finer, finer, 4).mean(axis=(1, 3))
+        out = bpy.data.images.new("small", w // finer, h // finer, float_buffer=True, alpha=True)
+        out.colorspace_settings.name = big.colorspace_settings.name
+        out.pixels.foreach_set(small.astype(np.float32).ravel())
+        out.filepath_raw, out.file_format = scene.render.filepath, "OPEN_EXR"
+        out.save()
     print("wrote", scene.render.filepath)
