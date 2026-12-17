@@ -466,15 +466,18 @@ fn fabric_sheen_ambient() -> vec3<f32> {
     return fabric.sheen.rgb * (fabric_sheen_weight * albedo);
 }
 
-// The strongest lights at the pixel, after their shadows: the direction to them, their light, and
-// how much of it falls on the cloth. Only these are summed over the yarns.
+// The two strongest lights at the pixel, after their shadows: the direction to each times its
+// strength (how much of it falls on the cloth), the strength, and the light. Only these are summed
+// over the yarns. Lights from nearly one direction are one light here: a flame made of several
+// would otherwise take both places, and stand for the light from every other side as well.
 const FABRIC_SUMMED: i32 = 2;
+const FABRIC_ONE_LIGHT: f32 = 0.94; // (the cosine: 20 degrees apart)
 var<private> fabric_plain: vec3<f32> = vec3<f32>(0.0);
-var<private> fabric_first_l: vec3<f32>;
-var<private> fabric_first_light: vec3<f32>;
+var<private> fabric_first_l: vec3<f32> = vec3<f32>(0.0);
+var<private> fabric_first_light: vec3<f32> = vec3<f32>(0.0);
 var<private> fabric_first: f32 = 0.0;
-var<private> fabric_second_l: vec3<f32>;
-var<private> fabric_second_light: vec3<f32>;
+var<private> fabric_second_l: vec3<f32> = vec3<f32>(0.0);
+var<private> fabric_second_light: vec3<f32> = vec3<f32>(0.0);
 var<private> fabric_second: f32 = 0.0;
 
 // The light on the mean normal alone, dimmed as one facet is: none from behind the cloth.
@@ -488,17 +491,32 @@ fn fabric_lamp_n_dot_l(n: vec3<f32>, l: vec3<f32>) -> f32 {
 fn fabric_consider(l: vec3<f32>, light: vec3<f32>) {
     if (FABRIC_DETAIL < 1) { return; }
     let strength = max(light.r, max(light.g, light.b)) * dot(fabric_under, l);
-    if (strength > fabric_first) {
-        fabric_second = fabric_first;
-        fabric_second_l = fabric_first_l;
-        fabric_second_light = fabric_first_light;
-        fabric_first = strength;
-        fabric_first_l = l;
-        fabric_first_light = light;
+    if (strength <= 0.0) { return; }
+    if (dot(fabric_first_l, l) > FABRIC_ONE_LIGHT * fabric_first) {
+        fabric_first_l += strength * l;
+        fabric_first += strength;
+        fabric_first_light += light;
+        return;
+    }
+    if (dot(fabric_second_l, l) > FABRIC_ONE_LIGHT * fabric_second) {
+        fabric_second_l += strength * l;
+        fabric_second += strength;
+        fabric_second_light += light;
     } else if (strength > fabric_second) {
+        fabric_second_l = strength * l;
         fabric_second = strength;
-        fabric_second_l = l;
         fabric_second_light = light;
+    }
+    if (fabric_second > fabric_first) {
+        let l_before = fabric_first_l;
+        let light_before = fabric_first_light;
+        let before = fabric_first;
+        fabric_first_l = fabric_second_l;
+        fabric_first_light = fabric_second_light;
+        fabric_first = fabric_second;
+        fabric_second_l = l_before;
+        fabric_second_light = light_before;
+        fabric_second = before;
     }
 }
 
@@ -509,13 +527,17 @@ fn fabric_consider(l: vec3<f32>, light: vec3<f32>) {
 // where it is more than a little beside the first.
 fn fabric_strongest(plain: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
     if (FABRIC_DETAIL < 1 || fabric_first <= 0.0) { return vec3<f32>(0.0); }
+    // (all of it read here: the light function below puts its light up for choice again)
     let beside = fabric_second / fabric_first;
-    let second_l = fabric_second_l;
+    let first_l = normalize(fabric_first_l);
+    let first_light = fabric_first_light;
+    let second_toward = fabric_second_l;
     let second_light = fabric_second_light;
-    var taken = shade_pbr_f0_lamp(n, v, fabric_first_l, fabric_first_light, 1.0, diffuse, f0, roughness);
-    var summed = shade_pbr_f0(n, v, fabric_first_l, fabric_first_light, 1.0, diffuse, f0, roughness);
+    var taken = shade_pbr_f0_lamp(n, v, first_l, first_light, 1.0, diffuse, f0, roughness);
+    var summed = shade_pbr_f0(n, v, first_l, first_light, 1.0, diffuse, f0, roughness);
     if (FABRIC_SUMMED > 1 && beside > 0.1) {
         let part = smoothstep(0.1, 0.3, beside);
+        let second_l = normalize(second_toward);
         taken += part * shade_pbr_f0_lamp(n, v, second_l, second_light, 1.0, diffuse, f0, roughness);
         summed += part * shade_pbr_f0(n, v, second_l, second_light, 1.0, diffuse, f0, roughness);
     }
