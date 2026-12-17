@@ -42,6 +42,8 @@ pub use bgpu::vertex_attr_array;
 mod gpu_interface;
 pub mod handles;
 pub mod input;
+/// PlayStation pads from raw HID reports (parsing only, no I/O).
+pub mod hid_pads;
 pub mod locale;
 pub mod minimum;
 #[cfg(feature = "models3d")]

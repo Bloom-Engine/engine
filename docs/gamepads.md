@@ -66,11 +66,20 @@ the shared code; a backend never computes them.
 Rumble: `pad_rumble_mut(pad)` returns the request `(low, high, seconds left)`;
 the backend drives the motors and counts `seconds` down.
 
+Pad numbers: a backend reading several kinds of source hands numbers out with
+`input::PadSlots` (lowest free number on connect, kept until disconnect), so a
+lone pad is pad 0 whatever it is.
+
+PlayStation pads from raw HID reports: `native/shared/src/hid_pads.rs` parses
+DualShock 4 / DualSense input reports (USB and Bluetooth) and builds their
+rumble reports, with no I/O, for any platform that can read HID
+(`native/windows/src/hid_pads.rs` does the Windows I/O).
+
 ## Platform status
 
 | Platform | Source | Pads | Kind | Rumble |
 |---|---|---|---|---|
-| Windows | XInput | 4 | Xbox | yes |
+| Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense) | 4 | yes | yes |
 | macOS / iOS / tvOS / visionOS | GameController | 4 | yes | partly |
 | Linux | `/dev/input/js0` | 1 | no | no |
 | Web | not read yet | – | – | – |

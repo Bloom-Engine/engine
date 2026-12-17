@@ -93,6 +93,35 @@ impl PadFrame {
     }
 }
 
+/// Hands out pad numbers to physical pads: a newly connected pad gets the
+/// lowest free number and keeps it until it disconnects. `K` is whatever
+/// identifies a pad to the backend (an XInput slot, a device path).
+pub struct PadSlots<K> {
+    owners: [Option<K>; MAX_GAMEPADS],
+}
+
+impl<K: PartialEq> PadSlots<K> {
+    pub const fn new() -> Self {
+        Self { owners: [None, None, None, None] }
+    }
+    /// The pad number of `key`, assigning the lowest free one if it has none.
+    /// None when all are taken.
+    pub fn claim(&mut self, key: K) -> Option<usize> {
+        if let Some(i) = self.owners.iter().position(|o| o.as_ref() == Some(&key)) {
+            return Some(i);
+        }
+        let i = self.owners.iter().position(|o| o.is_none())?;
+        self.owners[i] = Some(key);
+        Some(i)
+    }
+    /// Frees `key`'s pad number and returns it.
+    pub fn release(&mut self, key: &K) -> Option<usize> {
+        let i = self.owners.iter().position(|o| o.as_ref() == Some(key))?;
+        self.owners[i] = None;
+        Some(i)
+    }
+}
+
 /// A radial dead zone on one stick: inside `dz` reads 0; outside, the
 /// distance is rescaled so the edge of the dead zone is 0 (no jump) and full
 /// tilt stays 1.
@@ -690,6 +719,8 @@ impl InputState {
                     self.reset_gamepad();
                 }
                 self.gamepad_available = false;
+                // A pad that takes this number next must not inherit a buzz.
+                self.rumble = [0.0; 3];
             }
             (p, Some(f)) if p <= MAX_EXTRA_GAMEPADS => {
                 let e = &mut self.extra_pads[p - 1];
@@ -703,7 +734,10 @@ impl InputState {
                     e.down[b] = f.buttons & (1 << b) != 0;
                 }
             }
-            (p, None) if p <= MAX_EXTRA_GAMEPADS => self.extra_pads[p - 1].disconnect(),
+            (p, None) if p <= MAX_EXTRA_GAMEPADS => {
+                self.extra_pads[p - 1].disconnect();
+                self.extra_pads[p - 1].rumble = [0.0; 3];
+            }
             _ => {}
         }
     }
@@ -883,6 +917,21 @@ mod pad_contract_tests {
         assert!(inp.gamepad_disconnected_at(0));
         assert!(inp.gamepad_disconnected_at(2));
         assert!(!inp.is_gamepad_available_at(2));
+    }
+
+    #[test]
+    fn pad_slots_hand_out_the_lowest_free_number_and_keep_it() {
+        let mut slots = PadSlots::new();
+        assert_eq!(slots.claim("xinput1"), Some(0));
+        assert_eq!(slots.claim("dualsense"), Some(1));
+        assert_eq!(slots.claim("xinput1"), Some(0));
+        assert_eq!(slots.release(&"xinput1"), Some(0));
+        assert_eq!(slots.claim("dualsense"), Some(1));
+        assert_eq!(slots.claim("ds4"), Some(0));
+        assert_eq!(slots.claim("a"), Some(2));
+        assert_eq!(slots.claim("b"), Some(3));
+        assert_eq!(slots.claim("c"), None);
+        assert_eq!(slots.release(&"zzz"), None);
     }
 
     #[test]
