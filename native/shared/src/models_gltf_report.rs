@@ -207,9 +207,9 @@ fn extensions_of(material: &gltf::Material<'_>, on: &str, parts: &mut Parts) {
             | "KHR_materials_sheen"
             | "KHR_materials_anisotropy"
             | "KHR_materials_iridescence"
-            | "KHR_materials_emissive_strength" => continue,
+            | "KHR_materials_emissive_strength"
+            | "KHR_materials_diffuse_transmission" => continue,
             "KHR_materials_unlit" => "it is lit like any other",
-            "KHR_materials_diffuse_transmission" => "no light shines through",
             "KHR_materials_dispersion" => "no colour fringes",
             _ => "no effect",
         };

@@ -552,16 +552,6 @@ struct SharedSceneGpuResources {
     references: u32,
 }
 
-#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
-struct SceneMaterialKey {
-    metal_rough: [u32; 4],
-    emissive: [u32; 4],
-    spec_gloss: [u32; 4],
-    textures: [u32; 5],
-    texture_transforms: [u32; StandardMaterialTextureSlot::COUNT * 8],
-    texture_strengths: [u32; 3],
-}
-
 #[derive(Copy, Clone)]
 struct SharedSceneMaterial {
     id: MaterialId,
@@ -2507,6 +2497,7 @@ impl SceneGraph {
                             node.material.texture_transforms,
                             node.material.normal_scale,
                             node.material.occlusion_strength,
+                            node.material.leaf_through,
                         );
                         let bind_group = renderer.create_scene_material_bg(
                             node.material.texture_idx,
@@ -2567,6 +2558,7 @@ impl SceneGraph {
                         node.material.texture_transforms,
                         node.material.normal_scale,
                         node.material.occlusion_strength,
+                        node.material.leaf_through,
                     );
                     let bg = renderer.create_scene_material_bg(
                         node.material.texture_idx,

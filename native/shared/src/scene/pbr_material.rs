@@ -42,6 +42,8 @@ pub struct PbrMaterial {
     pub normal_scale: [f32; 2],
     /// Strength mixed onto the sampled occlusion channel.
     pub occlusion_strength: f32,
+    /// A leaf's diffuse transmission share (`MaterialTextureParams::leaf_through`).
+    pub leaf_through: Option<[f32; 3]>,
 }
 
 impl Default for PbrMaterial {
@@ -68,6 +70,7 @@ impl Default for PbrMaterial {
                 StandardMaterialTextureSlot::COUNT],
             normal_scale: [1.0, 1.0],
             occlusion_strength: 1.0,
+            leaf_through: None,
         }
     }
 }

@@ -82,6 +82,7 @@ impl SceneMaterialUniforms {
             crate::models::StandardMaterialTextureSlot::COUNT],
         normal_scale: [f32; 2],
         occlusion_strength: f32,
+        leaf_through: Option<[f32; 3]>,
     ) -> Self {
         let mut uv_transforms = [[0.0; 4]; 10];
         for (slot, transform) in texture_transforms.iter().enumerate() {
@@ -91,6 +92,10 @@ impl SceneMaterialUniforms {
         uv_transforms[2][3] = normal_scale[0];
         uv_transforms[3][3] = normal_scale[1];
         uv_transforms[8][3] = occlusion_strength;
+        let leaf = crate::models::MaterialTextureParams::leaf_lanes(leaf_through);
+        uv_transforms[4][3] = leaf[0];
+        uv_transforms[5][3] = leaf[1];
+        uv_transforms[6][3] = leaf[2];
         Self {
             metal_rough: [
                 metallic,
@@ -1466,6 +1471,7 @@ mod physical_uv_tests {
             transforms,
             [1.0, 1.0],
             1.0,
+            None,
         );
         assert_eq!(uniform.metal_rough[2], 2.0);
         assert_eq!(uniform.spec_gloss, factors);
@@ -1480,6 +1486,7 @@ mod physical_uv_tests {
             transforms,
             [0.5, 0.75],
             0.4,
+            None,
         );
         assert_eq!(ordinary.metal_rough[2], 1.0);
         assert_eq!(ordinary.uv_transforms[2][3], 0.5);

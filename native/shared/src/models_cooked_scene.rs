@@ -152,6 +152,8 @@ fn convert_primitive(
             }),
             normal_scale: material.normal_scale,
             occlusion_strength: material.occlusion_strength,
+            // (the cooked format does not carry it yet)
+            leaf_through: None,
         },
         morph: None,
     })

@@ -72,9 +72,10 @@ pub fn parse_gltf_document(data: &[u8]) -> Result<gltf::Gltf, gltf::Error> {
 /// know them, or (specular and volume, in 1.4.1) reads them and leaves them out of its own list.
 /// (A file that requires any other is refused, as the crate does.) One that the loader learns to read
 /// is added here and leaves models_gltf_report.rs.
-const ALSO_READ: [&str; 7] = [
+const ALSO_READ: [&str; 8] = [
     "KHR_materials_anisotropy",
     "KHR_materials_clearcoat",
+    "KHR_materials_diffuse_transmission",
     "KHR_materials_emissive_strength",
     "KHR_materials_iridescence",
     "KHR_materials_sheen",
