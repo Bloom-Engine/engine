@@ -663,7 +663,13 @@ fn ssgi_hiz_immediate_scene_produces_finite_indirect_radiance() {
         taa_ssgi.width(),
         taa_ssgi.height(),
     );
-    eprintln!("hiz-corpus stationary TAA SSGI={taa_metrics:?}");
+    // The mean of the picture's colours, 0 to 255.
+    let taa_mean = taa_ssgi
+        .pixels()
+        .map(|pixel| f64::from(pixel[0]) + f64::from(pixel[1]) + f64::from(pixel[2]))
+        .sum::<f64>()
+        / (3.0 * f64::from(taa_ssgi.width() * taa_ssgi.height()));
+    eprintln!("hiz-corpus stationary TAA SSGI={taa_metrics:?}, mean {taa_mean:.3}");
     // This capture is the raw half-resolution SSGI buffer before TAA. Two
     // Halton phases correctly move geometric silhouettes by a subpixel, so a
     // near-identity whole-image SSIM would reject the intended sampling
@@ -671,13 +677,21 @@ fn ssgi_hiz_immediate_scene_produces_finite_indirect_radiance() {
     // change, edge change, and affected-pixel footprint; the non-jittered
     // settled-radiance comparison above remains the strict 0.999 angular-
     // stability gate.
+    //
+    // The colour change is a share of the picture's mean: more light changes by
+    // more. It was 0.75 levels at a mean of 29.65, so 0.0253. Measured when
+    // pixels that no probe fits got the nearest fitting one (issue 662):
+    // before, change 0.6909 at mean 29.654 (0.0233), 2330 pixels black in both
+    // frames; with it, 0.7509 at 30.598 (0.0245), 2121 black. Nearly
+    // all of the difference (0.052 of 0.060) is at the 213 pixels at edges that
+    // have light now.
     assert!(
-        taa_metrics.mean_rgb <= 0.75
+        taa_metrics.mean_rgb <= 0.0253 * taa_mean
             && taa_metrics.mean_edge_delta <= 0.004
             && taa_metrics.outlier_pixel_fraction <= 0.005
             && taa_metrics.ssim >= 0.975,
         "stationary TAA jitter destabilized resolved SSGI beyond its subpixel footprint: \
-         {taa_metrics:?}"
+         {taa_metrics:?}, mean {taa_mean:.3}"
     );
 
     if std::env::var_os("BLOOM_KEEP_TEMPORAL_DIAGNOSTICS").is_some() {
