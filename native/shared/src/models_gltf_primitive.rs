@@ -74,7 +74,7 @@ impl Shape {
                 corners: Corners(None),
             });
         }
-        let (corners, normals) = flat(&positions, &indices);
+        let (corners, normals) = flat_corners(&positions, &indices);
         let count = corners.len();
         if count == 0 {
             return None;
@@ -115,9 +115,11 @@ pub(super) fn triangles(mode: Mode, listed: Vec<u32>) -> Option<Vec<u32>> {
     }
 }
 
-/// The file's vertex behind each corner of each triangle, and each corner's normal. A triangle that
-/// names a vertex the file does not have is left out; one without an area points up.
-fn flat(positions: &[[f32; 3]], indices: &[u32]) -> (Vec<u32>, Vec<[f32; 3]>) {
+/// For a mesh without normals: the file's vertex behind each corner of each triangle, and each
+/// corner's normal. A triangle that names a vertex the file does not have is left out; one without an
+/// area points up. The cooker (tools/bloom-cook/geometry_cook.rs) calls it too, so that a model looks
+/// the same cooked and imported.
+pub fn flat_corners(positions: &[[f32; 3]], indices: &[u32]) -> (Vec<u32>, Vec<[f32; 3]>) {
     let mut corners = Vec::with_capacity(indices.len());
     let mut normals = Vec::with_capacity(indices.len());
     for triangle in indices.chunks_exact(3) {

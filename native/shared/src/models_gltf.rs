@@ -33,6 +33,7 @@ mod morph;
 mod parse;
 #[path = "models_gltf_primitive.rs"]
 mod primitive;
+pub use primitive::flat_corners;
 #[path = "models_gltf_report.rs"]
 mod report;
 pub use bake::require_source_geometry_hash;

@@ -128,7 +128,7 @@ fn a_mesh_without_normals_is_lit_flat() {
     for model in loaded(&glb) {
         let mesh = &model.meshes[0];
         assert_eq!(mesh.indices, [0, 1, 2, 3, 4, 5]);
-        for (corner, vertex) in mesh.vertices.iter().enumerate() {
+        for (corner, vertex) in mesh.vertices.to_vertices().iter().enumerate() {
             let from = usize::from(ROOF_TRIANGLES[corner]);
             assert_eq!(vertex.position, ROOF[from]);
             assert_eq!(vertex.uv, [from as f32 * 0.25, 0.0]);
@@ -217,7 +217,7 @@ fn the_four_strongest_of_more_bones_move_a_vertex() {
             "JOINTS_0":{first},"WEIGHTS_0":{first_weights},"JOINTS_1":{second},"WEIGHTS_1":{second_weights}}}}}]}}]"#
     ));
     for model in loaded(&glb) {
-        let vertices = &model.meshes[0].vertices;
+        let vertices = model.meshes[0].vertices.to_vertices();
         // 0.3, 0.2, 0.2 and 0.15 of bones 4, 1, 5 and 3, scaled to sum to 1
         assert_eq!(vertices[0].joints, [4.0, 1.0, 5.0, 3.0]);
         for (weight, wanted) in vertices[0].weights.iter().zip([0.3, 0.2, 0.2, 0.15]) {
