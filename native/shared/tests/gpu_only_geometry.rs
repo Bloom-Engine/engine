@@ -11,7 +11,16 @@ use std::sync::Arc;
 const SIZE: u32 = 192;
 const SIDE: usize = 24;
 
-fn try_engine() -> Option<EngineState> {
+/// Where the bounced light comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bounce {
+    /// None, as at the lower quality levels (a phone's, an Apple TV's).
+    Off,
+    /// Rays traced by the GPU, which reads the meshes' own buffers.
+    Rays,
+}
+
+fn try_engine(bounce: Bounce) -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         ..bloom_shared::gpu_env::descriptor()
@@ -19,14 +28,27 @@ fn try_engine() -> Option<EngineState> {
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
+    let (required_features, experimental_features) = match bounce {
+        Bounce::Off => (gpu::Features::empty(), Default::default()),
+        Bounce::Rays => (gpu::Features::EXPERIMENTAL_RAY_QUERY, unsafe {
+            gpu::ExperimentalFeatures::enabled()
+        }),
+    };
+    if !adapter.features().contains(required_features) {
+        return None;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+        required_features,
         required_limits: adapter.limits(),
+        experimental_features,
         ..Default::default()
     }))
     .ok()?;
     let mut eng = EngineState::new(Renderer::new_headless(device, queue, SIZE, SIZE));
     eng.renderer.set_taa_enabled(false);
     eng.renderer.set_render_scale(1.0);
+    eng.renderer.set_ssgi_enabled(bounce != Bounce::Off);
+    assert_eq!(eng.renderer.hw_rt_enabled, bounce == Bounce::Rays);
     Some(eng)
 }
 
@@ -110,8 +132,8 @@ struct Shown {
 }
 
 /// The model as two nodes, as a node's reduced level, and drawn with `drawModel`.
-fn show(keep: bool) -> Option<Shown> {
-    let mut eng = try_engine()?;
+fn show(keep: bool, bounce: Bounce) -> Option<Shown> {
+    let mut eng = try_engine(bounce)?;
     set_cpu_geometry_kept(keep);
     let file = glb();
     let handle = eng
@@ -176,12 +198,20 @@ fn show(keep: bool) -> Option<Shown> {
     })
 }
 
+/// Bounced light without ray queries is not here: its field is built from the CPU copy, so a mesh
+/// without one is missing from it, as the call's documentation says.
 #[test]
 fn a_model_on_the_gpu_alone_looks_the_same() {
-    let (Some(kept), Some(dropped)) = (show(true), show(false)) else {
-        eprintln!("no GPU adapter: skipped");
-        return;
-    };
+    for bounce in [Bounce::Off, Bounce::Rays] {
+        let (Some(kept), Some(dropped)) = (show(true, bounce), show(false, bounce)) else {
+            eprintln!("bounced light {bounce:?}: no such device, skipped");
+            continue;
+        };
+        compare(bounce, &kept, &dropped);
+    }
+}
+
+fn compare(bounce: Bounce, kept: &Shown, dropped: &Shown) {
     let count = (SIDE * SIDE, (SIDE - 1) * (SIDE - 1) * 6);
     assert_eq!(kept.counts, count);
     assert_eq!(dropped.counts, count);
@@ -201,5 +231,8 @@ fn a_model_on_the_gpu_alone_looks_the_same() {
         .zip(&dropped.picture)
         .map(|(a, b)| a.abs_diff(*b))
         .max();
-    assert!(worst <= Some(2), "the pictures differ by up to {worst:?}");
+    assert!(
+        worst <= Some(2),
+        "bounced light {bounce:?}: the pictures differ by up to {worst:?}"
+    );
 }
