@@ -622,8 +622,6 @@ pub struct Renderer {
     texture_sizes: Vec<(u32, u32)>,
     /// The mean colour of a picture, linear (instance_emission.rs).
     texture_means: std::collections::HashMap<u32, [f32; 3]>,
-    /// Upload bytes an import has staged since it last waited for the GPU (`flush_import_uploads`).
-    import_staged: u64,
     /// Stable IDs parallel to `textures`; index zero is the white fallback.
     global_texture_ids: Vec<material_indirection::TextureId>,
     /// Lifetime count of registered MASK-specific coverage mip variants.
@@ -8095,7 +8093,6 @@ impl Renderer {
             textures,
             texture_sizes,
             texture_means: Default::default(),
-            import_staged: 0,
             global_texture_ids: vec![material_indirection::TextureId::FALLBACK],
             mask_coverage_texture_count: 0,
             sampler,
@@ -14227,6 +14224,7 @@ impl Renderer {
             .iter()
             .enumerate()
             .map(|(mesh_index, mesh)| {
+                crate::upload_gate::relieve(&self.device, &self.queue);
                 let source_transform = mesh_transforms
                     .get(mesh_index)
                     .copied()

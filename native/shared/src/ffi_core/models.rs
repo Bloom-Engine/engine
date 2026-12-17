@@ -1184,6 +1184,7 @@ macro_rules! __bloom_ffi_models {
                 let mut tex_map: Vec<u32> = Vec::with_capacity(staged.textures.len());
                 for tex in &staged.textures {
                     tex_map.push(tex.register(&mut eng.renderer));
+                    $crate::upload_gate::relieve(&eng.renderer.device, &eng.renderer.queue);
                 }
                 let mut model = staged.model;
                 // Remap EVERY texture slot, not just the base colour — this

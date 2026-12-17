@@ -390,9 +390,7 @@ fn import_gltf_with_textures(
         // bound of staged bytes, wait for the GPU so the queue can retire its
         // upload staging before more is produced. The resident texture is
         // bit-identical; this only bounds transient CPU memory.
-        if let Some(&slot) = texture_indices.last() {
-            renderer.flush_import_uploads(slot);
-        }
+        renderer.flush_import_uploads();
     }
     report::missing_pictures(&gltf, &texture_indices, base_dir, source_label);
 

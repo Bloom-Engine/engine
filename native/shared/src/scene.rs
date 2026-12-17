@@ -1665,7 +1665,7 @@ impl SceneGraph {
             if !(node.visible || node.warm) || node.indices().is_empty() {
                 continue;
             }
-            if !reshow.admit_upload(node) {
+            if !reshow.admit_upload(node, device, queue) {
                 continue;
             }
             if !node.visible

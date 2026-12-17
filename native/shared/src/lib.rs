@@ -55,6 +55,7 @@ pub mod string_header;
 use bgpu::test_device;
 pub mod text_renderer;
 pub mod text_shaping;
+pub mod upload_gate;
 pub mod textures;
 #[cfg(feature = "models3d")]
 pub mod virtual_geometry;
