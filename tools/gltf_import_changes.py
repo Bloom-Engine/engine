@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Lists the models in a folder that look or move differently since the importer follows more of glTF
 (issue #632), and why. Run it on a game's models before taking an engine with that change.
+Also lists, as a thing that is not new, the models whose cooked geometry the engine refuses because of
+specular or IOR values.
 
     python3 tools/gltf_import_changes.py <folder or file> ...
     python3 tools/gltf_import_changes.py --self-test
@@ -141,6 +143,43 @@ def changes(document, chunk=b"", folder="."):
     return found
 
 
+NOT_COOKED = ("clearcoat", "sheen", "anisotropy", "iridescence")
+
+
+def cooked_specular(document):
+    """Of the materials that bloom-cook puts into cooked geometry and that have KHR_materials_specular or
+    KHR_materials_ior: the names of those with other values than the defaults, and how many have the
+    defaults. The engine refuses a cooked file with one of the first kind, as a whole."""
+    skinned = {node["mesh"] for node in document.get("nodes", []) if "mesh" in node and "skin" in node}
+    used = {primitive["material"]
+            for index, mesh in enumerate(document.get("meshes", [])) if index not in skinned
+            for primitive in mesh["primitives"]
+            if "material" in primitive and primitive.get("mode", 4) == 4 and not primitive.get("targets")}
+    differ, default = [], 0
+    for index in sorted(used):
+        material = document["materials"][index]
+        extensions = material.get("extensions", {})
+        specular = extensions.get("KHR_materials_specular")
+        ior = extensions.get("KHR_materials_ior")
+        if specular is None and ior is None:
+            continue
+        # Masked ones are cooked, but the ordinary path draws them and the engine does not mind.
+        if material.get("alphaMode", "OPAQUE") != "OPAQUE":
+            continue
+        if any(f"KHR_materials_{name}" in extensions for name in NOT_COOKED):
+            continue
+        if extensions.get("KHR_materials_transmission", {}).get("transmissionFactor", 0) > 0:
+            continue
+        specular = specular or {}
+        if ((ior or {}).get("ior", 1.5) != 1.5 or specular.get("specularFactor", 1) != 1
+                or any(value != 1 for value in specular.get("specularColorFactor", []))
+                or "specularTexture" in specular or "specularColorTexture" in specular):
+            differ.append(material.get("name") or f"material {index}")
+        else:
+            default += 1
+    return differ, default
+
+
 def models(paths):
     for path in paths:
         if os.path.isfile(path):
@@ -188,6 +227,19 @@ def self_test():
     assert changes(rest)["lamp"] == {"lamp 10"}
     assert set(changes({"extensionsRequired": ["KHR_draco_mesh_compression"]})) == {"refused"}
     assert changes({"meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]}]}) == {}
+    plain = {"KHR_materials_specular": {"specularColorFactor": [1, 1, 1]}, "KHR_materials_ior": {"ior": 1.5}}
+    water = {"name": "water", "extensions": {"KHR_materials_ior": {"ior": 1.33}}}
+    picture = {"extensions": {"KHR_materials_specular": {"specularTexture": {"index": 0}}}}
+    coat = {"extensions": {**water["extensions"], "KHR_materials_clearcoat": {}}}
+    materials = [{"extensions": plain}, water, picture, coat, {**water, "alphaMode": "MASK"}, {}, water, water]
+    cooked = {
+        "materials": materials,
+        "meshes": [{"primitives": [{"material": index} for index in range(6)]},
+                   {"primitives": [{"material": 6}]},
+                   {"primitives": [{"material": 7, "mode": 5}, {"material": 7, "targets": [{}]}]}],
+        "nodes": [{"mesh": 0}, {"mesh": 1, "skin": 0}, {"mesh": 2}],
+    }
+    assert cooked_specular(cooked) == (["water", "material 2"], 1), cooked_specular(cooked)
     print("self-test passed")
 
 
@@ -197,13 +249,20 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     total, listed, uses = 0, 0, {}
+    refused, differing, default = [], 0, 0
     for path in models(sys.argv[1:]):
         total += 1
         try:
-            found = changes(*read(path), os.path.dirname(path))
+            document, chunk = read(path)
+            found = changes(document, chunk, os.path.dirname(path))
+            names, defaults = cooked_specular(document)
         except (OSError, ValueError, LookupError, TypeError, struct.error) as error:
             print(f"{path}\n  cannot be read here: {error!r}")
             continue
+        default += defaults
+        if names:
+            differing += len(names)
+            refused.append((path, names))
         if not found:
             continue
         listed += 1
@@ -216,6 +275,13 @@ def main():
     print(f"\n{listed} of {total} models are listed.")
     for part, count in sorted(uses.items(), key=lambda use: -use[1]):
         print(f"{count:5}  {WHAT[part]}")
+    print("\nNot new: cooked geometry that the engine refuses, because a material in it has specular or IOR")
+    print("values that the cooked path does not know. Such a model is drawn the ordinary way.")
+    for path, names in refused:
+        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+        print(f"  {path} [{', '.join(names[:5])}{more}]")
+    print(f"{len(refused)} of {total} models, {differing} materials. {default} more materials have the "
+          "extensions with the default values, which does no harm.")
 
 
 if __name__ == "__main__":
