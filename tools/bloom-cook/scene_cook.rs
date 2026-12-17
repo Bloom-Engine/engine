@@ -36,7 +36,7 @@ pub(crate) fn prepare_scene(input: &Path, logical_id: &str) -> Result<PreparedSc
         .ok_or_else(|| format!("stage source scene {}", input.display()))?;
     let animation = runtime::load_gltf_animation_file(input)
         .filter(|animation| animation.skeleton.is_some() || !animation.animations.is_empty());
-    let dropped = dropped_parts(&staged.model.meshes);
+    let dropped = dropped_parts(&staged.model.meshes, &staged.model.mesh_joints);
     if !dropped.is_empty() {
         eprintln!(
             "bloom-cook: {}: a cooked scene cannot hold: {}",
@@ -49,7 +49,7 @@ pub(crate) fn prepare_scene(input: &Path, logical_id: &str) -> Result<PreparedSc
 
 /// What the loader read and `format::Primitive` has no place for, with what one sees. (Morph targets
 /// are an error in `convert_scene`.)
-fn dropped_parts(meshes: &[Arc<runtime::MeshData>]) -> Vec<String> {
+fn dropped_parts(meshes: &[Arc<runtime::MeshData>], mesh_joints: &[Option<u32>]) -> Vec<String> {
     let mut names: Vec<&str> = meshes
         .iter()
         .filter_map(|mesh| mesh.material_name.as_deref())
@@ -83,6 +83,13 @@ fn dropped_parts(meshes: &[Arc<runtime::MeshData>]) -> Vec<String> {
         dropped.push(format!(
             "that the occlusion maps of {occlusion} meshes use the second texture coordinates (they \
              sit in the wrong place)"
+        ));
+    }
+    // (issue #703: the format does not carry `ModelData::mesh_joints` yet)
+    let moving = mesh_joints.iter().flatten().count();
+    if moving != 0 {
+        dropped.push(format!(
+            "the joints that move {moving} meshes (they stand still)"
         ));
     }
     dropped
@@ -579,6 +586,15 @@ mod tests {
         glb.extend_from_slice(b"BIN\0");
         glb.extend_from_slice(&binary);
         glb
+    }
+
+    #[test]
+    fn meshes_on_moving_nodes_are_named_as_standing_still() {
+        assert_eq!(
+            dropped_parts(&[], &[Some(0), None, Some(1)]),
+            ["the joints that move 2 meshes (they stand still)"]
+        );
+        assert!(dropped_parts(&[], &[None]).is_empty());
     }
 
     #[test]
