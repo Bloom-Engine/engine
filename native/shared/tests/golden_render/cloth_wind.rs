@@ -58,6 +58,7 @@ fn cloth_mesh(n: u32, color: [f32; 4], at: impl Fn(f32, f32) -> [f32; 3]) -> Mes
         double_sided: true,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     }
 }

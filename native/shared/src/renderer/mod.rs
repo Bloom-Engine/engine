@@ -10423,9 +10423,9 @@ impl Renderer {
                 albedo_sum[2] * inv,
             ];
         }
-        // PT-2 diagnostic (BLOOM_PT_DEBUG only): eprintln is unreliable
-        // after init on Windows, so drop a summary file in cwd.
-        if self.pt_debug > 0.0 {
+        // PT-2 diagnostic, with BLOOM_PT_DEBUG set only (not for a debug view set from code):
+        // eprintln is unreliable after init on Windows, so drop a summary file in cwd.
+        if self.pt_debug > 0.0 && std::env::var_os("BLOOM_PT_DEBUG").is_some() {
             let with_geo = instance_data.iter().filter(|d| d.geo[2] > 0).count();
             let _ = std::fs::write(
                 "pt_geo_debug.txt",
@@ -14381,10 +14381,9 @@ impl Renderer {
                     mesh.specular_glossiness_factor,
                     shader_alpha,
                     mesh.alpha_coverage_mips,
-                    [crate::models::MaterialTextureAffineTransform::default();
-                        crate::models::StandardMaterialTextureSlot::COUNT],
-                    [1.0, 1.0],
-                    1.0,
+                    mesh.texture_params.transforms,
+                    [mesh.texture_params.normal_scale; 2],
+                    mesh.texture_params.occlusion_strength,
                 );
                 let material_bg = self.create_scene_material_bg(
                     base_color_idx,

@@ -2012,6 +2012,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_load_texture_array",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_compile_material_instanced_bucket",
           "params": [
             "string",
@@ -3763,6 +3770,27 @@
             "f64"
           ],
           "returns": "void"
+        },
+        {
+          "name": "bloom_set_gamepad_deadzone",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_gamepad_connected_at",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_gamepad_disconnected_at",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
         },
         {
           "name": "bloom_toggle_fullscreen",
@@ -6072,6 +6100,8 @@
             "dxgi",
             "dxguid",
             "xinput",
+            "hid",
+            "setupapi",
             "opengl32",
             "d3dcompiler"
           ]

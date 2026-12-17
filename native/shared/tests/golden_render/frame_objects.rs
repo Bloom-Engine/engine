@@ -43,6 +43,7 @@ fn skinned_box(half: [f32; 3]) -> MeshData {
         double_sided: false,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     }
 }

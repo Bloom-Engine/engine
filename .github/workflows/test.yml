@@ -1049,8 +1049,9 @@ jobs:
   #
   # The smoke on Bloom's own WebGPU backend, in Chrome and in Firefox (WebDriver BiDi; with a
   # window, as a headless Firefox gives no WebGPU adapter), when the
-  # web paths changed. A finding does not gate while the web default is wgpu; each browser's line
-  # goes to the job summary. A run that proved nothing (no browser, no result) fails.
+  # web paths changed. That backend is the web's default, so a failure in either browser fails the
+  # job, and so does a run that proved nothing (no browser, no result). Both browsers run either
+  # way, and each one's line goes to the job summary.
   #
   # The golden tests in headless Chrome on Bloom's WebGPU (the web's default), each against its
   # stored picture, twice (tools/web_goldens_kit.sh), when the web paths changed. Each run must fail
@@ -1115,7 +1116,7 @@ jobs:
               failures="$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("; ".join(r.get("failures") or [])[:600])' "$out/result.json" 2>/dev/null || echo "no result.json")"
               case "$status" in
                 0) line="PASSED" ;;
-                1) line="FAILED (not gating): $failures" ;;
+                1) line="FAILED: $failures"; broken=1 ;;
                 *) line="KIT PROVED NOTHING: exit $status, $failures"; broken=1 ;;
               esac
             fi

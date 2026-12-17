@@ -3,6 +3,7 @@
   "examples": [
     "examples/bistro",
     "examples/dungeon-crawl",
+    "examples/gamepad-test",
     "examples/intel-sponza",
     "examples/isometric-rpg",
     "examples/kart-racer",

@@ -546,7 +546,6 @@ impl Renderer {
             size.0.max(old.0),
             size.1.max(old.1).next_multiple_of(128).min(limit),
         );
-        eprintln!("bloom: strand light map {} x {}", size.0, size.1);
         let texture = self.device.create_texture(&gpu::TextureDescriptor {
             label: Some("strand_light_map"),
             size: gpu::Extent3d {

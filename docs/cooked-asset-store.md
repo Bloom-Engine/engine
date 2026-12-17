@@ -48,6 +48,38 @@ Logical IDs are relative slash-separated ASCII identifiers. Empty components,
 Dots within a component are preserved; `chair.v2` and `chair.v3` cannot map to
 the same manifest.
 
+### Texture arrays, outside the store
+
+```shell
+cargo run --release --manifest-path tools/bloom-cook/Cargo.toml -- \
+  texture-array out/terrain/albedo grass.png dirt.png rock.png
+
+cargo run --release --manifest-path tools/bloom-cook/Cargo.toml -- \
+  texture-array out/terrain/normal grass_n.png dirt_n.png rock_n.png --normal
+```
+
+`texture-array` writes the layers of one 2D array, with every mip, as two files: `albedo.bc.ktx2`
+and `albedo.astc.ktx2`. Both are 4x4 blocks, a quarter of RGBA8's memory: six 2048 layers with mips
+take 32 MiB instead of 128. The order of the files is the order of the layers. `--linear` is for data
+that is no colour, `--normal` for normal maps, and `--family bc` or `--family astc` writes one file.
+
+Which file a device can use depends on its GPU: BC7 on Direct3D 12 and desktop GPUs, ASTC on Apple's
+mobile devices and most Android ones. A package for one platform can leave the other file out. **A web
+package must ship both:** the browser's device decides.
+
+The report gives each layer's error against its source: a signal-to-noise ratio, or for normals the
+angle between the stored and the decoded direction. **Let that report decide whether a normal map can
+be compressed this way.** All four channels share a block's bits, so a normal map that changes much
+from texel to texel, or has a roughness in its alpha, can lose several degrees.
+
+Only colour is stored as sRGB, which the GPU decodes when a material samples it. `--linear` and
+`--normal` arrays are sampled as they are, so a normal map cooked without `--normal` comes out wrong.
+
+A game loads the array by its name without the ending, `loadTextureArray('assets/terrain/albedo')`,
+and links it with `setMaterialTextureArray`. If the package has only the family its device cannot
+sample, the engine decodes that one on the CPU at half the resolution, which takes the same memory as
+the blocks, and logs the file that is missing.
+
 ### Store/cache location
 
 The final positional argument is the complete store and cache root. There is

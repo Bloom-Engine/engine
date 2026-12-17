@@ -40,6 +40,15 @@ impl Renderer {
         record.texture_ids_1[0] = texture_id(mesh.occlusion_texture_idx.unwrap_or(0)).raw();
         record.sampler_ids_0 = [self.global_linear_sampler_id.raw(); 4];
         record.sampler_ids_1[0] = self.global_linear_sampler_id.raw();
+        // As a scene node's record has them (`gpu_driven.rs`).
+        let params = &mesh.texture_params;
+        for (slot, transform) in params.transforms.iter().enumerate() {
+            record.uv_transforms[slot * 2] = transform.row_0;
+            record.uv_transforms[slot * 2 + 1] = transform.row_1;
+        }
+        record.uv_transforms[2][3] = params.normal_scale;
+        record.uv_transforms[3][3] = params.normal_scale;
+        record.uv_transforms[8][3] = params.occlusion_strength;
         record
     }
 

@@ -13,7 +13,7 @@ use std::borrow::Cow;
 mod layered_pbr_import;
 use layered_pbr_import::{
     fabric_from_material, layered_pbr_from_material, retain_layered_normal_image_indices,
-    retain_material_tex_coords_1, texture_binding_from_info,
+    retain_material_tex_coords_1, standard_texture_params, texture_binding_from_info,
 };
 #[path = "models_gltf_material.rs"]
 mod material_import;
@@ -745,6 +745,7 @@ fn import_gltf_with_textures(
                     double_sided: mat.double_sided(),
                     transmission,
                     layered_pbr,
+                    texture_params: standard_texture_params(&mat),
                     morph,
                 });
                 primitive_cache[primitive_index] = Some(Arc::clone(&source));
@@ -1264,6 +1265,7 @@ fn load_gltf_staged_impl(
                     double_sided: mat.double_sided(),
                     transmission,
                     layered_pbr,
+                    texture_params: standard_texture_params(&mat),
                     morph,
                 },
             ));
@@ -1472,6 +1474,7 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
                     double_sided: mat.double_sided(),
                     transmission,
                     layered_pbr,
+                    texture_params: Default::default(),
                     morph,
                 },
             ));

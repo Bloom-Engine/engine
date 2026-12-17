@@ -206,7 +206,7 @@ macro_rules! __bloom_ffi_input {
         // ---- several pads (local multiplayer). Pad 0 is the id-less state
         // above (the calls below with pad 0 return exactly what those do);
         // pads 1..=3 are filled where the platform polls more than one
-        // controller (macOS, iOS, tvOS; elsewhere they stay unavailable).
+        // controller (macOS, iOS, tvOS, Windows; elsewhere they stay unavailable).
 
         // bloom_get_gamepad_count — connected pads, 0..=4.
         #[no_mangle]
@@ -272,7 +272,7 @@ macro_rules! __bloom_ffi_input {
 
         // bloom_gamepad_rumble_at(pad, low, high, seconds) — pad 0 is
         // bloom_gamepad_rumble; for pads 1..=3 the request is stored per pad
-        // (no platform drives a second pad's motors yet).
+        // (Windows drives them through XInput; other platforms store them only).
         #[no_mangle]
         pub extern "C" fn bloom_gamepad_rumble_at(pad: f64, low: f64, high: f64, seconds: f64) {
             $crate::ffi::guard("bloom_gamepad_rumble_at", move || {
@@ -288,6 +288,32 @@ macro_rules! __bloom_ffi_input {
                 } else if p <= $crate::input::MAX_EXTRA_GAMEPADS {
                     inp.extra_pads[p - 1].rumble = r;
                 }
+            })
+        }
+
+        // bloom_set_gamepad_deadzone(dz) — radial stick dead zone applied
+        // to every read of axes 0..=3 on every pad, rescaled so its edge is 0.
+        // 0 (the default) reads the sticks raw.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_gamepad_deadzone(dz: f64) {
+            $crate::ffi::guard("bloom_set_gamepad_deadzone", move || {
+                engine().input.gamepad_deadzone = (dz as f32).clamp(0.0, 0.95);
+            })
+        }
+
+        // bloom_gamepad_connected_at(pad) — 1 on the frame pad `pad` connected.
+        #[no_mangle]
+        pub extern "C" fn bloom_gamepad_connected_at(pad: f64) -> f64 {
+            $crate::ffi::guard("bloom_gamepad_connected_at", move || {
+                engine().input.gamepad_connected_at(pad as usize) as u8 as f64
+            })
+        }
+
+        // bloom_gamepad_disconnected_at(pad) — 1 on the frame pad `pad` went away.
+        #[no_mangle]
+        pub extern "C" fn bloom_gamepad_disconnected_at(pad: f64) -> f64 {
+            $crate::ffi::guard("bloom_gamepad_disconnected_at", move || {
+                engine().input.gamepad_disconnected_at(pad as usize) as u8 as f64
             })
         }
 

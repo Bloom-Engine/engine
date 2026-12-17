@@ -143,6 +143,9 @@ fn resolve_modifier_vk(vk: u32, lparam: isize) -> u32 {
 // minidump. Fast-fail (0xC0000409) bypasses this filter by design, so a
 // death with no output at all narrows to fail-fast / TerminateProcess.
 #[cfg(windows)]
+mod hid_pads;
+
+#[cfg(windows)]
 mod crash_report {
     use std::os::windows::io::AsRawHandle;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1127,20 +1130,58 @@ pub extern "C" fn bloom_window_should_close() -> f64 {
     }
 }
 
+/// Which physical pad holds a Bloom pad number.
 #[cfg(windows)]
-fn poll_xinput_gamepad() {
+#[derive(PartialEq)]
+enum PadSource {
+    XInput(u32),
+    Hid(u32),
+}
+
+/// Pad numbers for every pad we read, XInput and HID alike: a pad gets the
+/// lowest free number when it connects and keeps it until it disconnects, so
+/// a lone PlayStation pad is pad 0 like a lone Xbox pad.
+#[cfg(windows)]
+static mut PAD_SLOTS: bloom_shared::input::PadSlots<PadSource> = bloom_shared::input::PadSlots::new();
+
+/// Rumble for one pad: the motor levels to command now, counting the
+/// request's seconds down.
+#[cfg(windows)]
+fn rumble_wanted(input: &mut bloom_shared::input::InputState, pad: usize, dt: f32) -> (f32, f32) {
+    let Some(r) = input.pad_rumble_mut(pad) else { return (0.0, 0.0) };
+    let want = if r[2] > 0.0 { (r[0], r[1]) } else { (0.0, 0.0) };
+    if r[2] > 0.0 {
+        r[2] = (r[2] - dt).max(0.0);
+    }
+    want
+}
+
+#[cfg(windows)]
+fn poll_gamepads() {
+    use bloom_shared::input::*;
     use windows::Win32::UI::Input::XboxController::*;
     let eng = engine();
-    let mut state = XINPUT_STATE::default();
-    let result = unsafe { XInputGetState(0, &mut state) };
-    if result == 0 {
-        // ERROR_SUCCESS
-        eng.input.gamepad_available = true;
-        // XInput only speaks to Xbox-layout pads.
-        eng.input.gamepad_kind = bloom_shared::input::GAMEPAD_KIND_XBOX;
-        let gp = &state.Gamepad;
+    let dt = eng.delta_time as f32;
+    #[allow(static_mut_refs)]
+    let slots = unsafe { &mut PAD_SLOTS };
 
-        // Axes: left stick X/Y, right stick X/Y, triggers
+    for xi in 0..4u32 {
+        let mut state = XINPUT_STATE::default();
+        let connected = unsafe { XInputGetState(xi, &mut state) } == 0;
+        if !connected {
+            if let Some(pad) = slots.release(&PadSource::XInput(xi)) {
+                eng.input.set_pad(pad, None);
+            }
+            // Forget the commanded level so a reconnecting pad doesn't
+            // inherit a stale "still buzzing" state.
+            unsafe {
+                LAST_RUMBLE[xi as usize] = (0.0, 0.0);
+            }
+            continue;
+        }
+        let Some(pad) = slots.claim(PadSource::XInput(xi)) else { continue };
+
+        let gp = &state.Gamepad;
         let normalize = |v: i16| -> f32 {
             if v > 0 {
                 v as f32 / 32767.0
@@ -1148,81 +1189,85 @@ fn poll_xinput_gamepad() {
                 v as f32 / 32768.0
             }
         };
-        eng.input.set_gamepad_axis(0, normalize(gp.sThumbLX));
-        eng.input.set_gamepad_axis(1, -normalize(gp.sThumbLY)); // invert Y
-        eng.input.set_gamepad_axis(2, normalize(gp.sThumbRX));
-        eng.input.set_gamepad_axis(3, -normalize(gp.sThumbRY));
-        eng.input
-            .set_gamepad_axis(4, gp.bLeftTrigger as f32 / 255.0);
-        eng.input
-            .set_gamepad_axis(5, gp.bRightTrigger as f32 / 255.0);
-        eng.input.gamepad_axis_count = 6;
-
-        // Buttons
-        let buttons = gp.wButtons;
-        let mappings: &[(u16, usize)] = &[
-            (0x1000, 0),  // A
-            (0x2000, 1),  // B
-            (0x4000, 2),  // X
-            (0x8000, 3),  // Y
-            (0x0100, 4),  // Left bumper
-            (0x0200, 5),  // Right bumper
-            (0x0020, 6),  // Back/Select
-            (0x0010, 7),  // Start
-            (0x0040, 8),  // Left stick press
-            (0x0080, 9),  // Right stick press
-            (0x0001, 10), // DPad Up
-            (0x0002, 11), // DPad Down
-            (0x0004, 12), // DPad Left
-            (0x0008, 13), // DPad Right
+        const BUTTONS: [(u16, usize); 14] = [
+            (0x1000, BUTTON_SOUTH),
+            (0x2000, BUTTON_EAST),
+            (0x4000, BUTTON_WEST),
+            (0x8000, BUTTON_NORTH),
+            (0x0100, BUTTON_LEFT_BUMPER),
+            (0x0200, BUTTON_RIGHT_BUMPER),
+            (0x0020, BUTTON_BACK),
+            (0x0010, BUTTON_START),
+            (0x0040, BUTTON_LEFT_STICK),
+            (0x0080, BUTTON_RIGHT_STICK),
+            (0x0001, BUTTON_DPAD_UP),
+            (0x0002, BUTTON_DPAD_DOWN),
+            (0x0004, BUTTON_DPAD_LEFT),
+            (0x0008, BUTTON_DPAD_RIGHT),
         ];
-        for &(mask, idx) in mappings {
-            if buttons.0 & mask != 0 {
-                eng.input.set_gamepad_button_down(idx);
-            } else {
-                eng.input.set_gamepad_button_up(idx);
-            }
+        // XInput only speaks to Xbox-layout pads. Y is down-positive.
+        let mut frame = PadFrame {
+            kind: GAMEPAD_KIND_XBOX,
+            axes: [
+                normalize(gp.sThumbLX),
+                -normalize(gp.sThumbLY),
+                normalize(gp.sThumbRX),
+                -normalize(gp.sThumbRY),
+                gp.bLeftTrigger as f32 / 255.0,
+                gp.bRightTrigger as f32 / 255.0,
+            ],
+            buttons: 0,
+        };
+        for &(mask, idx) in BUTTONS.iter() {
+            frame.set_button(idx, gp.wButtons.0 & mask != 0);
         }
+        eng.input.set_pad(pad, Some(&frame));
 
-        // EN-031 — rumble. The FFI writes (low, high, seconds) into shared
-        // input state; we own the motors and the countdown. Only push a new
-        // XInputSetState when the commanded level actually changes, since the
-        // call goes out over USB/BT and doing it every frame is wasteful.
-        let dt = eng.delta_time as f32;
-        let (lo, hi, mut left) = (
-            eng.input.rumble[0],
-            eng.input.rumble[1],
-            eng.input.rumble[2],
-        );
-        let (want_lo, want_hi) = if left > 0.0 { (lo, hi) } else { (0.0, 0.0) };
+        // EN-031 — rumble. Only push a new XInputSetState when the commanded
+        // level actually changes, since the call goes out over USB/BT and
+        // doing it every frame is wasteful.
+        let (want_lo, want_hi) = rumble_wanted(&mut eng.input, pad, dt);
         unsafe {
-            if (want_lo, want_hi) != LAST_RUMBLE {
+            let last = LAST_RUMBLE[xi as usize];
+            if (want_lo, want_hi) != last {
                 let mut vib = XINPUT_VIBRATION {
                     wLeftMotorSpeed: (want_lo * 65535.0) as u16,
                     wRightMotorSpeed: (want_hi * 65535.0) as u16,
                 };
-                let _ = XInputSetState(0, &mut vib);
-                LAST_RUMBLE = (want_lo, want_hi);
+                let _ = XInputSetState(xi, &mut vib);
+                LAST_RUMBLE[xi as usize] = (want_lo, want_hi);
             }
         }
-        if left > 0.0 {
-            left = (left - dt).max(0.0);
-            eng.input.rumble[2] = left;
-        }
-    } else {
-        eng.input.gamepad_available = false;
-        // Pad unplugged mid-rumble: forget the commanded level so a
-        // reconnecting pad doesn't inherit a stale "still buzzing" state.
-        unsafe {
-            LAST_RUMBLE = (0.0, 0.0);
-        }
+    }
+
+    // PlayStation pads over HID.
+    hid_pads::start();
+    if let Ok(mut pads) = hid_pads::PADS.lock() {
+        pads.retain_mut(|p| {
+            if !p.alive {
+                if let Some(pad) = slots.release(&PadSource::Hid(p.id)) {
+                    eng.input.set_pad(pad, None);
+                }
+                p.close();
+                return false;
+            }
+            let Some(frame) = p.frame else { return true };
+            let Some(pad) = slots.claim(PadSource::Hid(p.id)) else { return true };
+            eng.input.set_pad(pad, Some(&frame));
+            let (lo, hi) = rumble_wanted(&mut eng.input, pad, dt);
+            let want = ((lo * 255.0) as u8, (hi * 255.0) as u8);
+            if want != p.last_rumble {
+                p.write_rumble(want.0, want.1);
+            }
+            true
+        });
     }
 }
 
-/// Last vibration level actually pushed to the pad, so we only call
+/// Last vibration level actually pushed to each XInput slot, so we only call
 /// XInputSetState on change.
 #[cfg(windows)]
-static mut LAST_RUMBLE: (f32, f32) = (0.0, 0.0);
+static mut LAST_RUMBLE: [(f32, f32); 4] = [(0.0, 0.0); 4];
 
 #[no_mangle]
 pub extern "C" fn bloom_begin_drawing() {
@@ -1236,7 +1281,7 @@ pub extern "C" fn bloom_begin_drawing() {
                 win32::poll_events();
             }
         }
-        poll_xinput_gamepad();
+        poll_gamepads();
     }
     engine().begin_frame();
 }

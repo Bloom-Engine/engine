@@ -176,6 +176,7 @@ fn cache_boxes(eng: &mut EngineState, handle: u64, vertices: Vec<Vertex3D>, indi
             double_sided: false,
             transmission: Default::default(),
             layered_pbr: Default::default(),
+            texture_params: Default::default(),
             morph: None,
         }]
     ));

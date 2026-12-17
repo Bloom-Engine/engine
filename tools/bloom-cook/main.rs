@@ -17,6 +17,7 @@
 //!   bloom-cook texture-store <logical-id> <in> <store> [profile] [texture flags]
 //!   bloom-cook texture-benchmark <in> [texture flags] [--iterations N]
 //!   bloom-cook glb-compress <in.glb> <out.glb> [--astc WxH] [--normal-astc WxH|keep] [--mask-astc WxH] [--quality Q]
+//!   bloom-cook texture-array <out> <layer>... [--linear|--normal] [--family bc,astc] [--quality Q]
 //!   bloom-cook geometry <in.(glb|gltf)> <out.bgeo> [geometry limits]
 //!   bloom-cook geometry-inspect <in.bgeo>
 //!   bloom-cook geometry-store <logical-id> <in.(glb|gltf)> <store> [profile] [limits]
@@ -49,6 +50,7 @@ mod meshlet;
 mod scene_cook;
 mod scene_store;
 mod shaders;
+mod texture_array;
 mod texture_cook;
 mod texture_store;
 mod world_tiles;
@@ -117,6 +119,18 @@ fn main() -> ExitCode {
                 Path::new(&args[2]),
                 &args[3..],
             ) {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("bloom-cook: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("texture-array") if args.len() >= 3 => {
+            match texture_array::texture_array_command(Path::new(&args[1]), &args[2..]) {
                 Ok(report) => {
                     println!("{report}");
                     ExitCode::SUCCESS
@@ -314,6 +328,12 @@ fn main() -> ExitCode {
             eprintln!(
                 "       bloom-cook texture-benchmark <in> [--normal] [--linear] \
                  [--alpha-coverage N] [--iterations N]"
+            );
+            eprintln!(
+                "       bloom-cook texture-array <out> <layer>... [--linear|--normal] \
+                 [--family bc,astc] [--quality fast|medium|thorough|exhaustive]\n\
+                 \x20        writes <out>.bc.ktx2 and <out>.astc.ktx2; a web package must ship both, \
+                 since the browser's device decides which is used"
             );
             eprintln!(
                 "       bloom-cook geometry <in.glb|gltf> <out.bgeo> \

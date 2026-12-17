@@ -127,6 +127,7 @@ fn cache_hair(eng: &mut EngineState, unseen: u32) {
         double_sided: true,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     assert!(eng.renderer.cache_model_if_static(HAIR, &[mesh]));
@@ -371,6 +372,7 @@ fn edge_engine(spacing: f32) -> Option<EngineState> {
         double_sided: true,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     assert!(eng.renderer.cache_model_if_static(BOARD, &[mesh]));

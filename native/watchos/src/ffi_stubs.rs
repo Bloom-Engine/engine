@@ -382,6 +382,9 @@
 #[no_mangle] pub extern "C" fn bloom_create_texture_array_from_files(_p0: i64, _p1: f64, _p2: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_load_texture_array(_p0: i64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_compile_material_instanced_bucket(_p0: i64, _p1: f64, _p2: f64) -> f64 {
     0.0
 }
@@ -1436,6 +1439,14 @@
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_gamepad_rumble_at(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_set_gamepad_deadzone(_p0: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_gamepad_connected_at(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_gamepad_disconnected_at(_p0: f64) -> f64 {
+    0.0
 }
 #[no_mangle] pub extern "C" fn bloom_scene_set_local_shadow(_p0: f64, _p1: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_draw_local_shadow_casting(_p0: f64) -> f64 { 0.0 }

@@ -555,6 +555,19 @@ impl Renderer {
         )
     }
 
+    /// The files of the cooked texture array `name`, in the order this device wants them.
+    pub fn texture_array_files(&self, name: &str) -> Vec<String> {
+        material_system::MaterialSystem::texture_array_files(&self.device, name)
+    }
+
+    /// Create the texture array `name` from the bytes of one of its files. Returns the handle, zero
+    /// if it failed, and a message for the developer if it failed or had to be decoded.
+    pub fn load_texture_array(&mut self, name: &str, file: &[u8]) -> (u32, Option<String>) {
+        self.material_system
+            .load_texture_array(&self.device, &self.queue, name, file)
+            .unwrap_or_else(|error| (0, Some(error)))
+    }
+
     /// Link an albedo, normal, or metallic-roughness texture array.
     pub fn set_material_texture_array(&mut self, material: u32, slot: u32, array: u32) {
         let probe_view = match self

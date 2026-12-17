@@ -3,7 +3,83 @@
 //! Kept separate from the core mesh loader so adding physical lobes does not
 //! grow `models_gltf.rs` beyond the repository's 2,000-line file policy.
 
-use crate::models::{MaterialLayeredPbr, MaterialTextureBinding, MaterialTextureTransform};
+use crate::models::{
+    MaterialLayeredPbr, MaterialTextureBinding, MaterialTextureParams, MaterialTextureTransform,
+};
+
+/// The standard slots' UV transforms (KHR_texture_transform), the normal map's scale and the
+/// occlusion map's strength, as the material authors them. A transform's own texCoord is not
+/// followed: the standard slots sample TEXCOORD_0.
+pub(super) fn standard_texture_params(material: &gltf::Material<'_>) -> MaterialTextureParams {
+    let affine = |authored: Option<gltf::texture::TextureTransform<'_>>| {
+        authored.map_or_else(Default::default, |authored| {
+            MaterialTextureTransform {
+                offset: authored.offset(),
+                rotation: authored.rotation(),
+                scale: authored.scale(),
+                tex_coord: 0,
+            }
+            .affine()
+        })
+    };
+    // (The crate reads the extension for plain texture infos only: normal and occlusion take it
+    // from the JSON.)
+    let from_json = |value: Option<&serde_json::Value>| {
+        let Some(authored) = value.and_then(serde_json::Value::as_object) else {
+            return Default::default();
+        };
+        let pair = |name: &str, fallback: [f32; 2]| {
+            authored
+                .get(name)
+                .and_then(serde_json::Value::as_array)
+                .filter(|values| values.len() == 2)
+                .and_then(|values| Some([values[0].as_f64()? as f32, values[1].as_f64()? as f32]))
+                .unwrap_or(fallback)
+        };
+        MaterialTextureTransform {
+            offset: pair("offset", [0.0; 2]),
+            rotation: authored
+                .get("rotation")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0) as f32,
+            scale: pair("scale", [1.0; 2]),
+            tex_coord: 0,
+        }
+        .affine()
+    };
+    let pbr = material.pbr_metallic_roughness();
+    let normal = material.normal_texture();
+    let occlusion = material.occlusion_texture();
+    MaterialTextureParams {
+        transforms: [
+            affine(
+                pbr.base_color_texture()
+                    .and_then(|info| info.texture_transform()),
+            ),
+            from_json(
+                normal
+                    .as_ref()
+                    .and_then(|info| info.extension_value("KHR_texture_transform")),
+            ),
+            affine(
+                pbr.metallic_roughness_texture()
+                    .and_then(|info| info.texture_transform()),
+            ),
+            affine(
+                material
+                    .emissive_texture()
+                    .and_then(|info| info.texture_transform()),
+            ),
+            from_json(
+                occlusion
+                    .as_ref()
+                    .and_then(|info| info.extension_value("KHR_texture_transform")),
+            ),
+        ],
+        normal_scale: normal.map_or(1.0, |info| info.scale()),
+        occlusion_strength: occlusion.map_or(1.0, |info| info.strength()),
+    }
+}
 
 pub(super) fn retain_layered_normal_image_indices(
     gltf: &gltf::Gltf,

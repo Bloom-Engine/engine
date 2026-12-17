@@ -173,6 +173,7 @@ fn mesh(
         double_sided: false,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     }
 }

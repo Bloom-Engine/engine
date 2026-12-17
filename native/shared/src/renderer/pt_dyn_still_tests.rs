@@ -104,6 +104,7 @@ fn cache_square_with(
             double_sided: true,
             transmission: Default::default(),
             layered_pbr,
+            texture_params: Default::default(),
             morph: None,
         }]
     ));

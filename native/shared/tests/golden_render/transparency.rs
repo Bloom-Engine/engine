@@ -51,27 +51,9 @@ fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {
     assert!(eng.renderer.cache_model_if_static(
         HANDLE,
         &[MeshData {
-            material_name: None,
-            vertices: vertices.into(),
-            secondary_tex_coords: None,
-            fabric: None,
-            indices,
-            texture_idx: None,
-            normal_texture_idx: None,
-            metallic_roughness_texture_idx: None,
-            specular_glossiness_factor: None,
-            emissive_texture_idx: None,
-            occlusion_texture_idx: None,
-            metallic_factor: 0.0,
             roughness_factor: 0.35,
-            emissive_factor: [0.0; 3],
-            alpha_mode: MaterialAlphaMode::Opaque,
-            alpha_cutoff: 0.0,
-            alpha_coverage_mips: false,
-            double_sided: false,
-            transmission: Default::default(),
             layered_pbr: layered,
-            morph: None,
+            ..plain_mesh(vertices.into(), indices)
         }]
     ));
     let (_, _, cached_opaque) = render(&mut eng, 2, |eng| {
@@ -171,6 +153,7 @@ fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {
             double_sided: false,
             transmission,
             layered_pbr: layered,
+            texture_params: Default::default(),
             morph: None,
         }]
     ));
@@ -257,6 +240,7 @@ fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {
             double_sided: false,
             transmission,
             layered_pbr: layered_uv1,
+            texture_params: Default::default(),
             morph: None,
         }]
     ));
@@ -465,27 +449,8 @@ fn weighted_transparency_is_order_independent_for_intersecting_imported_blend() 
         let (red_vertices, indices) = cube_verts(0.8, [1.0, 0.04, 0.02, 0.55]);
         let (blue_vertices, _) = cube_verts(0.8, [0.02, 0.12, 1.0, 0.62]);
         let blend_mesh = |vertices| MeshData {
-            material_name: None,
-            vertices,
-            secondary_tex_coords: None,
-            fabric: None,
-            indices: indices.clone(),
-            texture_idx: None,
-            normal_texture_idx: None,
-            metallic_roughness_texture_idx: None,
-            specular_glossiness_factor: None,
-            emissive_texture_idx: None,
-            occlusion_texture_idx: None,
-            metallic_factor: 0.0,
-            roughness_factor: 1.0,
-            emissive_factor: [0.0; 3],
             alpha_mode: MaterialAlphaMode::Blend,
-            alpha_cutoff: 0.0,
-            alpha_coverage_mips: false,
-            double_sided: false,
-            transmission: Default::default(),
-            layered_pbr: Default::default(),
-            morph: None,
+            ..plain_mesh(vertices, indices.clone())
         };
         const RED_HANDLE: u64 = 0x0170_0001;
         const BLUE_HANDLE: u64 = 0x0170_0002;
@@ -1997,4 +1962,32 @@ fn layered_path_tracing_scalar_lobes_are_isolated_and_energy_bounded() {
         "thin-film thickness did not shift the path-traced spectrum: {thickness_response:?}"
     );
     assert_transport_response("combined scalar lobes", &base, &combined);
+}
+
+/// An untextured opaque mesh, roughness 1, to change a field or two of.
+fn plain_mesh(vertices: bloom_shared::models::VertexStore, indices: Vec<u32>) -> MeshData {
+    MeshData {
+        material_name: None,
+        vertices,
+        secondary_tex_coords: None,
+        fabric: None,
+        indices,
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 0.0,
+        roughness_factor: 1.0,
+        emissive_factor: [0.0; 3],
+        alpha_mode: MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: false,
+        transmission: Default::default(),
+        layered_pbr: Default::default(),
+        texture_params: Default::default(),
+        morph: None,
+    }
 }
