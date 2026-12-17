@@ -317,13 +317,16 @@ impl InputState {
         // produced a release and a tap never produced a click.
         self.prev_keys_down = self.keys_down;
         self.prev_mouse_down = self.mouse_down;
-        self.prev_gamepad_buttons = self.gamepad_buttons_down;
+        // Pad 0's edges compare against the previous state, so take the copy
+        // only AFTER computing them: taken first, `prev == down` and
+        // isGamepadButtonPressed / Released could never be true.
         for i in 0..MAX_GAMEPAD_BUTTONS {
             self.gamepad_buttons_pressed[i] =
                 self.gamepad_buttons_down[i] && !self.prev_gamepad_buttons[i];
             self.gamepad_buttons_released[i] =
                 !self.gamepad_buttons_down[i] && self.prev_gamepad_buttons[i];
         }
+        self.prev_gamepad_buttons = self.gamepad_buttons_down;
         for pad in self.extra_pads.iter_mut() {
             pad.edges();
         }
@@ -661,5 +664,27 @@ mod gamepad_kind_tests {
         );
         assert_eq!(classify_gamepad("MFi"), GAMEPAD_KIND_OTHER);
         assert_eq!(classify_gamepad("  "), GAMEPAD_KIND_UNKNOWN);
+    }
+}
+
+#[cfg(test)]
+mod pad0_edge_tests {
+    use super::*;
+
+    #[test]
+    fn pad_zero_reports_press_and_release_edges() {
+        let mut inp = InputState::new();
+        inp.gamepad_available = true;
+        inp.set_gamepad_button_down(0);
+        inp.begin_frame();
+        assert!(inp.is_gamepad_button_pressed(0));
+        inp.end_frame();
+        inp.begin_frame();
+        assert!(!inp.is_gamepad_button_pressed(0));
+        assert!(inp.is_gamepad_button_down(0));
+        inp.end_frame();
+        inp.set_gamepad_button_up(0);
+        inp.begin_frame();
+        assert!(inp.is_gamepad_button_released(0));
     }
 }
