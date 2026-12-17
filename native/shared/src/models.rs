@@ -513,6 +513,9 @@ pub struct MaterialFabric {
     /// How much the width and shade vary from thread to thread, each 0 to 0.5.
     pub thread_width: f32,
     pub thread_shade: f32,
+    /// Both are 1 to keep the registered fabric as it is.
+    pub thread_contrast: f32,
+    pub thread_relief: f32,
 }
 
 impl MaterialFabric {
@@ -522,6 +525,8 @@ impl MaterialFabric {
             tile_m,
             thread_width: 0.0,
             thread_shade: 0.0,
+            thread_contrast: 1.0,
+            thread_relief: 1.0,
         }
     }
 }

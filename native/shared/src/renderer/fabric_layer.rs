@@ -92,8 +92,7 @@ struct Fabric {
     sheen_fit: [[f32; 3]; 8],
     /// The spread of the whole tile's normals along u and v.
     relief: [f32; 2],
-    /// `far_fuzz` of the whole tile.
-    sheen_far: [[[f32; 4]; 8]; 2],
+    light: TileLight,
     seen: visible::VisibleYarns,
     views: [gpu::TextureView; 3],
 }
@@ -188,6 +187,11 @@ struct FabricUniforms {
     seen_fuzz_turn: [[f32; 4]; 8],
     seen_sky: [f32; 8],
     threads: [f32; 4],
+    look: [f32; 4],
+    level0_diffuse: [[f32; 4]; 8],
+    level0_diffuse_turn: [[f32; 4]; 8],
+    level0_fuzz: [[f32; 4]; 8],
+    level0_fuzz_turn: [[f32; 4]; 8],
 }
 
 fn srgb_to_linear(v: f32) -> f32 {
@@ -366,79 +370,7 @@ impl<'a> SheenLobe<'a> {
 /// fabric's lobe by view angle. The arithmetic is the shader's (fabric_layer.wgsl: fabric_facet, fabric_n_dot_l,
 /// fabric_sheen_lobe), with the dimming of facets on.
 pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32; 4]; 8]; 2] {
-    use std::f32::consts::TAU;
-    let sheen = SheenLobe::new(fit);
-    let view_of = |cosine: f32| sheen.view_of(cosine);
-    let lobe = |n, view, v, l| sheen.at(n, view, v, l);
-    let facet = facet_share;
-    let z = (1.0
-        - mean[0] * mean[0]
-        - mean[1] * mean[1]
-        - spread[0] * spread[0]
-        - spread[1] * spread[1])
-        .max(0.0025)
-        .sqrt();
-    let m = [mean[0], mean[1], z];
-    let length = dot3(m, m).sqrt();
-    let step = [3f32.sqrt() * spread[0], 3f32.sqrt() * spread[1]];
-    let facets = [
-        (unit(m), 1.0 / 3.0),
-        (unit([m[0] + step[0], m[1], m[2]]), 1.0 / 6.0),
-        (unit([m[0] - step[0], m[1], m[2]]), 1.0 / 6.0),
-        (unit([m[0], m[1] + step[1], m[2]]), 1.0 / 6.0),
-        (unit([m[0], m[1] - step[1], m[2]]), 1.0 / 6.0),
-    ];
-    let around = 16;
-    let direction = |cosine: f32, turn: usize| {
-        let sine = (1.0 - cosine * cosine).max(0.0).sqrt();
-        let angle = (turn as f32 + 0.5) / around as f32 * TAU;
-        [sine * angle.cos(), sine * angle.sin(), cosine]
-    };
-    let mut out = [[[0.0f32; 4]; 8]; 2];
-    for i in 0..8 {
-        for j in 0..4 {
-            let (view_cosine, light_cosine) =
-                ((1.0 - i as f32 / 7.0).max(0.02), j as f32 / 4.0 + 0.125);
-            let (mut summed, mut turned, mut one) = (0.0f64, 0.0f64, 0.0f64);
-            for turn_v in 0..around {
-                let v = direction(view_cosine, turn_v);
-                let views = facets.map(|(n, _)| view_of(dot3(n, v)));
-                // (the shader's one lobe: the mean normal, its tables read at the yarns' mean
-                // cosine to the view)
-                let mean_view = view_of(dot3(facets[0].0, v) * length);
-                for turn_l in 0..around {
-                    let l = direction(light_cosine, turn_l);
-                    let spread_l = ((spread[0] * l[0]).powi(2) + (spread[1] * l[1]).powi(2)).sqrt();
-                    let (cosine, by) = (dot3(m, l), 3f32.sqrt() * spread_l);
-                    let whole = 2.0 / 3.0 * facet(cosine, z, l[2])
-                        + (facet(cosine - by, z, l[2]) + facet(cosine + by, z, l[2])) / 6.0;
-                    if whole <= 1e-5 {
-                        continue;
-                    }
-                    let sum: f32 = facets
-                        .iter()
-                        .zip(&views)
-                        .map(|((n, weight), view)| {
-                            weight * facet(dot3(*n, l), n[2], l[2]) * lobe(*n, *view, v, l)
-                        })
-                        .sum();
-                    // (the shader multiplies by `whole`)
-                    let over = (sum - lobe(facets[0].0, mean_view, v, l) * whole) as f64;
-                    let between =
-                        (turn_l as f64 - turn_v as f64) / around as f64 * std::f64::consts::TAU;
-                    summed += over;
-                    turned += over * between.cos();
-                    one += whole as f64;
-                }
-            }
-            if one > 1e-9 {
-                out[0][i][j] = ((summed / one) as f32).clamp(-64.0, 64.0);
-                // (the first harmonic's weight is twice its mean product)
-                out[1][i][j] = ((2.0 * turned / one) as f32).clamp(-64.0, 64.0);
-            }
-        }
-    }
-    out
+    tile_light(mean, spread, fit).sheen_far
 }
 
 /// A warp curves across u, a weft across v. Their shares follow how much the normals
@@ -798,6 +730,8 @@ impl Renderer {
             0.2126 * desc.sheen[0] + 0.7152 * desc.sheen[1] + 0.0722 * desc.sheen[2],
             &sheen_fit,
         );
+        let mean = [whole[0] as f32 / 127.5 - 1.0, whole[1] as f32 / 127.5 - 1.0];
+        let relief = [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0];
         self.fabric_layer.fabrics.insert(
             name.to_owned(),
             Fabric {
@@ -814,12 +748,8 @@ impl Renderer {
                     desc.sheen_roughness,
                 ],
                 sheen_fit,
-                relief: [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
-                sheen_far: far_fuzz(
-                    [whole[0] as f32 / 127.5 - 1.0, whole[1] as f32 / 127.5 - 1.0],
-                    [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
-                    &sheen_fit,
-                ),
+                relief,
+                light: tile_light(mean, relief, &sheen_fit),
                 seen,
                 views,
             },
@@ -894,7 +824,8 @@ impl Renderer {
     /// How much of the light on the yarns is worked out, for every fabric: 2 (the default)
     /// sums the sun's light, specular and fuzz over the yarns' normals, on figures near enough for
     /// it to show (`set_fabric_level_by_size`); 1 sums the sun's light
-    /// alone and takes the fuzz of the mean normal; 0 lights the fabric's maps as any surface.
+    /// alone and takes the fuzz of the mean normal. At 0 the full shader uses the tile's
+    /// tables for the sun where a pixel covers several yarns.
     /// Where a point or spot light reaches the cloth, the two strongest lights at the pixel take
     /// the sun's place in this, and the rest are corrected by what it changed on those. The reduced shadings (mobile and low
     /// tier) read no normals: above level 0 they take the whole tile's figures for every pixel.
@@ -1002,8 +933,8 @@ impl Renderer {
                     ],
                     sheen_a: fabric.sheen_fit.map(|at| at[0]),
                     sheen_b: fabric.sheen_fit.map(|at| at[1]),
-                    sheen_far: fabric.sheen_far[0],
-                    sheen_far_turn: fabric.sheen_far[1],
+                    sheen_far: fabric.light.sheen_far[0],
+                    sheen_far_turn: fabric.light.sheen_far[1],
                     seen_base: fabric.seen.base[0],
                     seen_base_turn: fabric.seen.base[1],
                     seen_fuzz: fabric.seen.fuzz[0],
@@ -1015,6 +946,16 @@ impl Renderer {
                         fabric.yarns[0],
                         fabric.yarns[1],
                     ],
+                    look: [
+                        mesh.asked.thread_contrast,
+                        mesh.asked.thread_relief,
+                        0.0,
+                        0.0,
+                    ],
+                    level0_diffuse: fabric.light.level0_diffuse[0],
+                    level0_diffuse_turn: fabric.light.level0_diffuse[1],
+                    level0_fuzz: fabric.light.level0_fuzz[0],
+                    level0_fuzz_turn: fabric.light.level0_fuzz[1],
                 }),
                 usage: gpu::BufferUsages::UNIFORM,
             });
@@ -1183,7 +1124,8 @@ impl Renderer {
         } else {
             base
         };
-        let source = fabric_shader_source(&base, lamps);
+        let level = 2 - self.fabric_layer.detail_below - (way == Level2::Given) as u8;
+        let source = fabric_shader_source(&base, lamps, level);
         let source = if self.fabric_layer.facets_unshaded {
             replace_once(
                 &source,
@@ -1192,15 +1134,6 @@ impl Renderer {
             )
         } else {
             source
-        };
-        let level = 2 - self.fabric_layer.detail_below - (way == Level2::Given) as u8;
-        let source = match level {
-            2 => source,
-            _ => replace_once(
-                &source,
-                "const FABRIC_DETAIL: i32 = 2;",
-                &format!("const FABRIC_DETAIL: i32 = {level};"),
-            ),
         };
         let source = match way {
             Level2::Between => blended(&source),
@@ -1354,11 +1287,7 @@ fn with_lamp_copy(source: &str) -> String {
     format!("{}{}\n{}", &source[..end], lamp, &source[end..])
 }
 
-/// `source` with the sum over the yarns given to the strongest lights at the pixel, whichever
-/// they are. The sun and the directional lights are lit as a lamp is and stand for choice with the
-/// lamps; what the sum changes comes after the last light. (Level 0 sums nothing: the sun's call
-/// stays as it was.)
-fn with_strongest_lights(source: &str) -> String {
+fn sun_call(source: &str) -> std::ops::Range<usize> {
     let start = source
         .find("lit += shade_pbr_f0(n, v, legacy_dir,")
         .expect("fabric layer: the sun's call");
@@ -1367,6 +1296,14 @@ fn with_strongest_lights(source: &str) -> String {
             .find("* direct_shadow;")
             .expect("fabric layer: the sun's shadow")
         + "* direct_shadow;".len();
+    start..end
+}
+
+/// `source` with the sum over the yarns given to the strongest lights at the pixel, whichever
+/// they are. The sun and the directional lights are lit as a lamp is and stand for choice with the
+/// lamps; what the sum changes comes after the last light.
+fn with_strongest_lights(source: &str) -> String {
+    let std::ops::Range { start, end } = sun_call(source);
     let sun = &source[start..end];
     let source = format!(
         "{}if (FABRIC_DETAIL < 1) {{\n            {sun}\n        }} else {{\n            \
@@ -1413,7 +1350,7 @@ const SHEET: &str = "    mr_sheet_thickness = mr_tex_sample.r;";
 /// the fragment shader, and its parts put where the scene shader takes its own.
 /// `lamps`: for cloth that a point or spot light reaches, the strongest lights are chosen at the
 /// pixel and summed; without, the sun is, and nothing is spent on the choice.
-pub(super) fn fabric_shader_source(base: &str, lamps: bool) -> String {
+pub(super) fn fabric_shader_source(base: &str, lamps: bool, level: u8) -> String {
     // What every shading has.
     const ALWAYS: [(&str, &str); 8] = [
         ("    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission = vec3<f32>(0.0);",
@@ -1589,18 +1526,52 @@ pub(super) fn fabric_shader_source(base: &str, lamps: bool) -> String {
         source = format!("var<private> fabric_lamp: bool = false;\n{source}");
     }
     let layer = include_str!("../../shaders/common/fabric_layer.wgsl");
-    let layer = if full {
+    let mut layer = if full && level == 0 {
+        let call = sun_call(&source);
+        let flagged = format!(
+            "fabric_sun = true;\n        {}\n        fabric_sun = false;",
+            &source[call.clone()]
+        );
+        match source.find("    lit += fabric_strongest(") {
+            // Where lamps reach, the sun comes after their loops: kept until then, its tables'
+            // result held registers through every lamp and cost a third of their price there.
+            Some(after_lamps) if lamps => {
+                source.insert_str(after_lamps, &format!("    {flagged}\n"));
+                source.replace_range(call, "");
+            }
+            _ => source.replace_range(call, &flagged),
+        }
         layer.to_owned()
     } else {
-        replace_once(
-            layer,
+        // Keep the other shaders byte for byte the same.
+        let (before, sun) = layer
+            .split_once("var<private> fabric_sun:")
+            .expect("fabric layer: the sun's flag");
+        let (_, after) = sun
+            .split_once("fn fabric_tile_factors(")
+            .expect("fabric layer: the tile's factors");
+        format!("{before}fn fabric_level0({after}")
+    };
+    if !full {
+        layer = replace_once(
+            &layer,
             "const FABRIC_NORMAL: bool = true;",
             "const FABRIC_NORMAL: bool = false;",
-        )
-    };
+        );
+    }
+    if level != 2 {
+        layer = replace_once(
+            &layer,
+            "const FABRIC_DETAIL: i32 = 2;",
+            &format!("const FABRIC_DETAIL: i32 = {level};"),
+        );
+    }
     format!("{source}\n{layer}")
 }
 
+#[path = "fabric_tile_light.rs"]
+mod tile_light;
+use tile_light::{tile_light, TileLight};
 #[path = "fabric_files.rs"]
 mod files;
 #[path = "fabric_fuzz_fit.rs"]
@@ -1623,7 +1594,7 @@ mod tests {
     #[test]
     fn the_fabric_uniform_matches_the_shader() {
         use std::mem::{align_of, offset_of, size_of};
-        let source = fabric_shader_source(SCENE_SHADER, false);
+        let source = fabric_shader_source(SCENE_SHADER, false, 2);
         let module = gpu::naga::front::wgsl::parse_str(&source).unwrap();
         let uniform = module
             .types
@@ -1635,7 +1606,7 @@ mod tests {
             panic!("expected a uniform struct");
         };
         assert_eq!(align_of::<FabricUniforms>(), 16);
-        assert_eq!(size_of::<FabricUniforms>(), 976);
+        assert_eq!(size_of::<FabricUniforms>(), 1504);
         assert_eq!(*span as usize, size_of::<FabricUniforms>());
         let offsets = [
             offset_of!(FabricUniforms, tile),
@@ -1657,10 +1628,40 @@ mod tests {
             offset_of!(FabricUniforms, seen_sky),
             offset_of!(FabricUniforms, seen_sky) + 16,
             offset_of!(FabricUniforms, threads),
+            offset_of!(FabricUniforms, look),
+            offset_of!(FabricUniforms, level0_diffuse),
+            offset_of!(FabricUniforms, level0_diffuse_turn),
+            offset_of!(FabricUniforms, level0_fuzz),
+            offset_of!(FabricUniforms, level0_fuzz_turn),
         ];
         assert_eq!(members.len(), offsets.len());
         for (member, offset) in members.iter().zip(offsets) {
             assert_eq!(member.offset as usize, offset, "{:?}", member.name);
+        }
+    }
+
+    #[test]
+    fn level_zero_fits_both_parts_when_the_plain_light_turns() {
+        for side in [-1.0, 1.0] {
+            let fit = |[a, b, c]: [f32; 3]| {
+                let mut ratio = super::tile_light::LightRatio::default();
+                ratio.add(a, 1.0, -side);
+                ratio.add(b, 1.0, 0.0);
+                ratio.add(c, 2.0, side);
+                ratio.fit()
+            };
+            assert_eq!(fit([1.5, 2.0, 5.0]), (2.0, side * 0.5));
+            assert_eq!(fit([0.0, 0.0, 4.0]), (8.0 / 9.0, side * 8.0 / 9.0));
+            assert_eq!(fit([5.0, 5.0, 10.0]), (4.0, side / 3.0));
+        }
+    }
+
+    #[test]
+    fn a_flat_fabric_keeps_its_plain_light_at_level_zero() {
+        let light = tile_light([0.0; 2], [0.0; 2], &fuzz_fit(0.5));
+        for [level, turn] in [light.level0_diffuse, light.level0_fuzz] {
+            assert_eq!(level, [[1.0; 4]; 8]);
+            assert_eq!(turn, [[0.0; 4]; 8]);
         }
     }
 
@@ -1723,7 +1724,7 @@ mod tests {
                         (tiles.clone(), false),
                         (tiles, true),
                     ] {
-                        let fabric = fabric_shader_source(&source, near_lamps);
+                        let fabric = fabric_shader_source(&source, near_lamps, 2);
                         assert_eq!(
                             fabric.contains("lit += fabric_strongest(fabric_plain"),
                             near_lamps
@@ -1740,8 +1741,26 @@ mod tests {
                             + fabric.matches("sum += shade_pbr_f0_lamp(").count();
                         assert!(lamps >= 2, "point and spot lights: {lamps}");
                         assert_eq!(fabric.matches("fn shade_pbr_f0_lamp(").count(), 1);
+                        let level0 = fabric_shader_source(&source, near_lamps, 0);
+                        assert!(!fabric.contains("fabric_sun"));
+                        if name == "full" {
+                            let (_, flagged) = level0.split_once("fabric_sun = true;").unwrap();
+                            let (sun, _) = flagged.split_once("fabric_sun = false;").unwrap();
+                            assert_eq!(sun.trim(), &level0[sun_call(&level0)]);
+                            // where lamps reach, after their loops
+                            if near_lamps {
+                                let sun = level0.find("fabric_sun = true;").unwrap();
+                                let spots = level0.find("lit += shade_spot_lights(").unwrap();
+                                assert!(sun > spots, "the sun before the lamps");
+                            }
+                        } else {
+                            assert!(!level0.contains("fabric_sun"));
+                        }
                         for (prepass, code) in [
                             (false, fabric.clone()),
+                            (false, fabric_shader_source(&source, near_lamps, 1)),
+                            (true, layered_pbr_scene::strip_prepassed_discard(&level0)),
+                            (false, level0),
                             (false, blended_if_whole(&fabric)),
                             (true, layered_pbr_scene::strip_prepassed_discard(&fabric)),
                         ] {
@@ -1795,7 +1814,7 @@ mod tests {
         let [full, mobile, low] = mobile_shading::every_scene_shader(SCENE_SHADER);
         for (shading, had_weave) in [(full, true), (mobile, true), (low, false)] {
             assert_eq!(shading.contains("= costume_weave("), had_weave);
-            let fabric = fabric_shader_source(&shading, true);
+            let fabric = fabric_shader_source(&shading, true, 2);
             assert!(!fabric.contains("= costume_weave("));
             assert!(!fabric.contains("mr_tex_sample.b * material.metal_rough.x"));
             assert!(fabric.contains("let wear = select(0.0, clamp(mr.b, 0.0, 1.0), own_map);"));

@@ -31,15 +31,18 @@ fn patch(eng: &mut EngineState, handle: u64, fabric: MaterialFabric) {
     assert!(eng.renderer.cache_model_if_static(handle, &[mesh]));
 }
 
+const SUN: [f64; 2] = [0.5, 0.866];
+
 /// The patch's picture, mean brightness and contrast over the middle of it.
 fn drawn(eng: &mut EngineState, handle: u64) -> (Vec<u8>, f64, f64) {
-    drawn_by(eng, handle, 3.0, &[])
+    drawn_by(eng, handle, SUN, 3.0, &[])
 }
 
 /// `drawn` by a sun of that strength and lamps, each its place and its strength.
 fn drawn_by(
     eng: &mut EngineState,
     handle: u64,
+    [x, z]: [f64; 2],
     sun: f64,
     lamps: &[([f32; 3], f32)],
 ) -> (Vec<u8>, f64, f64) {
@@ -48,7 +51,7 @@ fn drawn_by(
         r.begin_mode_3d(0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 24.0, 0.0);
         r.set_ambient_light(255.0, 255.0, 255.0, 0.1);
         r.set_env_intensity(0.0);
-        r.set_directional_light(0.5, 0.0, 0.866, 255.0, 255.0, 255.0, sun);
+        r.set_directional_light(x, 0.0, z, 255.0, 255.0, 255.0, sun);
         for ([x, y, z], strength) in lamps {
             r.add_point_light(*x, *y, *z, 4.0, 1.0, 1.0, 1.0, *strength);
         }
@@ -203,6 +206,54 @@ fn uneven_threads_keep_the_mean_brightness_of_the_fabric() {
 }
 
 #[test]
+fn thread_contrast_and_relief_change_the_same_weave() {
+    let Some(mut eng) = bare_engine() else { return };
+    register(&mut eng);
+    let cloth = MaterialFabric::new("plain_weave", 0.02);
+    let look = |thread_contrast, thread_relief| MaterialFabric {
+        thread_contrast,
+        thread_relief,
+        ..cloth.clone()
+    };
+    patch(&mut eng, 0x7001, cloth.clone());
+    patch(&mut eng, 0x7002, look(1.0, 1.0));
+    patch(&mut eng, 0x7003, look(1.8, 1.0));
+    patch(&mut eng, 0x7004, look(1.0, 0.5));
+
+    for level in [0, 1, 2] {
+        eng.renderer.set_fabric_detail(level);
+        let (plain, mean, contrast) = drawn(&mut eng, 0x7001);
+        let (neutral, ..) = drawn(&mut eng, 0x7002);
+        assert!(
+            plain == neutral,
+            "level {level}: unit scales changed the picture"
+        );
+        let (_, new_mean, stronger) = drawn(&mut eng, 0x7003);
+        println!("level {level}: contrast {contrast:.4} to {stronger:.4}, brightness {mean:.3} to {new_mean:.3}");
+        assert!(
+            stronger > contrast,
+            "level {level}: {contrast} to {stronger}"
+        );
+        assert!(
+            (new_mean - mean).abs() <= 0.03 * mean,
+            "level {level}: {mean} to {new_mean}"
+        );
+
+        // A low sun shows the difference between the yarns' slopes.
+        let low = [0.98, 0.2];
+        let (original, _, raised) = drawn_by(&mut eng, 0x7001, low, 3.0, &[]);
+        let (softer, _, soft) = drawn_by(&mut eng, 0x7004, low, 3.0, &[]);
+        println!("level {level}: low sun contrast {raised:.4} to {soft:.4}");
+        if bloom_shared::renderer::scene_shading_reduced() {
+            // Only the whole tile's spread is available without the normal map.
+            assert!(original != softer, "level {level}: relief had no effect");
+        } else {
+            assert!(soft < raised, "level {level}: {raised} to {soft}");
+        }
+    }
+}
+
+#[test]
 fn thread_shade_still_shows_with_four_threads_per_pixel() {
     let Some(mut eng) = bare_engine() else { return };
     // A finer weave keeps the patch filling the picture.
@@ -230,10 +281,11 @@ fn lamps_in_one_place_light_cloth_as_one_lamp() {
     for level in [2, 1] {
         eng.renderer.set_fabric_detail(level);
         for beside in [0.9, 1.1] {
-            let (one, ..) = drawn_by(&mut eng, 0x7001, 0.0, &[(flame, 3.0), (other, beside)]);
+            let (one, ..) = drawn_by(&mut eng, 0x7001, SUN, 0.0, &[(flame, 3.0), (other, beside)]);
             let (three, ..) = drawn_by(
                 &mut eng,
                 0x7001,
+                SUN,
                 0.0,
                 &[(flame, 1.0), (flame, 1.0), (other, beside), (flame, 1.0)],
             );

@@ -1981,7 +1981,7 @@ fn specialized_scene_shader_source(
 
 /// Whether the scene shader is the low-tier or mobile variant, whose shadow
 /// filters are their own (`mobile_shading`).
-pub(crate) fn scene_shading_reduced() -> bool {
+pub fn scene_shading_reduced() -> bool {
     low_tier::low_tier() || mobile_shading::mobile_shading_enabled()
 }
 

@@ -1425,6 +1425,8 @@ fn a_material_that_names_a_fabric_keeps_texcoord_1_and_the_fabric() {
                 tile_m: 0.04,
                 thread_width: 0.0,
                 thread_shade: 0.0,
+                thread_contrast: 1.0,
+                thread_relief: 1.0,
             }),
             "{label}"
         );
@@ -1434,6 +1436,13 @@ fn a_material_that_names_a_fabric_keeps_texcoord_1_and_the_fabric() {
             "{label}: a fabric's TEXCOORD_1 is kept exactly"
         );
     }
+    let with_threads = |fields: &str| {
+        let glb = named(
+            &format!(r#"{{"cloth":{{"fabric":"wool_tabby","tile_m":0.04,{fields}}}}}"#),
+            true,
+        );
+        load_gltf(&glb).unwrap().meshes[0].fabric.clone().unwrap()
+    };
     for (fields, expected) in [
         (r#""thread_width":0.2,"thread_shade":0.16"#, [0.2, 0.16]),
         (r#""thread_width":-1,"thread_shade":2"#, [0.0, 0.5]),
@@ -1441,14 +1450,27 @@ fn a_material_that_names_a_fabric_keeps_texcoord_1_and_the_fabric() {
         (r#""thread_width":"wide","thread_shade":null"#, [0.0, 0.0]),
         (r#""thread_shade":0.3"#, [0.0, 0.3]),
     ] {
-        let glb = named(
-            &format!(r#"{{"cloth":{{"fabric":"wool_tabby","tile_m":0.04,{fields}}}}}"#),
-            true,
-        );
-        let model = load_gltf(&glb).unwrap();
-        let fabric = model.meshes[0].fabric.as_ref().unwrap();
+        let fabric = with_threads(fields);
         assert_eq!(
             [fabric.thread_width, fabric.thread_shade],
+            expected,
+            "{fields}"
+        );
+    }
+    for (fields, expected) in [
+        (r#""thread_contrast":1.8,"thread_relief":0.5"#, [1.8, 0.5]),
+        (r#""thread_contrast":0,"thread_relief":3"#, [0.25, 2.0]),
+        (r#""thread_contrast":4,"thread_relief":-1"#, [3.0, 0.0]),
+        (
+            r#""thread_contrast":null,"thread_relief":"soft""#,
+            [1.0, 1.0],
+        ),
+        (r#""thread_relief":1.5"#, [1.0, 1.5]),
+        (r#""thread_contrast":0.7"#, [0.7, 1.0]),
+    ] {
+        let fabric = with_threads(fields);
+        assert_eq!(
+            [fabric.thread_contrast, fabric.thread_relief],
             expected,
             "{fields}"
         );
