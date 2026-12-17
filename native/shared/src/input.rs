@@ -102,7 +102,9 @@ pub struct PadSlots<K> {
 
 impl<K: PartialEq> PadSlots<K> {
     pub const fn new() -> Self {
-        Self { owners: [None, None, None, None] }
+        Self {
+            owners: [None, None, None, None],
+        }
     }
     /// The pad number of `key`, assigning the lowest free one if it has none.
     /// None when all are taken.
@@ -877,7 +879,11 @@ mod pad_contract_tests {
     use super::*;
 
     fn frame(buttons: u16, lx: f32) -> PadFrame {
-        PadFrame { kind: GAMEPAD_KIND_PLAYSTATION, axes: [lx, 0.0, 0.0, 0.0, 0.0, 0.0], buttons }
+        PadFrame {
+            kind: GAMEPAD_KIND_PLAYSTATION,
+            axes: [lx, 0.0, 0.0, 0.0, 0.0, 0.0],
+            buttons,
+        }
     }
 
     #[test]

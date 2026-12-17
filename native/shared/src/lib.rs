@@ -41,9 +41,9 @@ pub use bgpu::vertex_attr_array;
 // without one of them fails there, under its name (the engine's subset of bgpu's API).
 mod gpu_interface;
 pub mod handles;
-pub mod input;
 /// PlayStation pads from raw HID reports (parsing only, no I/O).
 pub mod hid_pads;
+pub mod input;
 pub mod locale;
 pub mod minimum;
 #[cfg(feature = "models3d")]

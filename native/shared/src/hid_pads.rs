@@ -145,7 +145,11 @@ fn crc32<'a>(bytes: impl Iterator<Item = &'a u8>) -> u32 {
     for &byte in bytes {
         crc ^= byte as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -236,7 +240,14 @@ mod tests {
         let f = parse_report(HidPadModel::DualSense, false, &r).unwrap();
         assert_eq!(f.kind, GAMEPAD_KIND_PLAYSTATION);
         assert_eq!(f.axes, [-1.0, 0.0, 1.0, -1.0, 1.0, 0.0]);
-        for b in [BUTTON_SOUTH, BUTTON_DPAD_RIGHT, BUTTON_LEFT_BUMPER, BUTTON_START, BUTTON_GUIDE, BUTTON_MISC] {
+        for b in [
+            BUTTON_SOUTH,
+            BUTTON_DPAD_RIGHT,
+            BUTTON_LEFT_BUMPER,
+            BUTTON_START,
+            BUTTON_GUIDE,
+            BUTTON_MISC,
+        ] {
             assert!(down(&f, b), "button {b}");
         }
         assert_eq!(f.buttons.count_ones(), 6);
@@ -275,7 +286,12 @@ mod tests {
         usb[7] = 0x01; // PS
         usb[8] = 128; // L2 half
         let f = parse_report(HidPadModel::DualShock4, false, &usb).unwrap();
-        assert!(down(&f, BUTTON_EAST) && down(&f, BUTTON_DPAD_DOWN) && down(&f, BUTTON_RIGHT_STICK) && down(&f, BUTTON_GUIDE));
+        assert!(
+            down(&f, BUTTON_EAST)
+                && down(&f, BUTTON_DPAD_DOWN)
+                && down(&f, BUTTON_RIGHT_STICK)
+                && down(&f, BUTTON_GUIDE)
+        );
         assert!((f.axes[4] - 128.0 / 255.0).abs() < 1e-6);
 
         let mut bt = vec![0u8; 547];
