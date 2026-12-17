@@ -1103,9 +1103,9 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     ];
     // The fuzz under light from all around, as each of the two writes its diffuse term.
     const AMBIENT: [(&str, &str); 2] = [
-        ("irradiance * base_color * kd * occlusion", "irradiance * (base_color * kd + fabric_sheen_ambient(n, v)) * occlusion"),
+        ("irradiance * base_color * kd * occlusion", "irradiance * (base_color * kd + fabric_sheen_ambient(n, v)) * (occlusion * fabric_sky_share())"),
         ("irradiance * light_diffuse * (vec3<f32>(1.0) - env_brdf) * occlusion",
-         "irradiance * (light_diffuse * (vec3<f32>(1.0) - env_brdf) + fabric_sheen_ambient(n, v)) * occlusion"),
+         "irradiance * (light_diffuse * (vec3<f32>(1.0) - env_brdf) + fabric_sheen_ambient(n, v)) * (occlusion * fabric_sky_share())"),
     ];
     let with_mr = base.contains(MR_SAMPLE);
     let full = base.contains(SHEET);
