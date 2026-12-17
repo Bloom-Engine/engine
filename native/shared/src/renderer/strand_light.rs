@@ -28,8 +28,11 @@ const GROOM_PROFILE: f32 = 2.0;
 /// Columns a ribbon takes: two across its front, which `strand_color` reads between, and two
 /// across its back.
 const COLUMNS: u32 = 4;
-/// Columns of the map; heads past them go below.
-const WIDEST: u32 = 8192;
+/// Ribbons side by side in the map; a head with more goes on in lines below, as do more heads.
+const PER_LINE: u32 = 2048;
+const WIDEST: u32 = PER_LINE * COLUMNS;
+/// Rows of the map (256 MB at the most); heads past them take longer steps.
+const DEEPEST: u32 = 4096;
 
 /// What a cached hair mesh keeps: the second vertex stream (column, place along it from 0 to 1 of
 /// the longest strand, its own length on that scale, columns).
@@ -85,9 +88,10 @@ fn stream_desc() -> gpu::VertexBufferLayout<'static> {
 pub(super) struct Placed {
     column: u32,
     columns: u32,
-    /// Its first row, and how many the longest strand takes.
+    /// Its first row, how many the longest strand takes, and its lines of ribbons.
     top: u32,
     steps: u32,
+    lines: u32,
     slot: u32,
 }
 
@@ -173,11 +177,12 @@ fn with_stream(source: &str) -> String {
         "        o.uv = in.uv;",
         "        o.uv = in.uv;\n        o.strand = in.strand;",
     );
-    replace_once(
+    let source = replace_once(
         source,
         "    out.uv = in.uv;",
         "    out.uv = in.uv;\n    out.strand = in.strand;",
-    )
+    );
+    format!("const PER_LINE: u32 = {PER_LINE}u;\n{source}")
 }
 
 /// The mesh unrolled into the map, lit as the scene lights it.
@@ -198,14 +203,23 @@ pub(super) fn light_shader(scene: &str) -> String {
     let source = replace_once(
         source,
         "        o.clip_position = c;",
-        "        o.clip_position = vec4<f32>(\n            \
-             (in.strand.x + 0.5 * (f32(face) + select(0.0, 1.0, in.uv.x > 0.5))) / in.strand.w * 2.0 - 1.0,\n            \
-             1.0 - in.strand.y * 2.0, 0.0, 1.0);",
+        "        o.clip_position = strand_texel(in, face);",
     );
     source
         + r#"
 // Pixels on screen between two samples, across the ribbon and along it.
 var<private> strand_pixels: vec2<f32>;
+
+// Where in its part of the map a vertex goes: the ribbons side by side, PER_LINE to a line.
+fn strand_texel(in: VertexInputScene, face: u32) -> vec4<f32> {
+    let ribbon = u32(in.strand.x + 0.5);
+    let ribbons = u32(in.strand.w + 0.5);
+    let across = f32(ribbon % PER_LINE) + 0.5 * (f32(face) + select(0.0, 1.0, in.uv.x > 0.5));
+    let down = f32(ribbon / PER_LINE) + in.strand.y;
+    return vec4<f32>(
+        across / f32(min(ribbons, PER_LINE)) * 2.0 - 1.0,
+        1.0 - down / f32((ribbons + PER_LINE - 1u) / PER_LINE) * 2.0, 0.0, 1.0);
+}
 
 @fragment
 fn fs_strand_light(unrolled: VertexOutputScene) -> @location(0) vec4<f32> {
@@ -251,10 +265,12 @@ fn strand_color(in: VertexOutputScene, front: bool) -> vec4<f32> {
     let at = clamp(in.strand.y * strand_place.y - 0.5, 0.0, last);
     let low = floor(at);
     // The samples lie at 0.36 and 0.64 across; a pixel beyond them goes on as they change.
-    let column = i32(strand_place.x + 4.0 * round(in.strand.x)) + select(2, 0, front);
+    let ribbon = u32(max(in.strand.x, 0.0) + 0.5);
+    let column = i32(strand_place.x) + i32(ribbon % PER_LINE) * 4 + select(2, 0, front);
     let side = (in.uv.x - 0.36) / 0.28;
-    let here = i32(strand_place.z + low);
-    let next = i32(strand_place.z + min(low + 1.0, last));
+    let line = strand_place.z + f32(ribbon / PER_LINE) * strand_place.y;
+    let here = i32(line + low);
+    let next = i32(line + min(low + 1.0, last));
     let a = mix(textureLoad(strand_map, vec2<i32>(column, here), 0).rgb,
                 textureLoad(strand_map, vec2<i32>(column + 1, here), 0).rgb, side);
     let b = mix(textureLoad(strand_map, vec2<i32>(column, next), 0).rgb,
@@ -303,7 +319,7 @@ impl Renderer {
         let (mut column, mut top, mut band) = (0, 0, 0);
         let mut size = (0, 0);
         let limit = self.device.limits().max_texture_dimension_2d;
-        let widest = limit.min(WIDEST);
+        let (widest, deepest) = (limit.min(WIDEST), limit.min(DEEPEST));
         let vp = mat4_multiply(
             self.current_proj_matrix_unjittered,
             self.current_view_matrix,
@@ -351,13 +367,16 @@ impl Renderer {
             let near = (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt();
             let per_metre = 0.5 * height as f32 * self.current_proj_matrix_unjittered[1][1].abs()
                 / near.max(0.05);
-            let steps = steps(strands.longest, per_metre, self.strand_light.spacing);
-            let columns = strands.rows * COLUMNS;
+            let columns = strands.rows.min(PER_LINE) * COLUMNS;
+            let lines = strands.rows.div_ceil(PER_LINE);
             if column + columns > widest {
                 (column, top, band) = (0, top + band, 0);
             }
-            if placed.len() == MAX_PLACED || columns > widest || top + steps > limit {
-                break;
+            // Longer steps where the map would grow too deep.
+            let room = (deepest - top) / lines;
+            let steps = steps(strands.longest, per_metre, self.strand_light.spacing).min(room);
+            if placed.len() == MAX_PLACED || columns > widest || steps < MIN_STEPS as u32 {
+                continue;
             }
             placed.insert(
                 id,
@@ -366,12 +385,13 @@ impl Renderer {
                     columns,
                     top,
                     steps,
+                    lines,
                     slot: placed.len() as u32,
                 },
             );
             column += columns;
-            band = band.max(steps);
-            size = (size.0.max(column), size.1.max(top + steps));
+            band = band.max(steps * lines);
+            size = (size.0.max(column), size.1.max(top + steps * lines));
         }
         (placed, size)
     }
@@ -432,7 +452,7 @@ impl Renderer {
                     place.column as f32,
                     place.top as f32,
                     place.columns as f32,
-                    place.steps as f32,
+                    (place.steps * place.lines) as f32,
                     0.0,
                     1.0,
                 );

@@ -54,10 +54,14 @@ fn engine() -> Option<EngineState> {
 /// Ribbons side by side, 10 cm long and bent towards the eye in the middle. Every third is wound
 /// the other way round, so it shows its back, and every second twists by half a turn in its last two
 /// steps, as hair does at its tips: there one triangle of a step shows its front and the other
-/// its back.
-fn cache_hair(eng: &mut EngineState) {
+/// its back. `unseen` more ribbons come first in the mesh, a metre above the picture.
+fn cache_hair(eng: &mut EngineState, unseen: u32) {
     let (mut vertices, mut indices) = (Vec::<Vertex3D>::new(), Vec::<u32>::new());
-    for ribbon in 0..RIBBONS {
+    for index in 0..unseen + RIBBONS {
+        let (ribbon, above) = match index.checked_sub(unseen) {
+            Some(ribbon) => (ribbon, 0.0),
+            None => (index % RIBBONS, 1.0),
+        };
         let base = vertices.len() as u32;
         let x = (ribbon as f32 - (RIBBONS - 1) as f32 * 0.5) * 0.004;
         let hue = ribbon as f32 * 2.399;
@@ -70,7 +74,7 @@ fn cache_hair(eng: &mut EngineState) {
                 vertices.push(Vertex3D {
                     position: [
                         x + (side as f32 - 0.5) * 0.0038 * twist.cos(),
-                        0.05 - 0.1 * v,
+                        above + 0.05 - 0.1 * v,
                         0.02 * (1.0 - bend * bend) + (side as f32 - 0.5) * 0.0038 * twist.sin(),
                     ],
                     // 17 degrees either way across, as a ribbon standing for a round lock has
@@ -189,11 +193,21 @@ fn compare(today: &[f32], other: &[f32]) -> (usize, f32, [f32; 3]) {
 
 #[test]
 fn hair_lit_along_its_strands_looks_as_hair_lit_per_pixel() {
+    looks_as_lit_per_pixel(0);
+}
+
+/// The map holds 2048 ribbons side by side: these are on its second line.
+#[test]
+fn hair_of_more_ribbons_than_the_map_is_wide_looks_the_same() {
+    looks_as_lit_per_pixel(2100);
+}
+
+fn looks_as_lit_per_pixel(unseen: u32) {
     let Some(mut eng) = engine() else {
         eprintln!("skip: no GPU adapter");
         return;
     };
-    cache_hair(&mut eng);
+    cache_hair(&mut eng, unseen);
     assert!(eng.renderer.set_fiber_material_profile("groom_fringe", 2.0));
     for turned in [false, true] {
         eng.renderer.set_strand_light(0.0);
@@ -217,7 +231,7 @@ fn a_mesh_that_is_not_groomed_hair_is_lit_per_pixel() {
         eprintln!("skip: no GPU adapter");
         return;
     };
-    cache_hair(&mut eng);
+    cache_hair(&mut eng, 0);
     eng.renderer.set_strand_light(2.0);
     assert_eq!(render(&mut eng, false).1, 0, "no groom profile is set");
 }
