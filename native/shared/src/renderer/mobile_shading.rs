@@ -24,10 +24,13 @@ const SHADE_MAIN_SCENE: &str =
 const AFTER_SHADE_MAIN_SCENE: &str = "@fragment\nfn fs_main_scene(";
 const SAMPLE_CASCADE: &str =
     "fn sample_cascade(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {";
+const SAMPLE_CASCADE_FILTERED: &str =
+    "fn sample_cascade_filtered(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {";
 const MOBILE_SAMPLE_CASCADE: &str =
     "fn sample_cascade(cascade: i32, shadow_uv: vec2<f32>, depth_ref: f32) -> f32 {
     let texel = 1.0 / vec2<f32>(textureDimensions(shadow_tex));
-    return pcf_tent4(cascade, shadow_uv, texel, depth_ref) * 0.25;
+    let lit = pcf_tent4(cascade, shadow_uv, texel, depth_ref) * 0.25;
+    return mix(lit, 1.0, cascade_edge_fade(cascade, shadow_uv));
 }
 ";
 
@@ -90,12 +93,23 @@ fn with_shading(source: &str, shading: &str) -> String {
             .find("\n}\n")
             .expect("sample_cascade without an end")
         + "\n}\n".len();
-    format!(
+    let source = format!(
         "{}{}{}",
         &source[..start],
         MOBILE_SAMPLE_CASCADE,
         &source[end..]
-    )
+    );
+    // The full filter the full `sample_cascade` wraps goes too: unused, but its text is still
+    // the pass's register budget on some compilers.
+    let start = source
+        .find(SAMPLE_CASCADE_FILTERED)
+        .expect("scene shader missing sample_cascade_filtered");
+    let end = start
+        + source[start..]
+            .find("\n}\n")
+            .expect("sample_cascade_filtered without an end")
+        + "\n}\n".len();
+    format!("{}{}", &source[..start], &source[end..])
 }
 
 #[cfg(test)]
@@ -119,8 +133,12 @@ mod tests {
         // the full shading's LUT and variance terms are gone
         assert!(!mobile.contains("brdf_lut_tex, brdf_lut_samp, vec2<f32>(n_dot_v_ibl"));
         assert!(!mobile.contains("sigma2_toksvig"));
-        // the shadow filter is the tent alone
+        // the shadow filter is the tent alone, faded at the last cascade's edge as the full one
         assert!(!mobile.contains("pcf_poisson16(cascade"));
+        assert!(mobile.contains("return mix(lit, 1.0, cascade_edge_fade(cascade, shadow_uv));"));
+        assert!(
+            SCENE_SHADER.contains("return mix(lit, 1.0, cascade_edge_fade(cascade, shadow_uv));")
+        );
         assert_eq!(mobile.matches(SAMPLE_CASCADE).count(), 1);
         // the markers the prepass, froxel and VSM variants rely on
         for marker in [

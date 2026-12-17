@@ -154,6 +154,7 @@ impl Renderer {
             // numbers.
             let scene_bounds =
                 scene.compute_shadow_bounds_with_refraction(self.imported_refraction_enabled);
+            crate::far_shadow::follow_camera(&mut self.shadow_map, self.current_camera_pos);
             self.shadow_map.compute_cascade_vps(
                 light_dir,
                 self.current_camera_pos,

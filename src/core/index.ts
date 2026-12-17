@@ -1080,9 +1080,9 @@ export function setNightVision(nitsPerUnit: number, blueShift: number = 0.35, co
  * the two camera cascades, which now split `setShadowDistance` between them),
  * and redrawn at most once every `refreshFrames` frames when the sun or the
  * static casters changed; between redraws it costs one texture lookup per
- * pixel beyond the shadow distance. Its sharpness is the cascade map size
- * (`setShadowMapSize`) over the rectangle as the sun sees it: 4096 texels over
- * 6 km is 1.5 m a texel. A half-extent `<= 0` turns it off.
+ * pixel beyond the shadow distance; its shadows fade out over the box's outer
+ * tenth. Sharpness: the map size (`setShadowMapSize`) over the box as the sun sees
+ * it (4096 over 6 km: 1.5 m). Half-extent <= 0: off. NaN centre: follows the camera.
  */
 export function setFarShadow(
   centerX: number, centerZ: number, halfX: number, halfZ: number,
