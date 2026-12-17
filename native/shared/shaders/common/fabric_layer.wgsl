@@ -341,7 +341,8 @@ fn fabric_facet(cosine: f32, facing: f32, cloth_cosine: f32) -> f32 {
 // yarns the difference is a fifth of the light at a high sun and more at a low one, and it
 // would change with distance.
 fn fabric_n_dot_l(n: vec3<f32>, l: vec3<f32>) -> f32 {
-    if (FABRIC_DETAIL < 1 || fabric_variance <= 1e-5) { return max(dot(n, l), 0.0); }
+    // The factors were fitted with the same shade even on a single facet.
+    if (FABRIC_DETAIL < 1 || fabric_variance <= 1e-5) { return fabric_lamp_n_dot_l(n, l); }
     let cloth = dot(fabric_under, l);
     if (cloth <= 0.0) { return 0.0; }
     let mean = dot(fabric_world_mean, l);

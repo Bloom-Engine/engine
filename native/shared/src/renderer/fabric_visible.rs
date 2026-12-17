@@ -120,6 +120,16 @@ pub fn visible_yarns(
     for value in height.iter_mut() {
         *value *= scale;
     }
+    let points = sample_points(edge, &height, &look);
+    fit_yarns(&points, albedo, sheen, fit)
+}
+
+fn turn(k: usize) -> f32 {
+    (k as f32 + 0.5) / AROUND as f32 * TAU
+}
+
+fn sample_points(edge: usize, height: &[f32], look: &[[f32; 2]]) -> Vec<Point> {
+    let wrap = |x: i32| x.rem_euclid(edge as i32) as usize;
     let h = |x: f32, y: f32| {
         let (ix, iy) = (x.floor(), y.floor());
         let (fx, fy) = (x - ix, y - iy);
@@ -130,10 +140,8 @@ pub fn visible_yarns(
     let (low, high) = height
         .iter()
         .fold((f32::MAX, f32::MIN), |(l, t), v| (l.min(*v), t.max(*v)));
-    // (far enough for the lowest ray asked about, a twentieth above the cloth's plane)
-    // A low ray may first meet a yarn several tiles away.
-    let reach = ((high - low) * 20.0).max(8.0).min((4 * edge) as f32);
-    let turn = |k: usize| (k as f32 + 0.5) / AROUND as f32 * TAU;
+    // The lowest ray rises one step in twenty. Only an extreme map needs a cap.
+    let reach = ((high - low) * 20.0).clamp(8.0, (64 * edge) as f32);
 
     let taken = SAMPLED.min(edge);
     let mut points = Vec::with_capacity(taken * taken);
@@ -180,7 +188,10 @@ pub fn visible_yarns(
             });
         }
     }
+    points
+}
 
+fn fit_yarns(points: &[Point], albedo: f32, sheen: f32, fit: &[[f32; 3]; 8]) -> VisibleYarns {
     let lobe = SheenLobe::new(fit);
     let direction = |cosine: f32, k: usize| {
         let sine = (1.0 - cosine * cosine).max(0.0).sqrt();
@@ -217,7 +228,7 @@ pub fn visible_yarns(
                         .collect();
                     let thrown = lit
                         .iter()
-                        .zip(&points)
+                        .zip(points)
                         .map(|(lit, p)| lit * throws(p) / p.n[2])
                         .sum::<f32>()
                         / area;
@@ -285,28 +296,7 @@ pub fn visible_yarns(
         }
         for (c, [levels, turns]) in [&mut out.base, &mut out.fuzz].into_iter().enumerate() {
             for j in 0..4 {
-                let [q0, q1, s0, s1, s2] = sums[j].map(|pair| pair[c]);
-                if s0 <= 1e-9 {
-                    continue;
-                }
-                // The smooth cloth's light turns with t too, the fuzz strongly. Fit the two
-                // parts of the factor together, and refit one when the other meets a bound.
-                let det = s0 * s2 - s1 * s1;
-                let (mut level, mut turned) = if det > 1e-6 * s0 * s0 {
-                    ((q0 * s2 - q1 * s1) / det, (q1 * s0 - q0 * s1) / det)
-                } else {
-                    ((q0 / s0).clamp(0.0, 4.0), 0.0)
-                };
-                if !(0.0..=4.0).contains(&level) {
-                    level = level.clamp(0.0, 4.0);
-                    turned = (q1 - level * s1) / s2;
-                }
-                // Neither side of the light (t = -1 or 1) may give a negative factor.
-                if turned.abs() > level {
-                    turned = turned.clamp(-level, level);
-                    level = ((q0 - turned * s1) / s0).clamp(0.0, 4.0);
-                    turned = turned.clamp(-level, level);
-                }
+                let (level, turned) = fit_column(sums[j].map(|pair| pair[c]));
                 levels[i][j] = level as f32;
                 turns[i][j] = turned as f32;
             }
@@ -316,6 +306,35 @@ pub fn visible_yarns(
         }
     }
     out
+}
+
+// The smooth cloth's light turns with t too, so fit both parts together.
+fn fit_column([q0, q1, s0, s1, s2]: [f64; 5]) -> (f64, f64) {
+    if s0 <= 1e-9 {
+        return (1.0, 0.0);
+    }
+    let det = s0 * s2 - s1 * s1;
+    if det <= 1e-6 * s0 * s0 {
+        return ((q0 / s0).clamp(0.0, 4.0), 0.0);
+    }
+    let level = (q0 * s2 - q1 * s1) / det;
+    let turned = (q1 * s0 - q0 * s1) / det;
+    if turned.abs() > level {
+        // One side would go negative. Fit the level with that side held at zero.
+        let sign = turned.signum();
+        let weight = s0 + 2.0 * sign * s1 + s2;
+        if weight <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let level = ((q0 + sign * q1) / weight).clamp(0.0, 4.0);
+        return (level, sign * level);
+    }
+    if !(0.0..=4.0).contains(&level) {
+        let level = level.clamp(0.0, 4.0);
+        let turned = (q1 - level * s1) / s2;
+        return (level, turned.clamp(-level, level));
+    }
+    (level, turned)
 }
 
 #[cfg(test)]
@@ -342,6 +361,29 @@ mod tests {
         let (packed, normal) = yarns(64, rise);
         let fit = super::super::fuzz_fit(0.5);
         visible_yarns(64, |_| 1.0, &packed, &normal, 0.2, 0.5, &fit)
+    }
+
+    #[test]
+    fn the_fit_holds_one_side_at_zero() {
+        // Fuzz at row 7, column 2 of the raised yarns below, with the light also reversed.
+        let (q0, q1) = (0.23581530, -0.04459393);
+        let (s0, s1, s2) = (0.96132199, 0.48012714, 0.50465636);
+        let expected = (q0 - q1) / (s0 - 2.0 * s1 + s2);
+        for side in [1.0, -1.0] {
+            let (level, turned) = fit_column([q0, side * q1, s0, side * s1, s2]);
+            assert!((level - expected).abs() < 1e-12);
+            assert_eq!(turned, -side * level);
+        }
+    }
+
+    #[test]
+    fn a_low_ray_meets_a_yarn_more_than_four_tiles_away() {
+        let mut height = [0.0; 64];
+        height[2 * 8 + 2] = 4.0;
+        let points = sample_points(8, &height, &[[1.0; 2]; 64]);
+        // From the origin the first direction meets the raised texel about 37 steps out.
+        let cosine = 0.05f32;
+        assert!(points[0].horizon[0] * (1.0 - cosine * cosine).sqrt() >= cosine);
     }
 
     /// The smallest maps a fabric may have.
