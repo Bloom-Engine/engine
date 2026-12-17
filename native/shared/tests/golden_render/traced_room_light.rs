@@ -586,3 +586,415 @@ fn traced_room_light_camera_cut_settles() {
         "the light does not settle within 30 frames of a camera cut: {settled_at:?}"
     );
 }
+
+/// A lamp under the ceiling of the shut room, the only light in it. Eight times the emission at an
+/// eighth of the exposure must light the room the same: the mesh cards once kept emission in 0..1,
+/// so a lamp of strength 8 looked bright and lit the room like strength 1.
+///
+/// With the probes (`set_traced_gi` off), which read the cards. The path tracer's kernel does not: a
+/// hit there gives the material's base colour times the mean of its emission, so nothing at all for
+/// this lamp, whose base colour is black. No sky and no sun, as the forward pass would light the
+/// shut room with its sky.
+///
+/// Writes the room at one exposure with both strengths, for the eye: `strength-1.png` and
+/// `strength-8.png` in the directory it prints.
+#[test]
+fn traced_room_light_follows_the_strength_of_a_lamp() {
+    let name = "traced_room_light_follows_the_strength_of_a_lamp";
+    let _guard = lock_rt_goldens();
+    let dir = golden_artifact_dir(name);
+    files::create_dir_all(&dir).expect("create the picture directory");
+    let dark_frame = |eng: &mut EngineState, exposure: f32, frames: u32| {
+        eng.renderer.set_manual_exposure(exposure);
+        render(eng, frames, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            let (e, a) = (INSIDE.eye, INSIDE.at);
+            r.begin_mode_3d(e[0], e[1], e[2], a[0], a[1], a[2], 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+        })
+    };
+    let mut light = Vec::new();
+    for strength in [1.0f32, 8.0] {
+        // (an engine each, so that nothing of one lamp is left in the other's history)
+        let Some(mut eng) = room_engine(name) else {
+            return;
+        };
+        eng.renderer.set_traced_gi(false);
+        eng.renderer.set_env_intensity(0.0);
+        add_plaza(&mut eng);
+        add_room(&mut eng, 0.0, true, true);
+        let lamp = add_box(&mut eng, [-0.6, 2.7, -0.6], [0.6, 2.8, 0.6], 0.0);
+        eng.scene
+            .set_material_emissive_factor(lamp, strength, strength, strength);
+        let (w, h, picture) = dark_frame(&mut eng, 2.0 / strength, 96);
+        let mean = centre_mean(w, h, &picture);
+        light.push((mean[0] + mean[1] + mean[2]) / 3.0);
+        let (w, h, picture) = dark_frame(&mut eng, 1.0, 8);
+        let file = dir.join(format!("strength-{strength}.png"));
+        files::save_buffer(&file, &picture, w, h, image::ColorType::Rgba8)
+            .expect("write the picture");
+    }
+    eprintln!(
+        "lamp in a shut room: strength 1 gives {:.4}, strength 8 at an eighth of the exposure \
+         {:.4}; pictures in {}",
+        light[0],
+        light[1],
+        dir.display()
+    );
+    assert!(
+        light[0] > 0.01,
+        "the lamp does not light the room: {light:?}"
+    );
+    let ratio = light[1] / light[0];
+    assert!(
+        (0.85..=1.15).contains(&ratio),
+        "the room does not follow the lamp: {light:?}, ratio {ratio:.3}"
+    );
+}
+
+/// The radiance that a `half`-sized square lamp (half a side) of radiance 1, facing down at `height`,
+/// gives a white diffuse floor at `x`, `z` from below its centre: the form factor of a parallel
+/// rectangle, summed over its four corners.
+fn square_lamp_form_factor(half: f64, height: f64, x: f64, z: f64) -> f64 {
+    let corner = |a: f64, b: f64| {
+        let (a, b) = (a / height, b / height);
+        let (ra, rb) = ((1.0 + a * a).sqrt(), (1.0 + b * b).sqrt());
+        (a / ra * (b / ra).atan() + b / rb * (a / rb).atan()) / std::f64::consts::TAU
+    };
+    let mut sum = 0.0;
+    for a in [half - x, half + x] {
+        for b in [half - z, half + z] {
+            sum += corner(a, b);
+        }
+    }
+    sum
+}
+
+/// Issue #655: a surface lights in the colour of its emission, whatever its base colour. A square lamp
+/// over a dark floor, nothing else: the floor below its centre must look as a floor does that itself
+/// glows with the radiance of the closed form, drawn through the same display curve.
+///
+/// With traced room light on: the path tracer's kernel took the base colour times the mean emission.
+/// (The path tracer has the same line and is no judge of it.) First writes a closed room with a small
+/// black lamp that glows like a flame, for the eye: `room-traced.png`, or `room-probes.png` below.
+#[test]
+fn traced_room_light_has_the_colour_of_the_glow() {
+    glow_against_the_closed_form("traced_room_light_has_the_colour_of_the_glow", true);
+}
+
+/// The same through the probes, which read the mesh cards.
+#[test]
+fn probe_room_light_has_the_colour_of_the_glow() {
+    glow_against_the_closed_form("probe_room_light_has_the_colour_of_the_glow", false);
+}
+
+fn glow_against_the_closed_form(name: &str, traced: bool) {
+    let _guard = lock_rt_goldens();
+    let dir = golden_artifact_dir(name);
+    files::create_dir_all(&dir).expect("create the picture directory");
+    let dark_frame = |eng: &mut EngineState, shot: Shot, exposure: f32| {
+        eng.renderer.set_manual_exposure(exposure);
+        render(eng, 96, move |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            let (e, a) = (shot.eye, shot.at);
+            r.begin_mode_3d(e[0], e[1], e[2], a[0], a[1], a[2], 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+        })
+    };
+    let dark_engine = || {
+        let mut eng = room_engine(name)?;
+        eng.renderer.set_traced_gi(traced);
+        eng.renderer.set_env_intensity(0.0);
+        Some(eng)
+    };
+    {
+        let file = if traced {
+            "room-traced.png"
+        } else {
+            "room-probes.png"
+        };
+        let Some(mut eng) = dark_engine() else {
+            return;
+        };
+        add_plaza(&mut eng);
+        add_room(&mut eng, 0.0, true, true);
+        let lamp = add_box(&mut eng, [-1.5, 0.9, 0.9], [-1.1, 1.3, 1.3], 0.02);
+        eng.scene.set_material_emissive_factor(lamp, 8.0, 3.2, 0.8);
+        let (w, h, picture) = dark_frame(&mut eng, INSIDE, 2.0);
+        files::save_buffer(dir.join(file), &picture, w, h, image::ColorType::Rgba8)
+            .expect("write the picture");
+    }
+    eprintln!("glow: pictures of a room in {}", dir.display());
+
+    let (half, height, floor) = (0.6f32, 1.5f32, 0.8f32);
+    // The floor below the lamp's centre, with the lamp above the picture.
+    let shot = Shot {
+        eye: [1.2, 1.0, 1.2],
+        at: [0.0, 0.0, 0.0],
+    };
+    let centre = |(w, h, rgba): (u32, u32, Vec<u8>)| {
+        let (mut sum, mut n) = ([0.0f64; 3], 0.0);
+        for y in h / 2 - h / 32..h / 2 + h / 32 {
+            for x in w / 2 - w / 32..w / 2 + w / 32 {
+                let i = ((y * w + x) * 4) as usize;
+                for c in 0..3 {
+                    sum[c] += f64::from(rgba[i + c]) / 255.0;
+                }
+                n += 1.0;
+            }
+        }
+        sum.map(|sum| sum / n)
+    };
+    // (the boxes are grown by SEAM on every side)
+    let seam = SEAM as f64;
+    let factor =
+        square_lamp_form_factor(half as f64 + seam, height as f64 - 2.0 * seam, 0.0, 0.0) as f32;
+    let mut failures = Vec::new();
+    for (lamp, base, glow) in [
+        ("black, orange glow", 0.0f32, [2.0f32, 0.8, 0.2]),
+        ("white, orange glow", 0.8, [2.0, 0.8, 0.2]),
+        ("black, white glow", 0.0, [2.0, 2.0, 2.0]),
+    ] {
+        let Some(mut eng) = dark_engine() else {
+            return;
+        };
+        add_box(&mut eng, [-6.0, -0.5, -6.0], [6.0, 0.0, 6.0], floor);
+        let node = add_box(
+            &mut eng,
+            [-half, height, -half],
+            [half, height + 0.1, half],
+            base,
+        );
+        eng.scene
+            .set_material_emissive_factor(node, glow[0], glow[1], glow[2]);
+        let lit = centre(dark_frame(&mut eng, shot, 2.0));
+
+        let Some(mut eng) = dark_engine() else {
+            return;
+        };
+        let node = add_box(&mut eng, [-6.0, -0.5, -6.0], [6.0, 0.0, 6.0], 0.0);
+        let [r, g, b] = glow.map(|glow| glow * floor * factor);
+        eng.scene.set_material_emissive_factor(node, r, g, b);
+        let expected = centre(dark_frame(&mut eng, shot, 2.0));
+
+        eprintln!("glow: traced {traced}, {lamp}: {lit:.3?}, closed form {expected:.3?}");
+        // Display values. The probes are coarser, and fade a hit with its distance.
+        let allowed = if traced { 0.05 } else { 0.10 };
+        if (0..3).any(|c| (lit[c] - expected[c]).abs() > allowed) {
+            failures.push(format!(
+                "traced {traced}, {lamp}: {lit:.3?}, not {expected:.3?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Issue #657: a floor bounces light in its colour, whichever way the colour is given: as the
+/// material's linear factor (the judge), as a picture in sRGB, or as the vertex colour, where the
+/// importer puts a model's base colour factor. The sun stands overhead and lights the floor alone; what
+/// is measured is a white wall, which has only the floor's light. Through the traced light and the path
+/// tracer.
+///
+/// And as strongly as the closed form says: a matt floor sends up its colour times the sun's light over
+/// pi, and the wall takes the share of its view that the floor fills. The judge is a wall that glows with
+/// the result.
+#[test]
+fn traced_room_light_bounces_a_picture_as_its_linear_colour() {
+    bounce_against_the_factor(
+        "traced_room_light_bounces_a_picture_as_its_linear_colour",
+        &["traced", "path tracer"],
+    );
+}
+
+/// The same through the probes, which read the mesh cards.
+#[test]
+fn probe_room_light_bounces_a_picture_as_its_linear_colour() {
+    bounce_against_the_factor(
+        "probe_room_light_bounces_a_picture_as_its_linear_colour",
+        &["probes"],
+    );
+}
+
+/// How much of what a point of the wall at (`x`, `y`) sees is the floor in front of it (5 m deep, 5 m
+/// to each side), by the cosine: the form factor of a rectangle at a right angle.
+fn floor_form_factor(x: f64, y: f64) -> f64 {
+    let steps = 200;
+    let d = 5.0 / f64::from(steps);
+    let mut sum = 0.0;
+    for i in -steps..steps {
+        for k in 0..steps {
+            let (dx, z) = ((f64::from(i) + 0.5) * d - x, (f64::from(k) + 0.5) * d);
+            let r2 = dx * dx + y * y + z * z;
+            sum += z * y / (std::f64::consts::PI * r2 * r2) * d * d;
+        }
+    }
+    sum
+}
+
+fn bounce_against_the_factor(name: &str, lights: &[&str]) {
+    let _guard = lock_rt_goldens();
+    let code = [188u8, 128, 60];
+    let linear = code.map(|code| {
+        let c = f32::from(code) / 255.0;
+        ((c + 0.055) / 1.055).powf(2.4)
+    });
+    let shot = Shot {
+        eye: [0.0, 1.0, -2.5],
+        at: [0.0, 1.0, 0.0],
+    };
+    let wall = |light: &str, given: &str| -> Option<[f64; 3]> {
+        let mut eng = room_engine(name)?;
+        eng.renderer.set_traced_gi(light == "traced");
+        eng.renderer.set_env_intensity(0.0);
+        if light == "path tracer" {
+            eng.renderer.set_path_tracing(1);
+        }
+        // The judge: no floor, and the wall glows with what the floor would give it.
+        let sun = 3.0f64;
+        let share = [-0.48f64, 0.0, 0.48]
+            .map(|x| [0.52, 1.0, 1.48].map(|y| floor_form_factor(x, y)))
+            .concat()
+            .iter()
+            .sum::<f64>()
+            / 9.0;
+        if given == "closed form" {
+            let node = add_box(&mut eng, [-3.0, 0.0, 0.0], [3.0, 3.0, 0.5], 0.0);
+            let glow =
+                linear.map(|floor| floor * 0.8 * (sun / std::f64::consts::PI * share) as f32);
+            eng.scene
+                .set_material_emissive_factor(node, glow[0], glow[1], glow[2]);
+        }
+        let floor = eng.scene.create_node();
+        eng.scene.set_visible(floor, given != "closed form");
+        let (mut vertices, indices) = box_mesh([-5.0, -0.5, -5.0], [5.0, 0.0, 5.0]);
+        if given == "vertex" {
+            for vertex in &mut vertices {
+                vertex.color = [linear[0], linear[1], linear[2], 1.0];
+            }
+        }
+        eng.scene.update_geometry(floor, vertices, indices);
+        eng.scene
+            .set_material_specular_glossiness_factor(floor, Some([0.0, 0.0, 0.0, 0.0]));
+        if given == "factor" {
+            eng.scene
+                .set_material_color(floor, linear[0], linear[1], linear[2], 1.0);
+        }
+        if given == "picture" {
+            let texels = [code[0], code[1], code[2], 255].repeat(16);
+            let picture = eng.renderer.register_texture(4, 4, &texels);
+            eng.scene.set_material_texture(floor, picture);
+        }
+        if given != "closed form" {
+            add_box(&mut eng, [-3.0, 0.0, 0.0], [3.0, 3.0, 0.5], 0.8);
+        }
+        eng.renderer.set_manual_exposure(1.0);
+        let (w, h, picture) = render(&mut eng, 96, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            let (e, a) = (shot.eye, shot.at);
+            r.begin_mode_3d(e[0], e[1], e[2], a[0], a[1], a[2], 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, sun);
+        });
+        Some(centre_mean(w, h, &picture))
+    };
+    let mut failures = Vec::new();
+    for &light in lights {
+        let Some(judge) = wall(light, "factor") else {
+            return;
+        };
+        eprintln!("bounce, {light}: factor {judge:.3?}");
+        let Some(form) = wall("probes", "closed form") else {
+            return;
+        };
+        eprintln!("bounce, {light}: closed form {form:.3?}");
+        // One bounce; the light that goes back to the floor and up again adds about 3 %.
+        if (0..3).any(|c| (judge[c] - form[c]).abs() > 0.03) {
+            failures.push(format!(
+                "{light}: {judge:.3?}, not the closed form's {form:.3?}"
+            ));
+        }
+        if judge[0] < 0.05 {
+            failures.push(format!(
+                "{light}: the floor does not light the wall: {judge:.3?}"
+            ));
+        }
+        for given in ["picture", "vertex"] {
+            let Some(seen) = wall(light, given) else {
+                return;
+            };
+            eprintln!("bounce, {light}: {given} {seen:.3?}");
+            if (0..3).any(|c| (seen[c] - judge[c]).abs() > 0.02) {
+                failures.push(format!("{light}, {given}: {seen:.3?}, not {judge:.3?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A white surface under an even white sky gives back the sky: the path tracer's diffuse and highlight
+/// together take nothing. The sky is a large box that glows evenly, the judge a surface that glows as
+/// brightly itself. (With its former surface the path tracer gave back 0.61 to 0.77 of it.)
+#[test]
+fn path_tracer_white_surface_gives_back_an_even_sky() {
+    let name = "path_tracer_white_surface_gives_back_an_even_sky";
+    let _guard = lock_rt_goldens();
+    let sky = 0.4f32;
+    let seen = |roughness: f32, lit: bool| -> Option<f64> {
+        let mut eng = room_engine(name)?;
+        eng.renderer.set_traced_gi(false);
+        eng.renderer.set_env_intensity(0.0);
+        let mut plate = |min: [f32; 3], max: [f32; 3], color: f32, glow: f32| {
+            let node = eng.scene.create_node();
+            let (vertices, indices) = box_mesh(min, max);
+            eng.scene.update_geometry(node, vertices, indices);
+            eng.scene.set_material_color(node, color, color, color, 1.0);
+            eng.scene.set_material_pbr(node, roughness, 0.0);
+            eng.scene
+                .set_material_emissive_factor(node, glow, glow, glow);
+        };
+        if lit {
+            plate([-2.0, -0.1, -2.0], [2.0, 0.0, 2.0], 1.0, 0.0);
+            // six sides, each facing in
+            for axis in 0..3 {
+                for side in [-1.0f32, 1.0] {
+                    let (mut min, mut max) = ([-21.0f32; 3], [21.0f32; 3]);
+                    min[axis] = side * 20.5 - 0.5;
+                    max[axis] = side * 20.5 + 0.5;
+                    plate(min, max, 0.0, sky);
+                }
+            }
+            eng.renderer.set_path_tracing(1);
+        } else {
+            plate([-2.0, -0.1, -2.0], [2.0, 0.0, 2.0], 0.0, sky);
+        }
+        eng.renderer.set_manual_exposure(1.0);
+        let (w, h, picture) = render(&mut eng, 160, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            r.begin_mode_3d(0.0, 1.5, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 40.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+        });
+        let mean = centre_mean(w, h, &picture);
+        Some((mean[0] + mean[1] + mean[2]) / 3.0)
+    };
+    let mut failures = Vec::new();
+    for roughness in [0.5f32, 0.8, 1.0] {
+        let (Some(white), Some(glowing)) = (seen(roughness, true), seen(roughness, false)) else {
+            return;
+        };
+        eprintln!("white surface, roughness {roughness}: {white:.3}, the sky {glowing:.3}");
+        // On screen 0.97 to 1.00 of the light is at most 0.01 less.
+        if (white - glowing).abs() > 0.02 {
+            failures.push(format!(
+                "roughness {roughness}: {white:.3}, not {glowing:.3}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

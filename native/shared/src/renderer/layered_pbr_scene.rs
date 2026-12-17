@@ -160,7 +160,7 @@ impl SceneLayeredPbrUniforms {
                 material.anisotropy_strength.clamp(0.0, 1.0),
                 anisotropy_cosine,
                 anisotropy_sine,
-                0.0,
+                if material.occlusion_uv1 { 1.0 } else { 0.0 },
             ],
             iridescence: [
                 material.iridescence_factor.clamp(0.0, 1.0),
@@ -262,6 +262,14 @@ fn layered_secondary_uv(in: VertexOutputScene) -> vec2<f32> {
         JOINT_DECLARATION,
         &declarations,
         "joint declaration",
+    );
+
+    source = replace_once(
+        source,
+        "    let occlusion_uv = material_uv(\n        in.uv,",
+        "    let occlusion_uv = material_uv(\n        \
+         select(in.uv, layered_secondary_uv(in), layered_material.anisotropy.w > 0.5),",
+        "occlusion UV",
     );
 
     if secondary_uv {
@@ -1315,7 +1323,7 @@ impl Renderer {
         }
         let uses_uv1 = bindings.into_iter().enumerate().any(|(slot, binding)| {
             usable[slot] && binding.is_some_and(|binding| binding.transform.tex_coord == 1)
-        });
+        }) || (material.occlusion_uv1 && has_secondary_tex_coords);
 
         if !self.ensure_scene_layered_pbr_resources() {
             return None;
@@ -1746,6 +1754,7 @@ mod tests {
             assert_eq!(source.matches("let layered_model_handedness =").count(), 2);
             assert!(source.contains("in.tangent.w * layered_model_handedness"));
             assert_eq!(source.contains("@location(7) secondary_uv"), secondary_uv);
+            assert!(source.contains("select(in.uv, layered_secondary_uv(in), layered_material"));
         }
     }
 

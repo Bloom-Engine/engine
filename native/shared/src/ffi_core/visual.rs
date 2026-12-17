@@ -510,6 +510,40 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_leaf_material_profile: leaf transmission by material name suffix, a share of the
+        // base colour per channel; a negative red brings back the engine's default
+        #[no_mangle]
+        pub extern "C" fn bloom_set_leaf_material_profile(
+            name: *const u8,
+            red: f64,
+            green: f64,
+            blue: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_set_leaf_material_profile", move || {
+                let share = (red >= 0.0).then(|| [red as f32, green as f32, blue as f32]);
+                engine()
+                    .renderer
+                    .set_leaf_material_profile($crate::string_header::str_from_header(name), share)
+                    as u8 as f64
+            })
+        }
+
+        // bloom_set_model_leaf_transmission: the same for one loaded model's meshes
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_leaf_transmission(
+            handle: f64,
+            red: f64,
+            green: f64,
+            blue: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_set_model_leaf_transmission", move || {
+                let share = (red >= 0.0).then(|| [red as f32, green as f32, blue as f32]);
+                engine()
+                    .renderer
+                    .set_model_leaf_transmission(handle.to_bits(), share) as u8 as f64
+            })
+        }
+
         #[no_mangle]
         pub extern "C" fn bloom_set_strand_light(pixels: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_strand_light", move || {

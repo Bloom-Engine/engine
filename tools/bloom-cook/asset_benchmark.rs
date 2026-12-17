@@ -131,8 +131,14 @@ pub(crate) fn benchmark_geometry_command(
     let archive = decode_geometry(&cooked_bytes)?;
 
     let source_import = benchmark(iterations, || {
-        let (document, buffers, images) = gltf::import(source)
-            .map_err(|error| format!("import source glTF {}: {error}", source.display()))?;
+        let failed =
+            |error: gltf::Error| format!("import source glTF {}: {error}", source.display());
+        let bytes = std::fs::read(source).map_err(|error| failed(error.into()))?;
+        let mut file = bloom_shared::models::parse_gltf_document(&bytes).map_err(failed)?;
+        let document = file.document;
+        let buffers =
+            gltf::import_buffers(&document, source.parent(), file.blob.take()).map_err(failed)?;
+        let images = gltf::import_images(&document, source.parent(), &buffers).map_err(failed)?;
         let buffer_bytes = buffers.iter().map(|buffer| buffer.0.len()).sum::<usize>();
         let image_bytes = images.iter().map(|image| image.pixels.len()).sum::<usize>();
         black_box((

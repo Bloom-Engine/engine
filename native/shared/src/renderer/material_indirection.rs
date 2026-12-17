@@ -987,6 +987,11 @@ impl MaterialIndirection {
         }
     }
 
+    /// A live material's record, as last allocated or updated.
+    pub fn material(&self, id: MaterialId) -> Option<GpuMaterialRecord> {
+        self.materials.records.resolve(id).0.copied()
+    }
+
     pub fn update_material(&mut self, id: MaterialId, record: GpuMaterialRecord) -> bool {
         let status = self.materials.update(id, record);
         if status != ResolveStatus::Resident {

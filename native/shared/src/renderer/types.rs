@@ -82,6 +82,7 @@ impl SceneMaterialUniforms {
             crate::models::StandardMaterialTextureSlot::COUNT],
         normal_scale: [f32; 2],
         occlusion_strength: f32,
+        leaf_through: Option<[f32; 3]>,
     ) -> Self {
         let mut uv_transforms = [[0.0; 4]; 10];
         for (slot, transform) in texture_transforms.iter().enumerate() {
@@ -91,6 +92,10 @@ impl SceneMaterialUniforms {
         uv_transforms[2][3] = normal_scale[0];
         uv_transforms[3][3] = normal_scale[1];
         uv_transforms[8][3] = occlusion_strength;
+        let leaf = crate::models::MaterialTextureParams::leaf_lanes(leaf_through);
+        uv_transforms[4][3] = leaf[0];
+        uv_transforms[5][3] = leaf[1];
+        uv_transforms[6][3] = leaf[2];
         Self {
             metal_rough: [
                 metallic,
@@ -1061,6 +1066,11 @@ pub(super) struct CardCaptureParams {
     pub(super) emissive: [f32; 4],   // rgb = emissive_factor, w = has_emissive_texture (0/1)
 }
 
+/// The share of the depth range that a mesh takes at most in its card views, around the middle. A side
+/// that lay exactly at depth 0 was cut off by rounding, and the opposite one at exactly 1 does not pass
+/// the depth test against the cleared 1: the card stayed empty (issue 662).
+const CARD_DEPTH_SHARE: f32 = 0.98;
+
 /// Ticket 013 V2 — orthographic projection for the 6 signed axes.
 /// `face_axis` encoding:
 ///   0 → +X, 1 → -X, 2 → +Y, 3 → -Y, 4 → +Z, 5 → -Z.
@@ -1078,48 +1088,57 @@ pub(super) fn build_card_ortho_v2(face_axis: u32, bmin: [f32; 3], bmax: [f32; 3]
     let cx = bmin[0] + bmax[0];
     let cy = bmin[1] + bmax[1];
     let cz = bmin[2] + bmax[2];
+    // Depth for one unit of length along an axis, and what the mesh's middle takes off 0.5. A mesh
+    // that is thin for its place (a flat floor high up) gets a deeper range than its size, or the
+    // rounding of its position would be larger than the margin.
+    let depth = |axis: usize| {
+        let size = bmax[axis] - bmin[axis];
+        let place = bmin[axis].abs().max(bmax[axis].abs());
+        CARD_DEPTH_SHARE / size.max(place * 1e-3).max(1e-4)
+    };
+    let middle = |axis: usize| (bmin[axis] + bmax[axis]) * 0.5 * depth(axis);
     match face_axis {
-        // +X → project onto YZ; depth 0 at bmax.x, 1 at bmin.x.
+        // +X → project onto YZ; depth from bmax.x to bmin.x.
         0 => [
-            [0.0, 0.0, -1.0 / wx, 0.0],
+            [0.0, 0.0, -depth(0), 0.0],
             [2.0 / wy, 0.0, 0.0, 0.0],
             [0.0, 2.0 / wz, 0.0, 0.0],
-            [-cy / wy, -cz / wz, bmax[0] / wx, 1.0],
+            [-cy / wy, -cz / wz, 0.5 + middle(0), 1.0],
         ],
-        // -X → flip u; depth 0 at bmin.x, 1 at bmax.x.
+        // -X → flip u; depth from bmin.x to bmax.x.
         1 => [
-            [0.0, 0.0, 1.0 / wx, 0.0],
+            [0.0, 0.0, depth(0), 0.0],
             [-2.0 / wy, 0.0, 0.0, 0.0],
             [0.0, 2.0 / wz, 0.0, 0.0],
-            [cy / wy, -cz / wz, -bmin[0] / wx, 1.0],
+            [cy / wy, -cz / wz, 0.5 - middle(0), 1.0],
         ],
-        // +Y → project onto XZ; depth 0 at bmax.y, 1 at bmin.y.
+        // +Y → project onto XZ; depth from bmax.y to bmin.y.
         2 => [
             [2.0 / wx, 0.0, 0.0, 0.0],
-            [0.0, 0.0, -1.0 / wy, 0.0],
+            [0.0, 0.0, -depth(1), 0.0],
             [0.0, 2.0 / wz, 0.0, 0.0],
-            [-cx / wx, -cz / wz, bmax[1] / wy, 1.0],
+            [-cx / wx, -cz / wz, 0.5 + middle(1), 1.0],
         ],
-        // -Y → flip u; depth 0 at bmin.y, 1 at bmax.y.
+        // -Y → flip u; depth from bmin.y to bmax.y.
         3 => [
             [-2.0 / wx, 0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0 / wy, 0.0],
+            [0.0, 0.0, depth(1), 0.0],
             [0.0, 2.0 / wz, 0.0, 0.0],
-            [cx / wx, -cz / wz, -bmin[1] / wy, 1.0],
+            [cx / wx, -cz / wz, 0.5 - middle(1), 1.0],
         ],
-        // +Z → project onto XY; depth 0 at bmax.z, 1 at bmin.z.
+        // +Z → project onto XY; depth from bmax.z to bmin.z.
         4 => [
             [2.0 / wx, 0.0, 0.0, 0.0],
             [0.0, 2.0 / wy, 0.0, 0.0],
-            [0.0, 0.0, -1.0 / wz, 0.0],
-            [-cx / wx, -cy / wy, bmax[2] / wz, 1.0],
+            [0.0, 0.0, -depth(2), 0.0],
+            [-cx / wx, -cy / wy, 0.5 + middle(2), 1.0],
         ],
-        // -Z → flip u; depth 0 at bmin.z, 1 at bmax.z.
+        // -Z → flip u; depth from bmin.z to bmax.z.
         _ => [
             [-2.0 / wx, 0.0, 0.0, 0.0],
             [0.0, 2.0 / wy, 0.0, 0.0],
-            [0.0, 0.0, 1.0 / wz, 0.0],
-            [cx / wx, -cy / wy, -bmin[2] / wz, 1.0],
+            [0.0, 0.0, depth(2), 0.0],
+            [cx / wx, -cy / wy, 0.5 - middle(2), 1.0],
         ],
     }
 }
@@ -1212,7 +1231,7 @@ pub(super) struct CardLightParams {
 pub(super) struct CardSlotMetaCpu {
     /// xyz = world-space card-face normal, w = signed axis (0..6 as f32).
     pub(super) normal_ws: [f32; 4],
-    /// Object-space AABB min (xyz) + padding (w).
+    /// Object-space AABB min (xyz); w = what the card's emission texture is multiplied by.
     pub(super) aabb_min: [f32; 4],
     /// Object-space AABB max (xyz) + padding (w).
     pub(super) aabb_max: [f32; 4],
@@ -1271,8 +1290,9 @@ pub(super) struct InstanceGiDataCpu {
     /// Flat albedo (per-mesh, pre-baked from material base-color).
     /// Used as a fallback when `card_slot.w < 0` (no card captured).
     pub(super) albedo: [f32; 3],
-    /// Scalar emissive luminance — multiplied by `albedo` at the hit.
-    pub(super) emissive_luma: f32,
+    /// The emission's red, linear; green and blue are `card_slot.yz`. Added at a hit as it is, not
+    /// multiplied by `albedo` (instance_emission.rs).
+    pub(super) emissive_r: f32,
     /// Flat world-space mesh normal. Rough — averaged over vertex
     /// normals at BLAS build time. Used when the card atlas is
     /// unavailable; ticket 013's textured path still drives lighting
@@ -1282,10 +1302,10 @@ pub(super) struct InstanceGiDataCpu {
     /// on the triangle back face must be skipped; one keeps both faces.
     pub(super) double_sided: f32,
     /// Ticket 013 — card slot for textured hit shading.
-    /// `card_slot.xy` = atlas slot coord (0..CARD_SLOTS_PER_ROW).
-    /// `card_slot.z` = dominant axis (0=X, 1=Y, 2=Z).
-    /// `card_slot.w` = flag (1.0 = card captured, 0.0 = no card → fall
-    /// back to `albedo` flat value).
+    /// `card_slot.x` = the first of the mesh's six slots.
+    /// `card_slot.yz` = the emission's green and blue (`emissive_r`).
+    /// `card_slot.w` = 0 for no card (fall back to the flat `albedo`); for a card, what its
+    /// emission texture is multiplied by, at least 1 (card_capture_pass.rs). Test it with > 0.5.
     pub(super) card_slot: [f32; 4],
     /// Object-space AABB min (xyz) + transmission absorption R (w). The HW paths
     /// transform hits into object space (hit.world_to_object) and
@@ -1465,6 +1485,7 @@ mod physical_uv_tests {
             transforms,
             [1.0, 1.0],
             1.0,
+            None,
         );
         assert_eq!(uniform.metal_rough[2], 2.0);
         assert_eq!(uniform.spec_gloss, factors);
@@ -1479,6 +1500,7 @@ mod physical_uv_tests {
             transforms,
             [0.5, 0.75],
             0.4,
+            None,
         );
         assert_eq!(ordinary.metal_rough[2], 1.0);
         assert_eq!(ordinary.uv_transforms[2][3], 0.5);
@@ -1521,6 +1543,38 @@ mod physical_uv_tests {
             let texture_uv = [clip_x * 0.5 + 0.5, 0.5 - clip_y * 0.5];
             assert!((texture_uv[0] - expected[axis as usize][0]).abs() < 1e-6);
             assert!((texture_uv[1] - expected[axis as usize][1]).abs() < 1e-6);
+        }
+    }
+
+    /// With the rounding of a fused multiply-add, as a GPU has it.
+    #[test]
+    fn card_captures_keep_every_side_inside_the_depth_range() {
+        let boxes = [
+            ([-1.501, 0.899, 0.899], [-1.099, 1.301, 1.301]), // lost its +Y and +Z sides
+            ([-0.601, 1.499, -0.601], [0.601, 1.601, 0.601]),
+            ([-5.0, 0.0, -5.0], [5.0, 0.0, 5.0]), // flat
+            ([900.0, 100.0, -900.0], [910.0, 100.0, -890.0]), // flat, far from the origin
+            ([-3.0, 2.0, 5.0], [7.0, 11.0, 19.0]),
+        ];
+        for (bmin, bmax) in boxes {
+            for axis in 0..CARD_AXES_PER_MESH {
+                let m = build_card_ortho_v2(axis, bmin, bmax);
+                for side in [bmin, bmax] {
+                    let depth = side[0].mul_add(
+                        m[0][2],
+                        side[1].mul_add(m[1][2], side[2].mul_add(m[2][2], m[3][2])),
+                    );
+                    assert!(
+                        (0.005..=0.995).contains(&depth),
+                        "{bmin:?}, view {axis}: {depth}"
+                    );
+                }
+                let near = |p: [f32; 3]| p[0] * m[0][2] + p[1] * m[1][2] + p[2] * m[2][2];
+                let k = (axis / 2) as usize;
+                if bmin[k] < bmax[k] {
+                    assert_eq!(near(bmax) < near(bmin), axis % 2 == 0, "view {axis}");
+                }
+            }
         }
     }
 

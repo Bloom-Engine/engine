@@ -218,6 +218,12 @@ impl SceneGraph {
             [params.normal_scale; 2],
             params.occlusion_strength,
         );
+        if let Some(node) = self.nodes.get_mut(handle) {
+            if node.material.leaf_through != params.leaf_through {
+                node.material.leaf_through = params.leaf_through;
+                node.mat_dirty = true;
+            }
+        }
     }
 
     pub fn set_material_texture_strengths(

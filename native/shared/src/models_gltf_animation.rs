@@ -199,8 +199,16 @@ pub(super) fn animation_from(
             let input_accessor = sampler.input();
             let output_accessor = sampler.output();
 
+            if !keys::readable(&channel) {
+                continue; // said in models_gltf_report.rs
+            }
             let timestamps = read_accessor_f32(&gltf, &buffer_data, &input_accessor);
-            let values = read_accessor_f32(&gltf, &buffer_data, &output_accessor);
+            let values = if output_accessor.data_type() == gltf::accessor::DataType::F32 {
+                read_accessor_f32(&gltf, &buffer_data, &output_accessor)
+            } else {
+                keys::integer_rotations(&channel, buffers)
+            };
+            let interpolation = sampler.interpolation();
 
             if let Some(&last) = timestamps.last() {
                 if last > duration {
@@ -221,16 +229,13 @@ pub(super) fn animation_from(
 
             match channel.target().property() {
                 gltf::animation::Property::Translation => {
-                    entry.0 = timestamps;
-                    entry.1 = values.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+                    (entry.0, entry.1) = keys::straight(timestamps, &values, interpolation, false);
                 }
                 gltf::animation::Property::Rotation => {
-                    entry.2 = timestamps;
-                    entry.3 = values.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+                    (entry.2, entry.3) = keys::straight(timestamps, &values, interpolation, true);
                 }
                 gltf::animation::Property::Scale => {
-                    entry.4 = timestamps;
-                    entry.5 = values.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+                    (entry.4, entry.5) = keys::straight(timestamps, &values, interpolation, false);
                 }
                 _ => {}
             }
@@ -239,8 +244,11 @@ pub(super) fn animation_from(
         for (joint_index, (trans_ts, translations, rot_ts, rotations, scale_ts, scales)) in
             node_channels
         {
-            // Use the longest timestamp array as the primary (for backward compat)
-            let timestamps = if rot_ts.len() >= trans_ts.len() && rot_ts.len() >= scale_ts.len() {
+            // The player reads the movement's keys at `timestamps`. (A bone that does not move keeps
+            // the longest of its other times there.)
+            let timestamps = if !translations.is_empty() {
+                trans_ts.clone()
+            } else if rot_ts.len() >= trans_ts.len() && rot_ts.len() >= scale_ts.len() {
                 rot_ts.clone()
             } else if trans_ts.len() >= scale_ts.len() {
                 trans_ts.clone()

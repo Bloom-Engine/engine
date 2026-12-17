@@ -150,6 +150,18 @@ fn avalanche(mut value: u64) -> u64 {
     value ^ (value >> 33)
 }
 
+/// What makes two scene materials the same GPU material.
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct SceneMaterialKey {
+    metal_rough: [u32; 4],
+    emissive: [u32; 4],
+    spec_gloss: [u32; 4],
+    pub(super) textures: [u32; 5],
+    texture_transforms: [u32; StandardMaterialTextureSlot::COUNT * 8],
+    texture_strengths: [u32; 3],
+    leaf_through: [u32; 3],
+}
+
 pub(super) fn scene_material_key(material: &PbrMaterial) -> SceneMaterialKey {
     let mut texture_transforms = [0; StandardMaterialTextureSlot::COUNT * 8];
     for (slot, transform) in material.texture_transforms.iter().enumerate() {
@@ -196,6 +208,8 @@ pub(super) fn scene_material_key(material: &PbrMaterial) -> SceneMaterialKey {
             material.normal_scale[1].to_bits(),
             material.occlusion_strength.to_bits(),
         ],
+        leaf_through: crate::models::MaterialTextureParams::leaf_lanes(material.leaf_through)
+            .map(f32::to_bits),
     }
 }
 

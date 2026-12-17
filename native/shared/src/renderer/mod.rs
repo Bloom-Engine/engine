@@ -64,6 +64,7 @@ pub fn build_cooked_color_mip_chain(
 }
 mod capability_api;
 mod card_capture_pass;
+mod instance_emission;
 use card_capture_pass::CardCaptureDraw;
 mod color_grade;
 mod cull_frame_stats;
@@ -619,6 +620,8 @@ pub struct Renderer {
     texture_bind_groups: Vec<gpu::BindGroup>,
     textures: Vec<gpu::Texture>,
     texture_sizes: Vec<(u32, u32)>,
+    /// The mean colour of a picture, linear (instance_emission.rs).
+    texture_means: std::collections::HashMap<u32, [f32; 3]>,
     /// Upload bytes an import has staged since it last waited for the GPU (`flush_import_uploads`).
     import_staged: u64,
     /// Stable IDs parallel to `textures`; index zero is the white fallback.
@@ -1798,6 +1801,8 @@ pub struct Renderer {
     detailed_surface: bool,
     alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
+    /// Leaf transmission set by a material's name suffix (`set_leaf_material_profile`).
+    leaf_profiles: Vec<(String, Option<[f32; 3]>)>,
     skin_profiles: skin_profile::SkinProfiles,
     fabric_layer: fabric_layer::FabricLayer,
     skin_scattering: skin_scattering::SkinScattering,
@@ -8089,6 +8094,7 @@ impl Renderer {
             texture_bind_groups,
             textures,
             texture_sizes,
+            texture_means: Default::default(),
             import_staged: 0,
             global_texture_ids: vec![material_indirection::TextureId::FALLBACK],
             mask_coverage_texture_count: 0,
@@ -8700,6 +8706,7 @@ impl Renderer {
                 composite: composite_pipeline_full,
             },
             surface_profiles: Default::default(),
+            leaf_profiles: Vec::new(),
             skin_profiles: Default::default(),
             fabric_layer: Default::default(),
             skin_scattering,
@@ -9588,10 +9595,11 @@ impl Renderer {
                 let ortho_vp = build_card_ortho_v2(axis, bmin, bmax);
                 let bc_w = if has_tex { 1.0 } else { 0.0 };
                 let em_w = if has_em { 1.0 } else { 0.0 };
+                let em = card_capture_pass::stored_emission(em_factor);
                 let params = CardCaptureParams {
                     ortho_vp,
                     base_color: [bc[0], bc[1], bc[2], bc_w],
-                    emissive: [em_factor[0], em_factor[1], em_factor[2], em_w],
+                    emissive: [em[0], em[1], em[2], em_w],
                 };
                 // Every axis/material capture is encoded into this same command
                 // buffer. Queue writes become visible before submission runs,
@@ -9616,36 +9624,10 @@ impl Renderer {
                     slot,
                 });
 
-                // Stash the world-space normal for the card-lighting
-                // pass. Object-space face normals are axis unit vectors
-                // signed by axis index:
-                //   0 → +X, 1 → -X, 2 → +Y, 3 → -Y, 4 → +Z, 5 → -Z.
-                // Transform by the upper-3×3 of the mesh transform to
-                // land in world space.
-                let mut n_os = [0.0_f32; 3];
-                match axis {
-                    0 => n_os[0] = 1.0,
-                    1 => n_os[0] = -1.0,
-                    2 => n_os[1] = 1.0,
-                    3 => n_os[1] = -1.0,
-                    4 => n_os[2] = 1.0,
-                    _ => n_os[2] = -1.0,
-                }
-                let t = &transform;
-                let nx = t[0][0] * n_os[0] + t[1][0] * n_os[1] + t[2][0] * n_os[2];
-                let ny = t[0][1] * n_os[0] + t[1][1] * n_os[1] + t[2][1] * n_os[2];
-                let nz = t[0][2] * n_os[0] + t[1][2] * n_os[1] + t[2][2] * n_os[2];
-                let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-4);
-                slot_meta_updates.push((
-                    slot,
-                    CardSlotMetaCpu {
-                        normal_ws: [nx / len, ny / len, nz / len, axis as f32],
-                        aabb_min: [bmin[0], bmin[1], bmin[2], 0.0],
-                        aabb_max: [bmax[0], bmax[1], bmax[2], 0.0],
-                        transform,
-                        normal_transform: card_normal_transform(&transform),
-                    },
-                ));
+                // What the card-lighting pass knows of this face.
+                let meta =
+                    card_capture_pass::card_slot_meta(axis, bmin, bmax, &transform, em_factor);
+                slot_meta_updates.push((slot, meta));
             }
             capture_index += 1;
         }
@@ -10077,7 +10059,7 @@ impl Renderer {
             let n = scene.nodes.get(h).unwrap();
             let e = n.material.emissive;
             let (first_slot, has_card) = match n.card_first_slot {
-                Some(s) => (s as f32, 1.0_f32),
+                Some(s) => (s as f32, card_capture_pass::emission_scale(e)),
                 None => (0.0, 0.0),
             };
             let shared_identity = n.shared_geometry_identity();
@@ -10113,9 +10095,10 @@ impl Renderer {
                 transparent_transport_enabled,
             );
             if !transport.active() {
-                albedo_sum[0] += n.flat_albedo[0];
-                albedo_sum[1] += n.flat_albedo[1];
-                albedo_sum[2] += n.flat_albedo[2];
+                let flat = self.instance_albedo(n, false);
+                for (sum, value) in albedo_sum.iter_mut().zip(flat) {
+                    *sum += value;
+                }
                 opaque_albedo_count = opaque_albedo_count.saturating_add(1);
             }
             if build_static_pt_geometry {
@@ -10162,12 +10145,16 @@ impl Renderer {
                     uses_uv1,
                 );
             }
+            let readable = runtime_texture_count != 0 && index_count != 0;
+            let kernel_surface = instance_emission::kernel_surface(&n.material);
+            let (glow, glow_picture) =
+                self.instance_emission(e, n.material.emissive_texture_idx, readable);
             instance_data.push(InstanceGiDataCpu {
-                albedo: n.flat_albedo,
-                emissive_luma: (e[0] + e[1] + e[2]) * (1.0 / 3.0),
+                albedo: self.instance_albedo(n, readable),
+                emissive_r: glow[0],
                 normal_ws: n.flat_normal_ws,
                 double_sided: if n.material.double_sided { 1.0 } else { 0.0 },
-                card_slot: [first_slot, 0.0, 0.0, has_card],
+                card_slot: [first_slot, glow[1], glow[2], has_card],
                 card_aabb_min: [
                     n.bounds_min[0],
                     n.bounds_min[1],
@@ -10186,17 +10173,11 @@ impl Renderer {
                     vertex_base,
                     index_base,
                     index_count,
-                    // Indices beyond the kernel's fixed array clamp to
-                    // white — same render as an unloaded texture.
-                    if (n.material.texture_idx as usize) < PT_MAX_TEXTURES {
-                        n.material.texture_idx
-                    } else {
-                        0
-                    },
+                    instance_emission::packed_pictures(n.material.texture_idx, glow_picture),
                 ],
                 mat_params: [
-                    n.material.roughness,
-                    n.material.metalness,
+                    kernel_surface[0],
+                    kernel_surface[1],
                     transport.transmission_weight,
                     transport.fresnel_pass,
                 ],
@@ -10339,7 +10320,7 @@ impl Renderer {
             }
             instance_data.push(InstanceGiDataCpu {
                 albedo: [1.0, 1.0, 1.0],
-                emissive_luma: 0.0,
+                emissive_r: 0.0,
                 normal_ws: [0.0, 1.0, 0.0],
                 double_sided: if mesh.double_sided { 1.0 } else { 0.0 },
                 card_slot: [0.0, 0.0, 0.0, 0.0],
@@ -12210,6 +12191,7 @@ impl Renderer {
             crate::models::StandardMaterialTextureSlot::COUNT],
         normal_scale: [f32; 2],
         occlusion_strength: f32,
+        leaf_through: Option<[f32; 3]>,
     ) -> gpu::Buffer {
         use crate::gpu::util::DeviceExt;
         let uniforms = SceneMaterialUniforms::new(
@@ -12223,6 +12205,7 @@ impl Renderer {
             texture_transforms,
             normal_scale,
             occlusion_strength,
+            leaf_through,
         );
         self.device
             .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -14384,6 +14367,7 @@ impl Renderer {
                     mesh.texture_params.transforms,
                     [mesh.texture_params.normal_scale; 2],
                     mesh.texture_params.occlusion_strength,
+                    self.leaf_share(mesh),
                 );
                 let material_bg = self.create_scene_material_bg(
                     base_color_idx,

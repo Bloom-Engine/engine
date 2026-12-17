@@ -368,10 +368,16 @@ fn eval_iridescence_sensitivity(optical_path_difference_nm: f32, shift: Vec3) ->
         * (-4.5282e9 * phase_squared).exp();
     xyz /= 1.0685e-7;
 
+    xyz_to_linear_rgb(xyz)
+}
+
+/// CIE XYZ to linear Rec.709. Khronos' sample writes the matrix by columns, as GLSL does; taken for
+/// rows it was transposed here and in both shaders, and the film's colours were wrong.
+fn xyz_to_linear_rgb(xyz: Vec3) -> Vec3 {
     Vec3::new(
-        3.240_454_2 * xyz.x - 0.969_266 * xyz.y + 0.055_643_4 * xyz.z,
-        -1.537_138_5 * xyz.x + 1.876_010_8 * xyz.y - 0.204_025_9 * xyz.z,
-        -0.498_531_4 * xyz.x + 0.041_556 * xyz.y + 1.057_225_2 * xyz.z,
+        3.240_454_2 * xyz.x - 1.537_138_5 * xyz.y - 0.498_531_4 * xyz.z,
+        -0.969_266 * xyz.x + 1.876_010_8 * xyz.y + 0.041_556 * xyz.z,
+        0.055_643_4 * xyz.x - 0.204_025_9 * xyz.y + 1.057_225_2 * xyz.z,
     )
 }
 
@@ -513,18 +519,210 @@ fn default_tangent(normal: Vec3) -> Vec3 {
     }
 }
 
-/// Energy-normalized Burley diffuse, including its `1/pi` normalization.
+/// Views (by the root of their cosine) and roughnesses of the table of highlight shares.
+const SHARE_VIEWS: usize = 33;
+const SHARE_ROUGHNESSES: usize = 33;
+
+/// What the GGX highlight gives back of an even white sky, for an F0 and F90: `f0 * x + f90 * y`.
+struct HighlightShares {
+    by_view: Vec<[f32; 2]>,
+    /// The mean over all views, by the cosine, for each roughness.
+    mean: Vec<[f32; 2]>,
+}
+
+fn mix2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+/// The place of `x` (0 to 1) in a row of `count` values: the one before, and how far past it.
+fn table_place(x: f32, count: usize) -> (usize, f32) {
+    let x = x.clamp(0.0, 1.0) * (count - 1) as f32;
+    let before = (x as usize).min(count - 2);
+    (before, x - before as f32)
+}
+
+fn roughness_place(perceptual_roughness: f32) -> (usize, f32) {
+    table_place(
+        (perceptual_roughness - MIN_PERCEPTUAL_ROUGHNESS) / (1.0 - MIN_PERCEPTUAL_ROUGHNESS),
+        SHARE_ROUGHNESSES,
+    )
+}
+
+impl HighlightShares {
+    fn get() -> &'static Self {
+        static TABLE: std::sync::OnceLock<HighlightShares> = std::sync::OnceLock::new();
+        TABLE.get_or_init(Self::compute)
+    }
+
+    fn compute() -> Self {
+        let mut by_view = Vec::with_capacity(SHARE_VIEWS * SHARE_ROUGHNESSES);
+        let mut mean = Vec::with_capacity(SHARE_ROUGHNESSES);
+        for row in 0..SHARE_ROUGHNESSES {
+            let roughness = MIN_PERCEPTUAL_ROUGHNESS
+                + (1.0 - MIN_PERCEPTUAL_ROUGHNESS) * row as f32 / (SHARE_ROUGHNESSES - 1) as f32;
+            let start = by_view.len();
+            for column in 0..SHARE_VIEWS {
+                let root = column as f32 / (SHARE_VIEWS - 1) as f32;
+                by_view.push(highlight_share(root * root, roughness));
+            }
+            // 2 E(cos) cos d(cos)
+            let steps = 512;
+            let mut sum = [0.0f32; 2];
+            for step in 0..steps {
+                let n_dot = (step as f32 + 0.5) / steps as f32;
+                let (at, past) = table_place(n_dot.sqrt(), SHARE_VIEWS);
+                let share = mix2(by_view[start + at], by_view[start + at + 1], past);
+                sum[0] += 2.0 * share[0] * n_dot / steps as f32;
+                sum[1] += 2.0 * share[1] * n_dot / steps as f32;
+            }
+            mean.push(sum);
+        }
+        Self { by_view, mean }
+    }
+
+    fn share(&self, n_dot: f32, perceptual_roughness: f32) -> [f32; 2] {
+        let (column, past_column) = table_place(n_dot.max(0.0).sqrt(), SHARE_VIEWS);
+        let (row, past_row) = roughness_place(perceptual_roughness);
+        let at = |row: usize| {
+            let start = row * SHARE_VIEWS + column;
+            mix2(self.by_view[start], self.by_view[start + 1], past_column)
+        };
+        mix2(at(row), at(row + 1), past_row)
+    }
+
+    fn mean(&self, perceptual_roughness: f32) -> [f32; 2] {
+        let (row, past) = roughness_place(perceptual_roughness);
+        mix2(self.mean[row], self.mean[row + 1], past)
+    }
+}
+
+/// One entry of the table, by the visible-normal sampler: `F * G2/G1` without F, split by Schlick's
+/// power into what belongs to F0 and what to F90.
+fn highlight_share(n_dot_v: f32, perceptual_roughness: f32) -> [f32; 2] {
+    integrate_highlight(n_dot_v, perceptual_roughness, 64, 128, |v_dot_h| {
+        let grazing = (1.0 - v_dot_h).powi(5);
+        [1.0 - grazing, grazing]
+    })
+}
+
+/// The highlight's share of an even white sky, for a pair of Fresnel terms by the half angle.
+fn integrate_highlight(
+    n_dot_v: f32,
+    perceptual_roughness: f32,
+    rows: u32,
+    columns: u32,
+    fresnel: impl Fn(f32) -> [f32; 2],
+) -> [f32; 2] {
+    let n_dot_v = n_dot_v.max(1e-4);
+    let view = Vec3::new((1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v);
+    let alpha = perceptual_roughness * perceptual_roughness;
+    let g1 = smith_g1(n_dot_v, alpha);
+    let mut sum = [0.0f32; 2];
+    for row in 0..rows {
+        for column in 0..columns {
+            let sample = [
+                (row as f32 + 0.5) / rows as f32,
+                (column as f32 + 0.5) / columns as f32,
+            ];
+            let half = sample_ggx_vndf(view, alpha, sample);
+            let n_dot_l = reflect(-view, half).z;
+            if n_dot_l > 0.0 && g1 > 0.0 {
+                let weight = v_smith(n_dot_v, n_dot_l, alpha) * 4.0 * n_dot_v * n_dot_l / g1;
+                let terms = fresnel(view.dot(half).clamp(0.0, 1.0));
+                sum[0] += weight * terms[0];
+                sum[1] += weight * terms[1];
+            }
+        }
+    }
+    let count = (rows * columns) as f32;
+    [sum[0] / count, sum[1] / count]
+}
+
+/// The matt part of a white dielectric, with its `1/pi`, for a highlight of `f0` and `f90`.
 ///
-/// The original Disney form can return more than one unit of directional
-/// albedo for a rough surface at grazing view. The Frostbite normalization
-/// fades to `1/1.51` at roughness one and keeps the lobe reciprocal.
-#[inline]
-pub fn burley_diffuse(n_dot_l: f32, n_dot_v: f32, l_dot_h: f32, perceptual_roughness: f32) -> f32 {
-    let fd90 = 0.5 + 2.0 * l_dot_h * l_dot_h * perceptual_roughness;
-    let light = 1.0 + (fd90 - 1.0) * (1.0 - n_dot_l).powi(5);
-    let view = 1.0 + (fd90 - 1.0) * (1.0 - n_dot_v).powi(5);
-    let energy_factor = 1.0 + (1.0 / 1.51 - 1.0) * perceptual_roughness;
-    light * view * energy_factor / std::f32::consts::PI
+/// It gets what the highlight leaves over, for the view and for the light, so a white surface gives
+/// back exactly what it gets, at every roughness and view, and the two directions can be exchanged:
+/// `(1 - E(v)) (1 - E(l)) / (pi (1 - mean E))` (Kelemen and Szirmay-Kalos 2001). This follows from
+/// energy conservation alone. It is not the formula of the engine's shaders, which this tool is to
+/// judge; with no highlight it is Lambert's `1/pi`.
+///
+/// Before December 2026 this was Frostbite's normalized Burley diffuse behind two interface
+/// transmissions. That gave back 0.61 to 0.77 of an even white sky, and the path tracer, which had
+/// been ported from here, agreed with it.
+pub fn matt_diffuse(
+    n_dot_l: f32,
+    n_dot_v: f32,
+    perceptual_roughness: f32,
+    f0: f32,
+    f90: f32,
+) -> f32 {
+    let table = HighlightShares::get();
+    let left = |share: [f32; 2]| (1.0 - f0 * share[0] - f90 * share[1]).clamp(0.0, 1.0);
+    let view = left(table.share(n_dot_v, perceptual_roughness));
+    let light = left(table.share(n_dot_l, perceptual_roughness));
+    let mean = left(table.mean(perceptual_roughness));
+    view * light / (mean.max(1e-4) * std::f32::consts::PI)
+}
+
+/// [`matt_diffuse`] below a thin film, whose Fresnel is no mix of an F0 and an F90: the shares of this
+/// one material, kept for the last materials asked for. By its strongest colour, like the rest.
+fn matt_diffuse_below_film(material: LayeredMaterial, n_dot_l: f32, n_dot_v: f32) -> f32 {
+    const KEPT: usize = 8;
+    struct Film {
+        key: [u32; 8],
+        by_view: [f32; SHARE_VIEWS],
+        mean: f32,
+    }
+    thread_local! {
+        static FILMS: std::cell::RefCell<std::collections::VecDeque<Film>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let f0 = material.dielectric_f0();
+    let key = [
+        material.base.perceptual_roughness,
+        material.specular_factor,
+        f0.x,
+        f0.y,
+        f0.z,
+        material.iridescence_factor,
+        material.iridescence_ior,
+        material.iridescence_thickness_nm,
+    ]
+    .map(f32::to_bits);
+    let share = |by_view: &[f32; SHARE_VIEWS], n_dot: f32| {
+        let (at, past) = table_place(n_dot.max(0.0).sqrt(), SHARE_VIEWS);
+        by_view[at] + (by_view[at + 1] - by_view[at]) * past
+    };
+    FILMS.with_borrow_mut(|films| {
+        if !films.iter().any(|film| film.key == key) {
+            let by_view = std::array::from_fn(|column| {
+                let root = column as f32 / (SHARE_VIEWS - 1) as f32;
+                integrate_highlight(
+                    root * root,
+                    material.base.perceptual_roughness,
+                    32,
+                    64,
+                    |v_dot_h| [1.0 - material.dielectric_transmission(v_dot_h), 0.0],
+                )[0]
+            });
+            let steps = 512;
+            let mean: f32 = (0..steps)
+                .map(|step| {
+                    let n_dot = (step as f32 + 0.5) / steps as f32;
+                    2.0 * share(&by_view, n_dot) * n_dot / steps as f32
+                })
+                .sum();
+            films.truncate(KEPT - 1);
+            films.push_front(Film { key, by_view, mean });
+        }
+        let film = films
+            .iter()
+            .find(|film| film.key == key)
+            .expect("just kept");
+        let left = |share: f32| (1.0 - share).clamp(0.0, 1.0);
+        left(share(&film.by_view, n_dot_v)) * left(share(&film.by_view, n_dot_l))
+            / (left(film.mean).max(1e-4) * std::f32::consts::PI)
+    })
 }
 
 /// Evaluate the version-1 base layer for one view/light pair.
@@ -558,15 +756,16 @@ pub fn evaluate_base_brdf(
     let visibility = v_smith(n_dot_v, n_dot_l, alpha);
     let specular = fresnel * distribution * visibility;
 
-    let diffuse_factor = burley_diffuse(n_dot_l, n_dot_v, v_dot_h, material.perceptual_roughness);
-    // Diffuse crosses the dielectric boundary twice. Gating it by both the
-    // view-side and light-side interface transmission is reciprocal and
-    // prevents grazing specular from stacking on top of full diffuse energy.
-    let view_transmission = Vec3::ONE - fresnel_schlick(n_dot_v, f0);
-    let light_transmission = Vec3::ONE - fresnel_schlick(n_dot_l, f0);
-    let diffuse_albedo =
-        material.base_color * (1.0 - material.metallic) * view_transmission * light_transmission;
-    let diffuse = diffuse_albedo * diffuse_factor;
+    // The metal share has no matt part; the dielectric share has its own highlight to leave room for.
+    let diffuse = material.base_color
+        * (1.0 - material.metallic)
+        * matt_diffuse(
+            n_dot_l,
+            n_dot_v,
+            material.perceptual_roughness,
+            DIELECTRIC_F0,
+            1.0,
+        );
     let brdf_cos = (specular + diffuse) * n_dot_l;
 
     let specular_weight = f0.element_sum() / 3.0;
@@ -668,20 +867,21 @@ pub fn evaluate_layered_brdf_with_tangent(
     {
         let base_fresnel = material.base_fresnel(v_dot_h);
         let base_specular = base_fresnel * base_distribution * base_visibility;
-        let diffuse_factor = burley_diffuse(
-            n_dot_l,
-            n_dot_v,
-            v_dot_h,
-            material.base.perceptual_roughness,
-        );
         // Khronos specifies max(R,G,B) for colored dielectric Fresnel so the
-        // diffuse complement cannot create an inverse color. Applying the
-        // complement at both interfaces keeps the diffuse term reciprocal.
-        let diffuse_albedo = material.base.base_color
-            * (1.0 - material.base.metallic)
-            * material.dielectric_transmission(n_dot_v)
-            * material.dielectric_transmission(n_dot_l);
-        (diffuse_albedo * diffuse_factor, base_specular)
+        // diffuse complement cannot create an inverse color.
+        let diffuse_factor = if material.has_iridescence() {
+            matt_diffuse_below_film(material, n_dot_l, n_dot_v)
+        } else {
+            matt_diffuse(
+                n_dot_l,
+                n_dot_v,
+                material.base.perceptual_roughness,
+                1.0 - material.dielectric_transmission(1.0),
+                1.0 - material.dielectric_transmission(0.0),
+            )
+        };
+        let diffuse = material.base.base_color * (1.0 - material.base.metallic) * diffuse_factor;
+        (diffuse, base_specular)
     } else {
         let base = evaluate_base_brdf(material.base, normal, view, light);
         (base.diffuse, base.specular)
@@ -1076,6 +1276,120 @@ mod tests {
             maximum.max_element() <= 1.02,
             "white-furnace gain: {maximum:?} at {maximum_case:?}"
         );
+    }
+
+    /// Nothing is lost either: a white surface gives back an even white sky.
+    #[test]
+    fn white_dielectric_gives_back_an_even_white_sky() {
+        for roughness in [0.04, 0.12, 0.25, 0.38, 0.5, 0.8, 1.0] {
+            let base = BaseMaterial {
+                base_color: Vec3::ONE,
+                metallic: 0.0,
+                perceptual_roughness: roughness,
+            };
+            let diamond = LayeredMaterial {
+                ior: 2.42,
+                ..LayeredMaterial::from_base(base)
+            };
+            for n_dot_v in [0.1, 0.25, 0.5, 0.8, 1.0] {
+                for (name, reflected) in [
+                    ("base", integrate_white_furnace(base, n_dot_v, 96, 192)),
+                    (
+                        "diamond",
+                        integrate_layered_white_furnace(diamond, n_dot_v, 96, 192),
+                    ),
+                ] {
+                    assert!(
+                        (reflected - Vec3::ONE).abs().max_element() <= 0.01,
+                        "{name}, roughness {roughness}, view {n_dot_v}: {reflected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Below a thin film too, for the colour that the film reflects most at that view; the others may
+    /// miss what the film takes from them.
+    #[test]
+    fn white_below_a_thin_film_keeps_its_light() {
+        for (film_ior, thickness) in [(1.3, 400.0), (1.3, 200.0), (1.8, 300.0), (2.0, 550.0)] {
+            for roughness in [0.3, 0.6, 1.0] {
+                let film = LayeredMaterial {
+                    iridescence_factor: 1.0,
+                    iridescence_ior: film_ior,
+                    iridescence_thickness_nm: thickness,
+                    ..LayeredMaterial::from_base(BaseMaterial {
+                        base_color: Vec3::ONE,
+                        metallic: 0.0,
+                        perceptual_roughness: roughness,
+                    })
+                };
+                for n_dot_v in [0.15, 0.4, 0.7, 1.0] {
+                    let reflected = integrate_layered_white_furnace(film, n_dot_v, 96, 192);
+                    assert!(
+                        (0.9..=1.01).contains(&reflected.max_element()),
+                        "film {film_ior}, {thickness} nm, roughness {roughness}, \
+                         view {n_dot_v}: {reflected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The white point of Rec.709 (D65) is white.
+    #[test]
+    fn xyz_matrix_keeps_white_white() {
+        let white = xyz_to_linear_rgb(Vec3::new(0.950_47, 1.0, 1.088_83));
+        assert!(white.abs_diff_eq(Vec3::ONE, 1e-3), "{white:?}");
+    }
+
+    /// The light of a sunlit floor on a wall beside it, against the textbook's form factor of a
+    /// rectangle for a patch at a right angle to it. Both surfaces without a highlight, so that the
+    /// closed form holds; through the evaluator for the sun on the floor and the floor on the wall.
+    #[test]
+    fn sunlit_floor_lights_a_wall_as_the_closed_form_says() {
+        let matt = |color: Vec3, roughness: f32| LayeredMaterial {
+            specular_factor: 0.0,
+            ..LayeredMaterial::from_base(BaseMaterial {
+                base_color: color,
+                metallic: 0.0,
+                perceptual_roughness: roughness,
+            })
+        };
+        let (floor, wall) = (Vec3::new(0.5, 0.2, 0.05), Vec3::splat(0.8));
+        let (depth, side, height, sun) = (5.0f32, 5.0f32, 1.0f32, 3.0f32);
+        let pi = std::f32::consts::PI;
+        let far = depth.hypot(height);
+        let form_factor =
+            2.0 * ((side / height).atan() - height / far * (side / far).atan()) / (2.0 * pi);
+        let expected = wall * floor * sun / pi * form_factor;
+        for roughness in [0.3, 1.0] {
+            let steps = 200;
+            let d = side / steps as f32;
+            let mut radiance = Vec3::ZERO;
+            for i in -steps..steps {
+                for k in 0..steps {
+                    // From the wall's patch (normal +Z, at the height over the floor) to the floor.
+                    let to_floor = Vec3::new((i as f32 + 0.5) * d, -height, (k as f32 + 0.5) * d);
+                    let distance = to_floor.length();
+                    let light = to_floor / distance;
+                    let up =
+                        evaluate_layered_brdf(matt(floor, roughness), Vec3::Y, -light, Vec3::Y)
+                            .brdf_cos
+                            * sun;
+                    let solid_angle = d * d * -light.y / (distance * distance);
+                    radiance +=
+                        evaluate_layered_brdf(matt(wall, roughness), Vec3::Z, Vec3::Z, light)
+                            .brdf_cos
+                            * up
+                            * solid_angle;
+                }
+            }
+            assert!(
+                ((radiance - expected) / expected).abs().max_element() <= 0.01,
+                "roughness {roughness}: {radiance:?}, closed form {expected:?}"
+            );
+        }
     }
 
     #[test]
