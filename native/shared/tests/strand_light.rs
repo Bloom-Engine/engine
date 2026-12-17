@@ -19,7 +19,7 @@ const HAIR: u64 = 0x4A12_0001;
 const RIBBONS: u32 = 24;
 const STEPS: u32 = 9;
 
-fn engine() -> Option<EngineState> {
+fn engine(size: u32) -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         backend_options: gpu::BackendOptions::from_env_or_default(),
@@ -31,12 +31,17 @@ fn engine() -> Option<EngineState> {
     if adapter.get_info().device_type == gpu::DeviceType::Cpu {
         return None;
     }
+    // What the high tier asks for, where the adapter has it: lamps with shadow maps need that tier.
+    let high = gpu::Features::EXPERIMENTAL_RAY_QUERY
+        | gpu::Features::TEXTURE_BINDING_ARRAY
+        | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+        required_features: adapter.features() & high,
         required_limits: adapter.limits(),
         ..Default::default()
     }))
     .ok()?;
-    let mut eng = EngineState::new(Renderer::new_headless(device, queue, SIZE, SIZE));
+    let mut eng = EngineState::new(Renderer::new_headless(device, queue, size, size));
     let r = &mut eng.renderer;
     r.set_taa_enabled(false);
     r.set_render_scale(1.0);
@@ -156,17 +161,21 @@ fn render(eng: &mut EngineState, turned: bool) -> (Vec<f32>, usize) {
         }
         eng.end_frame();
     }
+    let image = captured(&dir);
+    (image, eng.renderer.strand_light_draws())
+}
+
+/// The HDR picture a frame left in `dir`, which goes with it.
+fn captured(dir: &std::path::Path) -> Vec<f32> {
     let data = std::fs::read(dir.join("hdr-scene.pfm")).expect("HDR capture");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(dir);
     let body = data
         .splitn(4, |b| *b == b'\n')
         .nth(3)
         .expect("a PFM header");
-    let image = body
-        .chunks_exact(4)
+    body.chunks_exact(4)
         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .collect();
-    (image, eng.renderer.strand_light_draws())
+        .collect()
 }
 
 /// Over the pixels `today` has hair in: how many, the mean of `today`, and the mean, the 99th
@@ -203,7 +212,7 @@ fn hair_of_more_ribbons_than_the_map_is_wide_looks_the_same() {
 }
 
 fn looks_as_lit_per_pixel(unseen: u32) {
-    let Some(mut eng) = engine() else {
+    let Some(mut eng) = engine(SIZE) else {
         eprintln!("skip: no GPU adapter");
         return;
     };
@@ -227,11 +236,177 @@ fn looks_as_lit_per_pixel(unseen: u32) {
 
 #[test]
 fn a_mesh_that_is_not_groomed_hair_is_lit_per_pixel() {
-    let Some(mut eng) = engine() else {
+    let Some(mut eng) = engine(SIZE) else {
         eprintln!("skip: no GPU adapter");
         return;
     };
     cache_hair(&mut eng, 0);
     eng.renderer.set_strand_light(2.0);
     assert_eq!(render(&mut eng, false).1, 0, "no groom profile is set");
+}
+
+/// The picture the edge is measured in: 512 pixels, 1 mm each at the hair, which is drawn four
+/// times as large (40 cm long, its ribbons 15 mm wide).
+const EDGE_SIZE: u32 = 512;
+const BOARD: u64 = 0x4A12_0002;
+
+/// The hair under one lamp with a shadow map, with or without a board that hides the lamp from
+/// one half. The lamp is in the plane of the board's edge, so the edge of its shadow is a straight
+/// line at `at`: across the strands, or along them.
+fn render_edge(eng: &mut EngineState, along: bool, at: f32, board: bool) -> Vec<f32> {
+    let dir = std::env::temp_dir().join(format!("bloom-strand-edge-{}", std::process::id()));
+    // A lamp's map is not drawn again in every frame.
+    let frames = 12;
+    for f in 0..frames {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 0.0, 1.62, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 18.0, 0.0);
+        r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+        // From the side the edge runs to, and both out of the picture.
+        let (lamp, centre) = if along {
+            ([at, 0.9, 0.9], [at + 0.15, 0.6, 0.6])
+        } else {
+            ([-0.9, at, 0.9], [-0.6, at + 0.15, 0.6])
+        };
+        r.add_point_light_with_shadow(lamp[0], lamp[1], lamp[2], 4.0, 1.0, 1.0, 1.0, 20.0);
+        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 4.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(HAIR, [0.0; 3], 4.0, [1.0, 1.0, 1.0, 1.0]);
+        if board {
+            r.draw_model_cached(BOARD, centre, 1.0, [0.0, 0.0, 0.0, 1.0]);
+        }
+        if f + 1 == frames {
+            r.screenshot_requested = true;
+            r.pending_quality_capture_dir = Some(dir.to_string_lossy().into_owned());
+        }
+        eng.end_frame();
+    }
+    captured(&dir)
+}
+
+/// How wide the shadow's edge is, 10 to 90 % of the way, in pixels: the light the board leaves,
+/// as a share, over the rows (or the columns, for an edge along the strands).
+fn edge_width(eng: &mut EngineState, along: bool, at: f32) -> f32 {
+    let lit = render_edge(eng, along, at, false);
+    let shadowed = render_edge(eng, along, at, true);
+    let size = EDGE_SIZE as usize;
+    let profile: Vec<f32> = (size / 2 - 60..size / 2 + 60)
+        .filter_map(|line| {
+            let (mut a, mut b, mut n) = (0.0, 0.0, 0);
+            for other in size * 2 / 5..size * 3 / 5 {
+                let (x, y) = if along { (line, other) } else { (other, line) };
+                let i = (y * size + x) * 3;
+                let light: f32 = lit[i..i + 3].iter().sum();
+                if light > 0.02 {
+                    a += shadowed[i..i + 3].iter().sum::<f32>();
+                    b += light;
+                    n += 1;
+                }
+            }
+            (n > 20).then(|| a / b)
+        })
+        .collect();
+    let (low, high) = profile
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+    assert!(high - low > 0.5, "no shadow on the hair: {low} to {high}");
+    // Where the profile first and last is between, to a part of a pixel.
+    let share: Vec<f32> = profile.iter().map(|v| (v - low) / (high - low)).collect();
+    let rising = share[share.len() - 1] > 0.5;
+    let share: Vec<f32> = if rising {
+        share
+    } else {
+        share.into_iter().rev().collect()
+    };
+    let cross = |level: f32| {
+        let i = share
+            .iter()
+            .position(|v| *v >= level)
+            .expect("it rises")
+            .max(1);
+        i as f32 - (share[i] - level) / (share[i] - share[i - 1]).max(1e-6)
+    };
+    cross(0.9) - cross(0.1)
+}
+
+/// An engine with the hair, the board and one lamp's shadow map; none where lamps have none.
+fn edge_engine(spacing: f32) -> Option<EngineState> {
+    let mut eng = engine(EDGE_SIZE)?;
+    eng.renderer.set_shadows_enabled(true);
+    if !eng.renderer.set_local_light_shadows(1, 1024) {
+        return None;
+    }
+    cache_hair(&mut eng, 0);
+    let vertices: Vec<Vertex3D> = [[-0.15, -0.15], [0.15, -0.15], [0.15, 0.15], [-0.15, 0.15]]
+        .iter()
+        .map(|p: &[f32; 2]| Vertex3D {
+            position: [p[0], p[1], 0.0],
+            normal: [0.0, 0.0, 1.0],
+            color: [1.0; 4],
+            uv: [0.0; 2],
+            joints: [0.0; 4],
+            weights: [0.0; 4],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+        })
+        .collect();
+    let mesh = MeshData {
+        material_name: None,
+        vertices: vertices.into(),
+        indices: vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2],
+        secondary_tex_coords: None,
+        fabric: None,
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 0.0,
+        roughness_factor: 1.0,
+        emissive_factor: [0.0; 3],
+        alpha_mode: MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: true,
+        transmission: Default::default(),
+        layered_pbr: Default::default(),
+        morph: None,
+    };
+    assert!(eng.renderer.cache_model_if_static(BOARD, &[mesh]));
+    assert!(eng.renderer.set_fiber_material_profile("groom_fringe", 2.0));
+    eng.renderer.set_strand_light(spacing);
+    Some(eng)
+}
+
+/// A hard shadow edge on the hair is softer from the map. Measured on an M1 Max, 10 to 90 %:
+/// across the strands 3 px lit per pixel, 4 to 6 with a sample every 4 px, 6 to 12 with one every
+/// 8; along them 1 to 3 px, and 1 to 6 with the map (a ribbon is 15 px wide here).
+#[test]
+fn a_hard_shadow_edge_on_hair() {
+    if edge_engine(0.0).is_none() {
+        eprintln!("skip: no shadow maps for lamps here");
+        return;
+    }
+    for along in [false, true] {
+        let mut today = 0.0;
+        for spacing in if along {
+            vec![0.0, 8.0]
+        } else {
+            vec![0.0, 4.0, 8.0]
+        } {
+            // The edge at three places, for where it falls between two samples.
+            let widths = [0.008, 0.0107, 0.0133].map(|at| {
+                let mut eng = edge_engine(spacing).expect("as before");
+                edge_width(&mut eng, along, at)
+            });
+            let widest = widths.iter().copied().fold(0.0, f32::max);
+            println!("edge along {along}, every {spacing} px: 10-90 % over {widths:.1?} px");
+            if spacing == 0.0 {
+                today = widest;
+            }
+            let room = if along { 15.0 } else { 1.5 * spacing };
+            assert!(widest <= today + room + 0.5, "{widest} px against {today}");
+        }
+    }
 }

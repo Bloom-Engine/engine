@@ -19,7 +19,7 @@ pub(super) struct StrandRows {
     pub rows: u32,
     /// Per vertex: its row, and metres along the ribbon's middle from its first step.
     pub coords: Vec<[f32; 2]>,
-    /// Per vertex: a glTF tangent, across the ribbon, whose bitangent runs back along the hair.
+    /// Per vertex: a glTF tangent, across the ribbon, whose bitangent runs along the hair.
     /// The way along turns evenly from step to step, where the triangles' own jumps.
     pub tangents: Vec<[f32; 4]>,
     /// Per ribbon: its length in metres.
@@ -183,7 +183,7 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
             for &i in pair {
                 let side = unit(cross(along, vertices[i as usize].normal));
                 let sign = if dot(side, across) < 0.0 { -1.0 } else { 1.0 };
-                out.tangents[i as usize] = [side[0] * sign, side[1] * sign, side[2] * sign, -sign];
+                out.tangents[i as usize] = [side[0] * sign, side[1] * sign, side[2] * sign, sign];
             }
         }
         if at <= 1e-6 {
@@ -265,7 +265,7 @@ mod tests {
 
     /// The way along the hair as the scene shader has it from a tangent (`set_strand_flow`).
     fn along(vertex: &Vertex3D, tangent: [f32; 4]) -> [f32; 3] {
-        cross(vertex.normal, [tangent[0], tangent[1], tangent[2]]).map(|v| -tangent[3] * v)
+        cross(vertex.normal, [tangent[0], tangent[1], tangent[2]]).map(|v| tangent[3] * v)
     }
 
     #[test]

@@ -339,6 +339,7 @@ impl Renderer {
                 .is_some_and(|name| self.surface_profiles[0].matching(name) == Some(GROOM_PROFILE));
             if !groom
                 || !command.skinned
+                || !mesh.double_sided // the hair pass draws both faces
                 || mesh.alpha_mode != MaterialAlphaMode::Blend
                 || mesh.layered_material_bg.is_some()
                 || mesh.transmission.is_active()
@@ -365,8 +366,12 @@ impl Renderer {
             let eye = self.current_camera_pos;
             let gap = [0, 1, 2].map(|k| (min[k] - eye[k]).max(eye[k] - max[k]).max(0.0));
             let near = (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt();
-            let per_metre = 0.5 * height as f32 * self.current_proj_matrix_unjittered[1][1].abs()
-                / near.max(0.05);
+            // A metre of the mesh, in pixels: the draw's scale is in its matrix.
+            let x = command.model[0];
+            let scale = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+            let per_metre =
+                scale * 0.5 * height as f32 * self.current_proj_matrix_unjittered[1][1].abs()
+                    / near.max(0.05);
             let columns = strands.rows.min(PER_LINE) * COLUMNS;
             let lines = strands.rows.div_ceil(PER_LINE);
             if column + columns > widest {
@@ -541,6 +546,7 @@ impl Renderer {
             size.0.max(old.0),
             size.1.max(old.1).next_multiple_of(128).min(limit),
         );
+        eprintln!("bloom: strand light map {} x {}", size.0, size.1);
         let texture = self.device.create_texture(&gpu::TextureDescriptor {
             label: Some("strand_light_map"),
             size: gpu::Extent3d {

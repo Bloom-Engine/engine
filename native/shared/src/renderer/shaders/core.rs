@@ -543,9 +543,9 @@ fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, tangent: ve
     // Only its direction counts: near the eye a pixel's step is far below what counts as a tangent.
     let way = dv - normal*dot(normal,dv);
     strand_flow = safe_scene_tangent(way / max(max(abs(way.x), max(abs(way.y), abs(way.z))), 1e-12));
-    // Tangents run across the card; from them the direction does not jump between its triangles.
+    // Where the mesh has tangents their bitangent is that way, and does not jump between triangles.
     if (dot(tangent.xyz, tangent.xyz) > 0.0001) {
-        strand_flow = safe_scene_tangent(-tangent.w * cross(normal, tangent.xyz));
+        strand_flow = safe_scene_tangent(tangent.w * cross(normal, tangent.xyz));
     }
 }
 
