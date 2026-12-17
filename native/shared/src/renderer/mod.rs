@@ -13455,7 +13455,7 @@ impl Renderer {
                 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
                 frame_readback: &mut frame_readback,
             };
-            let result = if crate::profiler::serial_passes() {
+            let result = if ctx.profiler.serial_passes() {
                 g.execute_between(&mut ctx, |c| {
                     crate::profiler::serial_split(&c.r.device, &c.r.queue, c.encoder)
                 })

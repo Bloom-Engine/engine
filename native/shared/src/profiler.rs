@@ -70,6 +70,8 @@ struct Readback {
 pub struct Profiler {
     pub enabled: bool,
     pub gpu_enabled: bool,
+    /// This engine's [`serial_passes`], where set (`set_serial_passes`).
+    serial: Option<bool>,
 
     open_cpu: HashMap<&'static str, CpuSample>,
     frame: Vec<FrameSample>,
@@ -360,6 +362,7 @@ impl Profiler {
         Self {
             enabled: false,
             gpu_enabled: false,
+            serial: None,
             open_cpu: HashMap::new(),
             frame: Vec::new(),
             rolling: HashMap::new(),
@@ -429,6 +432,18 @@ impl Profiler {
         }
         self.timestamp_period_ns = queue.get_timestamp_period();
         self.gpu_enabled = true;
+    }
+
+    /// Whether this engine's frame graph waits for the GPU after each node ([`serial_passes`]).
+    pub fn serial_passes(&self) -> bool {
+        self.serial.unwrap_or_else(serial_passes)
+    }
+
+    /// `Some(on)` sets [`Profiler::serial_passes`] for this engine alone, whatever the environment
+    /// says; `None` gives it back to the environment. For a test that times one pass's own work
+    /// (`ray_scene_timing`) while other engines run in the same process.
+    pub fn set_serial_passes(&mut self, on: Option<bool>) {
+        self.serial = on;
     }
 
     pub fn set_enabled(&mut self, on: bool) {
