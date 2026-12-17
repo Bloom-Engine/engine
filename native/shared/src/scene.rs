@@ -2964,21 +2964,15 @@ impl SceneGraph {
                 continue;
             }
             let prepassed = prepassed_pipeline.is_some() && node.depth_prepassed();
-            let leaf = node.material.alpha_mode == MaterialAlphaMode::Mask;
-            let key = (
-                layered_material.is_some(),
-                uses_uv1,
-                prepassed,
-                layout,
-                leaf,
-            );
+            let at = (layout, node.material.alpha_mode == MaterialAlphaMode::Mask);
+            let key = (layered_material.is_some(), uses_uv1, prepassed, at);
             if current_pipeline != Some(key) {
                 if let (Some(layered), Some(_)) = (layered, layered_material) {
                     pass.set_pipeline(layered.opaque_pipeline(uses_uv1, prepassed, layout));
                 } else if let (true, Some(prepassed_pipeline)) = (prepassed, prepassed_pipeline) {
-                    pass.set_pipeline(prepassed_pipeline.get_leaf(layout, leaf));
+                    pass.set_pipeline(prepassed_pipeline.get_leaf(layout, at.1));
                 } else {
-                    pass.set_pipeline(base_pipeline.get_leaf(layout, leaf));
+                    pass.set_pipeline(base_pipeline.get_leaf(layout, at.1));
                 }
                 current_pipeline = Some(key);
             }

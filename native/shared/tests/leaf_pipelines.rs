@@ -3,8 +3,29 @@
 //! A green card lit only from behind: as a cut-out it lets the sun through (the leaf's
 //! transmission), as an opaque material it stays as dark as its front's ambient.
 
-#[allow(unused_imports)]
-use super::*;
+use bloom_shared::engine::EngineState;
+use bloom_shared::gpu;
+use bloom_shared::models::{MaterialAlphaMode, MeshData};
+use bloom_shared::renderer::{Renderer, Vertex3D};
+
+/// `frames` frames drawn by `draw`; the last one's picture (width, height, bytes).
+fn render(
+    eng: &mut EngineState,
+    frames: u32,
+    mut draw: impl FnMut(&mut EngineState),
+) -> (u32, u32, Vec<u8>) {
+    let mut shot = None;
+    for i in 0..frames {
+        eng.begin_frame();
+        draw(eng);
+        eng.renderer.screenshot_requested = i + 1 == frames;
+        eng.end_frame();
+        if i + 1 == frames {
+            shot = eng.renderer.screenshot_data.take();
+        }
+    }
+    shot.expect("a headless picture")
+}
 
 const OPAQUE_CARD: u64 = 0x1EAF_0001;
 const CUTOUT_CARD: u64 = 0x1EAF_0002;
@@ -81,7 +102,7 @@ fn card_brightness(eng: &mut EngineState, handle: u64) -> f64 {
 
 #[test]
 fn a_cut_out_card_lets_the_sun_through_and_an_opaque_one_does_not() {
-    let Some(mut eng) = try_engine() else {
+    let Some(mut eng) = engine_sized(256) else {
         eprintln!("skip: no GPU device");
         return;
     };

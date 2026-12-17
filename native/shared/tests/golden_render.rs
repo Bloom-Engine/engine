@@ -59,8 +59,6 @@ mod joint_pages;
 mod layered_pbr_motion;
 #[path = "golden_render/layered_pbr_parity.rs"]
 mod layered_pbr_parity;
-#[path = "golden_render/leaf_pipelines.rs"]
-mod leaf_pipelines;
 #[path = "golden_render/lighting_upload.rs"]
 mod lighting_upload;
 #[path = "golden_render/local_light_shadows.rs"]
