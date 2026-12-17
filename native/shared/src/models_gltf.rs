@@ -67,6 +67,8 @@ use texture_semantics::srgb_material_image_indices;
 struct MeshInstance {
     transform: [[f32; 4]; 4],
     cast_shadow: bool,
+    /// The glTF node (`usize::MAX`: a mesh no node places).
+    node: usize,
 }
 
 fn node_casts_shadow(node: &gltf::Node<'_>) -> bool {
@@ -94,6 +96,7 @@ fn walk_scene_collect_instances(
             out[idx].push(MeshInstance {
                 transform: world,
                 cast_shadow: node_casts_shadow(node),
+                node: node.index(),
             });
         }
     }
@@ -512,6 +515,7 @@ fn import_gltf_with_textures(
             vec![MeshInstance {
                 transform: identity,
                 cast_shadow: true,
+                node: usize::MAX,
             }]
         } else {
             instances
@@ -791,6 +795,8 @@ fn import_gltf_with_textures(
         meshes,
         mesh_transforms,
         mesh_cast_shadows,
+        // (before `mesh_sources` moves)
+        mesh_joints: skeleton::mesh_joints(&gltf, &buffer_data, &mesh_sources),
         mesh_sources,
         source_geometry_sha256,
         bbox_min,
@@ -1296,6 +1302,8 @@ fn load_gltf_staged_impl(
             meshes,
             mesh_transforms,
             mesh_cast_shadows,
+            // (before `mesh_sources` moves)
+            mesh_joints: skeleton::mesh_joints(&gltf, &buffer_data, &mesh_sources),
             mesh_sources,
             source_geometry_sha256,
             bbox_min,
@@ -1487,6 +1495,8 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
         meshes,
         mesh_transforms,
         mesh_cast_shadows,
+        // (before `mesh_sources` moves)
+        mesh_joints: skeleton::mesh_joints(&gltf, &buffer_data, &mesh_sources),
         mesh_sources,
         source_geometry_sha256,
         bbox_min,

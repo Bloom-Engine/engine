@@ -209,6 +209,7 @@ macro_rules! __bloom_ffi_models {
                     let tint = [(r / 255.0) as f32, (g / 255.0) as f32, (b / 255.0) as f32, (a / 255.0) as f32];
                     let position = [x as f32, y as f32, z as f32];
                     let handle_bits = handle.to_bits();
+                    eng.renderer.note_model_joints(handle_bits, &model.mesh_joints);
                     if eng.renderer.cache_model_if_static_with_transforms(
                         handle_bits,
                         &model.meshes,
@@ -264,6 +265,7 @@ macro_rules! __bloom_ffi_models {
                     // models take the skinned cached draw and IGNORE the
                     // rotation — their joint matrices bake orientation,
                     // exactly as the old immediate fallback behaved.
+                    eng.renderer.note_model_joints(handle_bits, &model.mesh_joints);
                     if eng.renderer.cache_model_if_static_with_transforms(
                         handle_bits,
                         &model.meshes,
@@ -338,6 +340,7 @@ macro_rules! __bloom_ffi_models {
                 let eng = engine();
                 if let Some(model) = eng.models.get(handle) {
                     let handle_bits = handle.to_bits();
+                    eng.renderer.note_model_joints(handle_bits, &model.mesh_joints);
                     if eng.renderer.cache_model_if_static_with_transforms(
                         handle_bits,
                         &model.meshes,

@@ -993,6 +993,8 @@ pub fn bloom_draw_model(
             (a / 255.0) as f32,
         ];
         let handle_bits = handle.to_bits();
+        eng.renderer
+            .note_model_joints(handle_bits, &model.mesh_joints);
         if eng
             .renderer
             .cache_model_if_static(handle_bits, &model.meshes)
@@ -1069,6 +1071,8 @@ pub fn bloom_draw_model_transform16(
     let eng = engine();
     if let Some(model) = eng.models.get(handle) {
         let handle_bits = handle.to_bits();
+        eng.renderer
+            .note_model_joints(handle_bits, &model.mesh_joints);
         if eng
             .renderer
             .cache_model_if_static(handle_bits, &model.meshes)
@@ -1114,6 +1118,8 @@ pub fn bloom_draw_model_rotated(
         // the immediate path here: round 5 fixed native and the web copy was
         // never updated, so every tree in a browser rendered as torn opaque
         // sheets — the very artifact that fix was written for.
+        eng.renderer
+            .note_model_joints(handle_bits, &model.mesh_joints);
         if eng
             .renderer
             .cache_model_if_static(handle_bits, &model.meshes)
@@ -1519,6 +1525,12 @@ pub fn bloom_scene_node_index_count(handle: f64) -> f64 {
         Some(node) => node.indices.len() as f64,
         None => -1.0,
     }
+}
+
+/// Scene nodes on the web copy a mesh's vertices and do not follow animations yet.
+#[wasm_bindgen]
+pub fn bloom_scene_set_node_animation(_node: f64, _animation: f64) -> f64 {
+    0.0
 }
 
 #[wasm_bindgen]

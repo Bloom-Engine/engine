@@ -896,6 +896,20 @@ export function attachModelToNode(
   bloom_scene_attach_model(nodeHandle, modelHandle, meshIndex);
 }
 
+declare function bloom_scene_set_node_animation(nodeHandle: number, animation: number): number;
+/**
+ * Moves a node's mesh with the model's animation, when the mesh sits on a glTF node that moves in
+ * it (a door, a wheel, a fan) and is no skin. attachModelToNode records which joint that is; this
+ * names the animation (loadModelAnimation or instantiateAnimation) whose pose it follows each
+ * frame. Update the animation as for a skinned model (updateModelAnimation or animUpdate). The mesh
+ * keeps its static geometry: moving it costs one matrix a frame, in the ray scene too, whatever its
+ * triangles, and its shadow is drawn as a mover's. Returns false where the mesh does not move (or
+ * on the web, where scene nodes do not follow animations yet). 0 stops it, at its last pose.
+ */
+export function setNodeAnimation(nodeHandle: SceneNodeHandle, animation: number): boolean {
+  return bloom_scene_set_node_animation(nodeHandle, animation) !== 0;
+}
+
 // ============================================================
 // 3D → 2D Projection (for UI overlays in 3D space)
 // ============================================================

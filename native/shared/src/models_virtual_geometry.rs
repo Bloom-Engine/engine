@@ -418,6 +418,7 @@ mod tests {
             ],
             mesh_cast_shadows: vec![true, true, false, false],
             mesh_sources: vec![
+            mesh_joints: Vec::new(),
                 Some(ModelPrimitiveSource {
                     mesh_index: 0,
                     primitive_index: 0,

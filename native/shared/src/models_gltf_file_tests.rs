@@ -539,6 +539,10 @@ fn a_moving_node_with_a_mesh_is_a_joint_that_follows_the_clip() {
         &animation.joint_matrices[wheel],
         &animation.joint_world[wheel]
     ));
+    // each placement knows its joint (models_gltf_skeleton.rs, mesh_joints)
+    for model in loaded(&glb) {
+        assert_eq!(model.mesh_joints, [Some(wheel as u32), Some(door as u32)]);
+    }
 }
 
 /// (b) Two skins share a bone with different inverse binds, and a third skin repeats the first's.

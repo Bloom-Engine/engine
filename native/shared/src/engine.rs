@@ -219,6 +219,13 @@ impl EngineState {
     pub fn end_frame(&mut self) {
         // the frame's new glyphs, once, before it is drawn
         self.text.upload(&mut self.renderer);
+        // nodes on moving glTF nodes take their joints' poses (scene/node_motion.rs)
+        #[cfg(feature = "models3d")]
+        {
+            let models = &self.models;
+            self.scene
+                .follow_joints(|animation, joint| models.joint_world(animation, joint));
+        }
         if self.direct_2d_mode {
             // Fast path for pure-2D games: render direct to the swapchain,
             // skipping scene prep, shadow maps, HDR/tonemap, SSAO, bloom,

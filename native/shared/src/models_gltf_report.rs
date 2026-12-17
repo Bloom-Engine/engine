@@ -220,14 +220,16 @@ fn extensions_of(material: &gltf::Material<'_>, on: &str, parts: &mut Parts) {
     }
 }
 
-/// Whether a mesh without a skeleton hangs on `node`, so that its movement would show.
+/// Whether a mesh without a skeleton hangs on `node`: its movement shows (a rigid joint,
+/// models_gltf_skeleton.rs).
 fn carries_a_mesh(node: &gltf::Node<'_>) -> bool {
     (node.mesh().is_some() && node.skin().is_none())
         || node.children().any(|child| carries_a_mesh(&child))
 }
 
 fn skeletons_and_movement(gltf: &gltf::Gltf, parts: &mut Parts) {
-    // Every skin's bones move: the file has one skeleton (models_gltf_skeleton.rs).
+    // Every skin's bones move, and every moving node that carries a mesh: the file has one
+    // skeleton (models_gltf_skeleton.rs).
     let bones: HashSet<usize> = gltf
         .skins()
         .flat_map(|skin| skin.joints().map(|joint| joint.index()).collect::<Vec<_>>())
@@ -240,14 +242,7 @@ fn skeletons_and_movement(gltf: &gltf::Gltf, parts: &mut Parts) {
                 continue;
             }
             let node = target.node();
-            if !bones.contains(&node.index()) {
-                if carries_a_mesh(&node) {
-                    parts.add(
-                        "movement without a skeleton",
-                        "it stands still",
-                        named("node", node.name(), Some(node.index())),
-                    );
-                }
+            if !bones.contains(&node.index()) && !carries_a_mesh(&node) {
                 continue;
             }
             if !super::keys::readable(&channel) {

@@ -631,6 +631,10 @@ pub struct ModelData {
     pub mesh_cast_shadows: Vec<bool>,
     /// Source identity for cooked routing; procedural/legacy models use `None`.
     pub mesh_sources: Vec<Option<ModelPrimitiveSource>>,
+    /// Per placement: the joint of the model's animation it moves with, a glTF node that moves
+    /// (models_gltf_skeleton.rs). Parallel to `meshes`, or empty when nothing moves: the mesh is
+    /// drawn by that joint's posed matrix instead of its `mesh_transforms` entry.
+    pub mesh_joints: Vec<Option<u32>>,
     /// Complete `.bgeo` source closure; `None` fails virtual routing closed.
     pub source_geometry_sha256: Option<[u8; 32]>,
     pub bbox_min: [f32; 3],
@@ -1053,6 +1057,7 @@ impl ModelManager {
             mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
+            mesh_joints: Vec::new(),
             source_geometry_sha256: None,
             bbox_min: [-hw, -hh, -hd],
             bbox_max: [hw, hh, hd],
@@ -1180,6 +1185,7 @@ impl ModelManager {
             mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
+            mesh_joints: Vec::new(),
             source_geometry_sha256: None,
             bbox_min: [-size_x * 0.5, 0.0, -size_z * 0.5],
             bbox_max: [size_x * 0.5, size_y, size_z * 0.5],
@@ -1256,6 +1262,7 @@ impl ModelManager {
             mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
+            mesh_joints: Vec::new(),
             source_geometry_sha256: None,
             bbox_min,
             bbox_max,
@@ -1394,6 +1401,7 @@ impl ModelManager {
             mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
+            mesh_joints: Vec::new(),
             source_geometry_sha256: None,
             bbox_min,
             bbox_max,

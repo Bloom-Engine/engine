@@ -502,6 +502,7 @@
 #[no_mangle] pub extern "C" fn bloom_set_bounce_terms(_g: f64, _w: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_traced_gi(_on: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_ray_scene(_on: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_scene_set_node_animation(_node: f64, _animation: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_get_traced_gi_active() -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_bounce_grid(_data: *const u8) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_vertex_occlusion(_on: f64) -> f64 { 0.0 }
