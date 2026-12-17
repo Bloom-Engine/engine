@@ -102,6 +102,13 @@ fn timed(
     }
     let rows = eng.profiler.snapshot();
     if std::env::var("RAY_TIMING_ROWS").is_ok() {
+        let b = bloom_shared::gpu::build_totals();
+        eprintln!(
+            "builds at {grids} over {frames} frames: {} meshes built, {} refitted, {} scenes",
+            b.meshes_built, b.meshes_refitted, b.scenes_built
+        );
+    }
+    if std::env::var("RAY_TIMING_ROWS").is_ok() {
         let mut shown: Vec<_> = rows
             .iter()
             .filter_map(|(l, _, g)| g.map(|g| (g, *l)))

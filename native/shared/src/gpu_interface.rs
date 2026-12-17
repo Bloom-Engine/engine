@@ -359,13 +359,6 @@ mod command_encoder {
     ) {
         encoder.resolve_query_set(set, queries, to, at)
     }
-    fn build_acceleration_structures<'a>(
-        encoder: &mut CommandEncoder,
-        meshes: Vec<BlasBuildEntry<'a>>,
-        scene: &Tlas,
-    ) {
-        encoder.build_acceleration_structures(meshes, scene)
-    }
     fn build_acceleration_structures_timed<'a>(
         encoder: &mut CommandEncoder,
         meshes: Vec<BlasBuildEntry<'a>>,
