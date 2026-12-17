@@ -51,8 +51,16 @@ const DRAW_SLOTS: usize = 2048;
 const STATIC_FACES_PER_FRAME: usize = 2;
 /// Draws spent per frame on adding newly seen static casters to cached faces.
 const STATIC_ADDED_DRAWS_PER_FRAME: usize = 64;
-/// Frames between two rebuilds of a cached face whose casters have gone.
+/// Frames between two rebuilds of the same cached face whose casters have
+/// gone, so a caster that keeps coming and going cannot keep its face
+/// redrawing. Rebuilds of different faces only share
+/// [`STATIC_FACES_PER_FRAME`] with new faces: when something big goes (a
+/// door opens) the ten faces that saw it are right in five frames.
 const REBUILD_INTERVAL: u64 = 30;
+/// How much longer a face of a light whose reach is off screen waits than one
+/// on screen: lights in view go first, and one out of view still gets its
+/// turn once it has waited this much longer.
+const OUT_OF_VIEW_WAIT: u64 = 60;
 /// Frames a new slot's shadow takes to reach full strength.
 const FADE_FRAMES: f32 = 12.0;
 /// Near plane of every face, in metres. Closer geometry (the lamp's own
@@ -461,8 +469,8 @@ enum StaticWork {
 /// time would cost more than everything else here together, and would drop
 /// the shadow of a caster the moment it left the screen. So: a caster that
 /// appears is ADDED; one that disappears stays in the map unless its place is
-/// in view (then it really is gone, not culled), and even then faces are
-/// rebuilt one at a time, [`REBUILD_INTERVAL`] frames apart.
+/// in view (then it really is gone, not culled), and even then a face is
+/// rebuilt at most once in [`REBUILD_INTERVAL`] frames.
 fn static_work(ready: bool, has_new: bool, gone_in_view: bool, rebuild_due: bool) -> StaticWork {
     if !ready || (gone_in_view && rebuild_due) {
         StaticWork::Build
@@ -515,6 +523,8 @@ struct Slot {
     /// The frame since which the face has wanted work it has not had
     /// (its place in the queue of `draw_faces`).
     waiting_since: [Option<u64>; FACES],
+    /// When each face was last rebuilt because casters had gone.
+    rebuilt_frame: [u64; FACES],
     last_selected_frame: u64,
     /// The light's reach touches the camera's view this frame.
     in_view: bool,
@@ -645,7 +655,6 @@ pub(crate) struct LocalLightShadows {
     requests: Vec<Request>,
     slots: [Option<Slot>; MAX_LIGHTS],
     frame: u64,
-    next_rebuild_frame: u64,
     /// `draw_faces`' plans, kept between frames for their lists.
     face_plans: Vec<FacePlan>,
     uploaded: Option<Box<SamplingParams>>,
@@ -704,7 +713,6 @@ impl LocalLightShadows {
             requests: Vec::new(),
             slots: std::array::from_fn(|_| None),
             frame: 0,
-            next_rebuild_frame: 0,
             face_plans: Vec::new(),
             uploaded: None,
             stats: FrameStats::default(),
@@ -870,6 +878,7 @@ impl LocalLightShadows {
                 drawn: std::array::from_fn(|_| std::collections::HashMap::new()),
                 live_stale: [false; FACES],
                 waiting_since: [None; FACES],
+                rebuilt_frame: [0; FACES],
                 last_selected_frame: frame,
                 in_view,
                 light_index: request.light_index,
@@ -970,7 +979,6 @@ impl LocalLightShadows {
         let draw_cursor = std::cell::Cell::new(0usize);
         let mut build_budget = STATIC_FACES_PER_FRAME;
         let mut added_draws = 0usize;
-        let mut next_rebuild_frame = self.next_rebuild_frame;
         let mut near: Vec<usize> = Vec::new();
         let mut current: std::collections::HashSet<u64> = std::collections::HashSet::new();
         let mut uniform_data: Vec<u8> = Vec::new();
@@ -1069,7 +1077,7 @@ impl LocalLightShadows {
 
         // First what every face of every lit cube wants this frame; then the
         // work, the face that has waited longest first. The budgets below
-        // (static faces, added draws, rebuild clock, uniform slots) used to
+        // (static faces, added draws, uniform slots; then one rebuild clock) used to
         // go in slot order, so the first faces could take every turn and a
         // later one wait for ever; which slot a light got depended on the
         // order things loaded, so the same scene could come up with one
@@ -1184,7 +1192,14 @@ impl LocalLightShadows {
                 }
             }
         }
-        plans[..used].sort_by_key(|plan| (plan.waiting_since, plan.slot, plan.face));
+        // Lights in view first, by how long they have waited; one out of
+        // view as if it had waited OUT_OF_VIEW_WAIT frames less.
+        let slots = &self.slots;
+        plans[..used].sort_by_key(|plan| {
+            let in_view = slots[plan.slot].as_ref().is_some_and(|slot| slot.in_view);
+            let wait = plan.waiting_since + if in_view { 0 } else { OUT_OF_VIEW_WAIT };
+            (wait, plan.slot, plan.face)
+        });
 
         for plan in &plans[..used] {
             let (slot_index, face) = (plan.slot, plan.face);
@@ -1201,7 +1216,7 @@ impl LocalLightShadows {
                 slot.static_ready[face],
                 !plan.new_entries.is_empty(),
                 plan.gone_in_view,
-                frame >= next_rebuild_frame,
+                frame >= slot.rebuilt_frame[face] + REBUILD_INTERVAL,
             );
             match work {
                 StaticWork::Build
@@ -1218,7 +1233,7 @@ impl LocalLightShadows {
                 {
                     build_budget = build_budget.saturating_sub(1);
                     if slot.static_ready[face] {
-                        next_rebuild_frame = frame + REBUILD_INTERVAL;
+                        slot.rebuilt_frame[face] = frame;
                     }
                     slot.static_ready[face] = true;
                     slot.drawn[face].clear();
@@ -1252,7 +1267,7 @@ impl LocalLightShadows {
                 _ => {}
             }
             // Static work wanted and not done (the budget, the uniform slots
-            // or the rebuild clock): the face keeps its place in the queue.
+            // or its rebuild spacing): the face keeps its place in the queue.
             let mut served = wanted == StaticWork::Nothing || refreshed;
             let dynamic_entries = &plan.dynamic_entries;
             if !slot.static_ready[face] {
@@ -1330,7 +1345,6 @@ impl LocalLightShadows {
                 slot.strength = (slot.strength + 1.0 / FADE_FRAMES).min(1.0);
             }
         }
-        self.next_rebuild_frame = next_rebuild_frame;
     }
 
     fn upload_params(&mut self, queue: &gpu::Queue, resolution: u32) {

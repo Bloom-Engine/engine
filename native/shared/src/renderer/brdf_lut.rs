@@ -30,13 +30,8 @@ pub const BRDF_LUT_SIZE: usize = 256;
 
 const BRDF_LUT_SAMPLES: u32 = 1024;
 
-fn radical_inverse_vdc(mut bits: u32) -> f32 {
-    bits = (bits << 16) | (bits >> 16);
-    bits = ((bits & 0x55555555) << 1) | ((bits & 0xAAAAAAAA) >> 1);
-    bits = ((bits & 0x33333333) << 2) | ((bits & 0xCCCCCCCC) >> 2);
-    bits = ((bits & 0x0F0F0F0F) << 4) | ((bits & 0xF0F0F0F0) >> 4);
-    bits = ((bits & 0x00FF00FF) << 8) | ((bits & 0xFF00FF00) >> 8);
-    (bits as f32) * 2.328_306_4e-10
+fn radical_inverse_vdc(bits: u32) -> f32 {
+    (bits.reverse_bits() as f32) * 2.328_306_4e-10
 }
 
 fn hammersley(i: u32, n: u32) -> (f32, f32) {
@@ -140,7 +135,7 @@ pub fn build_brdf_lut(size: usize) -> Vec<u16> {
         let nthreads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
-        let rows_per_thread = (size + nthreads - 1) / nthreads;
+        let rows_per_thread = size.div_ceil(nthreads);
         let mut all_rows: Vec<Option<Vec<Vec<u16>>>> = (0..nthreads).map(|_| None).collect();
         std::thread::scope(|s| {
             let mut handles = Vec::with_capacity(nthreads);

@@ -75,6 +75,8 @@ mod quality_presets;
 mod scene_cover;
 #[path = "golden_render/temporal_history.rs"]
 mod temporal_history;
+#[path = "golden_render/text_scripts.rs"]
+mod text_scripts;
 #[path = "golden_render/traced_room_light.rs"]
 mod traced_room_light;
 #[path = "golden_render/transparency.rs"]
