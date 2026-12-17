@@ -125,7 +125,9 @@ fn frame_at(eng: &mut EngineState, x: f32, at: f32) -> (bool, Vec<u8>) {
     r.add_directional_light(0.0, 0.0, -1.0, 1.0, 1.0, 1.0, 3.0);
     let mut moved = IDENTITY;
     moved[3] = [x, 0.0, 0.0, 1.0];
-    r.set_joint_matrices_scaled(0x5717, &[IDENTITY, moved], 1.0, [0.0; 3], 0.0, 1.0);
+    // Placed as a game places a body: the palette holds the position (the skin places weighted
+    // vertices by it alone), and the draw is given the same.
+    r.set_joint_matrices_scaled(0x5717, &[IDENTITY, moved], 1.0, [at, 0.0, 0.0], 0.0, 1.0);
     r.draw_model_cached_skinned(HANDLE, [at, 0.0, 0.0], 1.0, [0.9, 0.5, 0.2, 1.0]);
     r.screenshot_requested = true;
     eng.end_frame();
@@ -212,8 +214,9 @@ fn a_still_skinned_mesh_in_the_skin_pool_keeps_its_ray_geometry_and_traces_the_s
 }
 
 /// Past the ray-scene cut a skinned mesh keeps its last pose and moves with its body: the square,
-/// 6 m from the camera with the cut at 1 m, drawn three frames in place and two moved 0.8 m by
-/// its model matrix. With the cut it is kept on the moved frames, its instance moved 0.8 m; without,
+/// 6 m from the camera with the cut at 1 m, drawn three frames in place and two moved 0.8 m (its
+/// palette and its model matrix both). With the cut it is kept on the moved frames, its instance
+/// moved 0.8 m, once, not by each of the two; without,
 /// skinned again. The picture is the same either way (only where it is moved, not its pose,
 /// changed). In realtime path tracing the first hit is the raster's, so the picture checks that
 /// nothing went wrong rather than the moved geometry itself; the instance transform checks that.
