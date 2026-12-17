@@ -7,7 +7,9 @@
 //!   100k triangles costs about what one of 12 does.
 //!
 //! Runs on a GPU adapter and skips without one; the ray scene part needs ray queries.
-//! `BLOOM_TEST_PICTURES=<folder>` writes the pictures there as PNGs.
+//! `BLOOM_TEST_PICTURES=<folder>` writes the pictures there as PNGs (node_motion_rest, _moving and
+//! _placed; a relative folder is under native/shared, where cargo runs tests). The test fails when
+//! the variable is set and a picture was not written, and prints where each one went.
 #![cfg(feature = "models3d")]
 
 use bloom_shared::engine::EngineState;
@@ -230,15 +232,34 @@ impl Fan {
         r.set_ambient_light(180.0, 180.0, 190.0, 0.2);
         // (towards the sun, colour in 0..255: as draw_controls.rs and character_shadow_tiles.rs)
         r.set_directional_light(0.5, 1.0, 0.3, 255.0, 250.0, 240.0, 2.0);
-        if let Some(name) = name {
+        let path = name.and_then(picture_path);
+        if name.is_some() {
             r.screenshot_requested = true;
-            r.pending_screenshot_path = std::env::var("BLOOM_TEST_PICTURES")
-                .ok()
-                .map(|folder| format!("{folder}/node_motion_{name}.png"));
+            r.pending_screenshot_path = path.clone();
         }
         eng.end_frame();
+        if let Some(path) = path {
+            assert!(
+                std::path::Path::new(&path).is_file(),
+                "the picture {path} was not written"
+            );
+            eprintln!("node_motion: wrote {path}");
+        }
         eng.renderer.screenshot_data.take().map(|shot| shot.2)
     }
+}
+
+/// Where picture `name` goes when `BLOOM_TEST_PICTURES` names a folder (made if missing), as an
+/// absolute path.
+fn picture_path(name: &str) -> Option<String> {
+    let folder = std::path::absolute(std::env::var_os("BLOOM_TEST_PICTURES")?).ok()?;
+    std::fs::create_dir_all(&folder).expect("the BLOOM_TEST_PICTURES folder");
+    Some(
+        folder
+            .join(format!("node_motion_{name}.png"))
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// Pixels of the red fan: red well over green (byte 0 or 2, the picture being RGBA or BGRA).

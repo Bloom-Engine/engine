@@ -491,6 +491,7 @@ fn a_moving_node_with_a_mesh_is_a_joint_that_follows_the_clip() {
         r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions}}}}}]}}],
         "nodes":[{{"name":"Frame","translation":[2,0,0],"children":[1]}},{{"name":"Wheel","mesh":0}},
                  {{"name":"Door","mesh":0}},{{"name":"Empty"}}],
+        "scenes":[{{"nodes":[0,2,3]}}],"scene":0,
         "animations":[{{"samplers":[{{"input":{times},"output":{turns}}},{{"input":{times},"output":{slides}}}],
           "channels":[{{"sampler":0,"target":{{"node":1,"path":"rotation"}}}},
                       {{"sampler":1,"target":{{"node":2,"path":"translation"}}}},
@@ -539,7 +540,8 @@ fn a_moving_node_with_a_mesh_is_a_joint_that_follows_the_clip() {
         &animation.joint_matrices[wheel],
         &animation.joint_world[wheel]
     ));
-    // each placement knows its joint (models_gltf_skeleton.rs, mesh_joints)
+    // each placement knows its joint (models_gltf_skeleton.rs, mesh_joints): the scene places the
+    // mesh twice, on the wheel and on the door (a file without a scene places it once, unmoved)
     for model in loaded(&glb) {
         assert_eq!(model.mesh_joints, [Some(wheel as u32), Some(door as u32)]);
     }
