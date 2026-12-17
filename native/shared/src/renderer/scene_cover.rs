@@ -304,7 +304,7 @@ impl Renderer {
                 .create_command_encoder(&gpu::CommandEncoderDescriptor {
                     label: Some("scene_cover_accel"),
                 });
-            self.rebuild_acceleration_structures(scene, &mut encoder);
+            self.rebuild_acceleration_structures(scene, &mut encoder, None);
             self.queue.submit(std::iter::once(encoder.finish()));
         }
         // Nothing of the 3D frame is drawn under the card.

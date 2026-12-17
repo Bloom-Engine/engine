@@ -64,6 +64,7 @@ impl Renderer {
         &mut self,
         encoder: &mut gpu::CommandEncoder,
         dyn_count: usize,
+        profiler: Option<&mut crate::profiler::Profiler>,
     ) {
         if dyn_count == 0 {
             return;
@@ -359,7 +360,8 @@ impl Renderer {
 
         let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("pt_skin"),
-            timestamp_writes: None,
+            timestamp_writes: profiler
+                .and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
         });
         pass.set_pipeline(self.pt_skin_pipeline.as_ref().unwrap());
         for (slot, vc) in dispatches {
