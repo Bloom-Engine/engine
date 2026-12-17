@@ -389,7 +389,10 @@ fn fabric_far_fuzz(l: vec3<f32>, lobe: f32) -> f32 {
     // the view and the light as they lie on the cloth: the cosine of the angle between them
     let on_cloth_v = fabric_view - fabric_under * dot(fabric_under, fabric_view);
     let on_cloth_l = l - fabric_under * n_dot_l;
-    let between = dot(on_cloth_v, on_cloth_l) * inverseSqrt(max(dot(on_cloth_v, on_cloth_v) * dot(on_cloth_l, on_cloth_l), 1e-8));
+    // (a light that stands straight over the cloth comes from no side: from the table's last row,
+    // its cosine 7/8, the turn goes to none there, where its sign changes)
+    let between = dot(on_cloth_v, on_cloth_l) * inverseSqrt(max(dot(on_cloth_v, on_cloth_v), 1e-8))
+        * min(inverseSqrt(max(dot(on_cloth_l, on_cloth_l), 1e-8)), 2.0655911);
     return max(lobe + dot(row + turn * between, by_light) * clamp(fabric_variance / tile, 0.0, 1.0), 0.0);
 }
 
