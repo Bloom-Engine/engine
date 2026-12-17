@@ -61,19 +61,47 @@ cargo run --release --manifest-path tools/bloom-cook/Cargo.toml -- \
 `texture-array` writes the layers of one 2D array, with every mip, as two files: `albedo.bc.ktx2`
 and `albedo.astc.ktx2`. Both are 4x4 blocks, a quarter of RGBA8's memory: six 2048 layers with mips
 take 32 MiB instead of 128. The order of the files is the order of the layers. `--linear` is for data
-that is no colour, `--normal` for normal maps, and `--family bc` or `--family astc` writes one file.
+that is no colour, and `--family bc` or `--family astc` writes one file.
+
+**Normal maps: cook them as two channels.**
+
+```shell
+cargo run --release --manifest-path tools/bloom-cook/Cargo.toml -- \
+  texture-array out/terrain/normal grass_n.png dirt_n.png rock_n.png --normal-xy
+```
+
+`--normal-xy` keeps x and y, in BC5 or in ASTC 4x4, and drops what is in blue and alpha. The material
+reads both files' layouts with one helper:
+
+```wgsl
+#include "common/normal_xy.wgsl"
+let texel = textureSample(normal_array, albedo_array_samp, uv, layer);
+let n = normal_from_xy(texel);  // the whole normal, z rebuilt
+let slope = normal_xy(texel);   // or x and y alone, each from -1 to 1
+```
+
+Every kind takes the same memory: 8 MiB for six 1024 layers with mips, where RGBA8 takes 32.
+`--normal` keeps all four channels in one block, where they share its bits: on real ground textures
+with a roughness in alpha it lost 2 to 7 degrees on average, and up to 22 in the worst hundredth.
+
+Both kinds first give every normal length 1. The report warns where a map's normals are shorter than
+0.98 on average: it was probably scaled down by a tool that treats it as a picture, and its slopes may
+be off already. With `--normal-xy` the report also counts the ASTC blocks that were encoded a second
+time, because the helper needs every stored x to be above 0.
+
+**Leave masks and splat maps raw** (`createTextureArrayFromFiles`): their blocks' edges show where
+layers are blended.
 
 Which file a device can use depends on its GPU: BC7 on Direct3D 12 and desktop GPUs, ASTC on Apple's
 mobile devices and most Android ones. A package for one platform can leave the other file out. **A web
 package must ship both:** the browser's device decides.
 
 The report gives each layer's error against its source: a signal-to-noise ratio, or for normals the
-angle between the stored and the decoded direction. **Let that report decide whether a normal map can
-be compressed this way.** All four channels share a block's bits, so a normal map that changes much
-from texel to texel, or has a roughness in its alpha, can lose several degrees.
+angle between the stored and the decoded direction. Let that report decide whether a map
+can be compressed.
 
-Only colour is stored as sRGB, which the GPU decodes when a material samples it. `--linear` and
-`--normal` arrays are sampled as they are, so a normal map cooked without `--normal` comes out wrong.
+Only colour is stored as sRGB, which the GPU decodes when a material samples it. The other kinds are
+sampled as they are, so a normal map cooked without its flag comes out wrong.
 
 A game loads the array by its name without the ending, `loadTextureArray('assets/terrain/albedo')`,
 and links it with `setMaterialTextureArray`. If the package has only the family its device cannot

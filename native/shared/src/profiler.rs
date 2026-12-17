@@ -205,8 +205,12 @@ fn completion_shares(spans: &[(u64, u64)]) -> Vec<f64> {
     out
 }
 
-/// `BLOOM_PROFILE_GPU=completion`, or `set_completion_shares(true)`: attribute
-/// GPU time by [`completion_shares`] instead of [`fair_shares`].
+/// GPU time per pass is attributed by [`completion_shares`]; `BLOOM_PROFILE_GPU=fair` gives
+/// [`fair_shares`] instead. Even shares were the default until a fragment-heavy pass measured a third
+/// of its own time on an Apple GPU: the vertex work of the passes after it runs during its fragment
+/// work, so their intervals cover it and take two thirds of it. In order of completion the pass gets
+/// all of it. Where passes hardly overlap (most desktop GPUs) the two agree.
+/// (`set_completion_shares(true)` forces completion shares whatever the environment says.)
 static COMPLETION_SHARES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub fn set_completion_shares(on: bool) {
     // (off: back to what the environment says)
@@ -217,7 +221,7 @@ fn use_completion_shares() -> bool {
         2 => true,
         _ => {
             static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            *ENV.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").is_ok_and(|v| v == "completion"))
+            *ENV.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").map_or(true, |v| v != "fair"))
         }
     }
 }
@@ -680,7 +684,7 @@ impl Profiler {
         }
         let ticks_to_us = |t: f64| t * period / 1000.0;
         // Each label reports its SHARE of the GPU's busy time (see
-        // `fair_shares`), so the rows add up to the frame total.
+        // `use_completion_shares`), so the rows add up to the frame total.
         let mut by_label: HashMap<&'static str, f64> = HashMap::new();
         let shares = if use_completion_shares() {
             completion_shares(&all)
@@ -1015,6 +1019,18 @@ mod tests {
         // Skip the gpu readback path (no device available) and go
         // straight to the CPU-only histogram + drain path.
         p.frame_end_cpu();
+    }
+
+    /// A fragment-heavy pass on a tile-based GPU, the two passes after it already doing their
+    /// vertex work while it runs (as measured: 64 texture samples a pixel showed 4.0 of 11.8 ms in
+    /// even shares). In order of completion it keeps its own time.
+    #[test]
+    fn a_heavy_pass_keeps_its_time_in_order_of_completion() {
+        let spans = [(0, 120), (10, 125), (20, 130)];
+        let fair = fair_shares(&spans);
+        assert!(fair[0] < 50.0, "{fair:?}");
+        let done = completion_shares(&spans);
+        assert_eq!(done, vec![120.0, 5.0, 5.0]);
     }
 
     #[test]

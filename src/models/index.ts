@@ -924,6 +924,10 @@ declare function bloom_load_texture_array(path: number): number;
 /// the one the device can sample: BC on desktop GPUs, ASTC on phones and
 /// tablets. Ship both in a web package, where the browser's device decides.
 ///
+/// Normal maps cooked with `--normal-xy` hold x and y only. The material gets
+/// the normal with `normal_from_xy(texel)` from `common/normal_xy.wgsl`, or x
+/// and y alone with `normal_xy(texel)`.
+///
 /// If only the other family was shipped, the engine decodes it on the CPU at
 /// half the resolution, which takes the same memory, and logs which file is
 /// missing.

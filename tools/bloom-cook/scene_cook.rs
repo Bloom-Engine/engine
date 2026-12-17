@@ -274,7 +274,9 @@ fn convert_primitive(
             transmission: convert_transmission(mesh.transmission),
             layered_pbr: convert_layered(mesh.layered_pbr),
             texture_transforms: mesh.texture_params.transforms.map(|t| {
-                [t.row_0[0], t.row_0[1], t.row_0[2], t.row_1[0], t.row_1[1], t.row_1[2]]
+                [
+                    t.row_0[0], t.row_0[1], t.row_0[2], t.row_1[0], t.row_1[1], t.row_1[2],
+                ]
             }),
             normal_scale: mesh.texture_params.normal_scale,
             occlusion_strength: mesh.texture_params.occlusion_strength,

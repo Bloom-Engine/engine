@@ -5,15 +5,21 @@
 //! platform needs only that platform's family. A web package must ship both, since the browser's
 //! device decides.
 //!
-//! Both families are 4x4 blocks of 16 bytes, a quarter of RGBA8. Colour mips are averaged in linear
-//! light, normal mips are renormalised, and alpha is averaged by itself in every kind, so a height
-//! or a roughness kept there survives. The arrays the engine builds from raw images average the
-//! stored bytes, so a distant surface looks slightly different, colour a little brighter.
+//! Both families are 4x4 blocks of 16 bytes, a quarter of RGBA8.
+//! Normals are best cooked as x and y alone (`--normal-xy`): four channels share a block's bits.
+//!
+//! Normals are made length 1 before anything else.
+//!
+//! Colour mips are averaged in linear light, normal mips are renormalised, and alpha is averaged by
+//! itself, so a height or a roughness kept there survives. The arrays the engine builds from raw
+//! images average the stored bytes, so a distant surface looks slightly different, colour a little
+//! brighter.
 
 use crate::geometry_cook::write_atomically;
 use bloom_shared::compressed_texture::{BlockFormat, CompressedArray};
 use bloom_shared::renderer::material_system::MAX_TEXTURE_ARRAY_LAYERS;
 use image::RgbaImage;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 const BLOCK: u32 = 4;
@@ -23,14 +29,21 @@ const ASTC: BlockFormat = BlockFormat::Astc {
     height: BLOCK as u8,
 };
 
+/// The smallest x of a normal in ASTC's two-channel layout, of 255.
+const LOWEST_X: u8 = 2;
+/// Normals shorter than this on average were not made by a tool that keeps them at 1.
+const SHORT_NORMALS: f64 = 0.98;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
     /// sRGB colour.
     Color,
     /// Linear data.
     Data,
-    /// Directions, linear.
+    /// Directions, linear, and whatever is in alpha.
     Normal,
+    /// x and y of directions, linear. A shader rebuilds z.
+    NormalXy,
 }
 
 #[derive(Clone, Copy)]
@@ -72,11 +85,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
-            "--linear" | "--normal" if options.kind != Kind::Color => {
-                return Err("--linear and --normal: one of them, once".to_string());
+            "--linear" | "--normal" | "--normal-xy" if options.kind != Kind::Color => {
+                return Err("--linear, --normal and --normal-xy: one, once".to_string());
             }
             "--linear" => options.kind = Kind::Data,
             "--normal" => options.kind = Kind::Normal,
+            "--normal-xy" => options.kind = Kind::NormalXy,
             "--family" => {
                 options.families = value()?
                     .split(',')
@@ -127,7 +141,7 @@ pub(crate) fn texture_array_command(output: &Path, args: &[String]) -> Result<St
         write_atomically(&path, &file)?;
         let bytes: usize = cooked.array.levels.iter().map(Vec::len).sum();
         report.push(format!(
-            "{}: {} layers of {}x{}, {} mips, {}, {:.1} MiB on the GPU",
+            "{}: {} layers of {}x{}, {} mips, {} in {}, {:.1} MiB on the GPU",
             path.display(),
             cooked.array.layers,
             cooked.array.width,
@@ -137,6 +151,12 @@ pub(crate) fn texture_array_command(output: &Path, args: &[String]) -> Result<St
                 Kind::Color => "sRGB colour",
                 Kind::Data => "linear data",
                 Kind::Normal => "normals",
+                Kind::NormalXy => "normals as x and y",
+            },
+            match cooked.array.format {
+                BlockFormat::Bc5 => "BC5",
+                BlockFormat::Bc7 => "BC7",
+                BlockFormat::Astc { .. } => "ASTC 4x4",
             },
             bytes as f64 / f64::from(1 << 20),
         ));
@@ -182,13 +202,24 @@ fn cook(
             "layers of {width}x{height}: a compressed array's sides are multiples of {BLOCK}"
         ));
     }
+    let format = self::format(kind, family);
     let mut levels: Vec<Vec<u8>> = Vec::new();
     let mut errors = Vec::with_capacity(layers.len());
     for layer in layers {
-        for (level, (texels, (width, height))) in mips(layer, kind).into_iter().enumerate() {
-            let blocks = encode(&texels, width, height, kind, family, quality)?;
+        let (layer, length) = match kind {
+            Kind::Normal | Kind::NormalXy => {
+                let (layer, length) = unit_normals(layer);
+                (Cow::Owned(layer), length)
+            }
+            _ => (Cow::Borrowed(layer), 1.0),
+        };
+        let (mut blocks_made, mut blocks_again) = (0, 0);
+        for (level, (texels, (width, height))) in mips(&layer, kind).into_iter().enumerate() {
+            let (blocks, again) = encode(&texels, width, height, kind, format, quality)?;
+            blocks_made += blocks.len() / 16;
+            blocks_again += again;
             if level == 0 {
-                let decoded = decode(&blocks, width, height, family)?;
+                let decoded = decode(&blocks, width, height, format)?;
                 errors.push(error(&texels, &decoded, kind));
             }
             if levels.len() == level {
@@ -196,10 +227,23 @@ fn cook(
             }
             levels[level].extend_from_slice(&blocks);
         }
+        let report = errors.last_mut().expect("level zero was there");
+        if blocks_again > 0 {
+            *report += &format!(
+                "; {blocks_again} of {blocks_made} blocks encoded again to keep their smallest x \
+                 above 0"
+            );
+        }
+        if length < SHORT_NORMALS {
+            *report += &format!(
+                "; WARNING: its normals are {length:.2} long on average, not 1, and were made 1. \
+                 Were they scaled down or blended? Their slopes may be wrong"
+            );
+        }
     }
     Ok(Cooked {
         array: CompressedArray {
-            format: family,
+            format,
             width,
             height,
             srgb: kind == Kind::Color,
@@ -208,6 +252,29 @@ fn cook(
         },
         errors,
     })
+}
+
+/// The layer with every normal at length 1, and how long they were on average. A map that was scaled
+/// down without this holds shorter ones, and a z rebuilt from such an x and y is too large.
+fn unit_normals(layer: &RgbaImage) -> (RgbaImage, f64) {
+    let mut out = layer.clone();
+    let mut sum = 0.0;
+    for texel in out.pixels_mut() {
+        let normal = [0, 1, 2].map(|c| f64::from(texel[c]) * 2.0 / 255.0 - 1.0);
+        let length = normal.iter().map(|c| c * c).sum::<f64>().sqrt();
+        sum += length;
+        // Grey is no direction: straight up.
+        let normal = if length < 0.1 {
+            [0.0, 0.0, 1.0]
+        } else {
+            normal.map(|c| c / length)
+        };
+        for (to, c) in texel.0.iter_mut().zip(normal) {
+            *to = ((c * 0.5 + 0.5) * 255.0).round() as u8;
+        }
+    }
+    let count = f64::from(layer.width()) * f64::from(layer.height());
+    (out, sum / count)
 }
 
 /// Every level of one layer, RGBA8, with its size.
@@ -220,7 +287,7 @@ fn mips(layer: &RgbaImage, kind: Kind) -> Vec<(Vec<u8>, (u32, u32))> {
         None,
         kind == Kind::Color,
     );
-    if kind == Kind::Normal {
+    if matches!(kind, Kind::Normal | Kind::NormalXy) {
         // The directions of the normal chain, and the alpha of the plain one: the normal chain
         // keeps its variance there, which no reader of an array asks for.
         let (directions, _) = crate::texture_cook::build_normal_mip_chain(layer);
@@ -245,49 +312,169 @@ fn mips(layer: &RgbaImage, kind: Kind) -> Vec<(Vec<u8>, (u32, u32))> {
         .collect()
 }
 
+/// What a block family stores `kind` as.
+fn format(kind: Kind, family: BlockFormat) -> BlockFormat {
+    match (kind, family) {
+        (Kind::NormalXy, BC7) => BlockFormat::Bc5,
+        _ => family,
+    }
+}
+
+/// The blocks, and how many of them had to be encoded again (`encode_astc_xy`).
 fn encode(
     texels: &[u8],
     width: u32,
     height: u32,
     kind: Kind,
-    family: BlockFormat,
+    format: BlockFormat,
     quality: Quality,
-) -> Result<Vec<u8>, String> {
-    match family {
-        BlockFormat::Bc7 => {
-            let (padded, width, height) = whole_blocks(texels, width, height);
-            // The blocks are the same bytes for the sRGB format: the container says which it is.
-            image_dds::SurfaceRgba8 {
-                width,
-                height,
-                depth: 1,
-                layers: 1,
-                mipmaps: 1,
-                data: padded,
-            }
-            .encode(
-                image_dds::ImageFormat::BC7RgbaUnorm,
-                quality.bc,
-                image_dds::Mipmaps::Disabled,
-            )
-            .map(|surface| surface.data)
-            .map_err(|error| format!("BC7 encoder: {error}"))
-        }
-        BlockFormat::Astc {
-            width: w,
-            height: h,
-        } => crate::glb_compress::encode_level(
-            texels,
-            width,
-            height,
-            (w, h),
-            quality.astc,
-            match kind {
+) -> Result<(Vec<u8>, usize), String> {
+    let image_format = match format {
+        BlockFormat::Astc { .. } => {
+            let profile = match kind {
+                Kind::NormalXy => return encode_astc_xy(texels, width, height, quality.astc),
                 Kind::Color => ctt_astcenc::Profile::LdrSrgb,
                 Kind::Data | Kind::Normal => ctt_astcenc::Profile::Ldr,
-            },
-        ),
+            };
+            let block = (BLOCK as u8, BLOCK as u8);
+            return crate::glb_compress::encode_level(
+                texels,
+                width,
+                height,
+                block,
+                quality.astc,
+                profile,
+                false,
+            )
+            .map(|blocks| (blocks, 0));
+        }
+        // The blocks are the same bytes for the sRGB format: the container says which it is.
+        BlockFormat::Bc7 => image_dds::ImageFormat::BC7RgbaUnorm,
+        BlockFormat::Bc5 => image_dds::ImageFormat::BC5RgUnorm,
+    };
+    let (padded, width, height) = whole_blocks(texels, width, height);
+    image_dds::SurfaceRgba8 {
+        width,
+        height,
+        depth: 1,
+        layers: 1,
+        mipmaps: 1,
+        data: padded,
     }
+    .encode(image_format, quality.bc, image_dds::Mipmaps::Disabled)
+    .map(|surface| (surface.data, 0))
+    .map_err(|error| format!("{image_format:?} encoder: {error}"))
+}
+
+/// x in red, green and blue, and y in alpha. A shader knows this layout from BC5's by its blue, which
+/// is never 0 here (shaders/common/normal_xy.wgsl): x starts a little above 0, and a block where the
+/// encoder rounded one away is encoded again with a larger smallest x of its own.
+fn encode_astc_xy(
+    texels: &[u8],
+    width: u32,
+    height: u32,
+    preset: ctt_astcenc::Preset,
+) -> Result<(Vec<u8>, usize), String> {
+    const TEXELS: usize = (BLOCK * BLOCK) as usize;
+    let encode = |texels: &[[u8; 4]], width, height| {
+        crate::glb_compress::encode_level(
+            texels.as_flattened(),
+            width,
+            height,
+            (BLOCK as u8, BLOCK as u8),
+            preset,
+            ctt_astcenc::Profile::Ldr,
+            true,
+        )
+    };
+    // The texels that fill the last blocks count too.
+    let (padded, width, height) = whole_blocks(texels, width, height);
+    let source: Vec<[u8; 4]> = padded
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|[x, y, _, _]| {
+            let x = *x.max(&LOWEST_X);
+            [x, x, x, *y]
+        })
+        .collect();
+    let mut blocks = encode(&source, width, height)?;
+    let decoded = decode(&blocks, width, height, ASTC)?;
+    let decoded = decoded.as_chunks::<4>().0;
+    let place = |block: usize, texel: usize| {
+        let (across, side) = ((width / BLOCK) as usize, BLOCK as usize);
+        let (x, y) = (block % across, block / across);
+        (y * side + texel / side) * width as usize + x * side + texel % side
+    };
+    let has_zero = |texels: &[[u8; 4]]| texels.iter().any(|texel| texel[2] == 0);
+    let again: Vec<usize> = (0..blocks.len() / 16)
+        .filter(|block| {
+            has_zero(&std::array::from_fn::<_, TEXELS, _>(|i| {
+                decoded[place(*block, i)]
+            }))
+        })
+        .collect();
+    if again.is_empty() {
+        return Ok((blocks, 0));
+    }
+    // Only those, one below the other, so that a block's texels follow each other.
+    let mut column = Vec::with_capacity(again.len() * TEXELS);
+    for &block in &again {
+        column.extend((0..TEXELS).map(|texel| source[place(block, texel)]));
+    }
+    let wanted = column.as_chunks::<TEXELS>().0;
+    let off = |a: &[[u8; 4]; TEXELS], b: &[[u8; 4]; TEXELS]| -> u32 {
+        let squared = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
+        let texels = a.iter().zip(b);
+        texels
+            .map(|(a, b)| squared(a[0], b[0]) + squared(a[3], b[3]))
+            .sum()
+    };
+    // One colour for the whole block cannot fail.
+    let mut best: Vec<([u8; 16], u32)> = wanted
+        .iter()
+        .map(|texels| {
+            let mean = [0, 1, 2, 3].map(|c| {
+                let sum: usize = texels.iter().map(|texel| usize::from(texel[c])).sum();
+                ((sum + TEXELS / 2) / TEXELS) as u8
+            });
+            (one_colour(mean), off(&[mean; TEXELS], texels))
+        })
+        .collect();
+    let column_height = BLOCK * again.len() as u32;
+    for lowest in [4, 8, 16, 32, 64] {
+        let raised: Vec<[u8; 4]> = column
+            .iter()
+            .map(|[x, _, _, y]| {
+                let x = *x.max(&lowest);
+                [x, x, x, *y]
+            })
+            .collect();
+        let tried = encode(&raised, BLOCK, column_height)?;
+        let decoded = decode(&tried, BLOCK, column_height, ASTC)?;
+        let decoded = decoded.as_chunks::<4>().0.as_chunks::<TEXELS>().0;
+        let tried = tried.as_chunks::<16>().0.iter().zip(decoded);
+        for ((block, texels), (wanted, best)) in tried.zip(wanted.iter().zip(&mut best)) {
+            let difference = off(texels, wanted);
+            if difference < best.1 && !has_zero(texels) {
+                *best = (*block, difference);
+            }
+        }
+    }
+    for (block, (bytes, _)) in again.iter().zip(&best) {
+        blocks[block * 16..][..16].copy_from_slice(bytes);
+    }
+    Ok((blocks, again.len()))
+}
+
+/// The ASTC block of one colour: a void extent, 8 bits a channel widened to its 16.
+fn one_colour(texel: [u8; 4]) -> [u8; 16] {
+    let mut block = [0xFF; 16];
+    (block[0], block[1]) = (0xFC, 0xFD);
+    for (at, channel) in texel.into_iter().enumerate() {
+        block[8 + at * 2..][..2].copy_from_slice(&[channel; 2]);
+    }
+    block
 }
 
 /// `texels` with its last column and row repeated up to whole blocks. The BC7 encoder pads a mip
@@ -311,20 +498,24 @@ fn whole_blocks(texels: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
     (out, to_width, to_height)
 }
 
-fn decode(blocks: &[u8], width: u32, height: u32, family: BlockFormat) -> Result<Vec<u8>, String> {
-    match family {
-        BlockFormat::Bc7 => image_dds::Surface {
+fn decode(blocks: &[u8], width: u32, height: u32, format: BlockFormat) -> Result<Vec<u8>, String> {
+    let bc = |image_format| {
+        image_dds::Surface {
             width,
             height,
             depth: 1,
             layers: 1,
             mipmaps: 1,
-            image_format: image_dds::ImageFormat::BC7RgbaUnorm,
+            image_format,
             data: blocks,
         }
         .decode_rgba8()
         .map(|surface| surface.data)
-        .map_err(|error| format!("BC7 decoder: {error}")),
+        .map_err(|error| format!("{image_format:?} decoder: {error}"))
+    };
+    match format {
+        BlockFormat::Bc7 => bc(image_dds::ImageFormat::BC7RgbaUnorm),
+        BlockFormat::Bc5 => bc(image_dds::ImageFormat::BC5RgUnorm),
         BlockFormat::Astc {
             width: w,
             height: h,
@@ -371,8 +562,14 @@ fn error(source: &[u8], decoded: &[u8], kind: Kind) -> String {
     };
     let mut out = match kind {
         Kind::Color | Kind::Data => format!("PSNR {:.1} dB", psnr(0..3)),
-        Kind::Normal => {
-            let mut angles: Vec<f64> = pairs().map(|(a, b)| angle(a, b)).collect();
+        Kind::Normal | Kind::NormalXy => {
+            let stored = |texel| match kind {
+                Kind::NormalXy => rebuilt(texel),
+                _ => direction(texel),
+            };
+            let mut angles: Vec<f64> = pairs()
+                .map(|(a, b)| angle(direction(a), stored(b)))
+                .collect();
             angles.sort_by(f64::total_cmp);
             let mean = angles.iter().sum::<f64>() / angles.len() as f64;
             format!(
@@ -383,20 +580,33 @@ fn error(source: &[u8], decoded: &[u8], kind: Kind) -> String {
             )
         }
     };
-    if alpha {
+    if alpha && kind == Kind::NormalXy {
+        out += "; its alpha is dropped";
+    } else if alpha {
         out += &format!(", alpha PSNR {:.1} dB", psnr(3..4));
     }
     out
 }
 
-/// The angle between two stored directions, in degrees.
-fn angle(a: &[u8], b: &[u8]) -> f64 {
-    let direction = |texel: &[u8]| {
-        let v = [0, 1, 2].map(|c| f64::from(texel[c]) * 2.0 / 255.0 - 1.0);
-        let length = v.iter().map(|c| c * c).sum::<f64>().sqrt().max(1e-6);
-        v.map(|c| c / length)
-    };
-    let (a, b) = (direction(a), direction(b));
+fn unit(v: [f64; 3]) -> [f64; 3] {
+    let length = v.iter().map(|c| c * c).sum::<f64>().sqrt().max(1e-6);
+    v.map(|c| c / length)
+}
+
+/// The direction a normal map's texel stores.
+fn direction(texel: &[u8; 4]) -> [f64; 3] {
+    unit([0, 1, 2].map(|c| f64::from(texel[c]) * 2.0 / 255.0 - 1.0))
+}
+
+/// `normal_from_xy` of shaders/common/normal_xy.wgsl.
+fn rebuilt(texel: &[u8; 4]) -> [f64; 3] {
+    let y = if texel[2] == 0 { texel[1] } else { texel[3] };
+    let [x, y] = [texel[0], y].map(|c| f64::from(c) * 2.0 / 255.0 - 1.0);
+    unit([x, y, (1.0 - x * x - y * y).max(0.0).sqrt()])
+}
+
+/// The angle between two directions, in degrees.
+fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
     // From the chord: an arc cosine loses the small angles.
     let chord = (0..3).map(|c| (a[c] - b[c]).powi(2)).sum::<f64>().sqrt();
     2.0 * (chord / 2.0).min(1.0).asin().to_degrees()
@@ -459,9 +669,9 @@ mod tests {
         let levels = mips(&layer, Kind::Normal);
         assert_eq!(levels.len(), 4);
         for (texels, size) in &levels[1..] {
-            for texel in texels.chunks_exact(4) {
+            for texel in texels.as_chunks::<4>().0 {
                 assert!(
-                    angle(texel, &[128, 128, 255]) < 1.0,
+                    angle(direction(texel), [0.0, 0.0, 1.0]) < 1.0,
                     "{size:?}: {texel:?} is not straight up at full length"
                 );
                 assert!(texel[2] >= 254, "{size:?}: {texel:?} was not renormalised");
@@ -473,6 +683,133 @@ mod tests {
             assert!(!cooked.array.srgb);
             assert!(cooked.errors[0].contains("degrees"), "{:?}", cooked.errors);
         }
+    }
+
+    #[test]
+    fn two_channel_normals_come_back_from_both_layouts() {
+        // Slopes to every side, and the smallest x there is beside the largest.
+        let layer = RgbaImage::from_fn(16, 16, |x, y| {
+            let (x, y) = match (x / 4, y / 4) {
+                (0, 0) => (-1.0, 0.0),
+                (1, 0) => (1.0, 0.0),
+                (x, y) => (f64::from(x) * 0.4 - 0.6, f64::from(y) * 0.4 - 0.6),
+            };
+            let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+            let [x, y, z] = unit([x, y, z]).map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8);
+            image::Rgba([x, y, z, 77])
+        });
+        for (family, stored) in [(BC7, BlockFormat::Bc5), (ASTC, ASTC)] {
+            let cooked = cook(&[layer.clone()], Kind::NormalXy, family, fast()).unwrap();
+            assert!(!cooked.array.srgb);
+            assert_eq!(cooked.array.format, stored);
+            assert!(
+                cooked.errors[0].contains("alpha is dropped"),
+                "{:?}",
+                cooked.errors
+            );
+            let decoded = texels(&cooked.array, 0, 0);
+            let pairs = layer.as_raw().as_chunks::<4>().0.iter();
+            for (source, texel) in pairs.zip(decoded.as_chunks::<4>().0) {
+                assert_eq!(
+                    texel[2] == 0,
+                    family == BC7,
+                    "{family:?}: blue of {texel:?}"
+                );
+                // At x of -1 or 1, a step of x is 7 degrees.
+                let off = angle(direction(source), rebuilt(texel));
+                assert!(
+                    off < 12.0,
+                    "{family:?}: {texel:?} for {source:?}, {off} degrees"
+                );
+            }
+            for level in 0..cooked.array.levels.len() {
+                let blue = texels(&cooked.array, level, 0);
+                let zero = blue.as_chunks::<4>().0.iter().any(|texel| texel[2] == 0);
+                assert_eq!(zero, family == BC7, "{family:?}, level {level}");
+            }
+        }
+    }
+
+    /// Steep slopes with a lot of noise: half of them lean to -x, where the stored x is near 0.
+    fn noisy_slopes(size: u32) -> RgbaImage {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f64 / f64::from(1 << 24)
+        };
+        RgbaImage::from_fn(size, size, |x, _| {
+            let angle = if x % 8 < 4 {
+                std::f64::consts::PI + (random() - 0.5) * 0.6
+            } else {
+                random() * std::f64::consts::TAU
+            };
+            let slope = 1.0 - 0.6 * random().powi(2);
+            let (x, y) = (slope * angle.cos(), slope * angle.sin());
+            let z = (1.0 - slope * slope).sqrt();
+            image::Rgba([x, y, z, 1.0].map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8))
+        })
+    }
+
+    #[test]
+    fn noisy_steep_normals_keep_a_blue_and_only_their_own_blocks_pay() {
+        let layer = noisy_slopes(64);
+        let levels = mips(&layer, Kind::NormalXy);
+        let mut again_in_all = 0;
+        for (texels, (width, height)) in levels {
+            let (blocks, again) =
+                encode(&texels, width, height, Kind::NormalXy, ASTC, fast()).unwrap();
+            again_in_all += again;
+            let decoded = decode(&blocks, width, height, ASTC).unwrap();
+            let zeros = decoded.as_chunks::<4>().0.iter().filter(|t| t[2] == 0);
+            assert_eq!(zeros.count(), 0, "{width}x{height}");
+        }
+        println!("{again_in_all} blocks encoded again");
+        assert!(again_in_all > 0, "this does not test the second encoding");
+        let cooked = cook(&[layer], Kind::NormalXy, ASTC, fast()).unwrap();
+        assert!(
+            cooked.errors[0].contains("blocks encoded again"),
+            "{:?}",
+            cooked.errors
+        );
+    }
+
+    #[test]
+    fn a_block_of_one_colour_is_that_colour() {
+        for color in [[2, 2, 2, 0], [2, 2, 2, 255], [131, 131, 131, 77]] {
+            let decoded = decode(&one_colour(color), 4, 4, ASTC).unwrap();
+            assert_eq!(decoded.as_chunks::<4>().0, [color; 16]);
+        }
+    }
+
+    #[test]
+    fn short_normals_are_made_whole_and_named() {
+        // 30 degrees to the side, at 0.6 of its length, beside a grey that points nowhere.
+        let short = [0.5 * 0.6, 0.0, 0.75f64.sqrt() * 0.6];
+        let [x, y, z] = short.map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8);
+        let layer = RgbaImage::from_fn(8, 8, |at, _| match at {
+            0..4 => image::Rgba([x, y, z, 90]),
+            _ => image::Rgba([128, 128, 128, 90]),
+        });
+        let (whole, length) = unit_normals(&layer);
+        assert!((length - 0.3).abs() < 0.01, "{length}");
+        assert_eq!(whole.get_pixel(7, 0).0[2..], [255, 90]);
+        for family in [BC7, ASTC] {
+            for kind in [Kind::Normal, Kind::NormalXy] {
+                let cooked = cook(&[layer.clone()], kind, family, fast()).unwrap();
+                let texel = texels(&cooked.array, 0, 0).as_chunks::<4>().0[0];
+                let stored = match kind {
+                    Kind::NormalXy => rebuilt(&texel),
+                    _ => direction(&texel),
+                };
+                let off = angle(stored, unit(short));
+                assert!(off < 2.0, "{family:?}, {kind:?}: {texel:?}, {off} degrees");
+                assert!(cooked.errors[0].contains("WARNING"), "{:?}", cooked.errors);
+            }
+        }
+        let (_, length) = unit_normals(&noisy_slopes(16));
+        assert!(length > 0.99, "whole normals count as short: {length}");
     }
 
     #[test]
@@ -512,8 +849,11 @@ mod tests {
         assert_eq!(options.kind, Kind::Normal);
         assert_eq!(options.families, [ASTC]);
         assert_eq!(parse(&strings(&["a.png"])).unwrap().families, [BC7, ASTC]);
+        let kind = |args: &[&str]| parse(&strings(args)).map(|options| options.kind);
+        assert_eq!(kind(&["--normal-xy"]), Ok(Kind::NormalXy));
         for wrong in [
             &["--normal", "--linear"][..],
+            &["--normal", "--normal-xy"],
             &["--family", "etc"],
             &["--family"],
             &["--quality", "best"],
