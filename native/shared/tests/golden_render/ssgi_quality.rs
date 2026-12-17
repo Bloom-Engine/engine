@@ -1700,3 +1700,85 @@ fn dump_detailed_bistro_probe_state() {
     files::write(dump_dir.join("meta.json"), meta).expect("write dump meta");
     eprintln!("probe dump written to {dump_dir:?} (grid {gw}x{gh})");
 }
+
+/// Issue 662: the floor close to the camera gets its light too. Below a wide glowing ceiling a floor
+/// looks as a floor does that itself glows with its colour times the ceiling's radiance. (Near the
+/// camera the probes once took every surface to face the camera.)
+#[test]
+fn hardware_ssgi_lights_the_floor_close_to_the_camera() {
+    let name = "hardware_ssgi_lights_the_floor_close_to_the_camera";
+    let _guard = lock_rt_goldens();
+    let capture = |glowing_ceiling: bool| -> Option<(u32, u32, Vec<u8>)> {
+        let Some((mut eng, _adapter)) = try_engine_rt()
+            .unwrap_or_else(|error| panic!("{name}: hardware setup failed: {error}"))
+        else {
+            skip_rt_golden(name, "adapter does not expose experimental ray query");
+            return None;
+        };
+        let renderer = &mut eng.renderer;
+        renderer.set_taa_enabled(false);
+        renderer.set_ssao_enabled(false);
+        renderer.set_ssr_enabled(false);
+        renderer.set_ssgi_enabled(true);
+        renderer.set_bloom_enabled(false);
+        renderer.set_auto_exposure(false);
+        renderer.set_shadows_enabled(false);
+        renderer.set_env_intensity(0.0);
+        let mut plane = |y: f32, extent: f32, color: f32, glow: f32| {
+            let vertices = [[-1.0f32, -1.0f32], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]]
+                .map(|[x, z]| Vertex3D {
+                    position: [x * extent, y, z * extent],
+                    normal: [0.0, 1.0, 0.0],
+                    color: [1.0; 4],
+                    uv: [0.0; 2],
+                    joints: [0.0; 4],
+                    weights: [0.0; 4],
+                    tangent: [1.0, 0.0, 0.0, 1.0],
+                })
+                .to_vec();
+            let node = eng.scene.create_node();
+            eng.scene
+                .update_geometry(node, vertices, vec![0, 1, 2, 0, 2, 3]);
+            eng.scene.set_material_color(node, color, color, color, 1.0);
+            eng.scene
+                .set_material_specular_glossiness_factor(node, Some([0.0, 0.0, 0.0, 0.0]));
+            eng.scene
+                .set_material_emissive_factor(node, glow, glow, glow);
+            eng.scene
+                .set_material_gltf_alpha(node, MaterialAlphaMode::Opaque, 0.0, true);
+        };
+        if glowing_ceiling {
+            plane(0.0, 12.0, 0.8, 0.0);
+            plane(1.0, 12.0, 0.0, 0.5);
+        } else {
+            plane(0.0, 12.0, 0.0, 0.8 * 0.5);
+        }
+        Some(render(&mut eng, 32, |eng| {
+            let renderer = &mut eng.renderer;
+            renderer.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            renderer.begin_mode_3d(0.0, 0.55, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 52.0, 0.0);
+            renderer.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            renderer.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+        }))
+    };
+    let (Some(lit), Some(expected)) = (capture(true), capture(false)) else {
+        return;
+    };
+    // The lower third: floor between 0.8 and 1.5 m in front of the camera.
+    let mean = |(w, h, rgba): &(u32, u32, Vec<u8>)| {
+        let from = (w * (h * 2 / 3) * 4) as usize;
+        let pixels = &rgba[from..];
+        let sum: f64 = pixels
+            .chunks_exact(4)
+            .map(|pixel| f64::from(pixel[1]) / 255.0)
+            .sum();
+        sum / (pixels.len() / 4) as f64
+    };
+    let (lit, expected) = (mean(&lit), mean(&expected));
+    eprintln!("floor close to the camera: {lit:.3}, closed form {expected:.3}");
+    assert!(expected > 0.2, "the reference is dark: {expected:.3}");
+    assert!(
+        (lit - expected).abs() < 0.05,
+        "the floor close to the camera is lit wrongly: {lit:.3}, not {expected:.3}"
+    );
+}
