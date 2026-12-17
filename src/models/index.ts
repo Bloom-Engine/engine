@@ -189,8 +189,9 @@ export function prefetchModel(path: string): boolean {
  * Whether models loaded from now on keep their static geometry on the CPU beside the GPU's (true, the default). False
  * saves about 60 bytes a vertex: each mesh goes to the GPU while its file loads, and its CPU copy is dropped at once.
  * Call it before the first load. What reads that copy then passes over such a mesh, and the log says so once: picking
- * (scenePick, scenePickAll), the software light field (traced light on a device without ray tracing), the path tracer,
- * and cutting a box out of a node. Such meshes are also drawn one by one, not in the GPU's own batches, where a device
+ * (scenePick, scenePickAll), the path tracer, cutting a box out of a node, and on a device without ray queries the
+ * bounced light (SSGI): no light bounces off such a mesh there, so leave the copies where a game has that on. With ray
+ * queries, or with bounced light off, the picture is the same. Such meshes are also drawn one by one, not in the GPU's own batches, where a device
  * has those. Skinned and morphed meshes, cooked scenes and streamed worlds keep theirs. False on the web, which
  * ignores it.
  */

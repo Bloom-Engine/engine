@@ -111,10 +111,12 @@ impl ModelData {
     }
 }
 
-/// Something wants to read geometry that is on the GPU alone: say so, once.
-pub fn warn_gone(what: &str) {
-    static SAID: AtomicBool = AtomicBool::new(false);
-    if !SAID.swap(true, Relaxed) {
+/// `what` wants to read geometry that is on the GPU alone: say so, once for each.
+pub fn warn_gone(what: &'static str) {
+    static SAID: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !said.contains(&what) {
+        said.push(what);
         crate::ffi::log_error(&format!(
             "bloom: {what} passes over model geometry that is on the GPU only: the game called \
              setModelCpuGeometry(false) before loading it"
