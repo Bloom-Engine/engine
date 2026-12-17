@@ -623,12 +623,12 @@ impl Renderer {
                     {
                         static LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
                         LOGGED.get_or_init(|| {
-                        log::warn!("[MODELS] {} cached draw commands", self.model_draw_commands.len());
+                        log::debug!("[MODELS] {} cached draw commands", self.model_draw_commands.len());
                         for (i, cmd) in self.model_draw_commands.iter().enumerate() {
                             if let Some(Some(meshes)) = self.model_gpu_cache.get(&cmd.cache_handle) {
                                 if cmd.mesh_idx < meshes.len() {
                                     let m = &meshes[cmd.mesh_idx];
-                                    log::warn!(
+                                    log::debug!(
                                         "[MODELS] #{i} handle={:x} mesh_idx={} indices={} skinned={}",
                                         cmd.cache_handle, cmd.mesh_idx, m.index_count,
                                         cmd.bounds_override.is_some()

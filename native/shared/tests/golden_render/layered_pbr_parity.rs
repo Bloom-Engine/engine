@@ -138,10 +138,17 @@ fn direction(n_dot: f32, azimuth: f32) -> [f32; 3] {
     [sin_theta * azimuth.cos(), sin_theta * azimuth.sin(), n_dot]
 }
 
+/// A line that shows in the log of a passing test too. libtest keeps what the print macros write until
+/// a test fails, and CI's machines are the ones whose numbers the limits below have to fit.
+fn report(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "layered-parity {line}");
+}
+
 fn render_forward_and_path(
     scenario: ParityScenario,
 ) -> Result<Option<(Vec<u8>, Vec<u8>, String)>, String> {
-    let Some((mut eng, _adapter)) = try_engine_rt()? else {
+    let Some((mut eng, adapter)) = try_engine_rt()? else {
         return Ok(None);
     };
     eng.renderer.set_taa_enabled(false);
@@ -200,6 +207,12 @@ fn render_forward_and_path(
         );
     };
 
+    if scenario.label == "base" {
+        report(&format!(
+            "on {} ({}, {})",
+            adapter.name, adapter.backend, adapter.device_type
+        ));
+    }
     let forward = render(&mut eng, 3, draw).2;
     eng.renderer.set_path_tracing(1);
     eng.renderer.set_path_tracing_seed(0);
@@ -261,6 +274,7 @@ fn layered_forward_and_path_responses_track_the_angular_reference() {
         let Some((forward, path, runtime_paths)) = render_forward_and_path(scenario)
             .unwrap_or_else(|error| panic!("{} parity scene failed: {error}", scenario.label))
         else {
+            report("skipped: no ray queries here");
             skip_rt_golden(
                 "layered_forward_and_path_responses_track_the_angular_reference",
                 "no-non-cpu-ray-query-adapter",
@@ -280,6 +294,19 @@ fn layered_forward_and_path_responses_track_the_angular_reference() {
     eprintln!(
         "layered-parity base forward={base_forward:?} path={base_path:?}, frames={PT_ACCUMULATION_FRAMES}"
     );
+    // All of them before the first check: a failure then shows the others too.
+    for (scenario, forward, path, _) in &captures {
+        let (forward_luminance, path_luminance) =
+            (display_luminance(*forward), display_luminance(*path));
+        report(&format!(
+            "{}: luma_relative={:.4} display_mae={:.4} display_cosine={:.6}",
+            scenario.label,
+            (forward_luminance - path_luminance).abs()
+                / forward_luminance.max(path_luminance).max(1.0),
+            mean_absolute_rgb(*forward, *path),
+            cosine_similarity(*forward, *path),
+        ));
+    }
     for (scenario, forward, path, runtime_paths) in &captures {
         let display_mae = mean_absolute_rgb(*forward, *path);
         let display_cosine = cosine_similarity(*forward, *path);
@@ -287,8 +314,12 @@ fn layered_forward_and_path_responses_track_the_angular_reference() {
         let path_luminance = display_luminance(*path);
         let luminance_relative_error = (forward_luminance - path_luminance).abs()
             / forward_luminance.max(path_luminance).max(1.0);
+        // Measured on an M1 Max once both had the same surface: at most 0.0224 in brightness and 1.81
+        // levels (sheen), a cosine of at least 0.9996, and the base surface equal to the last level.
+        // The limits were 0.30, 24 and 0.96 before, and the path tracer lost a third of the light at
+        // every bounce without passing them.
         assert!(
-            display_mae <= 24.0 && display_cosine >= 0.96 && luminance_relative_error <= 0.30,
+            display_mae <= 5.0 && display_cosine >= 0.998 && luminance_relative_error <= 0.035,
             "{} forward/path direct-light display agreement exceeded the approved model \
              tolerance: mae={display_mae:.4}, cosine={display_cosine:.6}, \
              luma_relative={luminance_relative_error:.4}, \
@@ -345,4 +376,82 @@ fn layered_forward_and_path_responses_track_the_angular_reference() {
             );
         }
     }
+}
+
+/// An occlusion map placed by TEXCOORD_1 (the layered shader, no lobe) looks as the same map does on a
+/// mesh whose first coordinates are those (the ordinary shader). Without the second set it must not.
+#[test]
+fn occlusion_by_the_second_coordinates_matches_the_first() {
+    let picture = |uv0: bool, uv1: bool| {
+        let mut eng = try_engine()?;
+        eng.renderer.set_taa_enabled(false);
+        eng.renderer.set_render_scale(1.0);
+        eng.renderer.set_ssao_enabled(false);
+        eng.renderer.set_ssr_enabled(false);
+        eng.renderer.set_ssgi_enabled(false);
+        eng.renderer.set_bloom_enabled(false);
+        eng.renderer.set_auto_exposure(false);
+        eng.renderer.set_shadows_enabled(false);
+        // dark on the left, open on the right
+        let texels: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| [if i % 64 < 32 { 0 } else { 255 }, 0, 0, 255])
+            .collect();
+        let map = eng.renderer.register_texture(64, 64, &texels);
+        let (mut vertices, indices) = comparison_quad();
+        let placed: Vec<[f32; 2]> = vertices
+            .iter()
+            .map(|v| {
+                [
+                    if v.position[0] < 0.0 { 0.0 } else { 1.0 },
+                    if v.position[1] < 0.0 { 0.0 } else { 1.0 },
+                ]
+            })
+            .collect();
+        for (vertex, uv) in vertices.iter_mut().zip(&placed) {
+            // (elsewhere, the first set is in the dark half)
+            vertex.uv = if uv0 { *uv } else { [0.25, 0.25] };
+        }
+        let node = eng.scene.create_node();
+        eng.scene
+            .update_geometry_with_secondary_uv(node, vertices, Some(placed), indices);
+        eng.scene.set_material_color(node, 0.7, 0.5, 0.3, 1.0);
+        eng.scene.set_material_pbr(node, 0.6, 0.0);
+        eng.scene.set_material_occlusion_texture(node, map);
+        eng.scene.set_material_layered_pbr(
+            node,
+            MaterialLayeredPbr {
+                occlusion_uv1: uv1,
+                ..Default::default()
+            },
+        );
+        Some(render(&mut eng, 3, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 1.0);
+            r.begin_mode_3d(0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 42.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 1.0);
+            r.set_directional_light(0.0, 0.0, 1.0, 255.0, 255.0, 255.0, 0.2);
+        }))
+    };
+    let (Some(first), Some(second), Some(wrong)) = (
+        picture(true, false),
+        picture(false, true),
+        picture(false, false),
+    ) else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let mean = |a: &[u8], b: &[u8]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / a.len() as f64
+    };
+    let (same, control) = (mean(&first.2, &second.2), mean(&first.2, &wrong.2));
+    eprintln!("occlusion by the second set: mean difference {same:.3}, unplaced {control:.3}");
+    assert!(control > 4.0, "the map does not show: {control:.3}");
+    assert!(
+        same < 1.0,
+        "the second set does not match the first: {same:.3}"
+    );
 }

@@ -507,9 +507,8 @@ impl Renderer {
                 let previous_record = self.model_gpu_material_record(previous);
                 let current_record = self.model_gpu_material_record(mesh);
                 let previous_extended =
-                    previous.transmission.is_active() || previous.layered_pbr.is_active();
-                let current_extended =
-                    mesh.transmission.is_active() || mesh.layered_pbr.is_active();
+                    previous.transmission.is_active() || previous.layered_pbr.has_lobe();
+                let current_extended = mesh.transmission.is_active() || mesh.layered_pbr.has_lobe();
                 if bytemuck::bytes_of(&previous_record) != bytemuck::bytes_of(&current_record)
                     || previous_extended != current_extended
                 {
@@ -535,7 +534,7 @@ impl Renderer {
             )?;
             if cluster.flags & FLAG_ALPHA_MASKED == 0
                 && ((self.imported_refraction_enabled && mesh.transmission.is_active())
-                    || mesh.layered_pbr.is_active())
+                    || mesh.layered_pbr.has_lobe())
             {
                 return Err(RendererVirtualGeometryError::UnsupportedModelMaterial {
                     mesh_index: cluster.mesh_index,

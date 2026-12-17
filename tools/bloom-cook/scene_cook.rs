@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) const SCENE_RECIPE_VERSION: u32 = 1;
+pub(crate) const SCENE_RECIPE_VERSION: u32 = 2;
 
 pub(crate) struct PreparedScene {
     pub(crate) archive: format::SceneArchive,
@@ -31,9 +31,58 @@ pub(crate) fn prepare_scene(input: &Path, logical_id: &str) -> Result<PreparedSc
     runtime::require_source_geometry_hash(); // the archive is keyed by the source's hash
     let staged = runtime::load_gltf_staged_from_source_path(&source, input)
         .ok_or_else(|| format!("stage source scene {}", input.display()))?;
-    let animation = runtime::load_gltf_animation(&source)
+    let animation = runtime::load_gltf_animation_file(input)
         .filter(|animation| animation.skeleton.is_some() || !animation.animations.is_empty());
+    let dropped = dropped_parts(&staged.model.meshes);
+    if !dropped.is_empty() {
+        eprintln!(
+            "bloom-cook: {}: a cooked scene cannot hold: {}",
+            input.display(),
+            dropped.join("; ")
+        );
+    }
     convert_scene(staged, animation, logical_id)
+}
+
+/// What the loader read and `format::Primitive` has no place for, with what one sees. (Morph targets
+/// are an error in `convert_scene`.)
+fn dropped_parts(meshes: &[Arc<runtime::MeshData>]) -> Vec<String> {
+    let mut names: Vec<&str> = meshes
+        .iter()
+        .filter_map(|mesh| mesh.material_name.as_deref())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut fabrics: Vec<&str> = meshes
+        .iter()
+        .filter_map(|mesh| Some(&*mesh.fabric.as_ref()?.name))
+        .collect();
+    fabrics.sort_unstable();
+    fabrics.dedup();
+    let mut dropped = Vec::new();
+    if !names.is_empty() {
+        dropped.push(format!(
+            "the names of {} materials (a game cannot find them by name)",
+            names.len()
+        ));
+    }
+    if !fabrics.is_empty() {
+        dropped.push(format!(
+            "the fabrics {} (drawn as plain material)",
+            fabrics.join(", ")
+        ));
+    }
+    let occlusion = meshes
+        .iter()
+        .filter(|mesh| mesh.layered_pbr.occlusion_uv1)
+        .count();
+    if occlusion != 0 {
+        dropped.push(format!(
+            "that the occlusion maps of {occlusion} meshes use the second texture coordinates (they \
+             sit in the wrong place)"
+        ));
+    }
+    dropped
 }
 
 fn convert_scene(

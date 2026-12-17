@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 
-pub(crate) const GEOMETRY_RECIPE_VERSION: u32 = 4;
+pub(crate) const GEOMETRY_RECIPE_VERSION: u32 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct CookOptions {
@@ -370,7 +370,7 @@ fn parse_options(flags: &[String]) -> Result<CookOptions, String> {
 
 fn load_geometry_source(path: &Path) -> Result<GeometrySource, String> {
     let source_bytes = std::fs::read(path).map_err(|error| format!("read {path:?}: {error}"))?;
-    let mut gltf = gltf::Gltf::from_slice(&source_bytes)
+    let mut gltf = bloom_shared::models::parse_gltf_document(&source_bytes)
         .map_err(|error| format!("parse {}: {error}", path.display()))?;
     let buffers = gltf::import_buffers(&gltf.document, path.parent(), gltf.blob.take())
         .map_err(|error| format!("load buffers for {}: {error}", path.display()))?;
@@ -474,6 +474,7 @@ fn load_geometry_source(path: &Path) -> Result<GeometrySource, String> {
                 ));
             }
 
+            let has_normals = reader.read_normals().is_some();
             let normals = match reader.read_normals() {
                 Some(normals) => collect_attribute(
                     normals,
@@ -482,7 +483,7 @@ fn load_geometry_source(path: &Path) -> Result<GeometrySource, String> {
                     primitive_index,
                     "NORMAL",
                 )?,
-                None => generate_normals(&positions, &indices),
+                None => vec![[0.0; 3]; positions.len()], // (light_flat below)
             };
             let mut tangents = match reader.read_tangents() {
                 Some(tangents) => collect_attribute(
@@ -529,7 +530,8 @@ fn load_geometry_source(path: &Path) -> Result<GeometrySource, String> {
                 )?,
                 None => vec![[1.0; 4]; positions.len()],
             };
-            let vertices = positions
+            let mut indices = indices;
+            let mut vertices: Vec<StaticVertex> = positions
                 .into_iter()
                 .zip(normals)
                 .zip(tangents)
@@ -547,6 +549,9 @@ fn load_geometry_source(path: &Path) -> Result<GeometrySource, String> {
                     },
                 )
                 .collect();
+            if !has_normals {
+                (vertices, indices) = light_flat(&vertices, &indices);
+            }
             eligible_triangles += (indices.len() / 3) as u64;
             primitives.push(StaticPrimitive {
                 mesh_index,
@@ -598,10 +603,17 @@ fn material_has_layered_pbr(material: &gltf::Material<'_>) -> bool {
     // specular-glossiness only. Conservatively keep any explicitly authored
     // layered extension on the ordinary renderer—even an authored default—so
     // a future virtual implementation cannot reinterpret it silently.
+    // Specular and IOR are the exception: exporters often write their
+    // defaults, which the engine takes. It refuses the whole archive for
+    // other values, except on alpha-masked geometry, which it draws the
+    // ordinary way.
+    if material.alpha_mode() != gltf::material::AlphaMode::Mask
+        && bloom_shared::models::material_has_own_specular_or_ior(material)
+    {
+        return true;
+    }
     [
         "KHR_materials_clearcoat",
-        "KHR_materials_specular",
-        "KHR_materials_ior",
         "KHR_materials_sheen",
         "KHR_materials_anisotropy",
         "KHR_materials_iridescence",
@@ -628,26 +640,22 @@ fn collect_attribute<T>(
     Ok(values)
 }
 
-fn generate_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
-    let mut normals = vec![[0.0; 3]; positions.len()];
-    for triangle in indices.as_chunks::<3>().0 {
-        let a = positions[triangle[0] as usize];
-        let b = positions[triangle[1] as usize];
-        let c = positions[triangle[2] as usize];
-        let face = cross3(sub3(b, a), sub3(c, a));
-        for index in triangle {
-            normals[*index as usize] = add3(normals[*index as usize], face);
-        }
-    }
-    for normal in &mut normals {
-        let length = dot3(*normal, *normal).sqrt();
-        *normal = if length > 1e-20 {
-            mul3(*normal, length.recip())
-        } else {
-            [0.0, 1.0, 0.0]
-        };
-    }
-    normals
+/// A mesh without normals as the runtime loader draws it: each triangle with its own three vertices
+/// and its own normal, and no tangents.
+fn light_flat(vertices: &[StaticVertex], indices: &[u32]) -> (Vec<StaticVertex>, Vec<u32>) {
+    let positions: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.position).collect();
+    let (corners, normals) = bloom_shared::models::flat_corners(&positions, indices);
+    let vertices: Vec<StaticVertex> = corners
+        .into_iter()
+        .zip(normals)
+        .map(|(corner, normal)| StaticVertex {
+            normal,
+            tangent: [0.0; 4],
+            ..vertices[corner as usize]
+        })
+        .collect();
+    let indices = (0..vertices.len() as u32).collect();
+    (vertices, indices)
 }
 
 /// Match the runtime glTF loader's vertex-color contract. Bloom carries the
@@ -797,30 +805,6 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> 
     write_result
 }
 
-fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn mul3(value: [f32; 3], factor: f32) -> [f32; 3] {
-    [value[0] * factor, value[1] * factor, value[2] * factor]
-}
-
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -859,13 +843,104 @@ mod tests {
             .contains("requires"));
     }
 
+    /// A roof of two triangles that share an edge, with texture coordinates and tangents and without
+    /// normals: the cooker's vertices are the loader's, one for one.
     #[test]
-    fn missing_normals_are_generated_deterministically() {
-        let positions = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let a = generate_normals(&positions, &[0, 1, 2]);
-        let b = generate_normals(&positions, &[0, 1, 2]);
-        assert_eq!(a, b);
-        assert_eq!(a, vec![[0.0, 0.0, 1.0]; 3]);
+    fn a_mesh_without_normals_is_cooked_as_it_is_imported() {
+        let directory =
+            std::env::temp_dir().join(format!("bloom-cook-flat-normals-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut binary: Vec<u8> = Vec::new();
+        let positions: [[f32; 3]; 4] = [
+            [0.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, -1.0],
+        ];
+        let places: [[f32; 2]; 4] = [[0.0, 0.0], [0.25, 0.0], [0.5, 1.0], [0.75, 0.0]];
+        let tangents = [[1.0_f32, 0.0, 0.0, 1.0]; 4];
+        let floats = positions
+            .iter()
+            .flatten()
+            .chain(places.iter().flatten())
+            .chain(tangents.iter().flatten());
+        binary.extend(floats.flat_map(|value| value.to_le_bytes()));
+        binary.extend([0_u16, 1, 2, 0, 2, 3].iter().flat_map(|i| i.to_le_bytes()));
+        std::fs::write(directory.join("roof.bin"), &binary).unwrap();
+        let document = json!({
+            "asset": { "version": "2.0" },
+            "buffers": [{ "uri": "roof.bin", "byteLength": 156 }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": 48 },
+                { "buffer": 0, "byteOffset": 48, "byteLength": 32 },
+                { "buffer": 0, "byteOffset": 80, "byteLength": 64 },
+                { "buffer": 0, "byteOffset": 144, "byteLength": 12 }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+                  "min": [-1, -1, -1], "max": [0, 0, 0] },
+                { "bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2" },
+                { "bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC4" },
+                { "bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR" }
+            ],
+            "materials": [{ "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.25, 1.0, 1.0] } }],
+            "meshes": [{ "primitives": [{
+                "attributes": { "POSITION": 0, "TEXCOORD_0": 1, "TANGENT": 2 },
+                "indices": 3, "material": 0
+            }]}],
+            "nodes": [{ "mesh": 0 }],
+            "scenes": [{ "nodes": [0] }],
+            "scene": 0
+        })
+        .to_string();
+        let path = directory.join("roof.gltf");
+        std::fs::write(&path, &document).unwrap();
+
+        let cooked = load_geometry_source(&path).unwrap();
+        let imported =
+            bloom_shared::models::load_gltf_staged_from_source_path(document.as_bytes(), &path)
+                .expect("the loader reads it");
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        let (cooked, imported) = (&cooked.primitives[0], &imported.model.meshes[0]);
+        assert_eq!(cooked.indices, imported.indices);
+        let vertices = imported.vertices.to_vertices();
+        assert_eq!((cooked.vertices.len(), vertices.len()), (6, 6));
+        for (cooked, imported) in cooked.vertices.iter().zip(&vertices) {
+            assert_eq!(cooked.position, imported.position);
+            assert_eq!(cooked.normal, imported.normal);
+            assert_eq!(cooked.tangent, imported.tangent);
+            assert_eq!(cooked.uv0, imported.uv);
+            assert_eq!(cooked.color, imported.color);
+        }
+        assert_eq!(cooked.vertices[0].normal, [0.0, 0.0, 1.0]);
+        assert_eq!(cooked.vertices[3].normal, [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_cooker_takes_the_files_that_the_loader_takes() {
+        let requires = |extension: &str| {
+            let path = std::env::temp_dir().join(format!(
+                "bloom-cook-requires-{extension}-{}.gltf",
+                std::process::id()
+            ));
+            let document = json!({
+                "asset": { "version": "2.0" },
+                "extensionsUsed": [extension],
+                "extensionsRequired": [extension]
+            });
+            std::fs::write(&path, document.to_string()).unwrap();
+            let source = load_geometry_source(&path);
+            let _ = std::fs::remove_file(&path);
+            source.map(|_| ()).unwrap_err()
+        };
+        // (read, and then there is nothing in it to cook)
+        for extension in ["KHR_materials_sheen", "KHR_materials_emissive_strength"] {
+            let error = requires(extension);
+            assert!(error.contains("no mesh primitives"), "{extension}: {error}");
+        }
+        let error = requires("KHR_draco_mesh_compression");
+        assert!(error.starts_with("parse "), "{error}");
     }
 
     #[test]
@@ -969,6 +1044,46 @@ mod tests {
             assert_eq!(source.compatibility.len(), 1);
             assert_eq!(source.compatibility[0].reason, expected_reason);
             assert_eq!(source.compatibility[0].detail, 0);
+        }
+    }
+
+    /// What the engine would refuse the whole archive for stays out of it, and no more.
+    #[test]
+    fn only_specular_and_ior_values_of_their_own_stay_out() {
+        let default = json!({ "extensions": {
+            "KHR_materials_specular": { "specularFactor": 1.0, "specularColorFactor": [1.0, 1.0, 1.0] },
+            "KHR_materials_ior": { "ior": 1.5 }
+        }});
+        let own = [
+            json!({ "KHR_materials_specular": { "specularFactor": 0.4 } }),
+            json!({ "KHR_materials_specular": { "specularColorFactor": [1.0, 0.9, 1.0] } }),
+            json!({ "KHR_materials_ior": { "ior": 1.45 } }),
+        ];
+        let cook = |name: String, material: serde_json::Value| {
+            let bytes = minimal_triangle_glb_with_raw_material(
+                Some(material),
+                &["KHR_materials_specular", "KHR_materials_ior"],
+            );
+            let path = std::env::temp_dir().join(format!(
+                "bloom-cook-specular-{name}-{}.glb",
+                std::process::id()
+            ));
+            std::fs::write(&path, bytes).unwrap();
+            let source = load_geometry_source(&path).unwrap();
+            let _ = std::fs::remove_file(&path);
+            source
+        };
+        assert_eq!(cook("default".into(), default).primitives.len(), 1);
+        for (index, extensions) in own.into_iter().enumerate() {
+            let source = cook(format!("own-{index}"), json!({ "extensions": extensions }));
+            assert!(source.primitives.is_empty(), "{extensions}");
+            assert_eq!(
+                source.compatibility[0].reason,
+                CompatibilityReason::LayeredPbr
+            );
+            let masked = json!({ "extensions": extensions, "alphaMode": "MASK" });
+            let source = cook(format!("masked-{index}"), masked);
+            assert_eq!(source.primitives.len(), 1, "masked {extensions}");
         }
     }
 

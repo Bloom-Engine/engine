@@ -74,6 +74,17 @@ pub struct MaterialTextureParams {
     pub transforms: [MaterialTextureAffineTransform; StandardMaterialTextureSlot::COUNT],
     pub normal_scale: f32,
     pub occlusion_strength: f32,
+    /// A leaf's diffuse transmission as a share of its base colour per linear RGB channel
+    /// (KHR_materials_diffuse_transmission, `set_leaf_material_profile`); `None`: the engine's
+    /// default for a cut-out non-metal (the scene shader's `set_leaf`).
+    pub leaf_through: Option<[f32; 3]>,
+}
+
+impl MaterialTextureParams {
+    /// The leaf share as the material uniform holds it (rows 4 to 6, lane w): negative for none.
+    pub fn leaf_lanes(leaf: Option<[f32; 3]>) -> [f32; 3] {
+        leaf.map_or([-1.0; 3], |t| t.map(|c| c.max(0.0)))
+    }
 }
 
 impl Default for MaterialTextureParams {
@@ -83,6 +94,7 @@ impl Default for MaterialTextureParams {
                 StandardMaterialTextureSlot::COUNT],
             normal_scale: 1.0,
             occlusion_strength: 1.0,
+            leaf_through: None,
         }
     }
 }
@@ -208,6 +220,8 @@ pub struct MaterialLayeredPbr {
     pub iridescence_thickness_minimum: f32,
     pub iridescence_thickness_maximum: f32,
     pub iridescence_thickness_texture: Option<MaterialTextureBinding>,
+    /// The occlusion map is placed by TEXCOORD_1. No lobe, but only the layered shader reads that set.
+    pub occlusion_uv1: bool,
 }
 
 impl Default for MaterialLayeredPbr {
@@ -243,6 +257,7 @@ impl Default for MaterialLayeredPbr {
             iridescence_thickness_minimum: 100.0,
             iridescence_thickness_maximum: 400.0,
             iridescence_thickness_texture: None,
+            occlusion_uv1: false,
         }
     }
 }
@@ -679,8 +694,9 @@ mod gltf_load;
 pub(crate) use gltf_load::decode_image_rgba;
 #[cfg(feature = "models3d")]
 pub use gltf_load::{
-    load_gltf_animation, load_gltf_animation_file, load_gltf_staged,
-    load_gltf_staged_from_source_path, load_gltf_staged_referenced, require_source_geometry_hash,
+    flat_corners, load_gltf_animation, load_gltf_animation_file, load_gltf_staged,
+    load_gltf_staged_from_source_path, load_gltf_staged_referenced,
+    material_has_own_specular_or_ior, parse_gltf_document, require_source_geometry_hash,
 };
 
 pub struct ModelAnimation {

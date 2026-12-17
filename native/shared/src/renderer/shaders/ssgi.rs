@@ -204,6 +204,18 @@ fn probe_trace_direction(
     );
 }
 
+// The surface direction from the steps to the next pixel right and up. Their
+// cross product has the length of the pixel's area on the surface: near the
+// camera that is tiny for a perfectly good surface, so it is taken from unit
+// steps and only parallel ones give the fallback (issue 662).
+fn probe_surface_normal_vs(right: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+    let lengths = max(length(right) * length(up), 1.0e-20);
+    return safe_probe_direction(
+        cross(right, up) / lengths,
+        vec3<f32>(0.0, 0.0, 1.0),
+    );
+}
+
 // Map a 10x10 WSRC slab texel to its wrapped 8x8 octahedral texel. The
 // double fold at each padded corner crosses both silhouette edges:
 // (0,0)->(7,7), (0,9)->(7,0), (9,0)->(0,7), (9,9)->(0,0).
@@ -230,6 +242,35 @@ fn wsrc_real_octel(padded: vec2<i32>) -> vec2<u32> {
         );
     }
     return vec2<u32>(real);
+}
+
+// Which of a mesh's six cards shows the surface that a ray hit: of the box
+// sides that face the ray, the one nearest to the hit, as a share of the box.
+// The ray's main direction is no guide: a flat ray onto a sunlit floor would
+// read the floor's unlit edge (issue 662). Sides are 0 to 5 for +X, -X, +Y,
+// -Y, +Z, -Z. All in object space.
+fn card_axis_at_hit(
+    hit_os: vec3<f32>,
+    dir_os: vec3<f32>,
+    box_min: vec3<f32>,
+    box_max: vec3<f32>,
+) -> u32 {
+    let size = box_max - box_min;
+    // A flat mesh has no thickness to take a share of.
+    let least = max(max(size.x, max(size.y, size.z)) * 0.01, 1e-4);
+    let side = select(box_min, box_max, dir_os < vec3<f32>(0.0));
+    let away = select(
+        abs(hit_os - side) / max(size, vec3<f32>(least)),
+        vec3<f32>(1e9),
+        abs(dir_os) < vec3<f32>(1e-5),
+    );
+    if (away.y <= away.x && away.y <= away.z) {
+        return select(2u, 3u, dir_os.y > 0.0);
+    }
+    if (away.z <= away.x) {
+        return select(4u, 5u, dir_os.z > 0.0);
+    }
+    return select(0u, 1u, dir_os.x > 0.0);
 }
 
 fn view_pos_from_linear(uv: vec2<f32>, linear_z: f32,
@@ -332,10 +373,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let zu = textureSampleLevel(hiz0, hiz_samp, uv_u, 0.0).r;
     let P_r = view_pos_from_linear(uv_r, zr, p00, p11, p20, p21);
     let P_u = view_pos_from_linear(uv_u, zu, p00, p11, p20, p21);
-    let N_vs = safe_probe_direction(
-        cross(P_r - P, P_u - P),
-        vec3<f32>(0.0, 0.0, 1.0),
-    );
+    let N_vs = probe_surface_normal_vs(P_r - P, P_u - P);
 
     let sampled_world_pos = (u.inv_view * vec4<f32>(P, 1.0)).xyz;
     let N_world = safe_probe_direction(
@@ -530,7 +568,7 @@ fn cs_main(
 ///   - sun direct: NdotL × sun_color × cascaded-shadow visibility;
 ///     uncovered Mesh-Card hits must not invent camera-moving sunlight;
 ///   - sky: max(dot(N, up), 0) × sky_color for the upward hemisphere;
-///   - emissive: per-instance scalar × albedo;
+///   - emissive: per-instance flat colour;
 ///   - distance falloff and firefly clamp match the SW path so the
 ///     two trace variants are visually interchangeable where they
 ///     both see on-screen geometry.
@@ -562,7 +600,7 @@ struct TraceParams {
 
 struct InstanceGiData {
     albedo: vec3<f32>,
-    emissive_luma: f32,
+    emissive_r: f32,
     normal_ws: vec3<f32>,
     double_sided: f32,
     // Ticket 013 V2: x = first_slot_index (first of 6 consecutive
@@ -711,21 +749,6 @@ fn hw_gi_miss(_origin_ws: vec3<f32>, dir_ws: vec3<f32>, _max_t: f32) -> vec3<f32
     return vec3<f32>(0.0);
 }
 
-fn hw_gi_card_axis(dir_os: vec3<f32>) -> u32 {
-    let abs_d = abs(dir_os);
-    var axis_idx: u32 = 0u;
-    if (abs_d.y >= abs_d.x && abs_d.y >= abs_d.z) {
-        axis_idx = 2u;
-    } else if (abs_d.z >= abs_d.x) {
-        axis_idx = 4u;
-    }
-    var signed_axis: u32 = axis_idx;
-    if (axis_idx == 0u && dir_os.x > 0.0) { signed_axis = 1u; }
-    else if (axis_idx == 2u && dir_os.y > 0.0) { signed_axis = 3u; }
-    else if (axis_idx == 4u && dir_os.z > 0.0) { signed_axis = 5u; }
-    return signed_axis;
-}
-
 fn hw_gi_card_normal_ws(
     normal_oct: vec2<f32>,
     world_to_object: mat4x3<f32>,
@@ -816,7 +839,12 @@ fn hw_gi_shade_hit(
     let tn = hit_t / max_t;
     let falloff = max(1.0 - tn * tn, 0.0);
     if (inst.card_slot.w > 0.5) {
-        let signed_axis = hw_gi_card_axis(dir_os);
+        let signed_axis = card_axis_at_hit(
+            hit_os,
+            dir_os,
+            inst.card_aabb_min.xyz,
+            inst.card_aabb_max.xyz,
+        );
         // Once the coherent scene finishes streaming, the card-light pass has
         // baked exact world-space sun visibility into this atlas. It is stable
         // under camera motion and turns the steady-state hit path into one
@@ -843,7 +871,7 @@ fn hw_gi_shade_hit(
             0.0,
         );
         let albedo = albedo_sample.rgb;
-        let emissive = emissive_sample.rgb;
+        let emissive = emissive_sample.rgb * inst.card_slot.w;
         // Card capture stores the rasterized triangle normal beside the two
         // already-fetched material samples. This avoids the former card-face
         // proxy, which could turn wall detail into an up-facing sun receiver.
@@ -881,7 +909,7 @@ fn hw_gi_shade_hit(
     let sky = u.sky_color.xyz * ndotup;
     return hw_gi_cap(
         inst.albedo * sky * falloff
-        + inst.albedo * inst.emissive_luma
+        + vec3<f32>(inst.emissive_r, inst.card_slot.y, inst.card_slot.z)
     );
 }
 
@@ -1131,7 +1159,7 @@ struct TraceParams {
 
 struct SdfInstanceGiData {
     albedo: vec3<f32>,
-    emissive_luma: f32,
+    emissive_r: f32,
     normal_ws: vec3<f32>,
     double_sided: f32,
     card_slot: vec4<f32>,
@@ -1543,7 +1571,7 @@ fn cs_main(
             let tn = transparent_t / max_t;
             let falloff = max(1.0 - tn * tn, 0.0);
             var front = glass.albedo * (direct + sky) * falloff
-                      + glass.albedo * glass.emissive_luma;
+                      + vec3<f32>(glass.emissive_r, glass.card_slot.y, glass.card_slot.z);
             let front_luma = dot(front, vec3<f32>(0.2126, 0.7152, 0.0722));
             let cap = u.params.w;
             if (front_luma > cap) { front = front * (cap / front_luma); }

@@ -249,6 +249,18 @@ pub fn bloom_set_fiber_material_profile(name: String, value: f64) -> f64 {
         .set_fiber_material_profile(&name, value as f32) as u8 as f64
 }
 #[wasm_bindgen]
+pub fn bloom_set_leaf_material_profile(name: String, red: f64, green: f64, blue: f64) -> f64 {
+    let share = (red >= 0.0).then(|| [red as f32, green as f32, blue as f32]);
+    engine().renderer.set_leaf_material_profile(&name, share) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_set_model_leaf_transmission(handle: f64, red: f64, green: f64, blue: f64) -> f64 {
+    let share = (red >= 0.0).then(|| [red as f32, green as f32, blue as f32]);
+    engine()
+        .renderer
+        .set_model_leaf_transmission(handle.to_bits(), share) as u8 as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_strand_light(pixels: f64) -> f64 {
     engine().renderer.set_strand_light(pixels as f32);
     1.0

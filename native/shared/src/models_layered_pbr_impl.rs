@@ -91,7 +91,13 @@ impl MaterialLayeredPbr {
         material
     }
 
+    /// The layered shader draws it.
     pub(crate) fn is_active(self) -> bool {
+        self.has_lobe() || self.occlusion_uv1
+    }
+
+    /// A physical layer on top of the base material.
+    pub(crate) fn has_lobe(self) -> bool {
         self.has_clearcoat()
             || self.has_specular_ior()
             || self.has_sheen()
@@ -174,10 +180,14 @@ impl MaterialLayeredPbr {
                 .into_iter()
                 .flatten()
                 .any(|binding| binding.transform.tex_coord == tex_coord);
-        clearcoat || specular || sheen || anisotropy || iridescence
+        let occlusion = self.occlusion_uv1 && tex_coord == 1;
+        clearcoat || specular || sheen || anisotropy || iridescence || occlusion
     }
 
     pub(crate) fn has_resolved_tex_coord(self, tex_coord: u32) -> bool {
+        if self.occlusion_uv1 && tex_coord == 1 {
+            return true;
+        }
         self.requests_tex_coord(tex_coord)
             && [
                 self.clearcoat_texture,

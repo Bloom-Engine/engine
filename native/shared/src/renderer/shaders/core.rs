@@ -530,6 +530,27 @@ fn eye_tissue(uv: vec2<f32>, strength: f32) -> f32 {
 
 var<private> strand_flow: vec3<f32>;
 var<private> strand_strength: f32;
+// A leaf's diffuse transmission, as a share of its base colour per channel: the light that comes
+// through a thin leaf from its far side leaves the near side spread out (Lambertian), tinted by the
+// leaf (yellower than the light it reflects: chlorophyll takes the blue). Zero for everything that
+// is not a leaf (`set_leaf`). Added by shade_pbr_f0 for every light behind the leaf.
+var<private> leaf_through: vec3<f32>;
+// The default for a cut-out non-metal no game or file has said anything about: a thick sclerophyll
+// leaf, olive-like. PROSPECT-D (Feret et al. 2017) with N 2.5, Cab 50, Car 12, Cw 0.020 cm, Cm 0.020
+// g/cm2, its transmittance over its reflectance per linear sRGB channel, both weighted by the
+// channel's colour-matching sensitivity (negative lobes cut) under a 6500 K light. Little blue
+// passes a thick leaf (0.0003 of it), hence the yellow-green of a backlit crown.
+const LEAF_THROUGH_DEFAULT: vec3<f32> = vec3<f32>(0.20, 0.265, 0.007);
+// Which surfaces are leaves: cut-out (MASK), not a fibre, a fabric or a sheet, not a metal. `authored`
+// is the material's own share (uv_transforms[4..6].w); negative where it gave none. The share is
+// held so that reflection and transmission together stay at most 1 a channel.
+fn set_leaf(alpha_cutoff: f32, metallic: f32, sheet: f32, authored: vec3<f32>, base: vec3<f32>) {
+    leaf_through = vec3<f32>(0.0);
+    if (alpha_cutoff > 0.0 && strand_strength == 0.0 && sheet <= 0.0 && metallic < 0.5) {
+        let share = select(max(authored, vec3<f32>(0.0)), LEAF_THROUGH_DEFAULT, authored.x < 0.0);
+        leaf_through = min(share, max(vec3<f32>(1.0) - base, vec3<f32>(0.0)) / max(base, vec3<f32>(1e-4)));
+    }
+}
 // (the weave's thickness for a thin sheet's transmission: the metal-rough map's red channel, read where the map is sampled)
 var<private> mr_sheet_thickness: f32;
 fn set_strand_flow(pos: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, tangent: vec4<f32>, strength: f32) {
@@ -1116,6 +1137,8 @@ fn shade_pbr_f0(
         transmission = (0.012 + 0.16 * sqrt(diffuse_color)) * backlight * backlight * grazing;
     }
     if (n_dot_l <= 0.0 || intensity <= 0.0) {
+        // (a leaf: the light from its far side, through it)
+        transmission += leaf_through * diffuse_color / PI * max(-dot(n, l_dir), 0.0);
         return transmission * light_color * max(intensity, 0.0);
     }
     let n_dot_v = max(dot(n, v), 1e-4);
@@ -1587,7 +1610,12 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // don't get over-brightened. This is the base illumination for
     // surfaces that receive no direct light and are outside the IBL
     // environment's strongest region (e.g. shadowed interiors).
+    set_leaf(alpha_cutoff, metallic, in.sheet,
+             vec3<f32>(material.uv_transforms[4].w, material.uv_transforms[5].w, material.uv_transforms[6].w),
+             base_color);
     var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;
+    // (a leaf takes the even ambient light from both sides)
+    lit += lighting.ambient.rgb * lighting.ambient.a * base_color * leaf_through;
     // Traced room light (set_traced_gi): the traced term carries the diffuse sky, so the forward
     // pass gives its own up here: the ambient seed, the irradiance volume, the bounce grid, the
     // room lights and (below) the diffuse IBL. Direct light and specular are untouched.
@@ -1601,6 +1629,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (lighting.probe_origin.w > 0.0 && !traced_diffuse) {
         var ind = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a);
         if (room_surface) { ind = 0.5 * (ind + indirect_irradiance(in.world_pos, -n, lighting.ambient.rgb * lighting.ambient.a)); }
+        if (any(leaf_through > vec3<f32>(0.0))) {
+            ind += leaf_through * indirect_irradiance(in.world_pos, -n, lighting.ambient.rgb * lighting.ambient.a);
+        }
         lit = ind * light_diffuse * occlusion;
     }
     var bnc = bounce_irradiance(in.world_pos, n);
@@ -1636,35 +1667,21 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         in.world_pos, legacy_dir, lighting.wind.xy, lighting.wind.w, lighting.cloud,
         lighting.weather.x);
     if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
-        // Foliage wrap-lambert (energy-conserving wrap, w = 0.45): a leaf
-        // turning from the sun rolls off softly — light transmits and
-        // inter-scatters through a canopy — instead of clipping to black
-        // at the terminator like an opaque wall. Specular is skipped:
-        // foliage cards are rough and the viewer-flipped normal would
-        // produce false sparkle.
-        let wrap = 0.45;
-        let ndl_wrap = clamp((dot(n, legacy_dir) + wrap) / ((1.0 + wrap) * (1.0 + wrap)),
-                             0.0, 1.0);
-        lit += base_color / PI * lighting.light_color.rgb * lighting.light_dir.w
-             * ndl_wrap * direct_shadow;
+        // A cut-out (a leaf, mostly): Lambert on the side the sun is on, and through a leaf its
+        // diffuse transmission from the other side (leaf_through, zero for what is not a leaf). No
+        // specular: foliage cards are rough and the viewer-flipped normal would sparkle falsely. (It
+        // was a wrap-lambert, 0.45, which lit the far side without taking the light from anywhere,
+        // and a lobe pow(v.-l, 3) * 0.85 without 1/pi: looking into the sun, 2.7 times the leaf's
+        // full diffuse light.)
+        let ndl = dot(n, legacy_dir);
+        lit += light_diffuse / PI * (max(ndl, 0.0) + leaf_through * max(-ndl, 0.0))
+             * lighting.light_color.rgb * lighting.light_dir.w * direct_shadow;
     } else {
         lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,
                             lighting.light_dir.w, light_diffuse, light_f0, roughness)
              * direct_shadow;
     }
 
-    // Foliage backlit transmission — sun bleeding THROUGH alpha-cut leaf cards
-    // (the bright rim glow when the sun is behind a tree). Gated on the
-    // alpha-cutoff so only cut-out foliage materials get it; opaque surfaces
-    // (cutoff == 0) are unaffected. Matches shade_foliage's transmission term.
-    // Round-2 audit: this block was pasted TWICE (1.7x strength) and ran
-    // unshadowed — a canopy in another tree's shadow still glowed at full
-    // transmission. De-duplicated and multiplied by the sun shadow factor.
-    if (alpha_cutoff > 0.0 && strand_strength == 0.0 && in.sheet <= 0.0) {
-        let trans = pow(max(dot(v, -legacy_dir), 0.0), 3.0) * 0.85;
-        lit += base_color * lighting.light_color.rgb * lighting.light_dir.w * trans
-             * direct_shadow;
-    }
     // A thin woven sheet (opt-in per model, set_model_sheet_transmission: an awning of goat hair or wool, a cloth on a
     // line) with the sun on its far side: the light that comes through the weave leaves the near side spread out in all
     // directions (diffuse transmission), tinted by the yarn, so the sheet glows where its lit side would be dark. How much
@@ -1767,7 +1784,12 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let f_ibl = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * fc_n;
     let diffuse_weight = select(1.0 - metallic, 1.0, has_spec_gloss);
     let kd = (vec3<f32>(1.0) - f_ibl) * diffuse_weight;
-    let ibl_diffuse = select(irradiance * base_color * kd * occlusion, vec3<f32>(0.0), traced_diffuse);
+    var ibl_diffuse = select(irradiance * base_color * kd * occlusion, vec3<f32>(0.0), traced_diffuse);
+    if (any(leaf_through > vec3<f32>(0.0)) && !traced_diffuse) {
+        // the sky behind a leaf, through it
+        let behind = textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(-n)), 0.0).rgb;
+        ibl_diffuse += weather_sky_light(behind * lighting.camera_pos.w) * light_diffuse * leaf_through * occlusion;
+    }
 
     // Pre-filtered specular sample at mip = roughness * (mips - 1).
     // All env_tex mips are GGX-prefiltered now that diffuse lives in

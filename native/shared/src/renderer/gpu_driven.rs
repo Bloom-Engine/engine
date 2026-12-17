@@ -1012,6 +1012,12 @@ impl Renderer {
         record.uv_transforms[2][3] = material.normal_scale[0];
         record.uv_transforms[3][3] = material.normal_scale[1];
         record.uv_transforms[8][3] = material.occlusion_strength;
+        let leaf = crate::models::MaterialTextureParams::leaf_lanes(material.leaf_through);
+        (
+            record.uv_transforms[4][3],
+            record.uv_transforms[5][3],
+            record.uv_transforms[6][3],
+        ) = (leaf[0], leaf[1], leaf[2]);
         self.material_system
             .indirection
             .allocate_material(&self.device, record)
