@@ -201,7 +201,7 @@ function notSupported(found) {
  * manifest, so it can still be loaded.
  */
 function wantedAssets(files, features) {
-  const bc = '.bc7.ktx2', astc = '.astc.ktx2';
+  const bc = '.bc.ktx2', astc = '.astc.ktx2';
   const wantsAstc = features.has('texture-compression-astc') && !features.has('texture-compression-bc');
   const [wanted, other] = wantsAstc ? [astc, bc] : [bc, astc];
   const all = new Set(files);

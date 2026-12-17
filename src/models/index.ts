@@ -920,8 +920,8 @@ declare function bloom_load_texture_array(path: number): number;
 ///
 /// `path` is the name given to the cooker, without an ending:
 /// `loadTextureArray('assets/terrain/albedo')`. The cooker writes one file per
-/// block family, `albedo.bc7.ktx2` and `albedo.astc.ktx2`, and the engine reads
-/// the one the device can sample: BC7 on desktop GPUs, ASTC on phones and
+/// block family, `albedo.bc.ktx2` and `albedo.astc.ktx2`, and the engine reads
+/// the one the device can sample: BC on desktop GPUs, ASTC on phones and
 /// tablets. Ship both in a web package, where the browser's device decides.
 ///
 /// If only the other family was shipped, the engine decodes it on the CPU at

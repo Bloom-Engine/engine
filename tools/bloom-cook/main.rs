@@ -332,7 +332,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "       bloom-cook texture-array <out> <layer>... [--linear|--normal] \
                  [--family bc,astc] [--quality fast|medium|thorough|exhaustive]\n\
-                 \x20        writes <out>.bc7.ktx2 and <out>.astc.ktx2; a web package must ship both, \
+                 \x20        writes <out>.bc.ktx2 and <out>.astc.ktx2; a web package must ship both, \
                  since the browser's device decides which is used"
             );
             eprintln!(
