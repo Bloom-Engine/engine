@@ -204,6 +204,18 @@ fn probe_trace_direction(
     );
 }
 
+// The surface direction from the steps to the next pixel right and up. Their
+// cross product has the length of the pixel's area on the surface: near the
+// camera that is tiny for a perfectly good surface, so it is taken from unit
+// steps and only parallel ones give the fallback (issue 662).
+fn probe_surface_normal_vs(right: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+    let lengths = max(length(right) * length(up), 1.0e-20);
+    return safe_probe_direction(
+        cross(right, up) / lengths,
+        vec3<f32>(0.0, 0.0, 1.0),
+    );
+}
+
 // Map a 10x10 WSRC slab texel to its wrapped 8x8 octahedral texel. The
 // double fold at each padded corner crosses both silhouette edges:
 // (0,0)->(7,7), (0,9)->(7,0), (9,0)->(0,7), (9,9)->(0,0).
@@ -332,10 +344,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let zu = textureSampleLevel(hiz0, hiz_samp, uv_u, 0.0).r;
     let P_r = view_pos_from_linear(uv_r, zr, p00, p11, p20, p21);
     let P_u = view_pos_from_linear(uv_u, zu, p00, p11, p20, p21);
-    let N_vs = safe_probe_direction(
-        cross(P_r - P, P_u - P),
-        vec3<f32>(0.0, 0.0, 1.0),
-    );
+    let N_vs = probe_surface_normal_vs(P_r - P, P_u - P);
 
     let sampled_world_pos = (u.inv_view * vec4<f32>(P, 1.0)).xyz;
     let N_world = safe_probe_direction(
