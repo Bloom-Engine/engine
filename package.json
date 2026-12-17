@@ -2436,6 +2436,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_strand_light",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_cutout_reconstruction",
           "params": ["f64"],
           "returns": "f64"

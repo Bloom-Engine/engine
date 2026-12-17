@@ -17,6 +17,14 @@ declare function bloom_set_fiber_material_profile(suffix: string, value: number)
 export function setFiberMaterialProfile(suffix: string, value: number): boolean {
   return bloom_set_fiber_material_profile(suffix, value) !== 0;
 }
+declare function bloom_set_strand_light(pixels: number): number;
+/** Light the individual fibre ribbons of a groom (setFiberMaterialProfile 2) once per strand and step along it, instead of
+ * at every pixel of every layer: the same picture for a fraction of the time when a head is close. `pixels` is the step
+ * on screen; 8 is a good value, 0 (the default) turns it off. For skinned, blended meshes made of ribbons two vertices
+ * wide; any other hair is lit per pixel, and the log names it once. (native/shared/src/renderer/strand_light.rs) */
+export function setStrandLight(pixels: number): void {
+  bloom_set_strand_light(pixels);
+}
 declare function bloom_set_eye_material_profile(suffix: string, value: number): number;
 /** Set wet eye or socket shading on skinned material names ending in suffix. Positive values add a corneal lobe, negative values strengthen the authored occlusion shell. Zero clears the profile. */
 export function setEyeMaterialProfile(suffix: string, value: number): boolean {

@@ -511,6 +511,13 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_strand_light(pixels: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_strand_light", move || {
+                engine().renderer.set_strand_light(pixels as f32);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_cutout_reconstruction(value: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_cutout_reconstruction", move || {
                 engine().renderer.set_cutout_reconstruction(value != 0.);
