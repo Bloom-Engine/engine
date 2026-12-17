@@ -111,8 +111,11 @@ pub(crate) fn return_free_heap() {
             .spawn(|| {
                 // SAFETY: a null zone means every zone, a goal of 0 as much as
                 // can be returned; the call is documented as thread-safe.
-                unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+                let returned = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
                 RUNNING.store(false, Ordering::Release);
+                if std::env::var_os("BLOOM_MEM_STATS").is_some() {
+                    eprintln!("bloom mem: returned {} MB of freed heap", returned >> 20);
+                }
             });
         if spawned.is_err() {
             RUNNING.store(false, Ordering::Release);

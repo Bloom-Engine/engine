@@ -48,6 +48,8 @@ pub struct EngineState {
     /// entities of the world and its save). Empty and idle until a game
     /// opens a streamed world.
     pub world_stream: crate::world_stream::WorldStream,
+    /// Hands freed load-time memory back once a load is over (app_services/heap_after_load.rs).
+    heap_after_load: crate::app_services::heap_after_load::HeapAfterLoad,
     /// Models loading on threads (`loadModelAsync`), made a share each frame.
     #[cfg(feature = "models3d")]
     pub async_models: crate::models_async::AsyncModels,
@@ -137,6 +139,7 @@ impl EngineState {
             particles: crate::particles::ParticleManager::new(),
             decals: crate::decals::DecalManager::new(),
             world_stream: crate::world_stream::WorldStream::default(),
+            heap_after_load: Default::default(),
             #[cfg(feature = "models3d")]
             async_models: Default::default(),
             #[cfg(all(feature = "models3d", feature = "jolt"))]
@@ -219,6 +222,7 @@ impl EngineState {
     pub fn end_frame(&mut self) {
         // the frame's new glyphs, once, before it is drawn
         self.text.upload(&mut self.renderer);
+        self.heap_after_load.frame();
         if self.direct_2d_mode {
             // Fast path for pure-2D games: render direct to the swapchain,
             // skipping scene prep, shadow maps, HDR/tonemap, SSAO, bloom,

@@ -13,6 +13,7 @@ pub mod asset_packs;
 #[cfg(any(target_os = "ios", target_os = "tvos"))]
 pub mod asset_packs_apple;
 pub mod device_info;
+pub mod heap_after_load;
 pub mod kv;
 #[cfg(not(target_vendor = "apple"))]
 pub mod kv_file;
