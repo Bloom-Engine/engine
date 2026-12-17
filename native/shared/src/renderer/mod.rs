@@ -9588,10 +9588,11 @@ impl Renderer {
                 let ortho_vp = build_card_ortho_v2(axis, bmin, bmax);
                 let bc_w = if has_tex { 1.0 } else { 0.0 };
                 let em_w = if has_em { 1.0 } else { 0.0 };
+                let em = card_capture_pass::stored_emission(em_factor);
                 let params = CardCaptureParams {
                     ortho_vp,
                     base_color: [bc[0], bc[1], bc[2], bc_w],
-                    emissive: [em_factor[0], em_factor[1], em_factor[2], em_w],
+                    emissive: [em[0], em[1], em[2], em_w],
                 };
                 // Every axis/material capture is encoded into this same command
                 // buffer. Queue writes become visible before submission runs,
@@ -9616,36 +9617,10 @@ impl Renderer {
                     slot,
                 });
 
-                // Stash the world-space normal for the card-lighting
-                // pass. Object-space face normals are axis unit vectors
-                // signed by axis index:
-                //   0 → +X, 1 → -X, 2 → +Y, 3 → -Y, 4 → +Z, 5 → -Z.
-                // Transform by the upper-3×3 of the mesh transform to
-                // land in world space.
-                let mut n_os = [0.0_f32; 3];
-                match axis {
-                    0 => n_os[0] = 1.0,
-                    1 => n_os[0] = -1.0,
-                    2 => n_os[1] = 1.0,
-                    3 => n_os[1] = -1.0,
-                    4 => n_os[2] = 1.0,
-                    _ => n_os[2] = -1.0,
-                }
-                let t = &transform;
-                let nx = t[0][0] * n_os[0] + t[1][0] * n_os[1] + t[2][0] * n_os[2];
-                let ny = t[0][1] * n_os[0] + t[1][1] * n_os[1] + t[2][1] * n_os[2];
-                let nz = t[0][2] * n_os[0] + t[1][2] * n_os[1] + t[2][2] * n_os[2];
-                let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-4);
-                slot_meta_updates.push((
-                    slot,
-                    CardSlotMetaCpu {
-                        normal_ws: [nx / len, ny / len, nz / len, axis as f32],
-                        aabb_min: [bmin[0], bmin[1], bmin[2], 0.0],
-                        aabb_max: [bmax[0], bmax[1], bmax[2], 0.0],
-                        transform,
-                        normal_transform: card_normal_transform(&transform),
-                    },
-                ));
+                // What the card-lighting pass knows of this face.
+                let meta =
+                    card_capture_pass::card_slot_meta(axis, bmin, bmax, &transform, em_factor);
+                slot_meta_updates.push((slot, meta));
             }
             capture_index += 1;
         }
@@ -10077,7 +10052,7 @@ impl Renderer {
             let n = scene.nodes.get(h).unwrap();
             let e = n.material.emissive;
             let (first_slot, has_card) = match n.card_first_slot {
-                Some(s) => (s as f32, 1.0_f32),
+                Some(s) => (s as f32, card_capture_pass::emission_scale(e)),
                 None => (0.0, 0.0),
             };
             let shared_identity = n.shared_geometry_identity();
