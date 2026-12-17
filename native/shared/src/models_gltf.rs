@@ -13,8 +13,8 @@ use std::borrow::Cow;
 mod layered_pbr_import;
 pub use layered_pbr_import::material_has_own_specular_or_ior;
 use layered_pbr_import::{
-    fabric_from_material, layered_pbr_from_material, retain_layered_normal_image_indices,
-    retain_material_tex_coords_1, standard_texture_params, texture_binding_from_info,
+    layered_pbr_from_material, retain_layered_normal_image_indices, second_coordinates,
+    standard_texture_params, texture_binding_from_info,
 };
 #[path = "models_gltf_material.rs"]
 mod material_import;
@@ -566,7 +566,7 @@ fn import_gltf_with_textures(
                             return None;
                         }
                     };
-                let layered_pbr = match layered_pbr_from_material(
+                let mut layered_pbr = match layered_pbr_from_material(
                     &gltf,
                     &mat,
                     Some(texture_indices.as_slice()),
@@ -577,11 +577,11 @@ fn import_gltf_with_textures(
                         return None;
                     }
                 };
-                let fabric = fabric_from_material(&mat);
-                let secondary_tex_coords = retain_material_tex_coords_1(
+                let (secondary_tex_coords, fabric) = second_coordinates(
+                    &mat,
+                    &primitive,
                     transmission,
-                    layered_pbr,
-                    fabric.is_some(),
+                    &mut layered_pbr,
                     positions.len(),
                     || {
                         reader
@@ -589,8 +589,6 @@ fn import_gltf_with_textures(
                             .map(|iter| corners.each(iter.into_f32().collect()))
                     },
                 );
-                // (a fabric without its coordinates cannot be drawn as one)
-                let fabric = fabric.filter(|_| secondary_tex_coords.is_some());
 
                 let tex_idx_of =
                     |img_idx: usize| -> Option<u32> { texture_indices.get(img_idx).copied() };
@@ -1088,7 +1086,7 @@ fn load_gltf_staged_impl(
                         return None;
                     }
                 };
-            let layered_pbr =
+            let mut layered_pbr =
                 match layered_pbr_from_material(&gltf, &mat, Some(texture_indices.as_slice())) {
                     Ok(value) => value,
                     Err(error) => {
@@ -1096,11 +1094,11 @@ fn load_gltf_staged_impl(
                         return None;
                     }
                 };
-            let fabric = fabric_from_material(&mat);
-            let secondary_tex_coords = retain_material_tex_coords_1(
+            let (secondary_tex_coords, fabric) = second_coordinates(
+                &mat,
+                &primitive,
                 transmission,
-                layered_pbr,
-                fabric.is_some(),
+                &mut layered_pbr,
                 positions.len(),
                 || {
                     reader
@@ -1108,8 +1106,6 @@ fn load_gltf_staged_impl(
                         .map(|iter| corners.each(iter.into_f32().collect()))
                 },
             );
-            // (a fabric without its coordinates cannot be drawn as one)
-            let fabric = fabric.filter(|_| secondary_tex_coords.is_some());
 
             let tex_idx_of =
                 |img_idx: usize| -> Option<u32> { texture_indices.get(img_idx).copied() };
@@ -1399,18 +1395,18 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
                     return None;
                 }
             };
-            let layered_pbr = match layered_pbr_from_material(&gltf, &mat, None) {
+            let mut layered_pbr = match layered_pbr_from_material(&gltf, &mat, None) {
                 Ok(value) => value,
                 Err(error) => {
                     report::refused(None, &error);
                     return None;
                 }
             };
-            let fabric = fabric_from_material(&mat);
-            let secondary_tex_coords = retain_material_tex_coords_1(
+            let (secondary_tex_coords, fabric) = second_coordinates(
+                &mat,
+                &primitive,
                 transmission,
-                layered_pbr,
-                fabric.is_some(),
+                &mut layered_pbr,
                 positions.len(),
                 || {
                     reader
@@ -1418,8 +1414,7 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
                         .map(|iter| corners.each(iter.into_f32().collect()))
                 },
             );
-            // (a fabric without its coordinates cannot be drawn as one)
-            let fabric = fabric.filter(|_| secondary_tex_coords.is_some());
+            layered_pbr.occlusion_uv1 = false; // (this loader takes no pictures)
             let color = [base_color[0], base_color[1], base_color[2], base_color[3]];
 
             let mut vertices = Vec::with_capacity(positions.len());

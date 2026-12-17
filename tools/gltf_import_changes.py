@@ -7,6 +7,8 @@ specular or IOR values.
     python3 tools/gltf_import_changes.py <folder or file> ...
     python3 tools/gltf_import_changes.py --self-test
 
+STEP keys and mistimed movement are listed only where a bone moves differently by more than 0.001, or
+where the values cannot be read here.
 Reads .glb and .gltf files and changes nothing. Exit code 0, also when models are listed."""
 import json
 import os
@@ -35,6 +37,9 @@ WHAT = {
     "left out": "has movement or scale keys that are not floats: left out now",
     "times": "a bone turns or scales at more keys than it moves: its movement is in time now",
     "lamp": "glows with the strength in the file now; it was 1. Check lamps made brighter by hand",
+    "occlusion": "has an occlusion map on the second texture coordinates: in its place now; such a mesh is "
+                 "drawn by the layered shader, which costs more",
+    "edge": "not followed: a texture that should clamp or mirror repeats, where its coordinates leave 0 to 1",
     "diffuse": "the diffuse map of a specular-glossiness material has its transform now",
 }
 
@@ -49,8 +54,11 @@ def read(path):
     return json.loads(data[20:20 + size]), data[28 + size:]
 
 
-def keys_of(document, chunk, folder, index):
-    """The times at an accessor, or None when they cannot be read here."""
+SEEN = 0.001  # the least change of a position, a quaternion's part or a scale that counts
+
+
+def values_of(document, chunk, folder, index):
+    """The rows of a float accessor, or None when they cannot be read here."""
     accessor = document["accessors"][index]
     view = document.get("bufferViews", [])[accessor["bufferView"]] if "bufferView" in accessor else None
     if view is None or "sparse" in accessor or accessor["componentType"] != 5126:
@@ -62,12 +70,35 @@ def keys_of(document, chunk, folder, index):
             return None
         with open(path, "rb") as file:
             chunk = file.read()
+    parts = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}.get(accessor.get("type", "SCALAR"), 1)
     start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
-    stride = view.get("byteStride", 4)
+    stride = view.get("byteStride", 4 * parts)
     try:
-        return [struct.unpack_from("<f", chunk, start + i * stride)[0] for i in range(accessor["count"])]
+        return [struct.unpack_from(f"<{parts}f", chunk, start + i * stride) for i in range(accessor["count"])]
     except struct.error:
         return None
+
+
+def differ(a, b):
+    return any(abs(x - y) > SEEN for x, y in zip(a, b))
+
+
+def at(times, rows, time):
+    """The rows blended at a time."""
+    after = next((i for i, key in enumerate(times) if key > time), len(times))
+    if after == 0 or after == len(times):
+        return rows[0 if after == 0 else -1]
+    before, span = after - 1, times[after] - times[after - 1]
+    share = (time - times[before]) / span
+    return [x + (y - x) * share for x, y in zip(rows[before], rows[after])]
+
+
+def out_of_time(own, used, rows):
+    """Whether a movement read at the `used` times was seen to go another way than at its `own`."""
+    if None in (own, used, rows) or len(rows) != len(own) or len(used) < len(own):
+        return True
+    own, used = [time for time, in own], [time for time, in used][:len(own)]
+    return own != used and any(differ(at(own, rows, time), at(used, rows, time)) for time in own + used)
 
 
 def animations(document, chunk, folder, found):
@@ -75,7 +106,7 @@ def animations(document, chunk, folder, found):
     bones = set(skins[0]["joints"]) if skins else set()
     for animation in document.get("animations", []):
         name = animation.get("name", "")
-        times = {}
+        times, moves = {}, {}
         for channel in animation["channels"]:
             target = channel["target"]
             path = target["path"]
@@ -86,12 +117,16 @@ def animations(document, chunk, folder, found):
             if way == "CUBICSPLINE":
                 found.setdefault("curve", set()).add(name)
             elif way == "STEP":
-                found.setdefault("step", set()).add(name)
+                rows = values_of(document, chunk, folder, sampler["output"])
+                if rows is None or any(differ(a, b) for a, b in zip(rows, rows[1:])):
+                    found.setdefault("step", set()).add(name)
             if document["accessors"][sampler["output"]]["componentType"] != 5126:
                 found.setdefault("integer" if path == "rotation" else "left out", set()).add(name)
             times.setdefault(target["node"], {})[path] = sampler["input"]
+            if path == "translation":
+                moves[target["node"]] = sampler["output"], way
         count = lambda index: document["accessors"][index]["count"]
-        for paths in times.values():
+        for node, paths in times.items():
             if "translation" not in paths:
                 continue
             own = paths["translation"]
@@ -107,9 +142,49 @@ def animations(document, chunk, folder, found):
                 continue
             if used == own:
                 continue
-            a, b = (keys_of(document, chunk, folder, index) for index in (own, used))
-            if a is None or b is None or b[:len(a)] != a:
+            output, way = moves[node]
+            rows = None if way == "CUBICSPLINE" else values_of(document, chunk, folder, output)
+            if out_of_time(*(values_of(document, chunk, folder, index) for index in (own, used)), rows):
                 found.setdefault("times", set()).add(name)
+
+
+def pictures_of(material):
+    """The texture slots of a material, the layers' too."""
+    for key, value in material.items():
+        if isinstance(value, dict):
+            if key.endswith("Texture") and "index" in value:
+                yield value
+            else:
+                yield from pictures_of(value)
+
+
+def edges(document, chunk, folder, found):
+    """Textures with another edge than repeating, on meshes whose coordinates pass it."""
+    samplers = document.get("samplers", [])
+    textures = document.get("textures", [])
+    materials = document.get("materials", [])
+    for mesh in document.get("meshes", []):
+        for primitive in mesh["primitives"]:
+            if "material" not in primitive:
+                continue
+            material = materials[primitive["material"]]
+            for slot in pictures_of(material):
+                texture = textures[slot["index"]]
+                sampler = samplers[texture["sampler"]] if "sampler" in texture else {}
+                ways = sampler.get("wrapS", 10497), sampler.get("wrapT", 10497)
+                if ways == (10497, 10497):
+                    continue
+                transform = slot.get("extensions", {}).get("KHR_texture_transform", {})
+                coords = f"TEXCOORD_{transform.get('texCoord', slot.get('texCoord', 0))}"
+                if coords not in primitive["attributes"]:
+                    continue
+                rows = values_of(document, chunk, folder, primitive["attributes"][coords])
+                (x, y), (w, h) = transform.get("offset", (0, 0)), transform.get("scale", (1, 1))
+                # (a turned picture, or coordinates that cannot be read here, counts)
+                if rows is None or transform.get("rotation") or any(
+                        way != 10497 and not -SEEN <= value * size + start <= 1 + SEEN
+                        for row in rows for way, value, size, start in zip(ways, row, (w, h), (x, y))):
+                    found.setdefault("edge", set()).add(material.get("name", ""))
 
 
 def changes(document, chunk=b"", folder="."):
@@ -130,16 +205,26 @@ def changes(document, chunk=b"", folder="."):
                 found.setdefault("flat", set()).add(mesh.get("name", ""))
             if "JOINTS_1" in primitive["attributes"]:
                 found.setdefault("bones", set()).add(mesh.get("name", ""))
-    for material in document.get("materials", []):
+    # materials on a mesh without bones that has second coordinates
+    second = {primitive.get("material") for mesh in document.get("meshes", [])
+              for primitive in mesh["primitives"]
+              if "TEXCOORD_1" in primitive["attributes"] and "JOINTS_0" not in primitive["attributes"]}
+    for index, material in enumerate(document.get("materials", [])):
         extensions = material.get("extensions", {})
         strength = extensions.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
         if strength != 1.0 and any(material.get("emissiveFactor", [])):
             found.setdefault("lamp", set()).add(f"{material.get('name', '')} {strength:g}")
+        shadow = material.get("occlusionTexture", {})
+        moved = shadow.get("extensions", {}).get("KHR_texture_transform", {})
+        glass = extensions.get("KHR_materials_transmission", {}).get("transmissionFactor", 0) > 0
+        if moved.get("texCoord", shadow.get("texCoord", 0)) == 1 and not glass and index in second:
+            found.setdefault("occlusion", set()).add(material.get("name", ""))
         diffuse = extensions.get("KHR_materials_pbrSpecularGlossiness", {}).get("diffuseTexture", {})
         own = "baseColorTexture" in material.get("pbrMetallicRoughness", {})
         if not own and "KHR_texture_transform" in diffuse.get("extensions", {}):
             found.setdefault("diffuse", set()).add(material.get("name", ""))
     animations(document, chunk, folder, found)
+    edges(document, chunk, folder, found)
     return found
 
 
@@ -210,6 +295,13 @@ def self_test():
                                      {"sampler": 2, "target": {"node": 9, "path": "scale"}}]}],
     }
     assert set(changes(bones, times)) == {"times", "integer", "step"}, changes(bones, times)
+    # with the positions at hand: standing still is not listed, nor is a step between equal values
+    for end, expected in ((0.0, {"integer"}), (1.0, {"times", "integer", "step"})):
+        moved = json.loads(json.dumps(bones))
+        moved["bufferViews"].append({"buffer": 0, "byteOffset": 20, "byteLength": 24})
+        moved["accessors"][2] = {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"}
+        seen = changes(moved, times + struct.pack("<6f", 0, 0, 0, end, 0, 0))
+        assert set(seen) == expected, (end, seen)
     bones["animations"][0]["samplers"][1]["input"] = 0
     assert set(changes(bones, times)) == {"integer", "step"}, changes(bones, times)
     lamp = {"name": "lamp", "emissiveFactor": [1, 1, 1],
@@ -226,6 +318,19 @@ def self_test():
     }
     assert set(changes(rest)) == {"loads", "lamp", "diffuse", "flat", "strip", "lines", "bones"}, changes(rest)
     assert changes(rest)["lamp"] == {"lamp 10"}
+    for far, way, expected in ((1.0, 33071, set()), (2.0, 33071, {"edge"}), (2.0, 10497, set())):
+        sign = {"samplers": [{"wrapS": way}], "textures": [{"source": 0, "sampler": 0}],
+                "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+                "buffers": [{"byteLength": 16}], "bufferViews": [{"buffer": 0, "byteLength": 16}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 2, "type": "VEC2"}],
+                "meshes": [{"primitives": [{"attributes": {"NORMAL": 1, "TEXCOORD_0": 0}, "material": 0}]}]}
+        assert set(changes(sign, struct.pack("<4f", 0, 0, far, 1))) == expected, (far, way)
+    placed = {"name": "wall", "occlusionTexture": {"index": 0, "texCoord": 1}}
+    for attributes, expected in (({}, set()), ({"TEXCOORD_1": 2}, {"occlusion"}),
+                                 ({"TEXCOORD_1": 2, "JOINTS_0": 3}, set())):
+        mesh = {"primitives": [{"attributes": {"NORMAL": 1, **attributes}, "material": 0}]}
+        walls = {"textures": [{"source": 0}], "materials": [placed], "meshes": [mesh]}
+        assert set(changes(walls)) == expected, attributes
     assert set(changes({"extensionsRequired": ["KHR_draco_mesh_compression"]})) == {"refused"}
     assert changes({"meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]}]}) == {}
     plain = {"KHR_materials_specular": {"specularColorFactor": [1, 1, 1]}, "KHR_materials_ior": {"ior": 1.5}}

@@ -674,7 +674,6 @@ fn standard_slot_transforms_normal_scale_and_occlusion_strength_are_read() {
         ignored_parts(&document),
         [
             "texture coordinate set 1 of the base colour map in material \"m\" (set 0 is used, so the map sits in the wrong place)",
-            "texture coordinate set 1 of the occlusion map in material \"m\" (set 0 is used, so the map sits in the wrong place)",
         ]
     );
     let plain = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"materials":[{}]}"#).unwrap();
@@ -1368,6 +1367,36 @@ fn glb_with_json_edit(glb: &[u8], from: &str, to: &str) -> Vec<u8> {
     out.extend_from_slice(&json);
     out.extend_from_slice(rest);
     out
+}
+
+#[test]
+fn an_occlusion_map_is_placed_by_texcoord_1() {
+    let edited = |with_uv1: bool, set: u32, factor: &str| {
+        let glb = glb_with_json_edit(
+            &physical_uv_triangle_glb(0, with_uv1),
+            r#""materials":[{"#,
+            &format!(r#""materials":[{{"occlusionTexture":{{"index":0,"texCoord":{set}}},"#),
+        );
+        glb_with_json_edit(&glb, r#""transmissionFactor":1.0"#, factor)
+    };
+    let load = |glb: &[u8]| load_gltf_staged(glb).expect("staged load").model;
+    let plain = r#""transmissionFactor":0.0"#;
+    let model = load(&edited(true, 1, plain));
+    assert!(model.meshes[0].layered_pbr.occlusion_uv1);
+    assert!(model.meshes[0].layered_pbr.is_active() && !model.meshes[0].layered_pbr.has_lobe());
+    assert_eq!(
+        model.meshes[0].secondary_tex_coords.as_deref(),
+        Some([[0.2, 0.3], [0.8, 0.3], [0.2, 0.9]].as_slice())
+    );
+    for (what, glb) in [
+        ("set 0", edited(true, 0, plain)),
+        ("no second set in the mesh", edited(false, 1, plain)),
+        ("glass", edited(true, 1, r#""transmissionFactor":1.0"#)),
+    ] {
+        let model = load(&glb);
+        assert!(!model.meshes[0].layered_pbr.occlusion_uv1, "{what}");
+        assert!(!model.meshes[0].layered_pbr.is_active(), "{what}");
+    }
 }
 
 #[test]

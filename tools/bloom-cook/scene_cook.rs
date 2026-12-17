@@ -72,6 +72,16 @@ fn dropped_parts(meshes: &[Arc<runtime::MeshData>]) -> Vec<String> {
             fabrics.join(", ")
         ));
     }
+    let occlusion = meshes
+        .iter()
+        .filter(|mesh| mesh.layered_pbr.occlusion_uv1)
+        .count();
+    if occlusion != 0 {
+        dropped.push(format!(
+            "that the occlusion maps of {occlusion} meshes use the second texture coordinates (they \
+             sit in the wrong place)"
+        ));
+    }
     dropped
 }
 

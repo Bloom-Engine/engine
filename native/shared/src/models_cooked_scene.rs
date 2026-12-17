@@ -254,6 +254,8 @@ fn convert_layered(
         iridescence_thickness_minimum: value.iridescence_thickness_minimum,
         iridescence_thickness_maximum: value.iridescence_thickness_maximum,
         iridescence_thickness_texture: map_binding(value.iridescence_thickness_texture, handles)?,
+        // (the archive has no place for it: bloom-cook says so)
+        occlusion_uv1: false,
     })
 }
 
