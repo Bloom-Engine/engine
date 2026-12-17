@@ -380,26 +380,55 @@ struct TileLight {
     level0_fuzz: LightTable,
 }
 
-// Sum before dividing so directions with little light carry little weight.
+// The plain light turns too when the mean normal tilts.
 #[derive(Default)]
 struct LightRatio {
-    summed: f64,
-    turned: f64,
-    plain: f64,
+    q0: f64,
+    q1: f64,
+    s0: f64,
+    s1: f64,
+    s2: f64,
 }
 
 impl LightRatio {
     fn add(&mut self, light: f32, plain: f32, turn: f64) {
-        self.summed += light as f64;
-        self.turned += light as f64 * turn;
-        self.plain += plain as f64;
+        let (light, plain) = (light as f64, plain as f64);
+        self.q0 += light;
+        self.q1 += light * turn;
+        self.s0 += plain;
+        self.s1 += plain * turn;
+        self.s2 += plain * turn * turn;
+    }
+
+    // Fit both parts together as in fabric_visible::fit_column.
+    fn fit(self) -> (f64, f64) {
+        let Self { q0, q1, s0, s1, s2 } = self;
+        if s0 <= 1e-9 {
+            return (1.0, 0.0);
+        }
+        let det = s0 * s2 - s1 * s1;
+        if det <= 1e-6 * s0 * s0 {
+            return ((q0 / s0).clamp(0.0, 4.0), 0.0);
+        }
+        let mut level = (q0 * s2 - q1 * s1) / det;
+        let mut turned = (q1 * s0 - q0 * s1) / det;
+        if turned.abs() > level {
+            // Hold the dark side at zero and fit the other side again.
+            let sign = turned.signum();
+            let weight = s0 + 2.0 * sign * s1 + s2;
+            level = ((q0 + sign * q1) / weight).max(0.0);
+            turned = sign * level;
+        }
+        if level > 4.0 {
+            return (4.0, ((q1 - 4.0 * s1) / s2).clamp(-4.0, 4.0));
+        }
+        (level, turned)
     }
 
     fn write(self, table: &mut LightTable, i: usize, j: usize) {
-        if self.plain > 1e-9 {
-            table[0][i][j] = ((self.summed / self.plain) as f32).clamp(0.0, 4.0);
-            table[1][i][j] = ((2.0 * self.turned / self.plain) as f32).clamp(-4.0, 4.0);
-        }
+        let (level, turned) = self.fit();
+        table[0][i][j] = level as f32;
+        table[1][i][j] = turned as f32;
     }
 }
 
@@ -1241,7 +1270,8 @@ impl Renderer {
         } else {
             base
         };
-        let source = fabric_shader_source(&base, lamps);
+        let level = 2 - self.fabric_layer.detail_below - (way == Level2::Given) as u8;
+        let source = fabric_shader_source(&base, lamps, level);
         let source = if self.fabric_layer.facets_unshaded {
             replace_once(
                 &source,
@@ -1250,15 +1280,6 @@ impl Renderer {
             )
         } else {
             source
-        };
-        let level = 2 - self.fabric_layer.detail_below - (way == Level2::Given) as u8;
-        let source = match level {
-            2 => source,
-            _ => replace_once(
-                &source,
-                "const FABRIC_DETAIL: i32 = 2;",
-                &format!("const FABRIC_DETAIL: i32 = {level};"),
-            ),
         };
         let source = match way {
             Level2::Between => blended(&source),
@@ -1412,11 +1433,7 @@ fn with_lamp_copy(source: &str) -> String {
     format!("{}{}\n{}", &source[..end], lamp, &source[end..])
 }
 
-/// `source` with the sum over the yarns given to the strongest lights at the pixel, whichever
-/// they are. The sun and the directional lights are lit as a lamp is and stand for choice with the
-/// lamps; what the sum changes comes after the last light. (Level 0 sums nothing: the sun's call
-/// stays as it was.)
-fn with_strongest_lights(source: &str) -> String {
+fn sun_call(source: &str) -> std::ops::Range<usize> {
     let start = source
         .find("lit += shade_pbr_f0(n, v, legacy_dir,")
         .expect("fabric layer: the sun's call");
@@ -1425,6 +1442,14 @@ fn with_strongest_lights(source: &str) -> String {
             .find("* direct_shadow;")
             .expect("fabric layer: the sun's shadow")
         + "* direct_shadow;".len();
+    start..end
+}
+
+/// `source` with the sum over the yarns given to the strongest lights at the pixel, whichever
+/// they are. The sun and the directional lights are lit as a lamp is and stand for choice with the
+/// lamps; what the sum changes comes after the last light.
+fn with_strongest_lights(source: &str) -> String {
+    let std::ops::Range { start, end } = sun_call(source);
     let sun = &source[start..end];
     let source = format!(
         "{}if (FABRIC_DETAIL < 1) {{\n            {sun}\n        }} else {{\n            \
@@ -1471,7 +1496,7 @@ const SHEET: &str = "    mr_sheet_thickness = mr_tex_sample.r;";
 /// the fragment shader, and its parts put where the scene shader takes its own.
 /// `lamps`: for cloth that a point or spot light reaches, the strongest lights are chosen at the
 /// pixel and summed; without, the sun is, and nothing is spent on the choice.
-pub(super) fn fabric_shader_source(base: &str, lamps: bool) -> String {
+pub(super) fn fabric_shader_source(base: &str, lamps: bool, level: u8) -> String {
     // What every shading has.
     const ALWAYS: [(&str, &str); 8] = [
         ("    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission = vec3<f32>(0.0);",
@@ -1647,15 +1672,35 @@ pub(super) fn fabric_shader_source(base: &str, lamps: bool) -> String {
         source = format!("var<private> fabric_lamp: bool = false;\n{source}");
     }
     let layer = include_str!("../../shaders/common/fabric_layer.wgsl");
-    let layer = if full {
+    let mut layer = if full && level == 0 {
+        let call = sun_call(&source);
+        source.insert_str(call.end, "\n        fabric_sun = false;");
+        source.insert_str(call.start, "fabric_sun = true;\n        ");
         layer.to_owned()
     } else {
-        replace_once(
-            layer,
+        // Keep the other shaders byte for byte the same.
+        let (before, sun) = layer
+            .split_once("var<private> fabric_sun:")
+            .expect("fabric layer: the sun's flag");
+        let (_, after) = sun
+            .split_once("fn fabric_tile_factors(")
+            .expect("fabric layer: the tile's factors");
+        format!("{before}fn fabric_level0({after}")
+    };
+    if !full {
+        layer = replace_once(
+            &layer,
             "const FABRIC_NORMAL: bool = true;",
             "const FABRIC_NORMAL: bool = false;",
-        )
-    };
+        );
+    }
+    if level != 2 {
+        layer = replace_once(
+            &layer,
+            "const FABRIC_DETAIL: i32 = 2;",
+            &format!("const FABRIC_DETAIL: i32 = {level};"),
+        );
+    }
     format!("{source}\n{layer}")
 }
 
@@ -1681,7 +1726,7 @@ mod tests {
     #[test]
     fn the_fabric_uniform_matches_the_shader() {
         use std::mem::{align_of, offset_of, size_of};
-        let source = fabric_shader_source(SCENE_SHADER, false);
+        let source = fabric_shader_source(SCENE_SHADER, false, 2);
         let module = gpu::naga::front::wgsl::parse_str(&source).unwrap();
         let uniform = module
             .types
@@ -1723,6 +1768,22 @@ mod tests {
         assert_eq!(members.len(), offsets.len());
         for (member, offset) in members.iter().zip(offsets) {
             assert_eq!(member.offset as usize, offset, "{:?}", member.name);
+        }
+    }
+
+    #[test]
+    fn level_zero_fits_both_parts_when_the_plain_light_turns() {
+        for side in [-1.0, 1.0] {
+            let fit = |[a, b, c]: [f32; 3]| {
+                let mut ratio = LightRatio::default();
+                ratio.add(a, 1.0, -side);
+                ratio.add(b, 1.0, 0.0);
+                ratio.add(c, 2.0, side);
+                ratio.fit()
+            };
+            assert_eq!(fit([1.5, 2.0, 5.0]), (2.0, side * 0.5));
+            assert_eq!(fit([0.0, 0.0, 4.0]), (8.0 / 9.0, side * 8.0 / 9.0));
+            assert_eq!(fit([5.0, 5.0, 10.0]), (4.0, side / 3.0));
         }
     }
 
@@ -1794,7 +1855,7 @@ mod tests {
                         (tiles.clone(), false),
                         (tiles, true),
                     ] {
-                        let fabric = fabric_shader_source(&source, near_lamps);
+                        let fabric = fabric_shader_source(&source, near_lamps, 2);
                         assert_eq!(
                             fabric.contains("lit += fabric_strongest(fabric_plain"),
                             near_lamps
@@ -1811,8 +1872,20 @@ mod tests {
                             + fabric.matches("sum += shade_pbr_f0_lamp(").count();
                         assert!(lamps >= 2, "point and spot lights: {lamps}");
                         assert_eq!(fabric.matches("fn shade_pbr_f0_lamp(").count(), 1);
+                        let level0 = fabric_shader_source(&source, near_lamps, 0);
+                        assert!(!fabric.contains("fabric_sun"));
+                        if name == "full" {
+                            let (_, flagged) = level0.split_once("fabric_sun = true;").unwrap();
+                            let (sun, _) = flagged.split_once("fabric_sun = false;").unwrap();
+                            assert_eq!(sun.trim(), &level0[sun_call(&level0)]);
+                        } else {
+                            assert!(!level0.contains("fabric_sun"));
+                        }
                         for (prepass, code) in [
                             (false, fabric.clone()),
+                            (false, fabric_shader_source(&source, near_lamps, 1)),
+                            (true, layered_pbr_scene::strip_prepassed_discard(&level0)),
+                            (false, level0),
                             (false, blended_if_whole(&fabric)),
                             (true, layered_pbr_scene::strip_prepassed_discard(&fabric)),
                         ] {
@@ -1866,7 +1939,7 @@ mod tests {
         let [full, mobile, low] = mobile_shading::every_scene_shader(SCENE_SHADER);
         for (shading, had_weave) in [(full, true), (mobile, true), (low, false)] {
             assert_eq!(shading.contains("= costume_weave("), had_weave);
-            let fabric = fabric_shader_source(&shading, true);
+            let fabric = fabric_shader_source(&shading, true, 2);
             assert!(!fabric.contains("= costume_weave("));
             assert!(!fabric.contains("mr_tex_sample.b * material.metal_rough.x"));
             assert!(fabric.contains("let wear = select(0.0, clamp(mr.b, 0.0, 1.0), own_map);"));

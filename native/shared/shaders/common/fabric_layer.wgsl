@@ -496,7 +496,17 @@ fn fabric_far_fuzz(at: FabricAt, lobe: f32) -> f32 {
 }
 
 // Keep the plain light where a pixel sees single yarns.
+var<private> fabric_sun: bool = false;
+
 fn fabric_level0(l: vec3<f32>) -> vec2<f32> {
+    // Other directional lights can call the same light function.
+    if (!fabric_sun) { return vec2<f32>(1.0); }
+    let factors = fabric_tile_factors(l);
+    // Light from behind must gain nothing from the yarns.
+    return select(factors, min(factors, vec2<f32>(1.0)), dot(fabric_under, l) <= 0.0);
+}
+
+fn fabric_tile_factors(l: vec3<f32>) -> vec2<f32> {
     let tile = dot(fabric.relief.xy, fabric.relief.xy);
     if (tile <= 1e-6) { return vec2<f32>(1.0); }
     let at = fabric_at(l);
