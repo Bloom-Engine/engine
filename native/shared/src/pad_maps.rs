@@ -241,6 +241,236 @@ pub fn xinput_frame(mask: u16, sticks: [i16; 4], triggers: [u8; 2]) -> PadFrame 
 }
 
 // ---------------------------------------------------------------------------
+// Android: KeyEvent and MotionEvent
+// ---------------------------------------------------------------------------
+
+/// What the Activity passes on about its pads. `id` is the `InputDevice`'s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AndroidPadEvent {
+    /// `trigger_axes`: the pad reports its triggers as axes. Pads without
+    /// them (Switch) have only the L2 and R2 keys.
+    Connected {
+        id: i32,
+        vendor: i32,
+        trigger_axes: bool,
+    },
+    Lost {
+        id: i32,
+    },
+    /// `key`: a `KeyEvent.KEYCODE_*`.
+    Key {
+        id: i32,
+        key: i32,
+        down: bool,
+    },
+    Axes {
+        id: i32,
+        axes: AndroidAxes,
+    },
+    /// The app lost the focus, and may never hear of keys let go meanwhile.
+    ReleaseAll,
+}
+
+/// A `MotionEvent`'s axes, by their names there. Y is down positive.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AndroidAxes {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub rz: f32,
+    pub hat_x: f32,
+    pub hat_y: f32,
+    /// A pad has these or `brake` and `gas`; some report both.
+    pub ltrigger: f32,
+    pub rtrigger: f32,
+    pub brake: f32,
+    pub gas: f32,
+}
+
+const KEYCODE_BUTTON_L2: i32 = 104;
+const KEYCODE_BUTTON_R2: i32 = 105;
+
+/// The button of a `KEYCODE_*`. Android's layouts name the face buttons by
+/// position, on PlayStation and Nintendo pads too.
+fn android_button(key: i32) -> Option<usize> {
+    Some(match key {
+        96 => BUTTON_SOUTH,        // BUTTON_A
+        97 => BUTTON_EAST,         // BUTTON_B
+        99 => BUTTON_WEST,         // BUTTON_X
+        100 => BUTTON_NORTH,       // BUTTON_Y
+        102 => BUTTON_LEFT_BUMPER, // BUTTON_L1
+        103 => BUTTON_RIGHT_BUMPER,
+        109 => BUTTON_BACK, // BUTTON_SELECT
+        108 => BUTTON_START,
+        106 => BUTTON_LEFT_STICK, // BUTTON_THUMBL
+        107 => BUTTON_RIGHT_STICK,
+        19 => BUTTON_DPAD_UP,
+        20 => BUTTON_DPAD_DOWN,
+        21 => BUTTON_DPAD_LEFT,
+        22 => BUTTON_DPAD_RIGHT,
+        110 => BUTTON_GUIDE, // BUTTON_MODE
+        188 => BUTTON_MISC,  // BUTTON_1: the DualShock 4's touchpad click
+        _ => return None,
+    })
+}
+
+/// Whether the engine takes this key from a pad. The Activity must then not
+/// pass it on: Android turns an unhandled B into Back, A into a click.
+pub fn android_takes_key(key: i32) -> bool {
+    // C and Z have no place in the contract, but fall back to a click too.
+    matches!(key, 98 | 101 | KEYCODE_BUTTON_L2 | KEYCODE_BUTTON_R2) || android_button(key).is_some()
+}
+
+struct AndroidPad {
+    id: i32,
+    kind: u8,
+    trigger_axes: bool,
+    held: u16,
+    /// Pressed since the last poll, if only briefly: shown held for one frame.
+    tapped: u16,
+    left_trigger_key: bool,
+    right_trigger_key: bool,
+    axes: AndroidAxes,
+}
+
+impl AndroidPad {
+    fn frame(&self) -> PadFrame {
+        let a = &self.axes;
+        let trigger = |axis: f32, pedal: f32, key: bool| {
+            if self.trigger_axes {
+                axis.max(pedal).clamp(0.0, 1.0)
+            } else if key {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let mut f = PadFrame {
+            kind: self.kind,
+            axes: [
+                a.x,
+                a.y,
+                a.z,
+                a.rz,
+                trigger(a.ltrigger, a.brake, self.left_trigger_key),
+                trigger(a.rtrigger, a.gas, self.right_trigger_key),
+            ],
+            buttons: self.held | self.tapped,
+        };
+        // The d-pad comes as a hat, as keys, or as both.
+        f.set_button(BUTTON_DPAD_UP, a.hat_y < -0.5);
+        f.set_button(BUTTON_DPAD_DOWN, a.hat_y > 0.5);
+        f.set_button(BUTTON_DPAD_LEFT, a.hat_x < -0.5);
+        f.set_button(BUTTON_DPAD_RIGHT, a.hat_x > 0.5);
+        f
+    }
+}
+
+/// Android's pads. It sends changes, not states, so the state is kept here.
+pub struct AndroidPads {
+    slots: PadSlots<i32>,
+    pads: Vec<AndroidPad>,
+    lost: Vec<i32>,
+}
+
+impl AndroidPads {
+    pub const fn new() -> Self {
+        Self {
+            slots: PadSlots::new(),
+            pads: Vec::new(),
+            lost: Vec::new(),
+        }
+    }
+
+    fn pad(&mut self, id: i32) -> Option<&mut AndroidPad> {
+        self.pads.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn event(&mut self, event: AndroidPadEvent) {
+        match event {
+            AndroidPadEvent::Connected {
+                id,
+                vendor,
+                trigger_axes,
+            } => {
+                let kind = match vendor {
+                    0x054c => GAMEPAD_KIND_PLAYSTATION,
+                    0x045e => GAMEPAD_KIND_XBOX,
+                    0x057e => GAMEPAD_KIND_NINTENDO,
+                    _ => GAMEPAD_KIND_OTHER,
+                };
+                if let Some(p) = self.pad(id) {
+                    // Reported again after a change: what is held stays held.
+                    p.kind = kind;
+                    p.trigger_axes = trigger_axes;
+                } else {
+                    self.pads.push(AndroidPad {
+                        id,
+                        kind,
+                        trigger_axes,
+                        held: 0,
+                        tapped: 0,
+                        left_trigger_key: false,
+                        right_trigger_key: false,
+                        axes: AndroidAxes::default(),
+                    });
+                }
+            }
+            AndroidPadEvent::Lost { id } => {
+                self.pads.retain(|p| p.id != id);
+                self.lost.push(id);
+            }
+            AndroidPadEvent::Key { id, key, down } => {
+                let Some(p) = self.pad(id) else { return };
+                match key {
+                    KEYCODE_BUTTON_L2 => p.left_trigger_key = down,
+                    KEYCODE_BUTTON_R2 => p.right_trigger_key = down,
+                    _ => {
+                        let bit = android_button(key).map_or(0, |b| 1u16 << b);
+                        if down {
+                            p.held |= bit;
+                            p.tapped |= bit;
+                        } else {
+                            p.held &= !bit;
+                        }
+                    }
+                }
+            }
+            AndroidPadEvent::Axes { id, axes } => {
+                if let Some(p) = self.pad(id) {
+                    p.axes = axes;
+                }
+            }
+            AndroidPadEvent::ReleaseAll => {
+                for p in self.pads.iter_mut() {
+                    p.held = 0;
+                    p.tapped = 0;
+                    p.left_trigger_key = false;
+                    p.right_trigger_key = false;
+                    p.axes = AndroidAxes::default();
+                }
+            }
+        }
+    }
+
+    /// One poll: hands every pad's state to `input`.
+    pub fn report(&mut self, input: &mut InputState) {
+        self.slots.begin_poll();
+        for id in self.lost.drain(..) {
+            if let Some(number) = self.slots.release(&id) {
+                input.set_pad(number, None);
+            }
+        }
+        for p in self.pads.iter_mut() {
+            if let Some(number) = self.slots.claim(p.id) {
+                input.set_pad(number, Some(&p.frame()));
+                p.tapped = 0;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Linux: the joystick interface (/dev/input/jsN)
 // ---------------------------------------------------------------------------
 

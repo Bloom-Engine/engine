@@ -365,6 +365,146 @@ fn xinput_sticks_have_y_down() {
     assert_eq!(f.kind, GAMEPAD_KIND_XBOX);
 }
 
+// --- Android -------------------------------------------------------------------
+
+fn android_pad(id: i32, vendor: i32, trigger_axes: bool) -> AndroidPadEvent {
+    AndroidPadEvent::Connected {
+        id,
+        vendor,
+        trigger_axes,
+    }
+}
+
+/// One frame after these events.
+fn android_frame(pads: &mut AndroidPads, inp: &mut InputState, events: &[AndroidPadEvent]) {
+    for e in events {
+        pads.event(*e);
+    }
+    inp.end_frame();
+    pads.report(inp);
+    inp.begin_frame();
+}
+
+fn held_at(inp: &InputState, pad: usize) -> Vec<usize> {
+    (0..16)
+        .filter(|b| inp.gamepad_button_down_at(pad, *b))
+        .collect()
+}
+
+#[test]
+fn android_every_key_has_its_number() {
+    let (mut pads, mut inp) = (AndroidPads::new(), InputState::new());
+    android_frame(&mut pads, &mut inp, &[android_pad(5, 0x054c, true)]);
+    assert_eq!(inp.gamepad_kind_at(0), PS);
+    for (key, button) in [
+        (96, BUTTON_SOUTH),
+        (97, BUTTON_EAST),
+        (99, BUTTON_WEST),
+        (100, BUTTON_NORTH),
+        (102, BUTTON_LEFT_BUMPER),
+        (103, BUTTON_RIGHT_BUMPER),
+        (109, BUTTON_BACK),
+        (108, BUTTON_START),
+        (106, BUTTON_LEFT_STICK),
+        (107, BUTTON_RIGHT_STICK),
+        (19, BUTTON_DPAD_UP),
+        (20, BUTTON_DPAD_DOWN),
+        (21, BUTTON_DPAD_LEFT),
+        (22, BUTTON_DPAD_RIGHT),
+        (110, BUTTON_GUIDE),
+        (188, BUTTON_MISC),
+    ] {
+        assert!(android_takes_key(key));
+        let key = |down| AndroidPadEvent::Key { id: 5, key, down };
+        android_frame(&mut pads, &mut inp, &[key(true)]);
+        assert_eq!(held_at(&inp, 0), [button]);
+        android_frame(&mut pads, &mut inp, &[key(false)]);
+        assert_eq!(held_at(&inp, 0), [0usize; 0]);
+    }
+    // Back and the volume keys stay the Activity's.
+    assert!(!android_takes_key(4));
+    assert!(!android_takes_key(24));
+}
+
+#[test]
+fn android_axes_hat_and_both_kinds_of_triggers() {
+    let (mut pads, mut inp) = (AndroidPads::new(), InputState::new());
+    let axes = AndroidAxes {
+        x: 0.5,
+        y: 1.0,
+        z: -0.5,
+        rz: -1.0,
+        hat_x: 1.0,
+        hat_y: -1.0,
+        ltrigger: 0.25,
+        gas: 0.75,
+        ..Default::default()
+    };
+    android_frame(
+        &mut pads,
+        &mut inp,
+        &[
+            android_pad(1, 0x045e, true),
+            android_pad(2, 0x057e, false),
+            AndroidPadEvent::Axes { id: 1, axes },
+            // With trigger axes the key, sent past some threshold, adds nothing.
+            AndroidPadEvent::Key {
+                id: 1,
+                key: 104,
+                down: true,
+            },
+            AndroidPadEvent::Key {
+                id: 2,
+                key: 105,
+                down: true,
+            },
+        ],
+    );
+    let read = |pad| [0, 1, 2, 3, 4, 5].map(|a| inp.gamepad_axis_at(pad, a));
+    assert_eq!(read(0), [0.5, 1.0, -0.5, -1.0, 0.25, 0.75]);
+    assert_eq!(held_at(&inp, 0), [BUTTON_DPAD_UP, BUTTON_DPAD_RIGHT]);
+    assert_eq!(read(1), [0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(held_at(&inp, 1), [0usize; 0]);
+}
+
+#[test]
+fn android_a_tap_within_one_frame_is_seen() {
+    let (mut pads, mut inp) = (AndroidPads::new(), InputState::new());
+    let key = |down| AndroidPadEvent::Key {
+        id: 1,
+        key: 96,
+        down,
+    };
+    android_frame(
+        &mut pads,
+        &mut inp,
+        &[android_pad(1, 0, true), key(true), key(false)],
+    );
+    assert!(inp.gamepad_button_pressed_at(0, BUTTON_SOUTH));
+    android_frame(&mut pads, &mut inp, &[]);
+    assert!(inp.gamepad_button_released_at(0, BUTTON_SOUTH));
+    // Losing the focus lets go of everything.
+    android_frame(&mut pads, &mut inp, &[key(true)]);
+    android_frame(&mut pads, &mut inp, &[AndroidPadEvent::ReleaseAll]);
+    assert!(inp.gamepad_button_released_at(0, BUTTON_SOUTH));
+    assert!(inp.is_gamepad_available_at(0));
+}
+
+#[test]
+fn android_a_lost_pad_is_reported_even_when_another_arrives() {
+    let (mut pads, mut inp) = (AndroidPads::new(), InputState::new());
+    android_frame(&mut pads, &mut inp, &[android_pad(1, 0, true)]);
+    android_frame(
+        &mut pads,
+        &mut inp,
+        &[AndroidPadEvent::Lost { id: 1 }, android_pad(2, 0, true)],
+    );
+    assert!(inp.gamepad_disconnected_at(0));
+    assert!(!inp.is_gamepad_available_at(1));
+    android_frame(&mut pads, &mut inp, &[]);
+    assert!(inp.gamepad_connected_at(0));
+}
+
 // --- Linux ---------------------------------------------------------------------
 
 const BUTTON: u8 = 1;
