@@ -3,8 +3,13 @@
 use super::*;
 use crate::gpu;
 
+#[cfg(test)]
+#[path = "opaque_material_pass_tests.rs"]
+mod opaque_material_pass_tests;
+
 impl Renderer {
-    /// Fallback for frames whose main HDR pass did not run (diagnostic skip):
+    /// Fallback for frames whose main HDR pass did not draw them
+    /// (`main_pass_draws_opaque_materials`, or a diagnostic skip of that pass):
     /// the same draws in a pass of their own.
     pub(super) fn record_opaque_material_pass(
         &self,
@@ -81,6 +86,15 @@ impl Renderer {
     /// True when game-compiled opaque materials have draws queued this frame.
     pub(super) fn has_opaque_material_draws(&self) -> bool {
         !self.material_system.commands.is_empty() && !self.dbg_skip("material_pass")
+    }
+
+    /// Whether the main HDR pass draws the opaque materials. The planar reflection probes are drawn
+    /// after that pass, so a material in it samples the probe of the frame before. A frame with
+    /// nothing but materials has always sampled this frame's probe, from the pass of their own, and
+    /// keeps that pass while there is a probe. `beside_scene`: there are models or nodes too.
+    pub(super) fn main_pass_draws_opaque_materials(&self, beside_scene: bool) -> bool {
+        self.has_opaque_material_draws()
+            && (beside_scene || self.planar_probes.iter().all(Option::is_none))
     }
 
     /// Draw the queued opaque material commands into an open pass that has
