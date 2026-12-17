@@ -84,6 +84,11 @@ Every kind takes the same memory: 8 MiB for six 1024 layers with mips, where RGB
 `--normal` keeps all four channels in one block, where they share its bits: on real ground textures
 with a roughness in alpha it lost 2 to 7 degrees on average, and up to 22 in the worst hundredth.
 
+Both kinds first give every normal length 1. The report warns where a map's normals are shorter than
+0.98 on average: it was probably scaled down by a tool that treats it as a picture, and its slopes may
+be off already. With `--normal-xy` the report also counts the ASTC blocks that were encoded a second
+time, because the helper needs every stored x to be above 0.
+
 **Leave masks and splat maps raw** (`createTextureArrayFromFiles`): their blocks' edges show where
 layers are blended.
 
