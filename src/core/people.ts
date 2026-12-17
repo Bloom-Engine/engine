@@ -83,6 +83,7 @@ declare function bloom_register_fabric(name: string, filePrefix: string, tileMet
   weaveRepeatU: number, weaveRepeatV: number, sheenRed: number, sheenGreen: number, sheenBlue: number, sheenRoughness: number): number;
 declare function bloom_set_fabric_material_shift(nameSuffix: string, moved: number): number;
 declare function bloom_set_fabric_detail(level: number): number;
+declare function bloom_fabrics_ready(): number;
 declare function bloom_set_fabric_facet_shading(on: number): number;
 
 /** Register a woven fabric for the tiling fabric layer (engine side: native/shared/src/renderer/fabric_layer.rs).
@@ -115,6 +116,15 @@ export function setFabricMaterialShift(nameSuffix: string, moved: boolean): bool
  * applyQualityPreset sets it (presets 0 to 2: 0; preset 3: 1; the highest: 2); call this after it to override. */
 export function setFabricDetail(level: number): void {
   bloom_set_fabric_detail(level);
+}
+
+/** Whether garments can be drawn without waiting for their shaders. These compile in the background, seconds on a
+ * machine that has not seen them before; a garment drawn sooner holds its frame up until they are done. A loading
+ * screen can register its fabrics, apply the quality preset (a change of setFabricDetail's level or of the facet shading
+ * compiles again) and ask each frame until this returns true: the first call starts the work. True when no fabric is
+ * registered. On the web nothing compiles ahead of its first use, and it returns true there as well. */
+export function fabricsReady(): boolean {
+  return bloom_fabrics_ready() !== 0;
 }
 
 /** Whether a yarn that faces the sun more than the cloth does is dimmed, as yarns standing in their neighbours' shade

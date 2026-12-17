@@ -274,6 +274,24 @@ fn what_the_layer_costs_part_by_part() {
     }
 }
 
+/// Asked before any frame, `fabrics_ready` starts the compile, and comes true; a new level starts
+/// it again.
+#[test]
+fn the_fabrics_say_when_they_can_be_drawn() {
+    let Some(mut eng) = engine() else { return };
+    assert!(eng.renderer.fabrics_ready(), "nothing registered");
+    register(&mut eng);
+    for level in [2, 1] {
+        eng.renderer.set_fabric_detail(level);
+        let start = std::time::Instant::now();
+        while !eng.renderer.fabrics_ready() {
+            assert!(start.elapsed().as_secs() < 120, "never ready");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        println!("level {level}: ready after {:?}", start.elapsed());
+    }
+}
+
 #[test]
 #[ignore = "a measurement: shows that the clocks above grow with the layer's work"]
 fn the_clock_sees_the_layers_work() {
