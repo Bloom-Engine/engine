@@ -476,6 +476,12 @@ fn layered_secondary_uv(in: VertexOutputScene) -> vec2<f32> {
     );
     source = replace_once(
         source,
+        "    let fss_ess = f0 * brdf.x + vec3<f32>(brdf.y);",
+        "    let fss_ess = f0 * brdf.x + f90 * brdf.y;",
+        "IBL multi-scatter F90",
+    );
+    source = replace_once(
+        source,
         "        * (f0 * brdf.x + vec3<f32>(brdf.y) + ms_contribution);",
         "        * (f0 * brdf.x + f90 * brdf.y + ms_contribution);",
         "IBL compensated F90",
