@@ -187,18 +187,20 @@ fn classify(root: &Value) -> Roles {
 
 /// Encode one RGBA8 level with ARM's reference encoder. Blocks are tuned for
 /// the 8-bit decode the runtime's UNORM formats use, and the error is weighed
-/// in the stored (display-encoded) space for every role.
-fn encode_level(
+/// in the stored (display-encoded) space for every role. `profile` is what the blocks are sampled as:
+/// `Ldr` through a UNORM format, `LdrSrgb` through an sRGB one.
+pub(crate) fn encode_level(
     rgba: &[u8],
     width: u32,
     height: u32,
     block: (u8, u8),
     preset: ctt_astcenc::Preset,
+    profile: ctt_astcenc::Profile,
 ) -> Result<Vec<u8>, String> {
     use ctt_astcenc::bindings::{astcenc_image, astcenc_type_ASTCENC_TYPE_U8};
     let failed = |error: ctt_astcenc::Error| format!("ASTC encoder: {error:?}");
     let config = ctt_astcenc::config_init(
-        ctt_astcenc::Profile::Ldr,
+        profile,
         u32::from(block.0),
         u32::from(block.1),
         1,
@@ -276,6 +278,7 @@ fn encode_image(
             level_height,
             block,
             preset,
+            ctt_astcenc::Profile::Ldr,
         )?);
     }
     let compressed = CompressedImage {
