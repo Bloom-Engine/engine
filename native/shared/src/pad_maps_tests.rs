@@ -202,6 +202,19 @@ fn apple_remote_is_a_kind_of_its_own() {
     assert_eq!(held(&f), [BUTTON_START]);
 }
 
+#[test]
+fn play_pause_is_start_and_no_key() {
+    const PLAY_PAUSE: i64 = 6;
+    const MENU: i64 = 5;
+    assert_eq!(uikit_press_key(PLAY_PAUSE), None);
+    assert_eq!(uikit_press_key(MENU), Some(27));
+    assert_eq!(uikit_press_key(2041), Some(27));
+    let arrows_and_select = [0, 1, 2, 3, 4].map(uikit_press_key);
+    assert_eq!(arrows_and_select, [256, 257, 258, 259, 265].map(Some));
+    let keyboard = [2082, 2081, 2080, 2079, 2040, 2044].map(uikit_press_key);
+    assert_eq!(keyboard, [256, 257, 258, 259, 265, 32].map(Some));
+}
+
 fn pad(id: usize) -> ApplePad {
     ApplePad { id, extended: true }
 }

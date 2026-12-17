@@ -291,12 +291,8 @@ unsafe extern "C" fn bloom_can_become_focused(_this: *mut c_void, _sel: Sel) -> 
 // tvOS: handle Siri Remote / game controller press events
 // UIPressType values: 0=UpArrow, 1=DownArrow, 2=LeftArrow, 3=RightArrow,
 //                     4=Select, 5=Menu, 6=PlayPause
+// (keys: bloom_shared::pad_maps::uikit_press_key)
 unsafe extern "C" fn bloom_presses_began(_this: *mut c_void, _sel: Sel, presses: *const AnyObject, _event: *const AnyObject) {
-    // Log to file since stderr doesn't always capture
-    static PRESS_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = PRESS_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let _ = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/bloom_press_log.txt")
-        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("pressesBegan #{}\n", n).as_bytes()));
     handle_presses(presses, true);
 }
 
@@ -320,27 +316,10 @@ unsafe fn handle_presses(presses: *const AnyObject, down: bool) {
         if press.is_null() { break; }
 
         let press_type = send_i64(press, Sel::register(c"type"));
-        // Map press types to Bloom Key codes
-        // Map press types to Bloom Key codes
-        // Remote: 0=Up 1=Down 2=Left 3=Right 4=Select 5=Menu 6=PlayPause
-        // Keyboard: 2040=Enter 2041=Escape 2044=Space
-        //           2079=Right 2080=Left 2081=Down 2082=Up
-        //           2000+HID for other keys
-        let key = match press_type {
-            0 => Some(256), 1 => Some(257), 2 => Some(258), 3 => Some(259),
-            4 => Some(265), 5 => Some(27), 6 => Some(27),
-            2040 => Some(265), // Enter
-            2041 => Some(27),  // Escape
-            2044 => Some(32),  // Space
-            2080 => Some(258), // Left arrow
-            2079 => Some(259), // Right arrow
-            2081 => Some(257), // Down arrow
-            2082 => Some(256), // Up arrow
-            _ => None,
-        };
+        let key = bloom_shared::pad_maps::uikit_press_key(press_type);
         if let Some(k) = key {
             if down { pending_key_down(k); } else { pending_key_up(k); }
-        } else {
+        } else if press_type != 6 {
             static UNK_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             if UNK_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 30 {
                 std::io::Write::write_all(&mut std::io::stderr(),
@@ -435,13 +414,7 @@ unsafe extern "C" fn bloom_window_send_event(this: *mut c_void, sel: Sel, event:
                     };
                     let down = phase == 0;
                     let up = phase == 3 || phase == 4;
-                    let key = match press_type {
-                        0 => Some(256), 1 => Some(257), 2 => Some(258), 3 => Some(259),
-                        4 => Some(265), 5 => Some(27), 6 => Some(27),
-                        2040 => Some(265), 2041 => Some(27), 2044 => Some(32),
-                        2080 => Some(258), 2079 => Some(259), 2081 => Some(257), 2082 => Some(256),
-                        _ => None,
-                    };
+                    let key = bloom_shared::pad_maps::uikit_press_key(press_type);
                     if let Some(k) = key {
                         if down { pending_key_down(k); }
                         if up { pending_key_up(k); }
@@ -497,58 +470,6 @@ unsafe extern "C" fn bloom_window_send_event(this: *mut c_void, sel: Sel, event:
                 std::mem::transmute(objc_msgSendSuper as unsafe extern "C" fn());
             f2(&s2, sel, event);
             return;
-        }
-
-        if false {
-            let all_presses: *const AnyObject = msg_send![&*event, allPresses];
-            if !all_presses.is_null() {
-                let enumerator: Retained<AnyObject> = msg_send![&*all_presses, objectEnumerator];
-                loop {
-                    let press: *const AnyObject = msg_send![&*enumerator, nextObject];
-                    if press.is_null() { break; }
-                    let phase: i64 = msg_send![&*press, phase];
-                    let press_type: i64 = {
-                        let sel_type = Sel::register(c"type");
-                        let send_i64: unsafe extern "C" fn(*const AnyObject, Sel) -> i64 =
-                            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-                        send_i64(press, sel_type)
-                    };
-                    let eng_ptr = ENGINE.get().map(|e| e as *const EngineState as *mut EngineState);
-                    if let Some(eng) = eng_ptr.map(|p| &mut *p) {
-                        let down = phase == 0;
-                        let up = phase == 3 || phase == 4;
-                        // press_type for keyboard keys are large numbers (e.g. 2227)
-                        // Map common ones: arrows, enter, escape, space
-                        let key = match press_type {
-                            0 => Some(256),    // Up arrow (remote)
-                            1 => Some(257),    // Down arrow (remote)
-                            2 => Some(258),    // Left arrow (remote)
-                            3 => Some(259),    // Right arrow (remote)
-                            4 => Some(265),    // Select (remote) → Enter
-                            5 => Some(27),     // Menu (remote) → Escape
-                            6 => Some(27),     // PlayPause → Escape
-                            2227 => Some(265), // Keyboard Enter
-                            2233 => Some(27),  // Keyboard Escape
-                            2232 => Some(32),  // Keyboard Space
-                            2228 => Some(9),   // Keyboard Tab
-                            2103 => Some(256), // Keyboard Up
-                            2105 => Some(257), // Keyboard Down
-                            2104 => Some(258), // Keyboard Left
-                            2106 => Some(259), // Keyboard Right
-                            _ => None,
-                        };
-                        if let Some(k) = key {
-                            if down { eng.input.set_key_down(k); }
-                            if up { eng.input.set_key_up(k); }
-                        }
-                        // Select/Enter also maps to Space for jump
-                        if press_type == 4 || press_type == 2227 {
-                            if down { eng.input.set_key_down(32); }
-                            if up { eng.input.set_key_up(32); }
-                        }
-                    }
-                }
-            }
         }
 
         return; // Don't call super for type 3 — we extracted keys above

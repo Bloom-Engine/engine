@@ -56,6 +56,12 @@ gamepadRumbleAt(0, 0.5, 0.5, 0.2);
   no disconnect; only the kind changes. When the remote moves back to pad 0, the
   number it leaves does report one.
 
+- **The Apple TV remote**: the touch surface is the left stick, the click SOUTH
+  and play/pause START. Play/pause sends no key; until December 2026 it was
+  also Escape, so a game that paused with it must listen for
+  `GamepadButton.START`. Menu is Escape (or leaves the app, with
+  `setMenuButtonExits(true)`), and the click is also Enter and Space.
+
 `examples/gamepad-test` shows everything Bloom reads from every pad.
 
 ## For platform backends

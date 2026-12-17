@@ -78,6 +78,23 @@ pub fn apple_remote_frame(surface: (f32, f32), click: f32, play_pause: f32) -> P
     f
 }
 
+/// The Bloom key of a UIKit press (`UIPressType`), on tvOS and visionOS: the
+/// remote's buttons and, at 2000 + HID usage, a keyboard's. Play/pause has
+/// none: it is the pad's START, and as Escape too it would open a game's pause
+/// menu whatever the game uses START for.
+pub fn uikit_press_key(press_type: i64) -> Option<usize> {
+    match press_type {
+        0 | 2082 => Some(256), // up
+        1 | 2081 => Some(257), // down
+        2 | 2080 => Some(258), // left
+        3 | 2079 => Some(259), // right
+        4 | 2040 => Some(265), // select, Enter
+        5 | 2041 => Some(27),  // Menu, Escape
+        2044 => Some(32),      // Space
+        _ => None,
+    }
+}
+
 /// One connected controller, as `ApplePadNumbers` tells them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApplePad {
