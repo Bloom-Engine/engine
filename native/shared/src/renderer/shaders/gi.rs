@@ -961,17 +961,12 @@ fn hw_bake_card_uv(
     hit_os: vec3<f32>,
     dir_os: vec3<f32>,
 ) -> vec2<f32> {
-    let abs_d = abs(dir_os);
-    var axis_idx: u32 = 0u;
-    if (abs_d.y >= abs_d.x && abs_d.y >= abs_d.z) {
-        axis_idx = 2u;
-    } else if (abs_d.z >= abs_d.x) {
-        axis_idx = 4u;
-    }
-    var signed_axis: u32 = axis_idx;
-    if (axis_idx == 0u && dir_os.x > 0.0) { signed_axis = 1u; }
-    else if (axis_idx == 2u && dir_os.y > 0.0) { signed_axis = 3u; }
-    else if (axis_idx == 4u && dir_os.z > 0.0) { signed_axis = 5u; }
+    let signed_axis = card_axis_at_hit(
+        hit_os,
+        dir_os,
+        inst.card_aabb_min.xyz,
+        inst.card_aabb_max.xyz,
+    );
 
     let slot = u32(inst.card_slot.x) + signed_axis;
     let slot_x = slot % 64u;

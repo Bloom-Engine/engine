@@ -261,6 +261,9 @@ fn cs_main(
     // quadrature outlier from becoming a whole probe streak. A 5x mean cap
     // preserves broad sky/sun fields and only winsorizes energy too
     // concentrated for this sampling density.
+    // Not with ray queries: of eight rays often only one hits a small lamp, so
+    // the cap took part of its light for good, and the ring of sixteen phases
+    // averages the noise there (issue 662).
     let ray_luminance = dot(
         diffuse_radiance[lane],
         vec3<f32>(0.2126, 0.7152, 0.0722),
@@ -276,7 +279,7 @@ fn cs_main(
             confidence_error_samples[lane],
             angular_outlier * angular_outlier,
         );
-        if (ray_luminance > solid_angle_cap && ray_luminance > 0.0) {
+        if (u.confidence.x < 0.5 && ray_luminance > solid_angle_cap && ray_luminance > 0.0) {
             diffuse_radiance[lane] =
                 diffuse_radiance[lane] * (solid_angle_cap / ray_luminance);
         }
