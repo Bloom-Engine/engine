@@ -105,3 +105,6 @@ tools/render-perf/gputrace/gputrace.dylib
 # tools/vulkan_run.py
 /vulkan-results/
 /vulkan-results-*.zip
+
+# A path-trace debug dump (renderer/mod.rs, BLOOM_PT_DEBUG)
+native/shared/pt_geo_debug.txt

@@ -129,7 +129,8 @@ pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) 
             .await
             .expect("No WebGPU/WebGL adapter found");
 
-        // BC (cooked BC7 uploads compressed), and timestamps on Bloom's backend (render_settings.rs).
+        // BC and ASTC (cooked textures upload compressed), and timestamps on Bloom's backend
+        // (render_settings.rs).
         let required_features = render_settings::device_features(adapter.features());
         // On GL, `Limits::default()` is unsatisfiable: WebGL2 has no compute, so
         // `max_compute_workgroups_per_dimension` is 0 against a default request of

@@ -71,7 +71,8 @@ export async function bootBloomGame() {
   //    adapter, before anything is loaded. Chrome has the API even with acceleration off or the GPU
   //    blocklisted, so the adapter is asked for too.
   if (!navigator.gpu) notSupported('this browser has no WebGPU');
-  if (!(await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null))) {
+  const offered = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null);
+  if (!offered) {
     notSupported('WebGPU is there but offers no adapter (hardware acceleration off, or the GPU blocklisted)');
   }
 
@@ -83,7 +84,7 @@ export async function bootBloomGame() {
     const { requestBloomGpu } = await import('./pkg/bloom_gpu.js');
     const gpu = await requestBloomGpu(document.getElementById('bloom-canvas'), {
       // What native/web/src/lib.rs asks of its device; the engine refuses a device that differs.
-      features: ['texture-compression-bc', 'timestamp-query'],
+      features: ['texture-compression-bc', 'texture-compression-astc', 'timestamp-query'],
       limits: ['maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxTextureArrayLayers'],
     });
     if (!gpu) notSupported('WebGPU gave no device');
@@ -117,7 +118,7 @@ export async function bootBloomGame() {
   // 3. Prefetch the asset tree, if the build emitted a manifest. Progress is
   //    the one thing a frozen synchronous boot cannot show, so it is shown
   //    HERE, before the game WASM gets control.
-  await prefetchAssets(setStatus);
+  await prefetchAssets(setStatus, offered.features);
 
   // 4. Publish the FFI surface for the Perry game WASM.
   const ffi = buildFfiImports();
@@ -193,8 +194,22 @@ function notSupported(found) {
   throw new Error('WebGPU not supported: ' + found);
 }
 
+/**
+ * `files` without the texture arrays this device will not read. `bloom-cook texture-array` writes
+ * each array once per block family; where both are shipped, only the one the engine asks for first
+ * is worth fetching (the order of `FAMILIES`, texture_arrays/compressed.rs). The other stays in the
+ * manifest, so it can still be loaded.
+ */
+function wantedAssets(files, features) {
+  const bc = '.bc.ktx2', astc = '.astc.ktx2';
+  const wantsAstc = features.has('texture-compression-astc') && !features.has('texture-compression-bc');
+  const [wanted, other] = wantsAstc ? [astc, bc] : [bc, astc];
+  const all = new Set(files);
+  return files.filter((file) => !(file.endsWith(other) && all.has(file.slice(0, -other.length) + wanted)));
+}
+
 /** Fetch assets_manifest.json and warm the cache, 8 files at a time. */
-async function prefetchAssets(setStatus) {
+async function prefetchAssets(setStatus, features) {
   let manifest = null;
   try {
     const res = await fetch('assets_manifest.json');
@@ -203,7 +218,7 @@ async function prefetchAssets(setStatus) {
   if (!manifest || !Array.isArray(manifest.files)) return;
 
   manifestPaths = new Set(manifest.files);
-  const queue = manifest.files.slice();
+  const queue = wantedAssets(manifest.files, features);
   const total = queue.length;
   let done = 0;
   setStatus(`Loading assets… 0/${total}`);
@@ -322,6 +337,18 @@ function buildFfiImports() {
       else console.warn('[texarray] missing layer file:', p);
     }
     return bloom.bloom_texture_array_files_commit(format, mipLevels);
+  };
+
+  // A cooked texture array: the device's own block family if it was shipped, else the other one.
+  imports.bloom_load_texture_array = (name) => {
+    if (!bloom.bloom_load_texture_array_bytes) return 0;
+    const files = bloom.bloom_texture_array_files_wanted(String(name)).split(',');
+    for (const file of files) {
+      const data = syncFetchBytes(file);
+      if (data) return bloom.bloom_load_texture_array_bytes(String(name), data);
+    }
+    console.warn(`[texture_array] ${name}: no ${files.join(' and no ')}`);
+    return 0;
   };
 
   // A fabric for the tiling fabric layer: its six images are fetched by the prefix the

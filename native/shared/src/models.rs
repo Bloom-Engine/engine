@@ -53,6 +53,40 @@ impl Default for MaterialTextureTransform {
     }
 }
 
+impl MaterialTextureTransform {
+    /// As the affine rows the standard slots take (glTF KHR_texture_transform: translation,
+    /// then rotation, then scale, applied to the UV in reverse).
+    pub fn affine(&self) -> MaterialTextureAffineTransform {
+        let (sin, cos) = self.rotation.sin_cos();
+        let [sx, sy] = self.scale;
+        MaterialTextureAffineTransform::from_rows(
+            [cos * sx, sin * sy, self.offset[0]],
+            [-sin * sx, cos * sy, self.offset[1]],
+        )
+    }
+}
+
+/// What the standard texture slots take besides the textures: each slot's UV transform (base
+/// colour, normal, metallic-roughness, emissive, occlusion, in that order), the normal map's scale
+/// and the occlusion map's strength.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct MaterialTextureParams {
+    pub transforms: [MaterialTextureAffineTransform; StandardMaterialTextureSlot::COUNT],
+    pub normal_scale: f32,
+    pub occlusion_strength: f32,
+}
+
+impl Default for MaterialTextureParams {
+    fn default() -> Self {
+        Self {
+            transforms: [MaterialTextureAffineTransform::default();
+                StandardMaterialTextureSlot::COUNT],
+            normal_scale: 1.0,
+            occlusion_strength: 1.0,
+        }
+    }
+}
+
 /// General 2D affine transform for standard material texture coordinates.
 ///
 /// The two rows map an authored UV `(u, v)` to the sampled coordinate:
@@ -502,6 +536,8 @@ pub struct MeshData {
     /// Scalar and texture metadata is retained before any renderer
     /// specialization is selected.
     pub layered_pbr: MaterialLayeredPbr,
+    /// The standard slots' UV transforms, normal scale and occlusion strength.
+    pub texture_params: MaterialTextureParams,
     /// Sparse morph-target deltas (`morph_targets.rs`); `None` for most meshes.
     pub morph: Option<Arc<crate::morph_targets::MorphTargets>>,
 }
@@ -971,6 +1007,7 @@ impl ModelManager {
                 double_sided: false,
                 transmission: MaterialTransmission::default(),
                 layered_pbr: MaterialLayeredPbr::default(),
+                texture_params: Default::default(),
                 morph: None,
             })],
             mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],
@@ -1097,6 +1134,7 @@ impl ModelManager {
                 double_sided: false,
                 transmission: MaterialTransmission::default(),
                 layered_pbr: MaterialLayeredPbr::default(),
+                texture_params: Default::default(),
                 morph: None,
             })],
             mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],
@@ -1172,6 +1210,7 @@ impl ModelManager {
                 double_sided: false,
                 transmission: MaterialTransmission::default(),
                 layered_pbr: MaterialLayeredPbr::default(),
+                texture_params: Default::default(),
                 morph: None,
             })],
             mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],
@@ -1309,6 +1348,7 @@ impl ModelManager {
                 double_sided: false,
                 transmission: MaterialTransmission::default(),
                 layered_pbr: MaterialLayeredPbr::default(),
+                texture_params: Default::default(),
                 morph: None,
             })],
             mesh_transforms: vec![crate::renderer::IDENTITY_MAT4],

@@ -136,6 +136,27 @@ impl BlockFormat {
             channel: gpu::AstcChannel::Unorm,
         })
     }
+
+    /// The format of a material's texture array: the hardware decodes sRGB colour there, as it does
+    /// for the RGBA8 arrays (`Rgba8UnormSrgb`), so `srgb` picks the sRGB variant.
+    pub fn array_texture_format(self, srgb: bool) -> Option<gpu::TextureFormat> {
+        Some(match self.texture_format()? {
+            gpu::TextureFormat::Bc7RgbaUnorm if srgb => gpu::TextureFormat::Bc7RgbaUnormSrgb,
+            gpu::TextureFormat::Astc { block, .. } if srgb => gpu::TextureFormat::Astc {
+                block,
+                channel: gpu::AstcChannel::UnormSrgb,
+            },
+            linear => linear,
+        })
+    }
+
+    /// How the file of a cooked array of this family ends, after the name the game gives.
+    pub fn file_suffix(self) -> &'static str {
+        match self {
+            Self::Bc7 => ".bc.ktx2",
+            Self::Astc { .. } => ".astc.ktx2",
+        }
+    }
 }
 
 /// A parsed block-compressed 2D texture: level zero first.
@@ -163,59 +184,23 @@ impl CompressedImage {
     /// level). Every level is still checked. `u32::MAX` copies none and keeps
     /// the full size: the shape only, with one empty level per level.
     pub fn from_ktx2_from(bytes: &[u8], first_level: u32) -> Option<Self> {
-        if !is_ktx2(bytes) {
-            return None;
-        }
-        let word = |at: usize| -> Option<u32> {
-            Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-        };
-        let long = |at: usize| -> Option<usize> {
-            let value = u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?);
-            usize::try_from(value).ok()
-        };
-        let (format, srgb) = BlockFormat::from_vk_format(word(12)?)?;
-        let (width, height) = (word(20)?, word(24)?);
-        let (depth, layers, faces) = (word(28)?, word(32)?, word(36)?);
-        let level_count = word(40)?.max(1);
-        let supercompression = word(44)?;
-        if width == 0 || height == 0 || depth != 0 || layers > 1 || faces != 1 {
-            return None;
-        }
-        if supercompression != 0 || level_count > u32::BITS - width.max(height).leading_zeros() {
+        let file = read_ktx2(bytes)?;
+        if file.layers > 1 {
             return None;
         }
         let shape_only = first_level == u32::MAX;
-        let first = (first_level as usize).min(level_count as usize - 1);
-        let mut levels = Vec::with_capacity(level_count as usize);
-        for index in 0..level_count as usize {
-            let entry = 80 + index * 24;
-            let (offset, length) = (long(entry)?, long(entry + 8)?);
-            let level_width = (width >> index).max(1);
-            let level_height = (height >> index).max(1);
-            if length != format.level_bytes(level_width, level_height) {
-                return None;
-            }
-            let level = bytes.get(offset..offset.checked_add(length)?)?;
-            if shape_only {
-                levels.push(Vec::new());
-            } else if index >= first {
-                levels.push(level.to_vec());
-            }
-        }
-        if shape_only {
-            return Some(Self {
-                format,
-                width,
-                height,
-                srgb,
-                levels,
-            });
-        }
+        let first = (first_level as usize).min(file.levels.len() - 1);
+        let (levels, shift) = if shape_only {
+            (vec![Vec::new(); file.levels.len()], 0)
+        } else {
+            let kept = file.levels[first..].iter().map(|level| level.to_vec());
+            (kept.collect(), first)
+        };
         Some(Self {
-            format,
-            width: (width >> first).max(1),
-            height: (height >> first).max(1),
-            srgb,
+            format: file.format,
+            width: (file.width >> shift).max(1),
+            height: (file.height >> shift).max(1),
+            srgb: file.srgb,
             levels,
         })
     }
@@ -223,112 +208,263 @@ impl CompressedImage {
     /// Serialise as KTX2 (no supercompression, smallest level stored first as
     /// the format requires). Inverse of [`Self::from_ktx2`].
     pub fn to_ktx2(&self) -> Option<Vec<u8>> {
-        let vk_format = self.format.vk_format(self.srgb)?;
-        let (block_width, block_height) = self.format.block_size();
-        let level_count = self.levels.len();
-        if level_count == 0 {
-            return None;
-        }
-        // Data format descriptor: one basic block with a single 128-bit sample.
-        let mut dfd = Vec::with_capacity(44);
-        dfd.extend_from_slice(&44u32.to_le_bytes());
-        dfd.extend_from_slice(&0u32.to_le_bytes()); // Khronos vendor, basic descriptor
-        dfd.extend_from_slice(&2u16.to_le_bytes()); // KDF 1.3
-        dfd.extend_from_slice(&40u16.to_le_bytes()); // block size: 24 + one sample
-        dfd.push(match self.format {
-            BlockFormat::Astc { .. } => 162,
-            BlockFormat::Bc7 => 134,
-        });
-        dfd.push(1); // BT.709 primaries
-        dfd.push(if self.srgb { 2 } else { 1 });
-        dfd.push(0); // straight alpha
-        dfd.extend_from_slice(&[(block_width - 1) as u8, (block_height - 1) as u8, 0, 0]);
-        dfd.extend_from_slice(&[16, 0, 0, 0, 0, 0, 0, 0]); // bytes per plane
-        dfd.extend_from_slice(&0u16.to_le_bytes()); // bit offset
-        dfd.push(127); // bit length - 1
-        dfd.push(0); // channel: RGBA
-        dfd.extend_from_slice(&[0, 0, 0, 0]); // sample position
-        dfd.extend_from_slice(&0u32.to_le_bytes());
-        dfd.extend_from_slice(&u32::MAX.to_le_bytes());
-
-        let level_index_offset = 80usize;
-        let dfd_offset = level_index_offset + level_count * 24;
-        let mut cursor = (dfd_offset + dfd.len()).next_multiple_of(16);
-        let mut offsets = vec![0usize; level_count];
-        for index in (0..level_count).rev() {
-            offsets[index] = cursor;
-            cursor = (cursor + self.levels[index].len()).next_multiple_of(16);
-        }
-        let total = offsets[0] + self.levels[0].len();
-
-        let mut out = Vec::with_capacity(total);
-        out.extend_from_slice(&KTX2_MAGIC);
-        for value in [
-            vk_format,
-            1, // type size
-            self.width,
-            self.height,
-            0, // depth
-            0, // layers
-            1, // faces
-            level_count as u32,
-            0, // no supercompression
-            dfd_offset as u32,
-            dfd.len() as u32,
-            0, // key/value offset
-            0, // key/value length
-        ] {
-            out.extend_from_slice(&value.to_le_bytes());
-        }
-        out.extend_from_slice(&0u64.to_le_bytes()); // supercompression global data
-        out.extend_from_slice(&0u64.to_le_bytes());
-        for index in 0..level_count {
-            let length = self.levels[index].len() as u64;
-            out.extend_from_slice(&(offsets[index] as u64).to_le_bytes());
-            out.extend_from_slice(&length.to_le_bytes());
-            out.extend_from_slice(&length.to_le_bytes());
-        }
-        out.extend_from_slice(&dfd);
-        for index in (0..level_count).rev() {
-            out.resize(offsets[index], 0);
-            out.extend_from_slice(&self.levels[index]);
-        }
-        Some(out)
+        write_ktx2(
+            self.format,
+            self.srgb,
+            (self.width, self.height),
+            0,
+            &self.levels,
+        )
     }
 
     /// Decode level zero to RGBA8 for adapters without the block format.
     #[cfg(feature = "image-extras")]
     pub fn decode_rgba8(&self) -> Option<Vec<u8>> {
-        let level = self.levels.first()?;
-        match self.format {
-            BlockFormat::Bc7 => image_dds::Surface {
-                width: self.width,
-                height: self.height,
-                depth: 1,
-                layers: 1,
-                mipmaps: 1,
-                image_format: image_dds::ImageFormat::BC7RgbaUnorm,
-                data: level.as_slice(),
-            }
-            .decode_rgba8()
-            .ok()
-            .map(|surface| surface.data),
-            BlockFormat::Astc { width, height } => {
-                let mut rgba = vec![0u8; self.width as usize * self.height as usize * 4];
-                let row = self.width as usize * 4;
-                astc_decode::astc_decode(
-                    level.as_slice(),
-                    self.width,
-                    self.height,
-                    astc_decode::Footprint::new(u32::from(width), u32::from(height)),
-                    |x, y, texel| {
-                        let at = y as usize * row + x as usize * 4;
-                        rgba[at..at + 4].copy_from_slice(&texel);
-                    },
-                )
-                .ok()?;
-                Some(rgba)
-            }
+        decode_blocks(self.format, self.width, self.height, self.levels.first()?)
+    }
+}
+
+/// What a KTX2 file holds: every level checked, and borrowed, largest first. A level holds its layers
+/// one after another.
+struct Ktx2<'a> {
+    format: BlockFormat,
+    srgb: bool,
+    width: u32,
+    height: u32,
+    /// The header's count: 0 for a texture that is not an array.
+    layers: u32,
+    levels: Vec<&'a [u8]>,
+}
+
+/// `None` for anything that is not a 2D ASTC or BC7 texture, or an array of them, without
+/// supercompression, or whose levels are truncated.
+fn read_ktx2(bytes: &[u8]) -> Option<Ktx2<'_>> {
+    if !is_ktx2(bytes) {
+        return None;
+    }
+    let word = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    let long = |at: usize| -> Option<usize> {
+        let value = u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?);
+        usize::try_from(value).ok()
+    };
+    let (format, srgb) = BlockFormat::from_vk_format(word(12)?)?;
+    let (width, height) = (word(20)?, word(24)?);
+    let (depth, layers, faces) = (word(28)?, word(32)?, word(36)?);
+    let level_count = word(40)?.max(1);
+    let supercompression = word(44)?;
+    if width == 0 || height == 0 || depth != 0 || faces != 1 {
+        return None;
+    }
+    if supercompression != 0 || level_count > u32::BITS - width.max(height).leading_zeros() {
+        return None;
+    }
+    let mut levels = Vec::with_capacity(level_count as usize);
+    for index in 0..level_count as usize {
+        let entry = 80 + index * 24;
+        let (offset, length) = (long(entry)?, long(entry + 8)?);
+        let layer = format.level_bytes((width >> index).max(1), (height >> index).max(1));
+        if length != layer.checked_mul(layers.max(1) as usize)? {
+            return None;
+        }
+        levels.push(bytes.get(offset..offset.checked_add(length)?)?);
+    }
+    Some(Ktx2 {
+        format,
+        srgb,
+        width,
+        height,
+        layers,
+        levels,
+    })
+}
+
+/// A KTX2 file of `levels`, largest first, each with its layers one after another (`layers` 0: not
+/// an array). No supercompression; the smallest level is stored first, as the format requires.
+fn write_ktx2(
+    format: BlockFormat,
+    srgb: bool,
+    (width, height): (u32, u32),
+    layers: u32,
+    levels: &[Vec<u8>],
+) -> Option<Vec<u8>> {
+    let vk_format = format.vk_format(srgb)?;
+    let (block_width, block_height) = format.block_size();
+    let level_count = levels.len();
+    if level_count == 0 {
+        return None;
+    }
+    // Data format descriptor: one basic block with a single 128-bit sample.
+    let mut dfd = Vec::with_capacity(44);
+    dfd.extend_from_slice(&44u32.to_le_bytes());
+    dfd.extend_from_slice(&0u32.to_le_bytes()); // Khronos vendor, basic descriptor
+    dfd.extend_from_slice(&2u16.to_le_bytes()); // KDF 1.3
+    dfd.extend_from_slice(&40u16.to_le_bytes()); // block size: 24 + one sample
+    dfd.push(match format {
+        BlockFormat::Astc { .. } => 162,
+        BlockFormat::Bc7 => 134,
+    });
+    dfd.push(1); // BT.709 primaries
+    dfd.push(if srgb { 2 } else { 1 });
+    dfd.push(0); // straight alpha
+    dfd.extend_from_slice(&[(block_width - 1) as u8, (block_height - 1) as u8, 0, 0]);
+    dfd.extend_from_slice(&[16, 0, 0, 0, 0, 0, 0, 0]); // bytes per plane
+    dfd.extend_from_slice(&0u16.to_le_bytes()); // bit offset
+    dfd.push(127); // bit length - 1
+    dfd.push(0); // channel: RGBA
+    dfd.extend_from_slice(&[0, 0, 0, 0]); // sample position
+    dfd.extend_from_slice(&0u32.to_le_bytes());
+    dfd.extend_from_slice(&u32::MAX.to_le_bytes());
+
+    let level_index_offset = 80usize;
+    let dfd_offset = level_index_offset + level_count * 24;
+    let mut cursor = (dfd_offset + dfd.len()).next_multiple_of(16);
+    let mut offsets = vec![0usize; level_count];
+    for index in (0..level_count).rev() {
+        offsets[index] = cursor;
+        cursor = (cursor + levels[index].len()).next_multiple_of(16);
+    }
+    let total = offsets[0] + levels[0].len();
+
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&KTX2_MAGIC);
+    for value in [
+        vk_format,
+        1, // type size
+        width,
+        height,
+        0, // depth
+        layers,
+        1, // faces
+        level_count as u32,
+        0, // no supercompression
+        dfd_offset as u32,
+        dfd.len() as u32,
+        0, // key/value offset
+        0, // key/value length
+    ] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&0u64.to_le_bytes()); // supercompression global data
+    out.extend_from_slice(&0u64.to_le_bytes());
+    for index in 0..level_count {
+        let length = levels[index].len() as u64;
+        out.extend_from_slice(&(offsets[index] as u64).to_le_bytes());
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(&length.to_le_bytes());
+    }
+    out.extend_from_slice(&dfd);
+    for index in (0..level_count).rev() {
+        out.resize(offsets[index], 0);
+        out.extend_from_slice(&levels[index]);
+    }
+    Some(out)
+}
+
+/// A block-compressed 2D array with authored mips: the layers of a terrain, say. `bloom-cook
+/// texture-array` writes one file per block family ([`BlockFormat::file_suffix`]).
+#[derive(Clone, Debug)]
+pub struct CompressedArray {
+    pub format: BlockFormat,
+    pub width: u32,
+    pub height: u32,
+    /// Whether the layers are sRGB colour. A material's arrays are sampled through a format that
+    /// decodes it ([`BlockFormat::array_texture_format`]), unlike the 2D textures of a model.
+    pub srgb: bool,
+    pub layers: u32,
+    /// Level zero first; each level holds every layer's blocks, one layer after another.
+    pub levels: Vec<Vec<u8>>,
+}
+
+impl CompressedArray {
+    /// Parse a KTX2 file. A file that is no array is an array of one layer. `None` as for
+    /// [`CompressedImage::from_ktx2`].
+    pub fn from_ktx2(bytes: &[u8]) -> Option<Self> {
+        let file = read_ktx2(bytes)?;
+        Some(Self {
+            format: file.format,
+            width: file.width,
+            height: file.height,
+            srgb: file.srgb,
+            layers: file.layers.max(1),
+            levels: file.levels.iter().map(|level| level.to_vec()).collect(),
+        })
+    }
+
+    /// Serialise as KTX2. `None` without a layer or a level, or when a level is not the size its
+    /// layers need.
+    pub fn to_ktx2(&self) -> Option<Vec<u8>> {
+        let whole = self.levels.iter().enumerate().all(|(level, data)| {
+            let width = (self.width >> level).max(1);
+            let height = (self.height >> level).max(1);
+            data.len() == self.format.level_bytes(width, height) * self.layers as usize
+        });
+        if self.layers == 0 || !whole {
+            return None;
+        }
+        write_ktx2(
+            self.format,
+            self.srgb,
+            (self.width, self.height),
+            self.layers,
+            &self.levels,
+        )
+    }
+
+    /// The blocks of one layer of one level.
+    pub fn layer(&self, level: usize, layer: u32) -> Option<&[u8]> {
+        if layer >= self.layers {
+            return None;
+        }
+        let data = self.levels.get(level)?;
+        let size = data.len() / self.layers as usize;
+        data.get(layer as usize * size..(layer as usize + 1) * size)
+    }
+
+    /// One layer of one level as RGBA8, for a device without the block format.
+    #[cfg(feature = "image-extras")]
+    pub fn decode_rgba8(&self, level: usize, layer: u32) -> Option<Vec<u8>> {
+        let width = (self.width >> level).max(1);
+        let height = (self.height >> level).max(1);
+        decode_blocks(self.format, width, height, self.layer(level, layer)?)
+    }
+}
+
+/// The blocks of one image as RGBA8.
+#[cfg(feature = "image-extras")]
+fn decode_blocks(format: BlockFormat, width: u32, height: u32, blocks: &[u8]) -> Option<Vec<u8>> {
+    match format {
+        BlockFormat::Bc7 => image_dds::Surface {
+            width,
+            height,
+            depth: 1,
+            layers: 1,
+            mipmaps: 1,
+            image_format: image_dds::ImageFormat::BC7RgbaUnorm,
+            data: blocks,
+        }
+        .decode_rgba8()
+        .ok()
+        .map(|surface| surface.data),
+        BlockFormat::Astc {
+            width: block_width,
+            height: block_height,
+        } => {
+            let mut rgba = vec![0u8; width as usize * height as usize * 4];
+            let row = width as usize * 4;
+            astc_decode::astc_decode(
+                blocks,
+                width,
+                height,
+                astc_decode::Footprint::new(u32::from(block_width), u32::from(block_height)),
+                |x, y, texel| {
+                    let at = y as usize * row + x as usize * 4;
+                    rgba[at..at + 4].copy_from_slice(&texel);
+                },
+            )
+            .ok()?;
+            Some(rgba)
         }
     }
 }
@@ -410,6 +546,71 @@ mod tests {
         assert_eq!(shape.levels.len(), whole.levels.len());
         assert!(shape.levels.iter().all(Vec::is_empty));
         assert!(CompressedImage::from_ktx2_from(&bytes[..bytes.len() - 1], 3).is_none());
+    }
+
+    #[test]
+    fn an_array_round_trips_and_is_no_single_image() {
+        for format in [
+            BlockFormat::Bc7,
+            BlockFormat::Astc {
+                width: 4,
+                height: 4,
+            },
+        ] {
+            // Every byte says its layer, so a layer out of place is seen.
+            let levels = (0..5u32)
+                .map(|level| {
+                    let size = format.level_bytes((20 >> level).max(1), (12 >> level).max(1));
+                    (0..3u8)
+                        .flat_map(|layer| vec![layer * 16 + level as u8; size])
+                        .collect()
+                })
+                .collect();
+            let array = CompressedArray {
+                format,
+                width: 20,
+                height: 12,
+                srgb: true,
+                layers: 3,
+                levels,
+            };
+            let bytes = array.to_ktx2().expect("serialises");
+            let parsed = CompressedArray::from_ktx2(&bytes).expect("parses");
+            assert_eq!((parsed.format, parsed.srgb), (format, true));
+            assert_eq!((parsed.width, parsed.height, parsed.layers), (20, 12, 3));
+            assert_eq!(parsed.levels, array.levels);
+            for level in 0..5 {
+                for layer in 0..3 {
+                    let blocks = parsed.layer(level, layer).expect("a layer");
+                    let value = (layer * 16) as u8 + level as u8;
+                    assert!(blocks.iter().all(|byte| *byte == value));
+                }
+                assert!(parsed.layer(level, 3).is_none());
+            }
+            assert!(CompressedImage::from_ktx2(&bytes).is_none());
+            assert!(CompressedArray::from_ktx2(&bytes[..bytes.len() - 1]).is_none());
+
+            let mut short = array.clone();
+            short.levels[0].pop();
+            assert!(short.to_ktx2().is_none());
+        }
+        let single = sample(BlockFormat::Bc7, false);
+        let parsed = CompressedArray::from_ktx2(&single.to_ktx2().unwrap()).expect("parses");
+        assert_eq!((parsed.layers, parsed.levels), (1, single.levels));
+    }
+
+    #[test]
+    fn an_array_of_colour_is_sampled_through_an_srgb_format() {
+        let astc = BlockFormat::Astc {
+            width: 4,
+            height: 4,
+        };
+        for format in [BlockFormat::Bc7, astc] {
+            let colour = format.array_texture_format(true).expect("a format");
+            assert!(colour.is_srgb(), "{colour:?}");
+            assert_eq!(format.array_texture_format(false), format.texture_format());
+            assert_ne!(format.texture_format(), Some(colour));
+        }
     }
 
     #[test]

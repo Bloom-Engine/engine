@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 pub const MAGIC: [u8; 8] = *b"BSCENE\0\0";
-pub const VERSION: u32 = 1;
+/// 2: materials carry the standard slots' UV transforms, normal scale and occlusion strength.
+pub const VERSION: u32 = 2;
 pub const HEADER_BYTES: usize = 8 + 4 + 8 + 32;
 pub const MAX_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
@@ -98,6 +99,11 @@ pub struct Material {
     pub double_sided: bool,
     pub transmission: Transmission,
     pub layered_pbr: LayeredPbr,
+    /// The UV transform of each standard slot (base colour, normal, metallic-roughness, emissive,
+    /// occlusion) as two affine rows, `u' = a*u + b*v + c` then `v'`: `[a, b, c, d, e, f]`.
+    pub texture_transforms: [[f32; 6]; 5],
+    pub normal_scale: f32,
+    pub occlusion_strength: f32,
 }
 
 #[derive(Copy, Clone, Debug, Encode, Decode, Eq, PartialEq)]
@@ -697,6 +703,15 @@ mod tests {
                         thickness_source: ThicknessSource::Unavailable,
                         baked_thickness_scale: 1.0,
                     },
+                    texture_transforms: [
+                        [2.0, 0.0, 0.5, 0.0, 3.0, 0.25],
+                        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                        [0.0, 5.0, 0.1, -2.0, 0.0, 0.2],
+                    ],
+                    normal_scale: 0.6,
+                    occlusion_strength: 0.3,
                     layered_pbr: LayeredPbr {
                         clearcoat_authored: false,
                         clearcoat_factor: 0.0,

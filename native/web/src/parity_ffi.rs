@@ -425,6 +425,22 @@ pub fn bloom_texture_array_files_commit(format: f64, mip_levels: f64) -> f64 {
         .create_texture_array_ex(&layers, format as u32, mip_levels as u32) as f64
 }
 
+/// The files of a cooked texture array, in the order this device wants them, with a comma between
+/// them: the glue fetches the first there is.
+#[wasm_bindgen]
+pub fn bloom_texture_array_files_wanted(name: &str) -> String {
+    engine().renderer.texture_array_files(name).join(",")
+}
+
+#[wasm_bindgen]
+pub fn bloom_load_texture_array_bytes(name: &str, data: &[u8]) -> f64 {
+    let (array, message) = engine().renderer.load_texture_array(name, data);
+    if let Some(message) = message {
+        crate::console_warn(&message);
+    }
+    f64::from(array)
+}
+
 // ============================================================
 // Staged model loading (bytes half; JS glue fetches the file)
 // ============================================================

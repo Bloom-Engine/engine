@@ -45,6 +45,8 @@ use metrics::{calculate_diff_metrics, select_outlier_gate};
 mod bloom;
 #[path = "golden_render/cloth_wind.rs"]
 mod cloth_wind;
+#[path = "golden_render/compressed_arrays.rs"]
+mod compressed_arrays;
 #[path = "golden_render/fractional_dynamic.rs"]
 mod fractional_dynamic;
 #[path = "golden_render/frame_objects.rs"]
@@ -488,7 +490,8 @@ fn try_engine() -> Option<EngineState> {
     if adapter.get_info().device_type == gpu::DeviceType::Cpu && !software {
         return None;
     }
-    let required_features = adapter.features() & gpu::Features::TIMESTAMP_QUERY;
+    let wanted = gpu::Features::TIMESTAMP_QUERY | compressed_arrays::BLOCK_FEATURES;
+    let required_features = adapter.features() & wanted;
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features,
         required_limits: adapter.limits(),
@@ -814,6 +817,7 @@ fn gltf_blend_is_fractional_and_not_cutout_or_opaque() {
         double_sided: false,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     const OPAQUE_HANDLE: u64 = 0xA1FA_0001;
@@ -952,6 +956,7 @@ fn mask_coverage_mips_preserve_subpixel_silhouette_area() {
         double_sided: true,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     const ORDINARY_HANDLE: u64 = 0xA1FA_C001;
@@ -1093,6 +1098,7 @@ fn gltf_transmission_uses_physical_retained_and_cached_paths() {
             double_sided: false,
             transmission,
             layered_pbr: Default::default(),
+            texture_params: Default::default(),
             morph: None,
         }]
     ));
@@ -1213,6 +1219,7 @@ fn physical_texcoord_1_matches_between_retained_cached_shadow_and_reactive_paths
         double_sided: false,
         transmission,
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     assert!(eng
@@ -1681,10 +1688,7 @@ fn cooked_bc7_texture_matches_raw() {
     let png = files::read_file(&fixtures.join("quadrants.png")).unwrap();
     let dds = files::read_file(&fixtures.join("quadrants_bc7.dds")).unwrap();
 
-    // Load the same image through both paths: raw PNG (decode +
-    // runtime mips) and cooked BC7 DDS (compressed upload where the
-    // adapter has BC, CPU decode otherwise — both exercised by CI
-    // across runners).
+    // Raw PNG (runtime mips), and cooked BC7 (uploaded as it is, or decoded without BC).
     let renderer = &mut eng.renderer as *mut bloom_shared::renderer::Renderer;
     let raw = eng.textures.load_texture(unsafe { &mut *renderer }, &png);
     let cooked = eng.textures.load_texture(unsafe { &mut *renderer }, &dds);

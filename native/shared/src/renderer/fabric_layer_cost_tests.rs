@@ -159,6 +159,7 @@ fn cache(eng: &mut EngineState, handle: u64, fabric: &str) {
         double_sided: true,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     assert!(eng.renderer.cache_model_if_static(handle, &[mesh]));

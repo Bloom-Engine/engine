@@ -5,6 +5,8 @@ use super::{map_texture_array_format, MaterialSystem, TextureArray, MAX_TEXTURE_
 use crate::gpu;
 use crate::renderer::material_indirection::{ResidentTexture, TextureColorSpace, TextureSemantic};
 
+mod compressed;
+
 impl MaterialSystem {
     /// Create a 2D texture array from RGBA8 layers using the default sRGB
     /// format and a single mip. Returns a 1-based handle, or zero on error.
