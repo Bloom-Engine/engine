@@ -690,10 +690,13 @@ unsafe extern "C" fn scene_will_connect(
     let screen: Retained<AnyObject> = msg_send![screen_cls, mainScreen];
     let bounds: CGRect = msg_send![&*screen, bounds];
     let scale: f64 = msg_send![&*screen, scale];
-    let pixel_width = (bounds.size.width * scale) as u32;
-    let pixel_height = (bounds.size.height * scale) as u32;
+    // Already the game's share of the display (setSurfaceScale before initWindow): the first drawable and
+    // render targets, which live through the loading, are never made at the display's full size.
+    let pixel_scale = scale * bloom_shared::display::surface_scale();
+    let pixel_width = (bounds.size.width * pixel_scale) as u32;
+    let pixel_height = (bounds.size.height * pixel_scale) as u32;
     SCREEN_SCALE = scale;
-    PIXEL_SCALE = scale;
+    PIXEL_SCALE = pixel_scale;
 
     // Create BloomWindow (captures press events) attached to the scene
     let window_cls = AnyClass::get(c"BloomWindow").unwrap();
@@ -933,10 +936,13 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let screen: Retained<AnyObject> = msg_send![screen_cls, mainScreen];
     let bounds: CGRect = msg_send![&*screen, bounds];
     let scale: f64 = msg_send![&*screen, scale];
-    let pixel_width = (bounds.size.width * scale) as u32;
-    let pixel_height = (bounds.size.height * scale) as u32;
+    // Already the game's share of the display (setSurfaceScale before initWindow): the first drawable and
+    // render targets, which live through the loading, are never made at the display's full size.
+    let pixel_scale = scale * bloom_shared::display::surface_scale();
+    let pixel_width = (bounds.size.width * pixel_scale) as u32;
+    let pixel_height = (bounds.size.height * pixel_scale) as u32;
     SCREEN_SCALE = scale;
-    PIXEL_SCALE = scale;
+    PIXEL_SCALE = pixel_scale;
 
     // Create window WITH the scene (required on tvOS for visibility)
     let window_cls = AnyClass::get(c"BloomWindow").unwrap();
@@ -1089,12 +1095,15 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     let scale: f64 = msg_send![&*screen, scale];
     eprintln!("[bloom-tvos] screen bounds: {}x{}, scale={}", bounds.size.width, bounds.size.height, scale);
 
-    let pixel_width = (bounds.size.width * scale) as u32;
-    let pixel_height = (bounds.size.height * scale) as u32;
+    // Already the game's share of the display (setSurfaceScale before initWindow): the first drawable and
+    // render targets, which live through the loading, are never made at the display's full size.
+    let pixel_scale = scale * bloom_shared::display::surface_scale();
+    let pixel_width = (bounds.size.width * pixel_scale) as u32;
+    let pixel_height = (bounds.size.height * pixel_scale) as u32;
 
     // Store scale for touch coordinate conversion (points → pixels)
     SCREEN_SCALE = scale;
-    PIXEL_SCALE = scale;
+    PIXEL_SCALE = pixel_scale;
 
     // Create BloomWindow — attached to scene if available, otherwise plain
     let window_cls = AnyClass::get(c"BloomWindow").unwrap();

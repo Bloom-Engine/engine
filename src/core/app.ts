@@ -168,7 +168,9 @@ export function setFramePacing(fps: number): void { bloom_set_frame_pacing(fps);
  * The drawable's linear share of the display's pixels (0.4..1; 1 the default, the display's own). On a dense display
  * (an iPad's 5.6 million pixels) a smaller drawable, scaled to the screen by the system, makes every pass at the
  * surface's size cost that much less: the temporal upscale, the composite, the 2D overlay. getScreenWidth/Height, the
- * safe area, touches and getDisplayScale follow from the next frame. iOS and iPadOS; ignored elsewhere.
+ * safe area, touches and getDisplayScale follow from the next frame. iOS, iPadOS and tvOS; ignored elsewhere.
+ * Call it before initWindow: the first drawable and render targets then have that size at once. Called later it counts
+ * from the next frame, and a game that loads before its first frame holds full-size targets (4K on a TV) until then.
  */
 export function setSurfaceScale(scale: number): void { bloom_set_surface_scale(scale); }
 
