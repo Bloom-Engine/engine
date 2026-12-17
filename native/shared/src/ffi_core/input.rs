@@ -272,7 +272,7 @@ macro_rules! __bloom_ffi_input {
 
         // bloom_gamepad_rumble_at(pad, low, high, seconds) — pad 0 is
         // bloom_gamepad_rumble; for pads 1..=3 the request is stored per pad
-        // (no platform drives a second pad's motors yet).
+        // (Windows drives them through XInput; other platforms store them only).
         #[no_mangle]
         pub extern "C" fn bloom_gamepad_rumble_at(pad: f64, low: f64, high: f64, seconds: f64) {
             $crate::ffi::guard("bloom_gamepad_rumble_at", move || {
