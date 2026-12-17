@@ -374,3 +374,46 @@ fn platform_upscaler_moves_the_sky() {
         with - without
     );
 }
+
+/// One upscaler serves every render scale: a change makes none, and the frames after it are those
+/// of an engine that started at that scale.
+#[test]
+fn platform_upscaler_follows_the_render_scale() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skip: no adapter");
+        return;
+    };
+    eng.renderer.set_taa_enabled(true);
+    eng.renderer.set_render_scale(SCALE);
+    if !eng.renderer.set_platform_upscaler(true) {
+        eprintln!("skip: no platform upscaler here");
+        return;
+    }
+    render(&mut eng, 4, |eng| draw_scene(eng, 0, false));
+    let made = eng.renderer.platform_upscalers_made();
+    for scale in [0.5, 0.67, 1.0, 0.6] {
+        let before = eng.renderer.platform_upscaled_frames();
+        let start = std::time::Instant::now();
+        eng.renderer.set_render_scale(scale);
+        let took = start.elapsed();
+        let (_, _, changed) = render(&mut eng, STILL_FRAMES, |eng| draw_scene(eng, 0, false));
+        assert_eq!(
+            eng.renderer.platform_upscaled_frames() - before,
+            u64::from(STILL_FRAMES),
+            "KIT PROVED NOTHING: frames at {scale} did not go through the upscaler"
+        );
+        let fresh = run(Setup {
+            scale,
+            platform: true,
+            ..Default::default()
+        });
+        let same = psnr(&changed, &fresh.still);
+        eprintln!("scale {scale}: changed in {took:?}, {same:.2} dB against a fresh engine");
+        assert!(same > 45.0, "at {scale}: {same:.2} dB");
+    }
+    assert_eq!(
+        eng.renderer.platform_upscalers_made(),
+        made,
+        "a change of the render scale made another upscaler"
+    );
+}
