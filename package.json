@@ -27,6 +27,8 @@
   },
   "files": [
     "src/",
+    "THIRD_PARTY_NOTICES.md",
+    "licenses/**",
     "perry.config.ts",
     "native/shared/Cargo.toml",
     "native/shared/Cargo.lock",
