@@ -210,6 +210,7 @@ fn cache_panel(eng: &mut EngineState, handle: u64, joints: usize) {
             double_sided: true,
             transmission: Default::default(),
             layered_pbr: Default::default(),
+            texture_params: Default::default(),
             morph: None,
         }]
     ));

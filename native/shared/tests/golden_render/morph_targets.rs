@@ -40,6 +40,7 @@ fn mesh(vertices: Vec<Vertex3D>, indices: Vec<u32>, morph: Option<Arc<MorphTarge
         double_sided: true,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph,
     }
 }

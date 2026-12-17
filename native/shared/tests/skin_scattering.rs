@@ -123,6 +123,7 @@ fn mesh(name: Option<&str>, vertices: Vec<Vertex3D>, indices: Vec<u32>) -> MeshD
         double_sided: false,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     }
 }

@@ -30,6 +30,11 @@ pub(super) fn unsupported_material_extension_diagnostics(
                 ));
             }
         }
+        for part in unfollowed_texture_parts(&material) {
+            diagnostics.push(format!(
+                "glTF asset \"{source_label}\", material {name}: {part} is not followed"
+            ));
+        }
     }
     diagnostics
 }
@@ -122,4 +127,72 @@ pub(super) fn apply_transmission_hack(
         base_color[2] *= 0.85;
         base_color[3] = 1.0;
     }
+}
+
+/// What of a material's standard texture slots the loader does not follow: another texture
+/// coordinate set than the first (the slots sample TEXCOORD_0), and a transform on the
+/// specular-glossiness diffuse texture.
+fn unfollowed_texture_parts(material: &gltf::Material<'_>) -> Vec<String> {
+    let transform_set = |value: Option<&serde_json::Value>| {
+        value
+            .and_then(|transform| transform.get("texCoord"))
+            .and_then(serde_json::Value::as_u64)
+    };
+    let pbr = material.pbr_metallic_roughness();
+    let sets = [
+        (
+            "base colour",
+            pbr.base_color_texture().map(|info| {
+                info.texture_transform()
+                    .and_then(|t| t.tex_coord())
+                    .map_or(info.tex_coord() as u64, u64::from)
+            }),
+        ),
+        (
+            "normal",
+            material.normal_texture().map(|info| {
+                transform_set(info.extension_value("KHR_texture_transform"))
+                    .unwrap_or(info.tex_coord() as u64)
+            }),
+        ),
+        (
+            "metallic-roughness",
+            pbr.metallic_roughness_texture().map(|info| {
+                info.texture_transform()
+                    .and_then(|t| t.tex_coord())
+                    .map_or(info.tex_coord() as u64, u64::from)
+            }),
+        ),
+        (
+            "emissive",
+            material.emissive_texture().map(|info| {
+                info.texture_transform()
+                    .and_then(|t| t.tex_coord())
+                    .map_or(info.tex_coord() as u64, u64::from)
+            }),
+        ),
+        (
+            "occlusion",
+            material.occlusion_texture().map(|info| {
+                transform_set(info.extension_value("KHR_texture_transform"))
+                    .unwrap_or(info.tex_coord() as u64)
+            }),
+        ),
+    ];
+    let mut parts: Vec<String> = sets
+        .into_iter()
+        .filter_map(|(slot, set)| {
+            set.filter(|set| *set != 0)
+                .map(|set| format!("the {slot} texture's coordinate set {set}"))
+        })
+        .collect();
+    if material
+        .pbr_specular_glossiness()
+        .and_then(|sg| sg.diffuse_texture())
+        .and_then(|info| info.texture_transform())
+        .is_some()
+    {
+        parts.push("the specular-glossiness diffuse texture's transform".to_owned());
+    }
+    parts
 }

@@ -174,6 +174,7 @@ fn install_glossy_detail_fixture(eng: &mut EngineState) {
             double_sided: false,
             transmission: Default::default(),
             layered_pbr: Default::default(),
+            texture_params: Default::default(),
             morph: None,
         }]
     ));

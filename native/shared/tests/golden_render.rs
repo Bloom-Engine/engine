@@ -817,6 +817,7 @@ fn gltf_blend_is_fractional_and_not_cutout_or_opaque() {
         double_sided: false,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     const OPAQUE_HANDLE: u64 = 0xA1FA_0001;
@@ -955,6 +956,7 @@ fn mask_coverage_mips_preserve_subpixel_silhouette_area() {
         double_sided: true,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     const ORDINARY_HANDLE: u64 = 0xA1FA_C001;
@@ -1096,6 +1098,7 @@ fn gltf_transmission_uses_physical_retained_and_cached_paths() {
             double_sided: false,
             transmission,
             layered_pbr: Default::default(),
+            texture_params: Default::default(),
             morph: None,
         }]
     ));
@@ -1216,6 +1219,7 @@ fn physical_texcoord_1_matches_between_retained_cached_shadow_and_reactive_paths
         double_sided: false,
         transmission,
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     assert!(eng

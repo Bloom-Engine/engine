@@ -143,6 +143,16 @@ fn convert_primitive(
         double_sided: material.double_sided,
         transmission: convert_transmission(material.transmission, texture_handles)?,
         layered_pbr: convert_layered(material.layered_pbr, texture_handles)?,
+        texture_params: crate::models::MaterialTextureParams {
+            transforms: material.texture_transforms.map(|t| {
+                crate::models::MaterialTextureAffineTransform::from_rows(
+                    [t[0], t[1], t[2]],
+                    [t[3], t[4], t[5]],
+                )
+            }),
+            normal_scale: material.normal_scale,
+            occlusion_strength: material.occlusion_strength,
+        },
         morph: None,
     })
 }

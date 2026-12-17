@@ -1045,6 +1045,7 @@ impl SceneGraph {
         let alpha_coverage_mips = mesh.alpha_coverage_mips;
         let double_sided = mesh.double_sided;
         let layered_pbr = mesh.layered_pbr;
+        let texture_params = mesh.texture_params;
 
         // An ordinary attach over a node that stood in for a virtual model
         // makes it an ordinary drawn node again.
@@ -1085,6 +1086,7 @@ impl SceneGraph {
         self.set_material_alpha_coverage_mips(node_handle, alpha_coverage_mips);
         self.set_material_transmission(node_handle, transmission);
         self.set_material_layered_pbr(node_handle, layered_pbr);
+        self.set_material_texture_params(node_handle, texture_params);
     }
 
     /// Attach the stand-in mesh of a virtual model placement: it feeds GI
