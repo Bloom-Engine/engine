@@ -3765,6 +3765,27 @@
           "returns": "void"
         },
         {
+          "name": "bloom_set_gamepad_deadzone",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_gamepad_connected_at",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_gamepad_disconnected_at",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_toggle_fullscreen",
           "params": [],
           "returns": "void"
@@ -6072,6 +6093,8 @@
             "dxgi",
             "dxguid",
             "xinput",
+            "hid",
+            "setupapi",
             "opengl32",
             "d3dcompiler"
           ]

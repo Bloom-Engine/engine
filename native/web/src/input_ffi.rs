@@ -379,3 +379,17 @@ pub fn bloom_gamepad_rumble_at(pad: f64, low: f64, high: f64, seconds: f64) {
         bloom_gamepad_rumble(low, high, seconds);
     }
 }
+
+// Mirrors the shared macro (ffi_core/input.rs).
+#[wasm_bindgen]
+pub fn bloom_set_gamepad_deadzone(dz: f64) {
+    engine().input.gamepad_deadzone = (dz as f32).clamp(0.0, 0.95);
+}
+#[wasm_bindgen]
+pub fn bloom_gamepad_connected_at(pad: f64) -> f64 {
+    engine().input.gamepad_connected_at(pad as usize) as u8 as f64
+}
+#[wasm_bindgen]
+pub fn bloom_gamepad_disconnected_at(pad: f64) -> f64 {
+    engine().input.gamepad_disconnected_at(pad as usize) as u8 as f64
+}
