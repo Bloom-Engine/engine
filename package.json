@@ -1196,6 +1196,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_model_cpu_geometry",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_load_model_async",
           "params": [
             "string"

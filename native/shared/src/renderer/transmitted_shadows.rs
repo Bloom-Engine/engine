@@ -1086,7 +1086,7 @@ impl Renderer {
                 || node.gi_only
                 || !node.cast_shadow
                 || !node.material.transmission.is_active()
-                || node.indices().is_empty()
+                || node.index_count() == 0
             {
                 continue;
             }

@@ -4,6 +4,7 @@ import { Color, Model, Vec3, Mat4, BoundingBox } from '../core/types';
 // FFI declarations
 declare function bloom_load_model(path: number): number;
 declare function bloom_prefetch_model(path: number): number;
+declare function bloom_set_model_cpu_geometry(keep: number): number;
 declare function bloom_unload_model(handle: number): void;
 declare function bloom_draw_model(handle: number, x: number, y: number, z: number, scale: number, r: number, g: number, b: number, a: number): void;
 declare function bloom_draw_model_rotated(handle: number, x: number, y: number, z: number, scale: number, rotY: number, colorPackedArgb: number): void;
@@ -182,6 +183,20 @@ export function unloadModel(model: Model): void {
  *  buffers and images it names too. False where nothing can be read ahead (the web, or no thread). */
 export function prefetchModel(path: string): boolean {
   return bloom_prefetch_model(path as any) !== 0;
+}
+
+/**
+ * Whether models loaded from now on keep their static geometry on the CPU beside the GPU's (true, the default). False
+ * saves about 60 bytes a vertex: each mesh goes to the GPU while its file loads, and its CPU copy is dropped at once.
+ * Call it before the first load. What reads that copy then passes over such a mesh, and the log says so once: picking
+ * (scenePick, scenePickAll), the path tracer, cutting a box out of a node, and on a device without ray queries the
+ * bounced light (SSGI): no light bounces off such a mesh there, so leave the copies where a game has that on. With ray
+ * queries, or with bounced light off, the picture is the same. Such meshes are also drawn one by one, not in the GPU's own batches, where a device
+ * has those. Skinned and morphed meshes, cooked scenes and streamed worlds keep theirs. False on the web, which
+ * ignores it.
+ */
+export function setModelCpuGeometry(keep: boolean): boolean {
+  return bloom_set_model_cpu_geometry(keep ? 1 : 0) !== 0;
 }
 
 export function loadModel(path: string): Model {

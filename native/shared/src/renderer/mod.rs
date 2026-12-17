@@ -622,8 +622,6 @@ pub struct Renderer {
     texture_sizes: Vec<(u32, u32)>,
     /// The mean colour of a picture, linear (instance_emission.rs).
     texture_means: std::collections::HashMap<u32, [f32; 3]>,
-    /// Upload bytes an import has staged since it last waited for the GPU (`flush_import_uploads`).
-    import_staged: u64,
     /// Stable IDs parallel to `textures`; index zero is the white fallback.
     global_texture_ids: Vec<material_indirection::TextureId>,
     /// Lifetime count of registered MASK-specific coverage mip variants.
@@ -8095,7 +8093,6 @@ impl Renderer {
             textures,
             texture_sizes,
             texture_means: Default::default(),
-            import_staged: 0,
             global_texture_ids: vec![material_indirection::TextureId::FALLBACK],
             mask_coverage_texture_count: 0,
             sampler,
@@ -10067,7 +10064,11 @@ impl Renderer {
                 shared_identity.and_then(|identity| shared_pt_geometry.get(&identity).copied())
             {
                 window
-            } else if build_static_pt_geometry && n.vertex_count() != 0 && !n.indices().is_empty() {
+            } else if build_static_pt_geometry
+                && n.vertex_count() != 0
+                && n.index_count() != 0
+                && n.readable("the path tracer")
+            {
                 let vb = (geo_vertices.len() / 24) as u32;
                 let ib = geo_indices.len() as u32;
                 geo_vertices.extend_from_slice(bytemuck::cast_slice(&n.vertices()));
@@ -14197,12 +14198,7 @@ impl Renderer {
 
         // Check if any vertex is skinned — cached alongside the meshes so
         // per-frame draws don't rescan every vertex.
-        let is_skinned = meshes.iter().any(|m| {
-            (0..m.vertices.len()).any(|i| {
-                let w = m.vertices.weight(i);
-                w[0] + w[1] + w[2] + w[3] > 0.01
-            })
-        });
+        let is_skinned = meshes.iter().any(|m| m.vertices.any_skin());
         if is_skinned {
             self.model_skinned.insert(handle_bits);
         }
@@ -14227,6 +14223,7 @@ impl Renderer {
             .iter()
             .enumerate()
             .map(|(mesh_index, mesh)| {
+                crate::upload_gate::relieve(&self.device, &self.queue);
                 let source_transform = mesh_transforms
                     .get(mesh_index)
                     .copied()
@@ -14242,18 +14239,7 @@ impl Renderer {
                     (axis_length(0) + axis_length(1) + axis_length(2)) / 3.0;
                 // Object-space AABB for per-pass frustum culling. Sentinel
                 // (min > max) when the mesh has no vertices.
-                let mut local_min = [f32::MAX; 3];
-                let mut local_max = [f32::MIN; 3];
-                for p in mesh.vertices.positions() {
-                    for a in 0..3 {
-                        if p[a] < local_min[a] {
-                            local_min[a] = p[a];
-                        }
-                        if p[a] > local_max[a] {
-                            local_max[a] = p[a];
-                        }
-                    }
-                }
+                let (mut local_min, mut local_max) = mesh.vertices.bounds();
                 let (joint_bounds, rigid_bounds) = if is_skinned {
                     bounds::skinned_joint_bounds(&mesh.vertices)
                 } else {
@@ -14277,7 +14263,13 @@ impl Renderer {
                 // buffer pair per primitive and enabling indexed multi-draw.
                 // PT-6 skinned meshes retain dedicated STORAGE-capable bind-pose
                 // buffers because the compute pre-skin pass reads them directly.
-                let geometry = if is_skinned {
+                let geometry = if let Some(geometry) = mesh.gpu_only() {
+                    gpu_driven::MeshGeometry::Dedicated {
+                        layout: geometry.layout,
+                        vertex: geometry.vertex.clone(),
+                        index: geometry.index.clone(),
+                    }
+                } else if is_skinned {
                     gpu_driven::MeshGeometry::Dedicated {
                         layout: VertexLayout::Full96,
                         vertex: self
@@ -14333,7 +14325,7 @@ impl Renderer {
                 let mesh_id = self.material_system.indirection.register_mesh(
                     material_indirection::ResidentMesh {
                         vertex_count: mesh.vertices.len() as u32,
-                        index_count: mesh.indices.len() as u32,
+                        index_count: mesh.index_count() as u32,
                     },
                 );
                 let (vertex_byte_offset, index_byte_offset, geometry_layout) = match &geometry {
@@ -14353,7 +14345,7 @@ impl Renderer {
                 let index_buffer_view_id = self.material_system.indirection.register_buffer_view(
                     material_indirection::ResidentBufferView {
                         byte_offset: index_byte_offset,
-                        byte_size: (mesh.indices.len() * std::mem::size_of::<u32>()) as u64,
+                        byte_size: (mesh.index_count() * std::mem::size_of::<u32>()) as u64,
                     },
                 );
                 let material_uniform = self.create_scene_material_uniform(
@@ -14555,7 +14547,7 @@ impl Renderer {
                         &material_uniform,
                     ),
                     geometry,
-                    index_count: mesh.indices.len() as u32,
+                    index_count: mesh.index_count() as u32,
                     source_transform,
                     local_min,
                     local_max,
@@ -14577,7 +14569,10 @@ impl Renderer {
                     layered_uses_uv1,
                     material_bg,
                     material_textures: [base_color_idx, normal_idx, mr_idx, em_idx, occ_idx],
-                    uv_density: texture_streaming::uv_density(&whole, &mesh.indices),
+                    uv_density: mesh.gpu_only().map_or_else(
+                        || texture_streaming::uv_density(&whole, &mesh.indices),
+                        |geometry| geometry.uv_density,
+                    ),
                     _material_uniform: material_uniform,
                     shadow_cutout_bg,
                     _shadow_cutoff_buf: shadow_cutoff_buf,

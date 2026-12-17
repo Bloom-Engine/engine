@@ -356,6 +356,9 @@ export function setSceneHiddenResidency(frames: number): boolean {
 /**
  * Prepare a hidden node as if it were visible (its buffers, BLAS, uniforms and materials), so that showing it costs
  * nothing that frame. Nothing draws a warm node. Clear it once the node is shown or no longer coming.
+ * Many nodes warmed at once are spread over frames: past 64 MB of uploads a frame on a phone or a TV (256 MB elsewhere)
+ * the rest wait for the next, and getSceneWarmPending counts them. Nodes that are shown never wait: they all go up in
+ * the frame they show, and that frame waits for the GPU each time the limit is reached.
  */
 export function setSceneNodeWarm(handle: SceneNodeHandle, warm: boolean): boolean {
   return bloom_scene_set_warm(handle, warm ? 1 : 0) !== 0;

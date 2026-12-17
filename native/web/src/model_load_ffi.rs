@@ -15,6 +15,12 @@ pub fn bloom_prefetch_model(_path: f64) -> f64 {
     0.0
 }
 
+/// The web keeps its CPU geometry: a node there copies a model's vertices when it is attached.
+#[wasm_bindgen]
+pub fn bloom_set_model_cpu_geometry(_keep: f64) -> f64 {
+    0.0
+}
+
 /// Models come as bytes on the web (as `bloom_load_model`): nothing loads by path.
 #[wasm_bindgen]
 pub fn bloom_load_model_async(_path: f64) -> f64 {

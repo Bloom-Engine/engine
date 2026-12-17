@@ -34,7 +34,7 @@ pub(super) fn retained_order_is_gpu_safe(
     !nodes.iter().any(|(_, node)| {
         node.visible
             && !node.gi_only
-            && !node.indices().is_empty()
+            && node.index_count() != 0
             && ((node.material.alpha_cutoff > 0.0 && !allow_cutout_compatibility)
                 || (node.material.opacity.is_finite() && node.material.opacity < 1.0))
     })

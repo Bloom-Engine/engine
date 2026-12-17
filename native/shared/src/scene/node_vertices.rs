@@ -2,7 +2,7 @@
 //! compact store (models_vertex_store.rs) where a count, a position or a sum
 //! is enough.
 
-use super::SceneNode;
+use super::{MeshData, SceneNode};
 use crate::renderer::{Vertex3D, VertexLayout};
 
 impl SceneNode {
@@ -42,6 +42,36 @@ impl SceneNode {
             .map_or(self.vertices.len(), |mesh| mesh.vertices.len())
     }
 
+    /// Indices the node draws with, wherever they are.
+    pub fn index_count(&self) -> usize {
+        self.shared_model_mesh
+            .as_ref()
+            .map_or(self.indices.len(), |mesh| mesh.index_count())
+    }
+
+    /// The buffers of geometry that is on the GPU alone (models_gpu_only.rs): nothing here can
+    /// read its vertices or indices.
+    pub(crate) fn gpu_only(&self) -> Option<&std::sync::Arc<crate::models::GpuOnlyGeometry>> {
+        self.shared_model_mesh
+            .as_ref()
+            .and_then(|mesh| mesh.gpu_only())
+    }
+
+    /// Whether the vertices and indices can be read. If not, says once that `what` goes without.
+    pub fn readable(&self, what: &'static str) -> bool {
+        let gone = self.gpu_only().is_some();
+        if gone {
+            crate::models::warn_gone(what);
+        }
+        !gone
+    }
+
+    /// The model meshes the node shows: its own and its reduced levels'.
+    pub(crate) fn shared_meshes(&self) -> impl Iterator<Item = &std::sync::Arc<MeshData>> {
+        let levels = self.lods.iter().filter_map(|level| level.shared.as_ref());
+        self.shared_model_mesh.iter().chain(levels)
+    }
+
     /// Vertex `i` whole.
     pub fn vertex(&self, i: usize) -> Vertex3D {
         match self.shared_model_mesh.as_ref() {
@@ -60,15 +90,10 @@ impl SceneNode {
 
     /// The material's colour times the mean vertex colour, taken from at most 4096 vertices.
     pub fn mean_color(&self) -> [f32; 3] {
-        let count = self.vertex_count();
-        let (mut sum, mut read) = ([0.0f32; 3], 0.0f32);
-        for i in (0..count).step_by(count.div_ceil(4096).max(1)) {
-            let color = self.vertex(i).color;
-            for (sum, value) in sum.iter_mut().zip(color) {
-                *sum += value.clamp(0.0, 1.0);
-            }
-            read += 1.0;
-        }
+        let (sum, read) = match self.shared_model_mesh.as_ref() {
+            Some(mesh) => mesh.vertices.color_sum(),
+            None => crate::models::color_sum(self.vertices.len(), |i| self.vertices[i].color),
+        };
         if read == 0.0 {
             return self.material.color;
         }

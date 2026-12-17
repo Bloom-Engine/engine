@@ -130,7 +130,11 @@ pub(super) fn hidden_and_due(node: &mut SceneNode, limit: u32) -> bool {
     due(node.hidden_frames, limit)
 }
 
+/// (0 for a model mesh that is on the GPU alone: the model holds its buffers, not the node)
 fn geometry_bytes(node: &SceneNode) -> u64 {
+    if node.gpu_only().is_some() {
+        return 0;
+    }
     u64::from(node.gpu_vertex_count) * node.gpu_vb_layout.stride()
         + u64::from(node.gpu_index_count) * 4
 }
@@ -181,6 +185,8 @@ pub(super) struct Reshow {
     warm_pending: u32,
     budget: u64,
     uploaded: u64,
+    /// A warm node was uploaded for the first time this frame.
+    warmed: bool,
 }
 
 impl Reshow {
@@ -191,13 +197,35 @@ impl Reshow {
         }
     }
 
-    /// False when a warm node that gave its geometry back must wait for a
-    /// later frame's upload budget (it counts as pending).
-    pub(super) fn admit_upload(&mut self, node: &SceneNode) -> bool {
+    /// Before a node's geometry goes up. A shown node goes up now, after a wait for the GPU when
+    /// too much is staged (`upload_gate`). False when a warm one must wait for a later frame: as
+    /// too much is staged already, or past the budget of what comes back. It counts as pending.
+    pub(super) fn admit_upload(
+        &mut self,
+        node: &SceneNode,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+    ) -> bool {
+        let uploads = (node.gpu_vb.is_none() || node.geo_dirty) && node.gpu_only().is_none();
+        if uploads && node.visible {
+            crate::upload_gate::relieve(device, queue);
+        }
+        self.admit(node, uploads && crate::upload_gate::full())
+    }
+
+    fn admit(&mut self, node: &SceneNode, full: bool) -> bool {
+        if !node.visible && full {
+            // the first of a frame goes whatever is staged, so that each frame brings one in
+            if self.warmed {
+                self.warm_pending += 1;
+                return false;
+            }
+            self.warmed = true;
+        }
         if node.visible || !node.reshown || node.gpu_vb.is_some() {
             return true;
         }
-        let t = (node.indices().len() / 3) as u64;
+        let t = (node.index_count() / 3) as u64;
         if self.uploaded > 0 && self.uploaded + t > self.budget {
             self.warm_pending += 1;
             return false;
@@ -425,10 +453,24 @@ mod tests {
         node.visible = false;
         node.warm = true;
         node.reshown = true;
-        assert!(r.admit_upload(&node));
-        assert!(!r.admit_upload(&node));
+        assert!(r.admit(&node, false));
+        assert!(!r.admit(&node, false));
         assert_eq!(r.warm_pending, 1);
         node.visible = true;
-        assert!(r.admit_upload(&node));
+        assert!(r.admit(&node, false));
+    }
+
+    #[test]
+    fn new_warm_nodes_wait_while_too_much_is_staged() {
+        let mut r = Reshow::default();
+        let mut node = SceneNode::new();
+        node.visible = false;
+        node.warm = true;
+        assert!(r.admit(&node, false));
+        assert!(r.admit(&node, true), "one a frame always goes");
+        assert!(!r.admit(&node, true));
+        assert_eq!(r.warm_pending, 1);
+        node.visible = true;
+        assert!(r.admit(&node, true), "a shown node never waits");
     }
 }

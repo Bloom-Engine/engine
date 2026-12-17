@@ -112,12 +112,26 @@ export function getFrameCounter(what: number): number { return bloom_get_device_
  * device has allocated for the process (currentAllocatedSize), 1 textures, 2 vertex buffers, 3 index buffers,
  * 4 uniform buffers, 5 other buffers (storage, indirect, copies), 6 the staging memory writes go through, 7 meshes'
  * acceleration structures (BLAS), 8 scenes' (TLAS). A buffer counts once, by the first of its usages in that order.
- * Freed memory leaves the count when the GPU is done with it. If 0 grows while 1 to 8 do not, the growth is
+ * Freed memory leaves the count when the GPU is done with it. If 0 grows while 1 to 8 and 13 do not, the growth is
  * memory those kinds do not count (drawables, pipelines, the driver's own).
+ * 13 render targets (what a pass draws into); 1 counts the textures besides them.
  * On every backend, for setSceneHiddenResidency: 9 MiB of hidden nodes' geometry given back so far, 10 MiB uploaded
  * again when they showed, 11 nodes uploaded again last frame (thrash: 10 climbing while 11 is often above 0).
  */
 export function getGpuMemoryMb(what: number): number { return bloom_get_device_metric(20 + what); }
+
+/**
+ * The highest getGpuMemoryMb(what) has been since launch, in MiB, for what = 1 to 8 and 13; -1 for others and on backends that
+ * don't count. It is looked at once a frame and before each mesh and picture an import uploads, so it also shows
+ * what a game held while it loaded, before its first frame.
+ */
+export function getGpuMemoryHighestMb(what: number): number { return bloom_get_device_metric(40 + what); }
+
+/**
+ * Model and node geometry held on the CPU, in MiB (setModelCpuGeometry(false) is what brings it down). It looks at every
+ * model and node: for a readout, not for every frame. Call it after initWindow; -1 on the web and on a watch.
+ */
+export function getCpuGeometryMb(): number { return bloom_get_device_metric(32); }
 
 /** The hardware model: "iPad14,5", "iPhone16,1", "AppleTV14,1" (hw.machine), "MacBookPro18,2" (hw.model); "" unknown. */
 export function getDeviceModel(): string { return bloom_get_device_model(); }
@@ -152,7 +166,9 @@ export function setFramePacing(fps: number): void { bloom_set_frame_pacing(fps);
  * The drawable's linear share of the display's pixels (0.4..1; 1 the default, the display's own). On a dense display
  * (an iPad's 5.6 million pixels) a smaller drawable, scaled to the screen by the system, makes every pass at the
  * surface's size cost that much less: the temporal upscale, the composite, the 2D overlay. getScreenWidth/Height, the
- * safe area, touches and getDisplayScale follow from the next frame. iOS and iPadOS; ignored elsewhere.
+ * safe area, touches and getDisplayScale follow from the next frame. iOS, iPadOS and tvOS; ignored elsewhere.
+ * Call it before initWindow: the first drawable and render targets then have that size at once. Called later it counts
+ * from the next frame, and a game that loads before its first frame holds full-size targets (4K on a TV) until then.
  */
 export function setSurfaceScale(scale: number): void { bloom_set_surface_scale(scale); }
 

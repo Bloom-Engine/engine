@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 #[path = "models_vertex_store.rs"]
 mod vertex_store;
+pub(crate) use vertex_store::color_sum;
 pub use vertex_store::VertexStore;
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -596,6 +597,10 @@ impl MeshData {
 mod metadata;
 pub use metadata::*;
 
+#[path = "models_gpu_only.rs"]
+mod gpu_only;
+pub use gpu_only::{set_cpu_geometry_kept, warn_gone, GpuOnlyGeometry};
+
 #[path = "models_source_cache.rs"]
 mod source_cache;
 pub(crate) use source_cache::SourceId;
@@ -627,6 +632,11 @@ impl ModelData {
     /// `Arc` in every placement: `f` sees it once, it is not copied for it, and it stays one.
     /// (`pub`: as that.)
     pub fn map_texture_indices(&mut self, mut f: impl FnMut(&mut Option<u32>)) {
+        self.map_meshes(|mesh| mesh.for_each_texture_index(&mut f));
+    }
+
+    /// `f` on every mesh, once however often it is placed.
+    fn map_meshes(&mut self, mut f: impl FnMut(&mut MeshData)) {
         let mut first = std::collections::HashMap::new();
         let mut unique: Vec<Arc<MeshData>> = Vec::new();
         let placed: Vec<usize> = self
@@ -640,7 +650,7 @@ impl ModelData {
             })
             .collect();
         for mesh in &mut unique {
-            Arc::make_mut(mesh).for_each_texture_index(&mut f);
+            f(Arc::make_mut(mesh));
         }
         self.meshes = placed.into_iter().map(|i| unique[i].clone()).collect();
     }

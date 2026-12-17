@@ -1437,9 +1437,10 @@ pub fn report_memory() {
             } == 0;
             if ok {
                 eprintln!(
-                    "bloom mem: footprint {} MB, graphics (device) {} MB",
+                    "bloom mem: footprint {} MB, graphics (device) {} MB{}",
                     info.phys_footprint >> 20,
-                    info.device >> 20
+                    info.device >> 20,
+                    crate::app_services::memory_figures::log_line()
                 );
             }
             std::thread::sleep(std::time::Duration::from_secs(1));

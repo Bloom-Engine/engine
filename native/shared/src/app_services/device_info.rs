@@ -33,12 +33,15 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 /// Hidden scene nodes' residency (`SceneGraph::set_hidden_residency`, every backend): 29 MiB
 /// of geometry given back so far, 30 MiB uploaded again so far, 31 nodes uploaded again
 /// last frame.
+/// 33: render targets, MiB (21 counts the other textures).
+/// 41 to 48 and 53: the highest 21 to 28 and 33 have been since launch (`memory_figures`).
 pub fn device_metric(what: u32) -> f64 {
     match what {
         4 | 5 => imp::memory(what),
         6 => memory_pressure() as f64,
-        20..=28 => gpu_memory(what),
+        20..=28 | 33 => gpu_memory(what),
         29..=31 => crate::scene::residency_metric(what - 29),
+        41..=48 | 53 => super::memory_figures::highest(what - 40),
         10..=13 => frame_counter(what - 10),
         14 => ANIM_FRAME[0].load(Ordering::Relaxed) as f64 / 1.0e6,
         15 => ANIM_FRAME[1].load(Ordering::Relaxed) as f64,
@@ -92,6 +95,7 @@ fn gpu_memory(what: u32) -> f64 {
         25 => Kind::OtherBuffer,
         26 => Kind::Staging,
         27 => Kind::Blas,
+        33 => Kind::RenderTarget,
         _ => Kind::Tlas,
     };
     memory::live(kind) as f64 / MIB
@@ -369,7 +373,7 @@ fn memory_now() -> Option<String> {
         mib(s.allocated),
         mib(s.recommended),
         if s.unified { "yes" } else { "no" },
-        mib(live(&[Kind::Texture])),
+        mib(live(&[Kind::Texture, Kind::RenderTarget])),
         mib(live(&buffers)),
         mib(live(&[Kind::Staging])),
         mib(live(&[Kind::Blas])),

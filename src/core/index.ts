@@ -19,7 +19,7 @@ export {
   AppState, getAppState, getAppStateChanges, getBackgroundSeconds, getDeviceGravity,
   kvSet, kvGet, kvRemove, kvSync, kvSetCloud, kvCloudAvailable, kvCloudChanges,
   getThermalState, getLowPowerMode, getDeviceMemoryGb, getDeviceCores, getDeviceModel,
-  getMemoryFootprintMb, getMemoryAvailableMb, getMemoryPressure, getFrameCounter, getGpuMemoryMb,
+  getMemoryFootprintMb, getMemoryAvailableMb, getMemoryPressure, getFrameCounter, getGpuMemoryMb, getGpuMemoryHighestMb, getCpuGeometryMb,
   setGpuFrameSampling, setGpuFrameSamplingLight, getGpuFrameMs, getGpuFrameSamples, setFramePacing, setSurfaceScale,
   PackState, PackError, assetPackDeclare, assetPackRequest, assetPackState, assetPackProgress, assetPackError,
   assetPackBytes, assetPackSimulate,
