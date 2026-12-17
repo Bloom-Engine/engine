@@ -262,8 +262,8 @@ checksum = "f09c37bc0e9f0924b7dae9988265ef3c76c88538f41a3b06caf4bed07cee5226"
 
 [[package]]
 name = "bgpu"
-version = "0.1.0-alpha.5"
-source = "git+https://github.com/Bloom-Engine/bgpu?rev=00d4dcacce45fe2449822d765b6d5af5489b531a#00d4dcacce45fe2449822d765b6d5af5489b531a"
+version = "0.1.0-alpha.6"
+source = "git+https://github.com/Bloom-Engine/bgpu?rev=cd5cb9ae76fa72b86d4b2ad8438605f0d571feeb#cd5cb9ae76fa72b86d4b2ad8438605f0d571feeb"
 dependencies = [
  "ash",
  "bytemuck",

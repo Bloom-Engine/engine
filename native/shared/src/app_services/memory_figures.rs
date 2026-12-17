@@ -23,21 +23,21 @@ pub fn sample() {
 }
 
 /// The highest a kind has been since launch, in MiB: 1 textures, 2 vertex buffers, 3 index buffers,
-/// 4 uniform buffers, 5 other buffers, 6 staging, 7 BLAS, 8 TLAS (as `getGpuMemoryMb`). -1 for another
-/// number, and where the backend doesn't count.
+/// 4 uniform buffers, 5 other buffers, 6 staging, 7 BLAS, 8 TLAS, 13 render targets (as
+/// `getGpuMemoryMb`). -1 for another number, and where the backend doesn't count.
 pub(super) fn highest(what: u32) -> f64 {
-    let kind = [
-        Kind::Texture,
-        Kind::VertexBuffer,
-        Kind::IndexBuffer,
-        Kind::UniformBuffer,
-        Kind::OtherBuffer,
-        Kind::Staging,
-        Kind::Blas,
-        Kind::Tlas,
-    ]
-    .get((what as usize).wrapping_sub(1))
-    .copied();
+    let kind = match what {
+        1 => Some(Kind::Texture),
+        2 => Some(Kind::VertexBuffer),
+        3 => Some(Kind::IndexBuffer),
+        4 => Some(Kind::UniformBuffer),
+        5 => Some(Kind::OtherBuffer),
+        6 => Some(Kind::Staging),
+        7 => Some(Kind::Blas),
+        8 => Some(Kind::Tlas),
+        13 => Some(Kind::RenderTarget),
+        _ => None,
+    };
     match kind {
         Some(kind) if memory::counted() => {
             sample();
@@ -63,6 +63,7 @@ pub fn log_line() -> String {
     };
     [
         kind("textures", Kind::Texture),
+        kind("targets", Kind::RenderTarget),
         kind("vertices", Kind::VertexBuffer),
         kind("indices", Kind::IndexBuffer),
         kind("staging", Kind::Staging),

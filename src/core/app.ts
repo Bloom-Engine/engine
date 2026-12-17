@@ -112,15 +112,16 @@ export function getFrameCounter(what: number): number { return bloom_get_device_
  * device has allocated for the process (currentAllocatedSize), 1 textures, 2 vertex buffers, 3 index buffers,
  * 4 uniform buffers, 5 other buffers (storage, indirect, copies), 6 the staging memory writes go through, 7 meshes'
  * acceleration structures (BLAS), 8 scenes' (TLAS). A buffer counts once, by the first of its usages in that order.
- * Freed memory leaves the count when the GPU is done with it. If 0 grows while 1 to 8 do not, the growth is
+ * Freed memory leaves the count when the GPU is done with it. If 0 grows while 1 to 8 and 13 do not, the growth is
  * memory those kinds do not count (drawables, pipelines, the driver's own).
+ * 13 render targets (what a pass draws into); 1 counts the textures besides them.
  * On every backend, for setSceneHiddenResidency: 9 MiB of hidden nodes' geometry given back so far, 10 MiB uploaded
  * again when they showed, 11 nodes uploaded again last frame (thrash: 10 climbing while 11 is often above 0).
  */
 export function getGpuMemoryMb(what: number): number { return bloom_get_device_metric(20 + what); }
 
 /**
- * The highest getGpuMemoryMb(what) has been since launch, in MiB, for what = 1 to 8; -1 for others and on backends that
+ * The highest getGpuMemoryMb(what) has been since launch, in MiB, for what = 1 to 8 and 13; -1 for others and on backends that
  * don't count. It is looked at once a frame and before each mesh and picture an import uploads, so it also shows
  * what a game held while it loaded, before its first frame.
  */
