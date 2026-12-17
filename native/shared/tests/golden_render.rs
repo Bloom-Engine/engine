@@ -45,6 +45,8 @@ use metrics::{calculate_diff_metrics, select_outlier_gate};
 mod bloom;
 #[path = "golden_render/cloth_wind.rs"]
 mod cloth_wind;
+#[path = "golden_render/compressed_arrays.rs"]
+mod compressed_arrays;
 #[path = "golden_render/fractional_dynamic.rs"]
 mod fractional_dynamic;
 #[path = "golden_render/frame_objects.rs"]
@@ -488,7 +490,8 @@ fn try_engine() -> Option<EngineState> {
     if adapter.get_info().device_type == gpu::DeviceType::Cpu && !software {
         return None;
     }
-    let required_features = adapter.features() & gpu::Features::TIMESTAMP_QUERY;
+    let wanted = gpu::Features::TIMESTAMP_QUERY | compressed_arrays::BLOCK_FEATURES;
+    let required_features = adapter.features() & wanted;
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features,
         required_limits: adapter.limits(),
@@ -1681,10 +1684,7 @@ fn cooked_bc7_texture_matches_raw() {
     let png = files::read_file(&fixtures.join("quadrants.png")).unwrap();
     let dds = files::read_file(&fixtures.join("quadrants_bc7.dds")).unwrap();
 
-    // Load the same image through both paths: raw PNG (decode +
-    // runtime mips) and cooked BC7 DDS (compressed upload where the
-    // adapter has BC, CPU decode otherwise — both exercised by CI
-    // across runners).
+    // Raw PNG (runtime mips), and cooked BC7 (uploaded as it is, or decoded without BC).
     let renderer = &mut eng.renderer as *mut bloom_shared::renderer::Renderer;
     let raw = eng.textures.load_texture(unsafe { &mut *renderer }, &png);
     let cooked = eng.textures.load_texture(unsafe { &mut *renderer }, &dds);
