@@ -249,11 +249,17 @@ fn texture_binding_from_extension_value(
     })
 }
 
-pub(super) fn layered_pbr_from_material(
-    gltf: &gltf::Gltf,
+/// Whether the material's specular and IOR differ from what a material without the two extensions has.
+/// The engine refuses cooked geometry with such a material, unless it is alpha-masked: for the cooker,
+/// so that both go by one rule.
+pub fn material_has_own_specular_or_ior(mat: &gltf::Material<'_>) -> bool {
+    specular_and_ior(mat, None).has_specular_ior()
+}
+
+fn specular_and_ior(
     mat: &gltf::Material<'_>,
     runtime_texture_indices: Option<&[u32]>,
-) -> Result<MaterialLayeredPbr, String> {
+) -> MaterialLayeredPbr {
     let mut out = MaterialLayeredPbr::default();
     if let Some(ior) = mat.ior() {
         out.ior_authored = true;
@@ -270,6 +276,15 @@ pub(super) fn layered_pbr_from_material(
             .specular_color_texture()
             .map(|info| texture_binding_from_info(info, runtime_texture_indices));
     }
+    out
+}
+
+pub(super) fn layered_pbr_from_material(
+    gltf: &gltf::Gltf,
+    mat: &gltf::Material<'_>,
+    runtime_texture_indices: Option<&[u32]>,
+) -> Result<MaterialLayeredPbr, String> {
+    let mut out = specular_and_ior(mat, runtime_texture_indices);
     if let Some(clearcoat) = mat
         .extension_value("KHR_materials_clearcoat")
         .and_then(serde_json::Value::as_object)

@@ -215,7 +215,7 @@ files contain no comments or placeholders.
   ],
   "kind": "geometry",
   "logical_id": "quality/damaged-helmet",
-  "recipe": { "name": "bloom-geometry", "version": 5 },
+  "recipe": { "name": "bloom-geometry", "version": 6 },
   "schema": "bloom-asset-manifest-v1",
   "settings": {
     "hierarchy_levels": 8,
