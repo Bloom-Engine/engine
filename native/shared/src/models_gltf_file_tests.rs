@@ -345,6 +345,40 @@ fn a_lamp_gives_off_its_strength() {
 }
 
 #[test]
+fn a_strength_that_is_not_honoured_reads_as_1() {
+    let glb = triangle_with(
+        r#""extensionsUsed":["KHR_materials_emissive_strength"],
+        "materials":[{"name":"Lamp","emissiveFactor":[1.0,1.0,1.0],
+            "extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":6.0}}}]"#,
+    );
+    let load = |on: bool| {
+        crate::models::set_emissive_strength_honoured(on);
+        let mesh = load_gltf_staged(&glb)
+            .expect("loads")
+            .model
+            .meshes
+            .remove(0);
+        let gltf = gltf::Gltf::from_slice(&glb).expect("parses");
+        let report = super::report::ignored_parts(&gltf);
+        (
+            mesh.emissive_factor[0],
+            mesh.texture_params.emissive_strength,
+            report,
+        )
+    };
+    let (dim, strength, report) = load(false);
+    assert_eq!((dim, strength), (1.0, 6.0));
+    assert_eq!(
+        report,
+        ["KHR_materials_emissive_strength in material \"Lamp\" \
+          (not honoured: setEmissiveStrengthHonoured(false))"]
+    );
+    let (bright, strength, report) = load(true);
+    assert_eq!((bright, strength), (6.0, 6.0));
+    assert!(report.is_empty(), "{report:?}");
+}
+
+#[test]
 fn a_diffuse_map_keeps_its_transform() {
     let map = r#"{"index":0,"extensions":{"KHR_texture_transform":{"offset":[0.25,0.5],"scale":[2.0,3.0]}}}"#;
     let params = |material: String| {

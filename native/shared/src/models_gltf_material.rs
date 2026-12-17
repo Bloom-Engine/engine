@@ -84,14 +84,19 @@ pub(super) fn apply_transmission_hack(
 }
 
 /// The light a material gives off: its factor times the strength of KHR_materials_emissive_strength,
-/// which is how a file asks for more than 1.
+/// which is how a file asks for more than 1 (unless `set_emissive_strength_honoured(false)`).
 pub(super) fn emission(material: &gltf::Material<'_>) -> [f32; 3] {
-    let strength = material
+    let strength = crate::models::applied_emissive_strength(emissive_strength(material));
+    material.emissive_factor().map(|factor| factor * strength)
+}
+
+/// The file's KHR_materials_emissive_strength, 1 without it.
+pub(super) fn emissive_strength(material: &gltf::Material<'_>) -> f32 {
+    material
         .extension_value("KHR_materials_emissive_strength")
         .and_then(|value| value.get("emissiveStrength"))
         .and_then(serde_json::Value::as_f64)
         .map(|strength| strength as f32)
         .filter(|strength| strength.is_finite() && *strength >= 0.0)
-        .unwrap_or(1.0);
-    material.emissive_factor().map(|factor| factor * strength)
+        .unwrap_or(1.0)
 }

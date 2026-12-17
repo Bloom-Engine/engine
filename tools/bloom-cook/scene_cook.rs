@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) const SCENE_RECIPE_VERSION: u32 = 2;
+/// 3: emissive strength kept apart from the factor (scene format 3).
+pub(crate) const SCENE_RECIPE_VERSION: u32 = 3;
 
 pub(crate) struct PreparedScene {
     pub(crate) archive: format::SceneArchive,
@@ -311,7 +312,18 @@ fn convert_primitive(
             occlusion_texture: mesh.occlusion_texture_idx,
             metallic_factor: mesh.metallic_factor,
             roughness_factor: mesh.roughness_factor,
-            emissive_factor: mesh.emissive_factor,
+            // (the factor without the strength: the load applies it or not)
+            emissive_factor: {
+                let applied =
+                    runtime::applied_emissive_strength(mesh.texture_params.emissive_strength);
+                mesh.emissive_factor.map(|factor| {
+                    if applied > 0.0 {
+                        factor / applied
+                    } else {
+                        factor
+                    }
+                })
+            },
             alpha_mode: match mesh.alpha_mode {
                 runtime::MaterialAlphaMode::Opaque => format::AlphaMode::Opaque,
                 runtime::MaterialAlphaMode::Mask => format::AlphaMode::Mask,
@@ -329,6 +341,7 @@ fn convert_primitive(
             }),
             normal_scale: mesh.texture_params.normal_scale,
             occlusion_strength: mesh.texture_params.occlusion_strength,
+            emissive_strength: mesh.texture_params.emissive_strength,
         },
     })
 }
@@ -518,4 +531,79 @@ fn convert_animation(value: runtime::ModelAnimation) -> Result<format::Animation
             .as_ref()
             .map(|rotations| rotations.as_ref().clone()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A triangle whose material glows with factor 1 and KHR_materials_emissive_strength 6.
+    fn lamp_glb() -> Vec<u8> {
+        let mut binary = Vec::new();
+        for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            binary.extend_from_slice(&value.to_le_bytes());
+        }
+        for index in [0u16, 1, 2, 0] {
+            binary.extend_from_slice(&index.to_le_bytes());
+        }
+        let mut json = format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "extensionsUsed":["KHR_materials_emissive_strength"],
+            "buffers":[{{"byteLength":{}}}],
+            "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},
+                           {{"buffer":0,"byteOffset":36,"byteLength":6}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+                           "min":[0,0,0],"max":[1,1,0]}},
+                         {{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}}],
+            "materials":[{{"emissiveFactor":[1.0,1.0,1.0],
+                "extensions":{{"KHR_materials_emissive_strength":{{"emissiveStrength":6.0}}}}}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0}}]}}],
+            "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
+            binary.len()
+        )
+        .into_bytes();
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let total = 12 + 8 + json.len() + 8 + binary.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        glb.extend_from_slice(&(binary.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&binary);
+        glb
+    }
+
+    #[test]
+    fn a_cooked_scene_keeps_the_strength_for_the_load_to_decide() {
+        let path = std::env::temp_dir().join(format!(
+            "bloom-cook-emissive-strength-{}.glb",
+            std::process::id()
+        ));
+        std::fs::write(&path, lamp_glb()).unwrap();
+        let prepared = prepare_scene(&path, "lamp");
+        let _ = std::fs::remove_file(&path);
+        let archive = prepared.expect("cooks").archive;
+        let material = &archive.primitives[0].material;
+        assert_eq!(
+            (material.emissive_factor, material.emissive_strength),
+            ([1.0; 3], 6.0)
+        );
+        let bytes = format::encode_scene(&archive).expect("encodes");
+        // (the load the game does, without its textures: there are none)
+        let glow = |on: bool| {
+            runtime::set_emissive_strength_honoured(on);
+            let scene = bloom_shared::models_cooked_scene::prepare_cooked_scene(&bytes)
+                .and_then(|prepared| prepared.finish(&[]))
+                .expect("loads");
+            scene.model.meshes[0].emissive_factor[0]
+        };
+        let (dim, bright) = (glow(false), glow(true));
+        assert_eq!((dim, bright), (1.0, 6.0));
+    }
 }
