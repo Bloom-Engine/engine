@@ -35,6 +35,8 @@ WHAT = {
     "left out": "has movement or scale keys that are not floats: left out now",
     "times": "a bone turns or scales at more keys than it moves: its movement is in time now",
     "lamp": "glows with the strength in the file now; it was 1. Check lamps made brighter by hand",
+    "occlusion": "has an occlusion map on the second texture coordinates: in its place now; such a mesh is "
+                 "drawn by the layered shader, which costs more",
     "diffuse": "the diffuse map of a specular-glossiness material has its transform now",
 }
 
@@ -130,11 +132,20 @@ def changes(document, chunk=b"", folder="."):
                 found.setdefault("flat", set()).add(mesh.get("name", ""))
             if "JOINTS_1" in primitive["attributes"]:
                 found.setdefault("bones", set()).add(mesh.get("name", ""))
-    for material in document.get("materials", []):
+    # materials on a mesh without bones that has second coordinates
+    second = {primitive.get("material") for mesh in document.get("meshes", [])
+              for primitive in mesh["primitives"]
+              if "TEXCOORD_1" in primitive["attributes"] and "JOINTS_0" not in primitive["attributes"]}
+    for index, material in enumerate(document.get("materials", [])):
         extensions = material.get("extensions", {})
         strength = extensions.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
         if strength != 1.0 and any(material.get("emissiveFactor", [])):
             found.setdefault("lamp", set()).add(f"{material.get('name', '')} {strength:g}")
+        shadow = material.get("occlusionTexture", {})
+        moved = shadow.get("extensions", {}).get("KHR_texture_transform", {})
+        glass = extensions.get("KHR_materials_transmission", {}).get("transmissionFactor", 0) > 0
+        if moved.get("texCoord", shadow.get("texCoord", 0)) == 1 and not glass and index in second:
+            found.setdefault("occlusion", set()).add(material.get("name", ""))
         diffuse = extensions.get("KHR_materials_pbrSpecularGlossiness", {}).get("diffuseTexture", {})
         own = "baseColorTexture" in material.get("pbrMetallicRoughness", {})
         if not own and "KHR_texture_transform" in diffuse.get("extensions", {}):
@@ -225,6 +236,11 @@ def self_test():
     }
     assert set(changes(rest)) == {"loads", "lamp", "diffuse", "flat", "strip", "lines", "bones"}, changes(rest)
     assert changes(rest)["lamp"] == {"lamp 10"}
+    placed = {"name": "wall", "occlusionTexture": {"index": 0, "texCoord": 1}}
+    for attributes, expected in (({}, set()), ({"TEXCOORD_1": 2}, {"occlusion"}),
+                                 ({"TEXCOORD_1": 2, "JOINTS_0": 3}, set())):
+        mesh = {"primitives": [{"attributes": {"NORMAL": 1, **attributes}, "material": 0}]}
+        assert set(changes({"materials": [placed], "meshes": [mesh]})) == expected, attributes
     assert set(changes({"extensionsRequired": ["KHR_draco_mesh_compression"]})) == {"refused"}
     assert changes({"meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]}]}) == {}
     plain = {"KHR_materials_specular": {"specularColorFactor": [1, 1, 1]}, "KHR_materials_ior": {"ior": 1.5}}
