@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 #[path = "models_gltf_layered_pbr.rs"]
 mod layered_pbr_import;
+pub use layered_pbr_import::material_has_own_specular_or_ior;
 use layered_pbr_import::{
     fabric_from_material, layered_pbr_from_material, retain_layered_normal_image_indices,
     retain_material_tex_coords_1, standard_texture_params, texture_binding_from_info,
