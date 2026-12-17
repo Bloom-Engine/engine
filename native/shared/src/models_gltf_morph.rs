@@ -23,7 +23,7 @@ pub(super) struct MorphSlots {
     skip_idle: Vec<bool>,
 }
 
-fn target_names(mesh: &gltf::Mesh<'_>) -> Vec<String> {
+pub(super) fn target_names(mesh: &gltf::Mesh<'_>) -> Vec<String> {
     let count = mesh
         .primitives()
         .map(|p| p.morph_targets().count())
@@ -68,10 +68,7 @@ pub(super) fn morph_slots(gltf: &gltf::Gltf) -> MorphSlots {
                     names.push(name);
                     names.len() - 1
                 }
-                None => {
-                    log::warn!("bloom: more than {MAX_MORPH_SLOTS} morph target names; '{name}' is ignored");
-                    usize::MAX
-                }
+                None => usize::MAX, // said in models_gltf_report.rs
             };
             slots.push(slot.min(u32::MAX as usize) as u32);
         }

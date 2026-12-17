@@ -1,3 +1,4 @@
+use super::report::ignored_parts;
 use super::*;
 use crate::models::{
     MaterialAlphaMode, MaterialLayeredPbr, MaterialTextureParams, MaterialThicknessSource,
@@ -483,7 +484,7 @@ fn textured_specular_glossiness_preserves_runtime_map_and_factors() {
         Some((22, [0.2, 0.4, 0.8, 0.65]))
     );
     assert_eq!(
-        unsupported_material_extension_diagnostics(&document, "bistro.gltf"),
+        ignored_parts(&document),
         Vec::<String>::new(),
         "the now-supported workflow must not emit a misleading warning"
     );
@@ -649,7 +650,7 @@ fn standard_slot_transforms_normal_scale_and_occlusion_strength_are_read() {
     assert_eq!(params.normal_scale, 0.6);
     assert_eq!(params.occlusion_strength, 0.3);
     // Nothing here is left unfollowed.
-    assert!(unsupported_material_extension_diagnostics(&document, "a").is_empty());
+    assert!(ignored_parts(&document).is_empty());
     let other_set = br#"{
         "asset":{"version":"2.0"},
         "extensionsUsed":["KHR_texture_transform","KHR_materials_pbrSpecularGlossiness"],
@@ -665,11 +666,11 @@ fn standard_slot_transforms_normal_scale_and_occlusion_strength_are_read() {
     }"#;
     let document = gltf::Gltf::from_slice(other_set).unwrap();
     assert_eq!(
-        unsupported_material_extension_diagnostics(&document, "a"),
+        ignored_parts(&document),
         [
-            "glTF asset \"a\", material \"m\": the base colour texture's coordinate set 1 is not followed",
-            "glTF asset \"a\", material \"m\": the occlusion texture's coordinate set 1 is not followed",
-            "glTF asset \"a\", material \"m\": the specular-glossiness diffuse texture's transform is not followed",
+            "texture coordinate set 1 of the base colour map in material \"m\" (set 0 is used, so the map sits in the wrong place)",
+            "texture coordinate set 1 of the occlusion map in material \"m\" (set 0 is used, so the map sits in the wrong place)",
+            "the specular-glossiness diffuse map's transform in material \"m\" (the map has the wrong scale or place)",
         ]
     );
     let plain = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"materials":[{}]}"#).unwrap();
@@ -1054,7 +1055,7 @@ fn invalid_layered_extension_ranges_are_rejected_and_ior_zero_is_preserved() {
 }
 
 #[test]
-fn unsupported_material_extensions_name_the_asset_and_material() {
+fn unsupported_material_extensions_name_the_material() {
     let source = br#"{
         "asset":{"version":"2.0"},
         "extensionsUsed":["VENDOR_materials_velvet"],
@@ -1064,12 +1065,11 @@ fn unsupported_material_extensions_name_the_asset_and_material() {
         }]
     }"#;
     let document = gltf::Gltf::from_slice(source).unwrap();
-    let diagnostics = unsupported_material_extension_diagnostics(&document, "vehicles/coupe.glb");
+    let diagnostics = ignored_parts(&document);
     assert_eq!(diagnostics.len(), 1);
-    assert!(diagnostics[0].contains("vehicles/coupe.glb"));
     assert!(diagnostics[0].contains("Velvet"));
     assert!(diagnostics[0].contains("VENDOR_materials_velvet"));
-    assert!(diagnostics[0].contains("ignored"));
+    assert!(diagnostics[0].contains("no effect"));
 }
 
 #[test]

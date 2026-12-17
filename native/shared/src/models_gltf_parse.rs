@@ -40,27 +40,31 @@ pub(super) fn split_glb(data: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
 /// The document, and for a GLB its binary chunk borrowed from `data`, not
 /// copied (the gltf crate copies it: a model's whole file, read again). With
 /// a memory-mapped file the texture levels nobody uploads are then never read.
-pub(super) fn parse_borrowed(data: &[u8]) -> Option<(gltf::Gltf, Option<&[u8]>)> {
+pub(super) fn parse_borrowed<'a>(
+    data: &'a [u8],
+    label: Option<&str>,
+) -> Option<(gltf::Gltf, Option<&'a [u8]>)> {
     match split_glb(data) {
-        Some((json, bin)) => Some((parse_gltf(json)?, bin)),
-        None => Some((parse_gltf(data)?, None)),
+        Some((json, bin)) => Some((parse_gltf(json, label)?, bin)),
+        None => Some((parse_gltf(data, label)?, None)),
     }
 }
 
-pub(super) fn parse_gltf(data: &[u8]) -> Option<gltf::Gltf> {
+/// `label`: the file's name, for the line that says why it was rejected.
+pub(super) fn parse_gltf(data: &[u8], label: Option<&str>) -> Option<gltf::Gltf> {
     match gltf::Gltf::from_slice(data) {
         Ok(document) => Some(document),
         Err(gltf::Error::Validation(errors)) if only_zero_accessors(&errors) => {
             match gltf::Gltf::from_slice_without_validation(data) {
                 Ok(document) => Some(document),
                 Err(error) => {
-                    eprintln!("bloom: glTF rejected: {error}");
+                    super::report::refused(label, &error);
                     None
                 }
             }
         }
         Err(error) => {
-            eprintln!("bloom: glTF rejected: {error}");
+            super::report::refused(label, &error);
             None
         }
     }
@@ -86,7 +90,7 @@ mod tests {
     #[test]
     fn a_zero_accessor_is_accepted() {
         assert!(gltf::Gltf::from_slice(ZERO_ACCESSOR.as_bytes()).is_err());
-        let document = parse_gltf(ZERO_ACCESSOR.as_bytes()).expect("zero accessor parses");
+        let document = parse_gltf(ZERO_ACCESSOR.as_bytes(), None).expect("zero accessor parses");
         let accessor = document.accessors().next().unwrap();
         assert!(accessor.view().is_none() && accessor.sparse().is_none());
     }
@@ -98,6 +102,6 @@ mod tests {
             "accessors":[{"componentType":5126,"count":3,"type":"VEC3"},
                          {"bufferView":0,"componentType":9999,"count":3,"type":"VEC3"}],
             "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36}]}"#;
-        assert!(parse_gltf(bad.as_bytes()).is_none());
+        assert!(parse_gltf(bad.as_bytes(), None).is_none());
     }
 }
