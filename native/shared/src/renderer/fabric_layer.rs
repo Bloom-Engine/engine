@@ -1018,7 +1018,7 @@ fn with_lamp_copy(source: &str) -> String {
     let lamp = replace_once(
         &lamp,
         "    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission",
-        "    let n_dot_l = max(dot(n, l_dir), 0.0); // (a lamp: not summed)\n    var transmission",
+        "    fabric_consider(l_dir, light_color * intensity);\n    let n_dot_l = fabric_lamp_n_dot_l(n, l_dir); // (a lamp: not summed)\n    var transmission",
     );
     let lamp = replace_once(
         &lamp,
@@ -1028,6 +1028,42 @@ fn with_lamp_copy(source: &str) -> String {
     // (nor what the sun's reflection has besides: each read in the lamps' loop costs per lamp)
     let lamp = lamp.replace("fabric_masking(alpha2)", "alpha2");
     format!("{}{}\n{}", &source[..end], lamp, &source[end..])
+}
+
+/// `source` with the sum over the yarns given to the strongest lights at the pixel, whichever
+/// they are. The sun is lit as a lamp is and stands for choice with the lamps; what the sum
+/// adds to the chosen ones comes after the last light. (Level 0 sums nothing: the sun's call
+/// stays as it was.)
+fn with_strongest_lights(source: &str) -> String {
+    let start = source
+        .find("lit += shade_pbr_f0(n, v, legacy_dir,")
+        .expect("fabric layer: the sun's call");
+    let end = start
+        + source[start..]
+            .find("* direct_shadow;")
+            .expect("fabric layer: the sun's shadow")
+        + "* direct_shadow;".len();
+    let sun = &source[start..end];
+    let source = format!(
+        "{}if (FABRIC_DETAIL < 1) {{\n            {sun}\n        }} else {{\n            \
+         lit += shade_pbr_f0_lamp(n, v, legacy_dir, lighting.light_color.rgb,\n                \
+         lighting.light_dir.w * direct_shadow, light_diffuse, light_f0, roughness);\n        }}{}",
+        &source[..start],
+        &source[end..]
+    );
+    let start = source
+        .find("lit += shade_spot_lights(")
+        .expect("fabric layer: the last lights' call");
+    let end = start
+        + source[start..]
+            .find(");")
+            .expect("fabric layer: the last lights' end")
+        + 2;
+    format!(
+        "{}\n    lit += fabric_strongest(n, v, light_diffuse, light_f0, roughness);{}",
+        &source[..end],
+        &source[end..]
+    )
 }
 
 const MR_SAMPLE: &str = "    let mr_tex_sample = textureSample(mr_tex, mr_samp, mr_uv);";
@@ -1144,6 +1180,9 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     }
     for (from, to) in ALWAYS {
         source = replace_once(&source, from, to);
+    }
+    if !by_flag {
+        source = with_strongest_lights(&source);
     }
     if with_mr {
         for (from, to) in WITH_MR {

@@ -432,6 +432,8 @@ fn render_the_reference_cases() {
         );
         return;
     }
+    // (FABRIC_REF_LAMP=1: a lamp in the sun's place, judged against the same references)
+    let lamp = std::env::var("FABRIC_REF_LAMP").is_ok_and(|l| l == "1");
     for case in spec["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let handle = if case["patch"] == "flat" { 1 } else { 2 };
@@ -460,8 +462,14 @@ fn render_the_reference_cases() {
                     255.0,
                     255.0,
                     255.0,
-                    sun as f64,
+                    if lamp { 0.0 } else { sun as f64 },
                 );
+                if lamp {
+                    // (far off, so that the patch has the sun's even light from the sun's side)
+                    let fall = 1.0 - 20.0f32 / 4000.0;
+                    let (x, z) = (20.0 * a.sin(), 20.0 * a.cos());
+                    r.add_point_light(x, 0.0, z, 4000.0, 1.0, 1.0, 1.0, sun / (fall * fall));
+                }
                 // (the sky is the environment below: it gives the specular light as well)
                 r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
                 // (the cloth moves with its joint)

@@ -465,3 +465,72 @@ fn fabric_sheen_ambient() -> vec3<f32> {
     }
     return fabric.sheen.rgb * (fabric_sheen_weight * albedo);
 }
+
+// The strongest lights at the pixel, after their shadows: the direction to them, their light, and
+// how much of it falls on the cloth. Only these are summed over the yarns; every other light takes
+// the mean normal's. `fabric_third`: the strength of the strongest light left out.
+const FABRIC_SUMMED: i32 = 2;
+var<private> fabric_first_l: vec3<f32>;
+var<private> fabric_first_light: vec3<f32>;
+var<private> fabric_first: f32 = 0.0;
+var<private> fabric_second_l: vec3<f32>;
+var<private> fabric_second_light: vec3<f32>;
+var<private> fabric_second: f32 = 0.0;
+var<private> fabric_third: f32 = 0.0;
+
+// The light on the mean normal alone, dimmed as one facet is: none from behind the cloth.
+fn fabric_lamp_n_dot_l(n: vec3<f32>, l: vec3<f32>) -> f32 {
+    let n_dot_l = max(dot(n, l), 0.0);
+    if (FABRIC_DETAIL < 1) { return n_dot_l; }
+    return fabric_facet(n_dot_l, fabric_tangent_normal.z, max(dot(fabric_under, l), 0.0));
+}
+
+// One light stands for choice.
+fn fabric_consider(l: vec3<f32>, light: vec3<f32>) {
+    if (FABRIC_DETAIL < 1) { return; }
+    let strength = max(light.r, max(light.g, light.b)) * dot(fabric_under, l);
+    if (strength > fabric_first) {
+        fabric_third = fabric_second;
+        fabric_second = fabric_first;
+        if (FABRIC_SUMMED > 1) {
+            fabric_second_l = fabric_first_l;
+            fabric_second_light = fabric_first_light;
+        }
+        fabric_first = strength;
+        fabric_first_l = l;
+        fabric_first_light = light;
+    } else if (strength > fabric_second) {
+        fabric_third = fabric_second;
+        fabric_second = strength;
+        if (FABRIC_SUMMED > 1) {
+            fabric_second_l = l;
+            fabric_second_light = light;
+        }
+    } else if (strength > fabric_third) {
+        fabric_third = strength;
+    }
+}
+
+// What the sum over the yarns adds to the chosen lights. A light's part fades in with how far it
+// is ahead of the strongest one left out, so that where one takes another's place on the cloth
+// both have none, or both all, and no edge shows.
+fn fabric_strongest(n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
+    if (FABRIC_DETAIL < 1 || fabric_first <= 0.0) { return vec3<f32>(0.0); }
+    let left_out = select(fabric_second, fabric_third, FABRIC_SUMMED > 1);
+    let first = smoothstep(0.1, 0.5, (fabric_first - left_out) / fabric_first);
+    let second = smoothstep(0.1, 0.5, (fabric_second - left_out) / fabric_first);
+    let first_l = fabric_first_l;
+    let first_light = fabric_first_light;
+    let second_l = fabric_second_l;
+    let second_light = fabric_second_light;
+    var more = vec3<f32>(0.0);
+    if (first > 0.0) {
+        more = first * (shade_pbr_f0(n, v, first_l, first_light, 1.0, diffuse, f0, roughness)
+            - shade_pbr_f0_lamp(n, v, first_l, first_light, 1.0, diffuse, f0, roughness));
+    }
+    if (FABRIC_SUMMED > 1 && second > 0.0) {
+        more += second * (shade_pbr_f0(n, v, second_l, second_light, 1.0, diffuse, f0, roughness)
+            - shade_pbr_f0_lamp(n, v, second_l, second_light, 1.0, diffuse, f0, roughness));
+    }
+    return more;
+}
