@@ -1031,8 +1031,8 @@ fn with_lamp_copy(source: &str) -> String {
 }
 
 /// `source` with the sum over the yarns given to the strongest lights at the pixel, whichever
-/// they are. The sun is lit as a lamp is and stands for choice with the lamps; what the sum
-/// adds to the chosen ones comes after the last light. (Level 0 sums nothing: the sun's call
+/// they are. The sun and the directional lights are lit as a lamp is and stand for choice with the
+/// lamps; what the sum changes comes after the last light. (Level 0 sums nothing: the sun's call
 /// stays as it was.)
 fn with_strongest_lights(source: &str) -> String {
     let start = source
@@ -1046,10 +1046,25 @@ fn with_strongest_lights(source: &str) -> String {
     let sun = &source[start..end];
     let source = format!(
         "{}if (FABRIC_DETAIL < 1) {{\n            {sun}\n        }} else {{\n            \
-         lit += shade_pbr_f0_lamp(n, v, legacy_dir, lighting.light_color.rgb,\n                \
-         lighting.light_dir.w * direct_shadow, light_diffuse, light_f0, roughness);\n        }}{}",
+         fabric_plain = shade_pbr_f0_lamp(n, v, legacy_dir, lighting.light_color.rgb,\n                \
+         lighting.light_dir.w * direct_shadow, light_diffuse, light_f0, roughness);\n            \
+         lit += fabric_plain;\n        }}{}",
         &source[..start],
         &source[end..]
+    );
+    let first = [
+        "    let dir_count = u32(",
+        "    // BEGIN-POINT-LIGHT-LOOP",
+        "    // Froxel-clustered point lights",
+    ]
+    .iter()
+    .filter_map(|anchor| source.find(anchor))
+    .min()
+    .expect("fabric layer: the lights' loops");
+    let source = format!(
+        "{}    let fabric_before = lit;\n{}",
+        &source[..first],
+        &source[first..]
     );
     let start = source
         .find("lit += shade_spot_lights(")
@@ -1060,7 +1075,7 @@ fn with_strongest_lights(source: &str) -> String {
             .expect("fabric layer: the last lights' end")
         + 2;
     format!(
-        "{}\n    lit += fabric_strongest(n, v, light_diffuse, light_f0, roughness);{}",
+        "{}\n    lit += fabric_strongest(fabric_plain + lit - fabric_before, n, v, light_diffuse, light_f0, roughness);{}",
         &source[..end],
         &source[end..]
     )
@@ -1213,8 +1228,13 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     // light function. The sun and the directional lights keep the summed one.
     for lamp in [
         "lit += shade_pbr_f0(n, v, l, pl.color.rgb",
+        "lit += shade_pbr_f0(n, v, l, dl.color.rgb",
         "sum += shade_pbr_f0(",
     ] {
+        // (the low tier has no directional lights besides the sun)
+        if lamp.contains("dl.") && !source.contains(lamp) {
+            continue;
+        }
         assert!(source.contains(lamp), "fabric layer: no lamp call {lamp:?}");
         source = if by_flag {
             source.replace(lamp, &format!("fabric_lamp = true;\n            {lamp}"))
