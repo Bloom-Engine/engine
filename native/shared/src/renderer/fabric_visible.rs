@@ -146,7 +146,8 @@ pub fn visible_yarns(
     let (low, high) = height
         .iter()
         .fold((f32::MAX, f32::MIN), |(l, t), v| (l.min(*v), t.max(*v)));
-    let reach = ((high - low) * 5.0).clamp(8.0, edge as f32);
+    // (far enough for the lowest ray asked about, a twentieth above the cloth's plane)
+    let reach = ((high - low) * 20.0).max(8.0).min(edge as f32);
     let turn = |k: usize| (k as f32 + 0.5) / AROUND as f32 * TAU;
 
     let taken = SAMPLED.min(edge);
@@ -242,7 +243,7 @@ pub fn visible_yarns(
         .collect();
     for i in 0..8 {
         let cosine = (1.0 - i as f32 / 7.0).max(0.05);
-        let mut sums = [[[0.0f64; 4]; 3]; 4]; // per light's cosine: (seen, turned, smooth) x (base, fuzz)
+        let mut sums = [[[0.0f64; 2]; 5]; 4]; // per light's cosine: (seen, turned, smooth) x (base, fuzz)
         let mut sky = [0.0f64; 2];
         for kv in 0..AROUND {
             let v = direction(cosine, kv);
@@ -287,32 +288,42 @@ pub fn visible_yarns(
                     }
                     for c in 0..2 {
                         let seen = (seen[c] / filled) as f64;
+                        let smooth = (smooth[c] / points.len() as f32) as f64;
                         sums[0][c] += seen;
                         sums[1][c] += seen * between;
-                        sums[2][c] += (smooth[c] / points.len() as f32) as f64;
+                        sums[2][c] += smooth;
+                        sums[3][c] += smooth * between;
+                        sums[4][c] += smooth * between * between;
                     }
                 }
             }
         }
         let at = [0, 1, 2, 3].map(|j| j as f32 / 4.0 + 0.125);
         for (c, table) in [&mut out.base, &mut out.fuzz].into_iter().enumerate() {
-            let smooth = [0, 1, 2, 3].map(|j: usize| sums[j][2][c]);
-            let factor = |of: usize, limit: [f64; 2]| {
-                [0, 1, 2, 3].map(|j: usize| {
-                    if smooth[j] > 1e-9 {
-                        (sums[j][of][c] / smooth[j]).clamp(limit[0], limit[1])
-                    } else {
-                        0.0
-                    }
-                })
-            };
-            if smooth.iter().all(|s| *s <= 1e-9) {
+            let weight = [0, 1, 2, 3].map(|j: usize| sums[j][2][c]);
+            if weight.iter().all(|w| *w <= 1e-9) {
                 continue;
             }
-            let [a, b] = line(at, factor(0, [0.0, 4.0]), smooth);
-            // (the first harmonic's weight is twice its mean product)
-            let turned = factor(1, [-2.0, 2.0]).map(|v| v * 2.0);
-            let [c, d] = line(at, turned, smooth);
+            // The factor `level + turned t` that brings the smooth cloth's light nearest the seen
+            // yarns' over the directions round the normal (t: the cosine between view and light
+            // there). The smooth light turns with t itself, the fuzz strongly: that is not the
+            // factor's.
+            let (mut level, mut turned) = ([0.0f64; 4], [0.0f64; 4]);
+            for j in 0..4 {
+                let [q0, q1, s0, s1, s2] = [0, 1, 2, 3, 4].map(|k: usize| sums[j][k][c]);
+                if s0 <= 1e-9 {
+                    continue;
+                }
+                let det = s0 * s2 - s1 * s1;
+                if det > 1e-6 * s0 * s0 {
+                    level[j] = ((q0 * s2 - q1 * s1) / det).clamp(0.0, 4.0);
+                    turned[j] = ((q1 * s0 - q0 * s1) / det).clamp(-2.0, 2.0);
+                } else {
+                    level[j] = (q0 / s0).clamp(0.0, 4.0);
+                }
+            }
+            let [a, b] = line(at, level, weight);
+            let [c, d] = line(at, turned, weight);
             table[i] = [a, b, c, d];
         }
         if sky[1] > 1e-9 {
@@ -347,6 +358,36 @@ mod tests {
         let (packed, normal) = yarns(rise);
         let fit = super::super::fuzz_fit(0.5);
         visible_yarns(64, |_| 1.0, &packed, &normal, 0.2, 0.5, &fit)
+    }
+
+    /// The smallest maps a fabric may have.
+    #[test]
+    fn a_tile_of_four_texels_is_worked_out() {
+        let packed: Vec<u8> = (0..16)
+            .flat_map(|t| [200, [0, 255, 255, 0][t % 4], 200, 255])
+            .collect();
+        let normal: Vec<u8> = (0..16)
+            .flat_map(|t| [[60, 128, 128, 196][t % 4], 128, 230, 255])
+            .collect();
+        let fit = super::super::fuzz_fit(0.5);
+        let out = visible_yarns(4, |_| 1.0, &packed, &normal, 0.2, 0.5, &fit);
+        assert!(out.sky.iter().all(|s| s.is_finite()));
+    }
+
+    /// Yarns that hardly rise leave the cloth's light as it is from every side: the smooth cloth's
+    /// own turn with the light's side is not taken for the yarns'.
+    #[test]
+    fn nearly_flat_yarns_change_nothing() {
+        let out = seen(0.01);
+        for row in out.base.iter().chain(&out.fuzz) {
+            let [a, b, c, d] = *row;
+            for light in [0.125, 0.875] {
+                for turn in [-1.0, 1.0] {
+                    let factor = a + b * light + (c + d * light) * turn;
+                    assert!((factor - 1.0).abs() < 0.05, "{row:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -267,7 +267,7 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     fabric_sky_seen = fabric_seen_sky(under);
     albedo *= fabric_sky_seen;
     let sheen_max = max(fabric.sheen.r, max(fabric.sheen.g, fabric.sheen.b));
-    fabric_kept = 1.0 - fabric_sheen_weight * sheen_max * albedo;
+    fabric_kept = max(1.0 - fabric_sheen_weight * sheen_max * albedo, 0.0);
     fabric_colour *= fabric_kept;
 }
 
@@ -428,6 +428,8 @@ fn fabric_far_fuzz(at: FabricAt, lobe: f32) -> f32 {
 // The factors of one light on the diffuse part (x) and the fuzz (y): what is seen of raised yarns at
 // this angle, and how it is lit, beside the smooth cloth's whole.
 fn fabric_seen(at: FabricAt) -> vec2<f32> {
+    // (the reduced shadings read no normals and take the whole tile's figures: left as they were)
+    if (!FABRIC_NORMAL) { return vec2<f32>(1.0); }
     let by = vec4<f32>(1.0, at.n_dot_l, at.turn, at.turn * at.n_dot_l);
     let seen = vec2<f32>(
         dot(mix(fabric.seen_base[at.row], fabric.seen_base[at.row + 1u], at.between_rows), by),
@@ -435,7 +437,7 @@ fn fabric_seen(at: FabricAt) -> vec2<f32> {
     return mix(vec2<f32>(1.0), max(seen, vec2<f32>(0.0)), fabric_raised);
 }
 fn fabric_seen_sky(n: vec3<f32>) -> f32 {
-    if (FABRIC_DETAIL < 1) { return 1.0; }
+    if (FABRIC_DETAIL < 1 || !FABRIC_NORMAL) { return 1.0; }
     return mix(1.0, fabric_table(fabric.seen_sky_lo, fabric.seen_sky_hi, abs(dot(n, fabric_view))), fabric_raised);
 }
 

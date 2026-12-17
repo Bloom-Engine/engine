@@ -1514,7 +1514,7 @@ pub(super) fn fabric_shader_source(base: &str, lamps: bool) -> String {
         source = replace_once(
             &source,
             "    specular = fabric_lobes(l_dir, h, f, n_dot_l, specular);",
-            "    if (!fabric_lamp) { specular = fabric_lobes(l_dir, h, f, n_dot_l, specular); } else { specular += fabric_plain_fuzz; }",
+            "    if (!fabric_lamp) { specular = fabric_lobes(l_dir, h, f, n_dot_l, specular); } else { specular += fabric_plain_fuzz; fabric_base_seen = 1.0; }",
         );
         source = format!("var<private> fabric_lamp: bool = false;\n{source}");
     }
