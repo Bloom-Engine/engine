@@ -538,7 +538,7 @@ struct CardLightParams {
 
 struct InstanceGiData {
     albedo: vec3<f32>,
-    emissive_luma: f32,
+    emissive_r: f32,
     normal_ws: vec3<f32>,
     double_sided: f32,
     card_slot: vec4<f32>,
@@ -915,7 +915,7 @@ struct WsrcBakeParams {
 
 struct HwBakeInstanceGiData {
     albedo: vec3<f32>,
-    emissive_luma: f32,
+    emissive_r: f32,
     normal_ws: vec3<f32>,
     double_sided: f32,
     card_slot: vec4<f32>,
@@ -1063,7 +1063,7 @@ fn hw_bake_shade_hit(
     let ndotup = max(dot(hit_n, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
     let sky = u.sky_color.xyz * ndotup;
     return inst.albedo * (direct + sky)
-         + inst.albedo * inst.emissive_luma;
+         + vec3<f32>(inst.emissive_r, inst.card_slot.y, inst.card_slot.z);
 }
 
 fn hw_bake_miss(probe_pos: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {

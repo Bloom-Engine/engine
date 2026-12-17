@@ -175,6 +175,18 @@ mod ray_query_variant_tests {
             .unwrap_or_else(|error| panic!("card capture WGSL failed: {error:?}"));
     }
 
+    /// Without a card, emission is added as it is stored: not times the base colour (issue #655).
+    #[test]
+    fn flat_emission_keeps_its_own_colour() {
+        let glow = "vec3<f32>(inst.emissive_r, inst.card_slot.y, inst.card_slot.z)";
+        for source in [PT_KERNEL_WGSL, WSRC_BAKE_HW_WGSL, SSGI_PROBE_TRACE_HW_WGSL] {
+            assert_eq!(source.matches(glow).count(), 1);
+            assert!(!source.contains("emissive_luma"));
+        }
+        assert!(PT_KERNEL_WGSL.contains("radiance += throughput * glow;"));
+        assert!(SSGI_PROBE_TRACE_SDF_WGSL.contains(&glow.replace("inst.", "glass.")));
+    }
+
     #[test]
     fn every_card_consumer_matches_capture_framebuffer_y() {
         let flipped_hit_v =
