@@ -924,12 +924,13 @@ pub fn bloom_add_point_light_with_shadow(
     ))
 }
 
-/// What the engine asks of its device, of what the adapter has: BC compression (cooked BC7
+/// What the engine asks of its device, of what the adapter has: BC and ASTC compression (cooked
 /// textures upload compressed, else they are decoded on the CPU), and on Bloom's own WebGPU
 /// backend GPU timestamps, which the profiler and the morph pass read a frame or more later
 /// (docs/webgpu-backend.md). wgpu's build asks for no timestamps: its reads would wait.
 pub(crate) fn device_features(has: crate::gpu::Features) -> crate::gpu::Features {
-    let asked = crate::gpu::Features::TEXTURE_COMPRESSION_BC;
+    let asked = crate::gpu::Features::TEXTURE_COMPRESSION_BC
+        | crate::gpu::Features::TEXTURE_COMPRESSION_ASTC;
     #[cfg(feature = "webgpu-backend")]
     let asked = asked | crate::gpu::Features::TIMESTAMP_QUERY;
     has & asked

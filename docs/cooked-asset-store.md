@@ -75,7 +75,10 @@ from texel to texel, or has a roughness in its alpha, can lose several degrees.
 Only colour is stored as sRGB, which the GPU decodes when a material samples it. `--linear` and
 `--normal` arrays are sampled as they are, so a normal map cooked without `--normal` comes out wrong.
 
-The engine does not load these files yet.
+A game loads the array by its name without the ending, `loadTextureArray('assets/terrain/albedo')`,
+and links it with `setMaterialTextureArray`. If the package has only the family its device cannot
+sample, the engine decodes that one on the CPU at half the resolution, which takes the same memory as
+the blocks, and logs the file that is missing.
 
 ### Store/cache location
 
