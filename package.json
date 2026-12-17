@@ -6093,6 +6093,8 @@
             "dxgi",
             "dxguid",
             "xinput",
+            "hid",
+            "setupapi",
             "opengl32",
             "d3dcompiler"
           ]
