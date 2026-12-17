@@ -3,7 +3,7 @@
 
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
-use bloom_shared::renderer::{Renderer, Vertex3D};
+use bloom_shared::renderer::{Renderer, Vertex3D, VertexLayout};
 use bloom_shared::upload_gate;
 
 const MIB: u64 = 1 << 20;
@@ -32,7 +32,7 @@ fn try_engine() -> Option<EngineState> {
     )))
 }
 
-/// A flat grid of about 1 MiB of vertices and 0.4 MiB of indices, different for every `index`.
+/// A flat grid of `SIDE` x `SIDE` vertices, different for every `index`.
 fn grid(index: usize) -> (Vec<Vertex3D>, Vec<u32>) {
     let mut vertices = Vec::with_capacity(SIDE * SIDE);
     for at in 0..SIDE * SIDE {
@@ -93,7 +93,15 @@ fn a_level_is_uploaded_within_the_limit() {
     let before = uploaded();
     let (highest, waits) = frame(&mut eng);
     let level = uploaded() - before;
-    assert!(level > 48 * MIB, "the level is only {level} bytes");
+    // Every node's vertices, in whatever layout static meshes have, and its indices.
+    let vertices = (SIDE * SIDE) as u64 * VertexLayout::arena().stride();
+    let indices = ((SIDE - 1) * (SIDE - 1) * 6 * 4) as u64;
+    let least = NODES as u64 * (vertices + indices);
+    assert!(
+        least > 4 * LIMIT,
+        "the level is too small to need the limit"
+    );
+    assert!(level >= least, "only {level} of {least} bytes went up");
     assert!(highest < LIMIT + ROOM, "{highest} bytes waited at once");
     assert!(waits >= 4, "{waits} waits");
 
