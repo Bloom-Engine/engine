@@ -274,6 +274,20 @@ pub fn pack_instances(
     }
 }
 
+impl super::material_system::InstanceTile {
+    /// The box of the tile's instances of a mesh with these local bounds, whatever their rotation:
+    /// the box of their positions, wider by the largest scale times half the mesh's diagonal.
+    pub(super) fn world_bounds(&self, lmin: [f32; 3], lmax: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+        let half_diag = 0.5
+            * ((lmax[0] - lmin[0]).powi(2)
+                + (lmax[1] - lmin[1]).powi(2)
+                + (lmax[2] - lmin[2]).powi(2))
+            .sqrt();
+        let r = self.max_scale * half_diag;
+        (self.pmin.map(|v| v - r), self.pmax.map(|v| v + r))
+    }
+}
+
 impl MaterialSystem {
     /// Issue the draw(s) of one opaque/cutout command whose mesh and
     /// instance buffer are bound. Untiled: one draw of `instance_range`.
@@ -283,7 +297,7 @@ impl MaterialSystem {
     /// max_scale × the mesh's local half-diagonal (rotation-safe).
     /// Adjacent visible tiles merge into one draw. With `lod_eye` and a
     /// buffer that opted in, a far tile draws only its leading instances
-    /// (see [`InstanceLod`]).
+    /// (see [`InstanceLod`]). Returns how many instances it drew.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_instance_tiles<'pass>(
         &'pass self,
@@ -294,7 +308,7 @@ impl MaterialSystem {
         planes: Option<&[[f32; 4]; 6]>,
         lod_eye: Option<[f32; 3]>,
         (lmin, lmax): ([f32; 3], [f32; 3]),
-    ) {
+    ) -> u32 {
         let buffer = instance
             .filter(|_| planes.is_some() && lmin[0] <= lmax[0])
             .and_then(|inst| {
@@ -304,8 +318,14 @@ impl MaterialSystem {
             })
             .filter(|b| !b.tiles.is_empty());
         let (Some(buffer), Some(planes)) = (buffer, planes) else {
+            let drawn = instance_range.len() as u32;
             pass.draw_indexed(mesh.index_range(), mesh.base_vertex, instance_range);
-            return;
+            return drawn;
+        };
+        let mut drawn = 0;
+        let mut draw = |range: std::ops::Range<u32>| {
+            drawn += range.len() as u32;
+            pass.draw_indexed(mesh.index_range(), mesh.base_vertex, range);
         };
         let lod = buffer.lod.zip(lod_eye);
         let keep = instance.map_or(1.0, |inst| inst.keep);
@@ -316,19 +336,12 @@ impl MaterialSystem {
                 ((count as f32 * keep).ceil() as u32).min(count)
             }
         };
-        let half_diag = 0.5
-            * ((lmax[0] - lmin[0]).powi(2)
-                + (lmax[1] - lmin[1]).powi(2)
-                + (lmax[2] - lmin[2]).powi(2))
-            .sqrt();
         let mut run: Option<(u32, u32)> = None;
         for tile in buffer.tiles.iter() {
-            let r = tile.max_scale * half_diag;
-            let bmin = [tile.pmin[0] - r, tile.pmin[1] - r, tile.pmin[2] - r];
-            let bmax = [tile.pmax[0] + r, tile.pmax[1] + r, tile.pmax[2] + r];
+            let (bmin, bmax) = tile.world_bounds(lmin, lmax);
             if crate::scene::aabb_outside_frustum(planes, bmin, bmax) {
                 if let Some((s, e)) = run.take() {
-                    pass.draw_indexed(mesh.index_range(), mesh.base_vertex, s..e);
+                    draw(s..e);
                 }
                 continue;
             }
@@ -348,7 +361,7 @@ impl MaterialSystem {
             run = match run {
                 Some((s, e)) if e == tile.first => Some((s, end)),
                 Some((s, e)) => {
-                    pass.draw_indexed(mesh.index_range(), mesh.base_vertex, s..e);
+                    draw(s..e);
                     Some((tile.first, end))
                 }
                 None => Some((tile.first, end)),
@@ -356,9 +369,10 @@ impl MaterialSystem {
         }
         if let Some((s, e)) = run {
             if e > s {
-                pass.draw_indexed(mesh.index_range(), mesh.base_vertex, s..e);
+                draw(s..e);
             }
         }
+        drawn
     }
 
     /// The instance ranges of a draw that keeps only a share of every tile
@@ -454,6 +468,7 @@ impl MaterialSystem {
             count,
             tiles,
             lod,
+            version: 0,
         }));
         self.instance_buffers.len() as u32
     }
@@ -480,6 +495,7 @@ impl MaterialSystem {
             count: capacity,
             tiles: Vec::new(),
             lod: None,
+            version: 0,
         }));
         self.instance_buffers.len() as u32
     }
@@ -499,7 +515,7 @@ impl MaterialSystem {
             return;
         }
         let idx = handle as usize - 1;
-        let Some(Some(ib)) = self.instance_buffers.get(idx) else {
+        let Some(Some(ib)) = self.instance_buffers.get_mut(idx) else {
             return;
         };
         let n = (count as usize).min(packed.len() / 12);
@@ -507,6 +523,7 @@ impl MaterialSystem {
             return;
         }
         queue.write_buffer(&ib.buffer, 0, bytemuck::cast_slice(&packed[..n * 12]));
+        ib.version = ib.version.wrapping_add(1);
     }
 
     /// EN-001 — drop an instance buffer slot. The slot is left as

@@ -67,6 +67,7 @@ declare function bloom_set_material_reflection_probe(material: number, probe: nu
 declare function bloom_set_material_texture_array(material: number, slot: number, array: number): number;
 declare function bloom_set_material_shading_model(material: number, model: number): number;
 declare function bloom_set_material_probe_visible(material: number, visible: number): number;
+declare function bloom_set_material_casts_shadow(material: number, cascades: number, share: number, moves: number): number;
 declare function bloom_set_material_foliage(material: number, transR: number, transG: number, transB: number, transAmount: number, wrapFactor: number): number;
 declare function bloom_compile_material_from_file(path: number, bucketKind: number): number;
 declare function bloom_set_material_params_scratch(handle: number, paramCount: number): number;
@@ -775,6 +776,29 @@ export function setMaterialReflectionProbe(material: number, probe: number): boo
 /// resolvable to the reflection.
 export function setMaterialProbeVisible(material: number, visible: boolean): boolean {
   return bloom_set_material_probe_visible(material, visible ? 1 : 0) !== 0;
+}
+
+/// Let an instanced material (`compileMaterialInstanced`) cast into the
+/// sun's shadow, which it does not by itself. `cascades`: how many of the
+/// three shadow maps, counted from the camera, it goes into: 0 switches
+/// it off, 1 is near the camera only, 3 is all of them, the far layer of
+/// `setFarShadow` included. `share` (0 to 1): the part of its instances
+/// that casts. It applies to buffers large enough to be tiled, and only
+/// `createInstanceBufferLod` buffers are thinned evenly. `moves`: the
+/// material sways, so its shadow is redrawn every frame in the first
+/// map; without it, and in the other maps, it stands still and costs
+/// nothing while the camera does.
+///
+/// The shadow is drawn with the material's own vertex shader, which must
+/// use `view.view_proj` (not `draw.mvp`). Where the shader discards, its
+/// fragment shader runs too: give it a short
+/// `@fragment fn fs_shadow(in: VsOut) { if (...) { discard; } }` with the
+/// cut-out alone. False for a material that can't cast: see-through, one
+/// that reads the scene, or not instanced (those cast already).
+export function setMaterialCastsShadow(
+  material: number, cascades: number, share: number, moves: boolean,
+): boolean {
+  return bloom_set_material_casts_shadow(material, cascades, share, moves ? 1 : 0) !== 0;
 }
 
 /// EN-014 — slot indices for `setMaterialTextureArray`.

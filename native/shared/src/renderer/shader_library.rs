@@ -50,6 +50,10 @@ const ENTRIES: &[(&str, &str)] = &[
         include_str!("../../../shared/shaders/common/instance_lod.wgsl"),
     ),
     (
+        "common/grass_ground.wgsl",
+        include_str!("../../../shared/shaders/common/grass_ground.wgsl"),
+    ),
+    (
         "common/local_shadows.wgsl",
         include_str!("../../../shared/shaders/common/local_shadows.wgsl"),
     ),

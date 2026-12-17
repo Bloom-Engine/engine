@@ -56,6 +56,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_texture_array_anisotropy',
   'bloom_set_material_shading_model',
   'bloom_set_material_probe_visible',
+  'bloom_set_material_casts_shadow',
   'bloom_set_material_foliage',
   'bloom_clear_post_pass',
   'bloom_clear_all_post_passes',

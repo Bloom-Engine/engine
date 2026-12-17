@@ -116,6 +116,7 @@ export {
   compileMaterialInstanced, createInstanceBuffer, createInstanceBufferLod,
   drawMeshWithMaterialInstanced, destroyInstanceBuffer,
   createPlanarReflection, setMaterialReflectionProbe, setMaterialProbeVisible,
+  setMaterialCastsShadow,
   compileMaterialFromFile, loadMaterial,
   createMeshExplicit,
   loadModelAnimation, instantiateAnimation, updateModelAnimation, createMesh,

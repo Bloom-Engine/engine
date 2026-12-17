@@ -1659,6 +1659,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_material_casts_shadow",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_material_foliage",
           "params": [
             "f64",
