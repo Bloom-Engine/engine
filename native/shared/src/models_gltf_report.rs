@@ -349,12 +349,21 @@ pub(super) fn refused(file: Option<&str>, why: &dyn std::fmt::Display) {
     }
 }
 
-/// A model is read again for its animations, for another copy, or after it was unloaded.
+/// A model is read again for its animations, for another copy, or after it was unloaded; models load
+/// on several threads. Kept is a hash of each line, eight bytes for a file that has something to say,
+/// however often it is read.
 fn first_time(line: &str) -> bool {
-    static SAID: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    static SAID: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(line);
     let mut said = SAID.lock().unwrap_or_else(|bad| bad.into_inner());
-    said.get_or_insert_with(HashSet::new)
-        .insert(line.to_owned())
+    match said.binary_search(&hash) {
+        Ok(_) => false,
+        Err(at) => {
+            said.insert(at, hash);
+            true
+        }
+    }
 }
 
 #[cfg(test)]

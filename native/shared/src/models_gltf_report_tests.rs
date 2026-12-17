@@ -146,3 +146,14 @@ fn a_model_read_again_is_not_reported_again() {
     assert!(first_time("bloom: model a_model_read_again: x"));
     assert!(!first_time("bloom: model a_model_read_again: x"));
 }
+
+#[test]
+fn threads_that_read_one_model_report_it_once() {
+    let said: usize = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| usize::from(first_time("bloom: model read_by_threads: x"))))
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    assert_eq!(said, 1);
+}
