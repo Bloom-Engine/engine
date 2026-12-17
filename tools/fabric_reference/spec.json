@@ -57,23 +57,23 @@
   ]
  },
  "tolerances": {
-  "mean_radiance": "mean over the measured region within 5 % of the reference at every distance, per channel",
-  "highlight_width": "width at half height of the highlight across the cylinder (sun 30) within 25 %",
+  "mean_radiance": "mean over the measured region within 5 % of the reference at every distance, per channel. At 0.3 m the reference is the same fabric as true relief (render_cycles.py --displaced); farther off the relief is cut coarser than a yarn, and it is the smooth surface with the maps. (Before, the smooth one at every distance: it does not shade the reflection between the yarns, and under a low sun it is the brighter of the two.)",
+  "light_by_angle": "on the cylinder, the mean luminance of every ten degrees of the cloth's angle from -60 to 60 within 10 % of the reference, the same one as for the mean. (In place of the width at half height of the profile within 25 %: cloth's light climbs slowly over the whole cylinder, and that width hung on the few columns at the limb that set the maximum. The limit was fixed before this measure was run, with rough figures by angle at hand from one fabric.)",
   "pattern_contrast_near": "standard deviation over mean of the region at 0.3 m within 20 %",
   "pattern_contrast_far": "standard deviation over mean at 4 m within 20 % of the reference's, both ways. (Corrected before the engine was measured: the first limit, under 2 %, is not met by the reference itself, 4.7 and 6.9 % on the flat patch and 4.1 and 5.5 % on the cylinder, the same to four digits on a second seed. Judged per column: shift off against shift off, shift on against shift on.)",
   "pattern_contrast_between": "standard deviation over mean at 1.5, 2 and 2.8 m within 20 % of the reference's, both ways, on the flat patch. (Added after the engine was measured, with the limit the other distances have: between 1 and 4 m a pixel goes from part of a yarn to a whole repeat of the weave, and errors there do not show at either end.)",
   "flicker_far": "frame to frame change of the region's mean at 4 m under a slow pan: under 1 % of the mean",
   "repeat": "autocorrelation peak at one tile's distance across a 40 cm patch under 0.2 with the shift on (reported with it off)",
   "resolution": "1024 per tile against the source resolution at 0.3 m: pattern contrast differs by under 2 % (also at a 24 degree lens at 0.25 m)",
-  "low_tier": "the two-sample path is judged for mean radiance and flicker; highlight width and near contrast are reported with the size of the miss"
+  "low_tier": "the two-sample path is judged for mean radiance and flicker; light by angle and near contrast are reported with the size of the miss"
  },
  "measured_region": {
   "flat": "the middle 0.3 m square",
-  "cylinder": "the band 0.3 m long, full width; the width at half height is taken without the outer twentieth of the diameter each side (the background and the limb's own spike)"
+  "cylinder": "the band 0.3 m long, full width"
  },
  "columns": [
   "cycles, the same maps without displacement, shift off and shift on (judged against)",
-  "cycles, the height map as true displacement (reported)",
+  "cycles, the height map as true displacement (judged against for the light at 0.3 m)",
   "engine, three samples",
   "engine, two samples (low tiers)",
   "engine, unique 8K maps (the quality the layer replaces)"

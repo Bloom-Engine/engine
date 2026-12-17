@@ -276,14 +276,18 @@ fn render_the_reference_cases() {
     }
     let occlusion: Vec<u8> = albedo.chunks_exact(4).map(|t| t[3]).collect();
     let (range, colour) = encode_colour(&albedo, &occlusion);
-    let repeats = &spec["fabric"]["weave_repeats_per_tile"];
+    // (the fabric's own numbers where its file has them, as render_cycles.py takes them)
+    let count = |v: &serde_json::Value, i: usize| v[i].as_u64().map(|n| n as u32);
+    let repeats = [0, 1].map(
+        |i| match (count(&fabric["yarns"], i), count(&fabric["repeat"], i)) {
+            (Some(yarns), Some(repeat)) => yarns / repeat,
+            _ => count(&spec["fabric"]["weave_repeats_per_tile"], i).expect("repeats"),
+        },
+    );
     let desc = FabricDesc {
         tile_m: number(&fabric["tile_mm"]) / 1000.0,
         // (the spec gives repeats; as yarns of a weave that repeats every yarn)
-        yarns: [
-            repeats[0].as_u64().unwrap() as u32,
-            repeats[1].as_u64().unwrap() as u32,
-        ],
+        yarns: repeats,
         weave_repeat: [1, 1],
         range,
         // (FABRIC_REF_SHEEN=0: without the fuzz, against the reference rendered so)
