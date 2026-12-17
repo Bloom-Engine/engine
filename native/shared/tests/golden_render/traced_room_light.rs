@@ -781,3 +781,83 @@ fn traced_room_light_has_the_colour_of_the_glow() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Issue #657: a floor bounces light in its colour, whichever way the colour is given: as the
+/// material's linear factor (the judge), as a picture in sRGB, or as the vertex colour, where the
+/// importer puts a model's base colour factor. The sun stands overhead and lights the floor alone; what
+/// is measured is a white wall, which has only the floor's light. Through the traced light, the probes
+/// and the path tracer.
+#[test]
+fn traced_room_light_bounces_a_picture_as_its_linear_colour() {
+    let name = "traced_room_light_bounces_a_picture_as_its_linear_colour";
+    let _guard = lock_rt_goldens();
+    let code = [188u8, 128, 60];
+    let linear = code.map(|code| {
+        let c = f32::from(code) / 255.0;
+        ((c + 0.055) / 1.055).powf(2.4)
+    });
+    let shot = Shot {
+        eye: [0.0, 1.0, -2.5],
+        at: [0.0, 1.0, 0.0],
+    };
+    let wall = |light: &str, given: &str| -> Option<[f64; 3]> {
+        let mut eng = room_engine(name)?;
+        eng.renderer.set_traced_gi(light == "traced");
+        eng.renderer.set_env_intensity(0.0);
+        if light == "path tracer" {
+            eng.renderer.set_path_tracing(1);
+        }
+        let floor = eng.scene.create_node();
+        let (mut vertices, indices) = box_mesh([-5.0, -0.5, -5.0], [5.0, 0.0, 5.0]);
+        if given == "vertex" {
+            for vertex in &mut vertices {
+                vertex.color = [linear[0], linear[1], linear[2], 1.0];
+            }
+        }
+        eng.scene.update_geometry(floor, vertices, indices);
+        eng.scene
+            .set_material_specular_glossiness_factor(floor, Some([0.0, 0.0, 0.0, 0.0]));
+        if given == "factor" {
+            eng.scene
+                .set_material_color(floor, linear[0], linear[1], linear[2], 1.0);
+        }
+        if given == "picture" {
+            let texels = [code[0], code[1], code[2], 255].repeat(16);
+            let picture = eng.renderer.register_texture(4, 4, &texels);
+            eng.scene.set_material_texture(floor, picture);
+        }
+        add_box(&mut eng, [-3.0, 0.0, 0.0], [3.0, 3.0, 0.5], 0.8);
+        eng.renderer.set_manual_exposure(1.0);
+        let (w, h, picture) = render(&mut eng, 96, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            let (e, a) = (shot.eye, shot.at);
+            r.begin_mode_3d(e[0], e[1], e[2], a[0], a[1], a[2], 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 3.0);
+        });
+        Some(centre_mean(w, h, &picture))
+    };
+    let mut failures = Vec::new();
+    for light in ["traced", "probes", "path tracer"] {
+        let Some(judge) = wall(light, "factor") else {
+            return;
+        };
+        eprintln!("bounce, {light}: factor {judge:.3?}");
+        if judge[0] < 0.05 {
+            failures.push(format!(
+                "{light}: the floor does not light the wall: {judge:.3?}"
+            ));
+        }
+        for given in ["picture", "vertex"] {
+            let Some(seen) = wall(light, given) else {
+                return;
+            };
+            eprintln!("bounce, {light}: {given} {seen:.3?}");
+            if (0..3).any(|c| (seen[c] - judge[c]).abs() > 0.02) {
+                failures.push(format!("{light}, {given}: {seen:.3?}, not {judge:.3?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
