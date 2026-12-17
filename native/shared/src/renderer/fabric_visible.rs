@@ -321,3 +321,69 @@ pub fn visible_yarns(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Round yarns along v, `rise` high for a half width of one, 16 texels wide, over 64 texels.
+    fn yarns(rise: f32) -> (Vec<u8>, Vec<u8>) {
+        let size = 64;
+        let (mut packed, mut normal) = (Vec::new(), Vec::new());
+        for t in 0..size * size {
+            let across = ((t % size % 16) as f32 + 0.5) / 8.0 - 1.0;
+            let height = (1.0 - 0.9 * across * across).sqrt();
+            let slope = -rise * 0.9 * across / height;
+            let length = (1.0 + slope * slope).sqrt();
+            packed.extend([200, (height * 255.0) as u8, 200, 255]);
+            let n = [-slope / length, 0.0, 1.0 / length];
+            normal.extend(n.map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8));
+            normal.push(255);
+        }
+        (packed, normal)
+    }
+
+    fn seen(rise: f32) -> VisibleYarns {
+        let (packed, normal) = yarns(rise);
+        let fit = super::super::fuzz_fit(0.5);
+        visible_yarns(64, |_| 1.0, &packed, &normal, 0.2, 0.5, &fit)
+    }
+
+    #[test]
+    fn cloth_without_relief_is_left_as_it_is() {
+        let flat = [128u8, 128, 255, 255].repeat(64 * 64);
+        let packed = [200u8, 128, 200, 255].repeat(64 * 64);
+        let fit = super::super::fuzz_fit(0.5);
+        let out = visible_yarns(64, |_| 1.0, &packed, &flat, 0.2, 0.5, &fit);
+        assert_eq!(out.base, VisibleYarns::FLAT.base);
+        assert_eq!(out.sky, VisibleYarns::FLAT.sky);
+    }
+
+    /// Seen at a shallow angle from the light's side, raised yarns show their lit sides: brighter
+    /// than from the other side. Their
+    /// fuzz under the sky is weaker than seen from straight above.
+    #[test]
+    fn raised_yarns_seen_from_the_lights_side_are_brighter() {
+        let out = seen(1.0);
+        let base = |row: usize, light: f32, turn: f32| {
+            let [a, b, c, d] = out.base[row];
+            a + b * light + (c + d * light) * turn
+        };
+        assert!(base(5, 0.5, 1.0) > 1.1, "{:?}", out.base[5]);
+        assert!(
+            base(5, 0.5, 1.0) > base(5, 0.5, -1.0) + 0.2,
+            "{:?}",
+            out.base[5]
+        );
+        assert!(out.sky[3] < 0.8 * out.sky[0], "{:?}", out.sky);
+        // seen from straight above there are no sides
+        assert!(out.base[0][2].abs() < 0.05 && out.base[0][3].abs() < 0.1);
+    }
+
+    /// The height map has no unit: the normal map's slopes give it one.
+    #[test]
+    fn the_relief_takes_its_height_from_the_normals() {
+        let turned = |v: VisibleYarns| v.base[5][2] + 0.5 * v.base[5][3];
+        assert!(turned(seen(1.0)) > 1.5 * turned(seen(0.3)));
+    }
+}
