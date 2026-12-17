@@ -155,8 +155,8 @@ cargo run --release \
 
 It contains 39 cases: 13 base, IOR, specular, clearcoat, and combined
 scenarios at three view angles. The checked file's SHA-256 is
-`f8b1cdf215b6df2e264b2499b5a2cfaf81da1b18e547ad6aa04af8e21e178497`.
-At the deterministic corpus resolution, reflectance ranges from `0.032862` to
+`ce54a9eb2acdd3b9fa0aff9d79e45fc24e6731ac333e2807fcdb33f87a5fa310`.
+At the deterministic corpus resolution, reflectance ranges from `0.039995` to
 `0.967294`. Broader unit sweeps cover metallic `0/0.5/1`, four base
 roughnesses, five IOR/specular configurations, four clearcoat
 factor/roughness configurations, and four view angles with a `1.02` numerical
@@ -174,16 +174,16 @@ cargo run --release \
 
 Its 30 rows cover ten default, sheen, anisotropy, fabric, coated-fabric, and
 all-lobe scenarios at three view angles. The checked JSON SHA-256 is
-`0324c95b489f611888163df8ac879033313af6b9190e05af251db91aaca06bfa`.
+`1c21337b2ef71ce410474c17cd9b82442d937c76e4508bb4a321d28e2eef4aa4`.
 The checked LUT SHA-256 is
 `c4433c235610212432e0da83a0106b8289f08beec9c2524fd82b677945235118`.
-Recorded furnace channels range from `0.030422` to `0.834041`; broader tests
+Recorded furnace channels range from `0.033194` to `0.834041`; broader tests
 also pin reciprocity, finite output, rotation periodicity, the version-2
 default, and LUT agreement with a 65,536-sample oracle.
 
 Version 4 adds bounded thin-film interference. Its 39-row checked matrix is
 `tools/bloom-reference/reference/layered-pbr-v4.json`, SHA-256
-`cc8b586bb69123be172987b5c974e1f001e9ef5df3f99df2687396a3f7ae7209`.
+`734637a7625062b47f96b295fa5a68f8fd7dc23b6f162ae221120a74832fad03`.
 It covers dielectric and conductor bases, three film thickness ranges,
 strength and IOR variation, clearcoat over film, and the combined layered
 model at three view cosines.
@@ -203,7 +203,7 @@ Its 63 rows isolate base, specular/IOR, clearcoat, sheen, anisotropy,
 iridescence, and combined scenarios. Every row records lobe-separated linear
 BRDF output, total `BRDF * NdotL`, PDF, and view/light reciprocity error. The
 checked file's SHA-256 is
-`110142a66bc22acaf0e7f6664a86f135b194fc62d203f1a92b685fbf2487f309`.
+`c823dc0493b4c1da29ea11605157b256eb6398b4d87abb1c4de4b380b975fb70`.
 Regeneration is byte-exact at six serialized decimals; the full-precision CPU
 component and reciprocity tolerance is `3e-5`.
 

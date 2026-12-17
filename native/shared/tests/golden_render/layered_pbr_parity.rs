@@ -287,8 +287,11 @@ fn layered_forward_and_path_responses_track_the_angular_reference() {
         let path_luminance = display_luminance(*path);
         let luminance_relative_error = (forward_luminance - path_luminance).abs()
             / forward_luminance.max(path_luminance).max(1.0);
+        // Measured once both had the same surface: at most 0.0224 in brightness (sheen), and the base
+        // surface equal to the last level. The limit was 0.30 before, and the path tracer lost a third
+        // of the light at every bounce without passing it.
         assert!(
-            display_mae <= 24.0 && display_cosine >= 0.96 && luminance_relative_error <= 0.30,
+            display_mae <= 24.0 && display_cosine >= 0.96 && luminance_relative_error <= 0.035,
             "{} forward/path direct-light display agreement exceeded the approved model \
              tolerance: mae={display_mae:.4}, cosine={display_cosine:.6}, \
              luma_relative={luminance_relative_error:.4}, \
